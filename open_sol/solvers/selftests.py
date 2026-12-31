@@ -405,13 +405,14 @@ _ON_EIGENVALUE_MODE = (2, 1)
 _ON_EIGENVALUE_PAIRS = 6
 _ON_EIGENVALUE_CHECKED = 4          # nearest references matched (the 6th / 7th may swap with the offset)
 _ON_EIGENVALUE_TOLERANCE = 1e-10    # relative eigenvalue error
-# the search that solves several vectors together (block_krylov) on the Laplacian of a cube, whose eigenvalues have up
-# to six copies, more than two start vectors reach: every copy, by eigsh_shifted and the general map (eigs_shifted)
-_COPIES_POINTS, _COPIES_PAIRS, _COPIES_BLOCK, _COPIES_SHIFT = 10, 20, 2, 0.6
+# the searches of one and of two vectors at a time (block_krylov) on the Laplacian of a cube, whose eigenvalues have up
+# to six copies, more than the start vectors reach: every copy, by eigsh_shifted and the general map (eigs_shifted)
+_COPIES_POINTS, _COPIES_PAIRS, _COPIES_BLOCKS, _COPIES_SHIFT = 10, (4, 20), (1, 2), 0.6
 
 
 def _block_copies_error() -> tuple:
     """(relative error of the distances to the shift, the largest number of copies among the exact ones)."""
+    from itertools import product
     import scipy.sparse
     from .arpack_shift_invert import ArpackShiftInvertSolver
     n = _COPIES_POINTS
@@ -420,23 +421,23 @@ def _block_copies_error() -> tuple:
     mass = scipy.sparse.identity(n ** 3, format='csr')
     exact = 2.0 - 2.0 * np.cos(np.arange(1, n + 1) * np.pi / (n + 1))
     exact = (exact[:, None, None] + exact[:, None] + exact).ravel()
-    distances = np.sort(np.abs(exact - _COPIES_SHIFT))[:_COPIES_PAIRS]
+    distances = np.sort(np.abs(exact - _COPIES_SHIFT))[:max(_COPIES_PAIRS)]
     start = np.random.default_rng(_SEED + 5).standard_normal(n ** 3)
     error = 0.0
-    for search in ('eigsh_shifted', 'eigs_shifted'):
-        solver = ArpackShiftInvertSolver(block_size=_COPIES_BLOCK)
+    for search, block, pairs in product(('eigsh_shifted', 'eigs_shifted'), _COPIES_BLOCKS, _COPIES_PAIRS):
+        solver = ArpackShiftInvertSolver(block_size=block)
         values, _vectors, _applications, converged, _factor = getattr(solver, search)(
-            stiffness, mass, _COPIES_SHIFT, _COPIES_PAIRS, start_vector=start)
+            stiffness, mass, _COPIES_SHIFT, pairs, start_vector=start)
         found = np.sort(np.abs(values - _COPIES_SHIFT))
-        if not converged or found.size != _COPIES_PAIRS or solver.largest_block != _COPIES_BLOCK:
+        if not converged or found.size != pairs or solver.largest_block != block:
             return _STRUCTURAL_FAILURE, 0
-        error = max(error, float(np.max(np.abs(found - distances) / distances)))
+        error = max(error, float(np.max(np.abs(found - distances[:pairs]) / distances[:pairs])))
     return error, int(np.max(np.sum(np.abs(distances[:, None] - distances) < 1e-9, axis=0)))
 
 
 def _check_eigsh_on_eigenvalue(results_by_name):
     """eigsh_shifted of (Laplacian, 2 I) with the shift exactly on lambda_21: converged, the nearest exact eigenvalues
-    to 1e-10 relative; every copy of degenerate ones by the search of several vectors at a time."""
+    to 1e-10 relative; every copy of degenerate ones by the searches of one and of two vectors at a time."""
     import scipy.sparse
     from .arpack_shift_invert import EIGSH_SHIFT_RELATIVE_OFFSET, ArpackShiftInvertSolver
     nx, ny = _GRID
@@ -454,7 +455,7 @@ def _check_eigsh_on_eigenvalue(results_by_name):
     if not converged:
         error = max(error, _STRUCTURAL_FAILURE)
     copies_error, copies = _block_copies_error()
-    error = max(error, copies_error if copies > _COPIES_BLOCK else _STRUCTURAL_FAILURE)
+    error = max(error, copies_error if copies > max(_COPIES_BLOCKS) else _STRUCTURAL_FAILURE)
     return {'measured': error, 'expected': 0.0, 'error': error, 'tolerance': _ON_EIGENVALUE_TOLERANCE,
             'details': {'block_copies_error': copies_error, 'copies': copies, 'shift': shift,
                         'sigma': shift * (1.0 + EIGSH_SHIFT_RELATIVE_OFFSET), 'converged': converged,
@@ -590,10 +591,10 @@ def _check_arpack_cudss(results_by_name):
             if not converged or solver.last_arnoldi != 'device Krylov-Schur':
                 failed.append('superlu_eigs_device_matvec')
             eigenvalues['superlu_eigs_routed'] = _CUDSS_SHIFT + 1.0 / np.asarray(routed_theta)
-            # a device_arnoldi runtime keeps host ARPACK below HOST_MATVEC_DEVICE_MIN_ENTRIES (600 x 21 entries)
+            # a device_arnoldi runtime keeps the host search below HOST_MATVEC_DEVICE_MIN_ENTRIES (600 x 21 entries)
             small = ArpackShiftInvertSolver(device_arnoldi=True)
             small.eigs(factor.solve_host, n_unknowns, _CUDSS_EIGENPAIRS, start)
-            if (small.last_arnoldi != 'ARPACK' or device_arnoldi_fits(n_unknowns, 20, host_matvec=True)
+            if (small.last_arnoldi != 'host Krylov-Schur' or device_arnoldi_fits(n_unknowns, 20, host_matvec=True)
                     or not device_arnoldi_fits(n_unknowns, 20)):
                 failed.append('device_arnoldi_size_rule')
         if factorization != 'cudss':
@@ -1789,6 +1790,9 @@ def _failed_shift_checks(stiffness, mass, mismatches) -> None:
             if self.n_left < 0:
                 raise self.error('forced')
             return rhs * np.arange(1.0, rhs.size + 1.0)
+
+        def solve_host_block(self, rhs):
+            return np.stack([self.solve_host(column) for column in rhs.T], axis=1)
 
         def release(self):
             self.released = True

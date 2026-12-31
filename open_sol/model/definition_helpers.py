@@ -826,10 +826,11 @@ def eigen_search_rows(solvers, n_wanted, unknowns, default_basis=0, kind='genera
     (block_krylov.search_rows: its basis, with the working vectors of a search that solves several together);
     kind: block_krylov.SEARCH_VECTORS."""
     from ..solvers.block_krylov import search_rows
+    from ..solvers.sparse_direct import AUTO_DIMENSIONS_KEY
     resolved = (solvers or {}).get('eigen')
     values = {} if resolved is None else resolved.values
     return search_rows(n_wanted, unknowns, eigen_factorization(solvers, unknowns), int(values.get('subspace_size', 0)),
-                       default_basis, int(values.get('block_size', 0)), kind)
+                       default_basis, int(values.get('block_size', 0)), kind, values.get(AUTO_DIMENSIONS_KEY, 2))
 
 
 def eigen_factorization(solvers, unknowns=None, symmetric=True):
@@ -977,7 +978,7 @@ def moves_with_a_film(context, physics_spec) -> bool:
 def reduced_sweep_memory_items(context, unknowns, csr_entries) -> list:
     """Host (label, bytes) items of a frequency_response reduced sweep (sweep_method adaptive / modal) on `unknowns`
     unknowns and `csr_entries` pencil entries (MemoryContext: spec, registry, parameters): the basis at its largest
-    (x 2: orthogonalisation temporaries), the adjoint term copies, the residual sketch and a modal ARPACK basis."""
+    (x 2: orthogonalisation temporaries), the adjoint term copies, the residual sketch and a modal search basis."""
     from ..solvers.arpack_shift_invert import arnoldi_basis_size
     from .schema import resolve_values
     study = context.spec.study
@@ -1002,7 +1003,7 @@ def reduced_sweep_memory_items(context, unknowns, csr_entries) -> list:
              ('reduced sweep residual sketch', _REDUCED_SKETCH_BYTES_PER_UNKNOWN * unknowns)]
     if method == 'modal':
         wanted = 2 * int(values.get('modal_count', 20)) + 4
-        items.append(('modal sweep ARPACK basis (complex128)',
+        items.append(('modal sweep search basis (complex128)',
                       arnoldi_basis_size(wanted, unknowns) * _COMPLEX_BYTES * unknowns))
     return items
 

@@ -75,6 +75,12 @@ STATIC_RELATIVE_K2 = 1e-6       # squared_cayley: |k^2| below this times k_t^2 i
 # own factor: sigma = k_t^2 (1 + this) and A + (sigma - k_t^2) M (as conical.py): a lossless target exactly on a
 # resonance made A singular (the 2D PEC box example targets its discrete (1, 1) mode: cuDSS probe residual 1.25e-7)
 SHIFT_RELATIVE_OFFSET = 1e-4
+# a mode next to the shift hides the others: eps x the largest |theta| is the rounding of every theta, and the squared
+# Cayley map gives a mode under the target theta = 1e8 and one well away from it 0.1. Pairs whose |theta| that rounding
+# moves by more than this take k^2 from the quotient of their vector (_rayleigh_shifts), which the vector's own error
+# enters only squared; the others keep theirs
+HIDDEN_PAIR_ROUNDING = 1e-10
+_LEAST_QUOTIENT_NORM = 1e-8
 LOW_SEARCH_FLOOR = 0.1           # of omega_t: down to here a search must reach where the target lies below all modes
 LOW_SEARCH_PAIRS = 8             # eigenpairs of the second search (few modes), doubled while the gap is not covered
 LOW_SEARCH_SUFFIX = ' (second search, if needed)'   # of its run-time items
@@ -129,8 +135,8 @@ MIXED_ARPACK_TOLERANCE = 1e-6
 # pass costs ~ its eigenpairs squared on the host (basis 5 x wanted): nanobeam eighth, 4.2e5 unknowns, 30 -> 120
 # eigenpairs took eigs from ~25 s to 315 s and found 3 more, low-Q resonances. S5a: with an own cuDSS factor the next
 # pass resumes the device Krylov-Schur decomposition of the last one (its m vectors kept, expanded to the new basis);
-# around a host-only factor the host Krylov-Schur twin (eigs_host) resumes alike (rows reserved as on the device); host
-# ARPACK (operators too small for it) restarts from the random start plus the Ritz vectors found (_widened_start).
+# around a host-only factor the host Krylov-Schur twin (eigs_host) resumes alike (rows reserved as on the device). A
+# search without a decomposition restarts from the random start plus the Ritz vectors found (_widened_start).
 # Mie sphere example (6.5e4 unknowns): pass 2 from scratch found nothing new; before S5a/S5b the two passes took 663 applications / 30 s.
 # The device pass reserves nothing (the reserve was half the basis item, 0.77 GiB on the nanobeam eighth model, held by
 # runs that never widen). After every device pass the kept rows go to the host and the device basis is freed before the
@@ -149,7 +155,7 @@ def widest_search(unknowns, n_wanted, n_basis, subspace_size, basis_on_device, r
     both passes; a reserve is np.empty, which takes no memory until it is filled."""
     unknowns, wanted, basis = int(unknowns), int(n_wanted), int(n_basis)
     per_wanted = 0 if basis == arnoldi_basis_size(wanted, unknowns) else basis // wanted
-    kept_rows = basis_on_device or device_arnoldi_fits(unknowns, basis)   # else host ARPACK: nothing is resumed
+    kept_rows = basis_on_device or device_arnoldi_fits(unknowns, basis)   # else nothing is resumed
     stored, passes, held = WIDENING_BASIS_RESERVE * basis, 1, 0
     while passes <= MAX_WIDENINGS and wanted < unknowns - 2:
         wider = min(2 * wanted, unknowns - 2)
@@ -623,7 +629,9 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
                 theta = np.asarray(theta, dtype=np.complex128)
                 candidates, dropped, rayleigh_change = _filtered_candidates(
                     theta, vectors, spectral_map, shift, resonance_filter, near, polish, min_region_fraction,
-                    real_spectrum=real_spectrum, min_q_factor=min_q_factor)
+                    real_spectrum=real_spectrum, min_q_factor=min_q_factor,
+                    quotients=lambda found: target_squared - _rayleigh_shifts(host_operator, b_mass, found, left_scale,
+                                                                              left_weights))
                 # stop when enough, or at the limit
                 if enough(candidates, theta, previous_count) or widenings == MAX_WIDENINGS or n_wanted >= n_free - 2:
                     break
@@ -650,7 +658,7 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
                                      f'{format_bytes(number_bytes * wider_basis * n_unknowns)}')
                 previous_count = len(candidates)
                 n_wanted = wider_wanted
-                if kept_decomposition is None:   # host ARPACK takes one start vector: the random one + the Ritz vectors
+                if kept_decomposition is None:   # the random start + the Ritz vectors
                     start_vector = _widened_start(start_vector, vectors, free)
             return _EigenPasses(theta=theta, vectors=np.asarray(vectors), candidates=candidates, dropped=dropped,
                                 rayleigh_change=rayleigh_change, applications=applications, widenings=widenings,
@@ -665,7 +673,7 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
             passes.candidates[:n_kept] = [candidate[:4] + (floor,) + candidate[5:]
                                                 for candidate, floor in zip(passes.candidates, floors)]
         if not passes.converged:
-            warnings.append(f'{name}ARPACK converged {np.size(passes.theta)} of {passes.n_wanted} eigenvalues near '
+            warnings.append(f'{name}the search converged {np.size(passes.theta)} of {passes.n_wanted} eigenvalues near '
                             f'lambda = {shift_wavelength * 1e9:.6g} nm; resonances may be missing')
         eigen_done = time.perf_counter()
         if on_device:
@@ -1132,6 +1140,17 @@ def _lossless_pencil(host_operator, b_mass, metric, free, symmetric) -> bool:
     return mass_real and hermitian(host_operator)
 
 
+def _rayleigh_shifts(host_operator, b_mass, vectors, left_scale, left_weights) -> np.ndarray:
+    """mu = k_t^2 - k^2 of A u = mu M u per column of host vectors (n, k), as quotients with the left vectors of
+    _decay_floors; NaN where a left vector and M u are nearly orthogonal (no quotient)."""
+    left = left_scale[:, None] * vectors if left_scale is not None else np.conj(vectors) * left_weights[:, None]
+    weighted = -b_mass.times(vectors)   # M u
+    norms = np.sum(left * weighted, axis=0)
+    clear = np.abs(norms) > _LEAST_QUOTIENT_NORM * np.linalg.norm(left, axis=0) * np.linalg.norm(weighted, axis=0)
+    products = np.sum(left * host_product(host_operator, vectors), axis=0)
+    return np.where(clear, products / np.where(clear, norms, 1.0), np.nan)
+
+
 def _decay_floors(host_operator, b_mass, target_squared, candidates, pass_vectors, left_scale, left_weights,
                   inverse) -> list:
     """Floor of |Im omega| [rad/s] of each candidate (module header "Accuracy of Q"): pass_vectors (n, k) of a polished
@@ -1209,9 +1228,9 @@ class _EigenPasses:
 
 
 def _widened_start(start_vector, vectors, free):
-    """Start vector of a host ARPACK widening (S5a): the earlier random start plus the earlier pass's unit Ritz vectors,
-    each part of equal norm (the found directions enter the new Krylov space at once, the random part keeps every
-    other direction reachable), pinned rows 0."""
+    """Start vector of a widening without a kept decomposition (S5a): the earlier random start plus the earlier
+    pass's unit Ritz vectors, each part of equal norm (the found directions enter the new Krylov
+    space at once, the random part keeps every other direction reachable), pinned rows 0."""
     vectors = np.asarray(vectors)
     if not vectors.size:
         return start_vector
@@ -1410,13 +1429,14 @@ def resonance_filter_time_item(backend, unknowns, filter_entries, eigenpairs, sy
 
 
 def _filtered_candidates(theta, vectors, spectral_map, shift, resonance_filter, omega_target, polish,
-                         min_region_fraction=0.0, real_spectrum=False, min_q_factor=0.0):
+                         min_region_fraction=0.0, real_spectrum=False, min_q_factor=0.0, quotients=None):
     """(candidates (|omega - omega_t|, omega, pml_fraction, region_fraction, floor of Im omega (NaN: not estimated yet),
     vector) nearest first, dropped counts {'pml', 'region'}, 'low_q' (omegas of the decaying ones below min_q_factor,
     nearest first) and 'static_theta', the largest |theta| of a static one, largest relative k^2 move of the polish or
     None) of one ARPACK pass, measures from resonance_filter (a _ResonanceFilter); polish: float64 Rayleigh quotients
     of D A, D B; min_region_fraction: region; real_spectrum (_real_definite_pencil): the polished k^2 keep their real
-    parts (module header "Real spectra")."""
+    parts (module header "Real spectra"); quotients(vectors) -> k^2, taken without a polish for the pairs that a mode
+    next to the shift hides (HIDDEN_PAIR_ROUNDING)."""
     usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
     vectors = np.asarray(vectors)[:, usable]
     measures = resonance_filter.measures(vectors)
@@ -1433,6 +1453,12 @@ def _filtered_candidates(theta, vectors, spectral_map, shift, resonance_filter, 
             polished = polished.real.astype(np.complex128)
         rayleigh_change = float(np.max(np.abs(polished - k_squared) / np.abs(k_squared), initial=0.0))
         k_squared = polished
+    elif quotients is not None and theta.size:
+        sizes = np.abs(theta[usable])
+        hidden = np.flatnonzero(np.finfo(np.float64).eps * float(sizes.max()) > HIDDEN_PAIR_ROUNDING * sizes)
+        if hidden.size:
+            found = quotients(vectors[:, hidden])
+            k_squared[hidden] = np.where(np.isfinite(found), found, k_squared[hidden])
     static = (np.zeros(k_squared.shape, dtype=bool) if spectral_map == 'shift_invert'
               else np.abs(k_squared) <= STATIC_RELATIVE_K2 * shift)   # discrete gradient: no resonance
     omegas = C0 * np.sqrt(k_squared)   # principal branch: Re >= 0

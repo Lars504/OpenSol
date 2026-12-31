@@ -430,7 +430,7 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
                    **_shifted_factor_teaching(symmetric, symmetrizer if symmetric else ''),
                    diagram='factorisation'),
         MethodStep('iterate', ('Iterate towards the resonances (Krylov-Schur)' if krylov_schur
-                               else 'Iterate towards the resonances (Arnoldi, ARPACK)'),
+                               else 'Iterate towards the resonances (Arnoldi)'),
                    'Start from a random field and solve with the factors, again and again '
                    f"({'two solves' if cayley else 'one solve'} per round): each round brings the resonances out more "
                    f'clearly. Up to {n_basis} fields are kept {basis_where} as the basis. It stops when the '

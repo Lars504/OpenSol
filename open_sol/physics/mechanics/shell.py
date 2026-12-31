@@ -68,7 +68,7 @@ from ...core.run_log import modes_text
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
-from ...solvers.arpack_shift_invert import arpack_start
+from ...solvers.block_krylov import self_adjoint_pairs
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import require_stable, split_pencil
 from .final_temperature import FinalTemperature
@@ -1462,7 +1462,6 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
         lambda of (K + lambda K_sigma) phi = 0 (-K_sigma phi = mu K phi, lambda = 1 / mu: ARPACK regular mode, 'LA',
         K^-1 by one LU of the symmetrically scaled K); mode 1 shown. Constant loads: K + K_sigma of their state in place
         of K, K_sigma that of the others (buckling_loads)."""
-        import scipy.sparse.linalg
 
         from ...fem.line_fem import _equilibration, _scaled
         if self.large_deflection:
@@ -1489,10 +1488,8 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
                               model_check_of(self.domain))
         if constant is not None:
             require_stable(self._label(), stiffness, factor.lu)
-        shape = stiffness.shape
-        inverse = scipy.sparse.linalg.LinearOperator(shape, matvec=factor.solve, dtype=np.float64)
-        mu, vectors = scipy.sparse.linalg.eigsh(pencil, k=wanted, M=stiffness, Minv=inverse, which='LA',
-                                                **arpack_start(stiffness.shape[0]))
+        mu, vectors = self_adjoint_pairs(lambda rows: factor.solve(pencil @ rows), lambda rows: stiffness @ rows,
+                                         stiffness.shape[0], wanted, algebraic=True)
         top = float(np.max(np.abs(mu))) if mu.size else 0.0
         positive = np.flatnonzero(mu > MU_FLOOR * top)
         order = positive[np.argsort(-mu[positive])][:count]

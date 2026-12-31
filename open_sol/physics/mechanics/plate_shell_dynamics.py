@@ -18,7 +18,7 @@ from ...core.backend import to_host
 from ...core.model_check import ERROR, STRICT, model_check_of, reported_elsewhere
 from ...fem.assembly import scatter_local
 from ...fem.outline_fields import section_sides, side_value
-from ...solvers.arpack_shift_invert import arpack_start
+from ...solvers.block_krylov import self_adjoint_pairs
 from .laminate import LAYER_FIELD_INFOS
 
 TIME_INTEGRATIONS = ('quasi_static', 'newmark', 'generalized_alpha')
@@ -94,7 +94,8 @@ def time_callable(value):
 
 class HostFactor:
     """SuperLU of the symmetrically equilibrated S A S (S = 1 / sqrt|a_ii|, line_fem._equilibration): solve(b) = S
-    (S A S)^-1 S b through sparse_direct.superlu_solve; lu and scale for callers working in the scaled space."""
+    (S A S)^-1 S b (one column or several) through sparse_direct.superlu_solve; lu and scale for callers working in
+    the scaled space."""
     __slots__ = ('lu', 'scale')
 
     def __init__(self, lu, scale):
@@ -102,7 +103,8 @@ class HostFactor:
 
     def solve(self, rhs) -> np.ndarray:
         from ...solvers.sparse_direct import superlu_solve
-        return self.scale * superlu_solve(self.lu, self.scale * rhs)
+        scale = self.scale if np.ndim(rhs) == 1 else self.scale[:, None]
+        return scale * superlu_solve(self.lu, scale * rhs)
 
 
 def equilibrated_superlu(matrix, scale=None) -> HostFactor:
@@ -155,19 +157,16 @@ def host_solve(factor, rhs, label):
 
 def shift_invert_modes(stiffness, mass, count, shift, label, cause, model_check=STRICT) -> tuple:
     """(omega^2 [1/s^2] (count,), vectors (n, count)) of K x = omega^2 M x nearest shift (nearest first; host sparse
-    matrices of the free dofs, M positive definite, 1 <= count < n): ARPACK shift-invert on an equilibrated host factor
+    matrices of the free dofs, M positive definite, 1 <= count < n): shift-invert search on an equilibrated host factor
     of K - shift M. Shift 0: a singular K (a free rigid motion, a prestress at the buckling load) or one with negative
     pivots is refused; `cause` names what it may be. Shift > 0: one that sits on a mode is moved slightly, the modes
     ranked about the one asked for. ValueError for a mode with omega^2 <= 0 or a residual above MODE_RESIDUAL."""
     # K - shift M is indefinite above the first mode: the symmetric-mode SuperLU keeps a diagonal pivot down to 0.1 of
     # its column and exchanges rows below that, so its growth is bounded but its pivots prove nothing about the modes:
     # every accepted mode is checked by its residual instead.
-    import scipy.sparse.linalg
-
     from ...solvers.sparse_direct import superlu_inertia
     n = int(stiffness.shape[0])
     start = np.random.default_rng(0).standard_normal(n)   # reproducible modes
-    placeholder = scipy.sparse.linalg.LinearOperator((n, n), matvec=_unused_operator, dtype=np.float64)
     mass = mass.tocsc()
     # the scale of |diag K| + shift diag M does not degenerate where the two cancel
     scale = 1.0 / np.sqrt(np.abs(stiffness.diagonal()) + shift * mass.diagonal())
@@ -187,9 +186,8 @@ def shift_invert_modes(stiffness, mass, count, shift, label, cause, model_check=
             if inertia is not None and inertia[1]:
                 model_check.refuse(f'{label}: {inertia[1]} motion(s) with a negative stiffness, omega^2 < 0: {cause}',
                                    INDEFINITE_CONSEQUENCE, key=(label, 'negative stiffness'))
-        inverse = scipy.sparse.linalg.LinearOperator((n, n), matvec=factor.solve, dtype=np.float64)
-        values, vectors = scipy.sparse.linalg.eigsh(placeholder, k=count, M=mass, sigma=sigma, which='LM',
-                                                    OPinv=inverse, **arpack_start(n, start))
+        theta, vectors = self_adjoint_pairs(factor.solve, lambda rows: mass @ rows, n, count, start)
+        values = sigma + 1.0 / theta
         if shift > 0.0 and float(np.min(np.abs(values - sigma))) < SHIFT_GUARD * sigma:
             continue
         if np.any(values <= 0.0):
@@ -203,10 +201,6 @@ def shift_invert_modes(stiffness, mass, count, shift, label, cause, model_check=
         refused = f'the largest relative residual is {residual:.1e} (> {MODE_RESIDUAL:g})'
     raise ValueError(f'{label}: no reliable modes near omega^2 = {shift:.6g} 1/s^2: {refused}; change '
                      'target_frequency, or check for elements thousands of times wider than the thickness')
-
-
-def _unused_operator(vector):
-    raise RuntimeError('shift-invert eigsh applied K (only its inverse and M are used)')
 
 
 def check_rigid_motions(label, positions, corners, held, motion_rows, embedding, remedy) -> None:

@@ -21,13 +21,13 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ...solvers.arpack_shift_invert import arpack_start
+from ...solvers.block_krylov import UnfinishedSearch, general_pairs
 from .harmonic_reduction import DrivenOperator, HarmonicReduction
 from .solution_curves import CurveError, CurveFollower, complex_state, distance, real_state, slow_rates
 
 DRIVE, FREQUENCY = 'drive', 'frequency'
 _FIRST_MODES, _MOST_MODES = 6, 48
-_MODE_TOLERANCE = 1e-8          # ARPACK, relative
+_MODE_TOLERANCE = 1e-8          # of the shapes that seed the basis
 _SHAPE_TOLERANCE = 1e-5         # imaginary part of a resonance kept as a shape of its own
 _MOST_SHAPES = 60
 _MOST_ROUNDS = 12
@@ -127,16 +127,12 @@ class _Run:
     def resonances(self, count) -> None:
         """The `count` resonances nearest the reference frequency (port terms frozen there), their complex frequencies in
         `self.modes`; their shapes join the basis."""
-        import scipy.sparse.linalg as splinalg
         size, mass = self.operator.free.size, self.operator.mass
         count = min(count, size - 2)
-        inverse = splinalg.LinearOperator((size, size), dtype=np.complex128,
-                                          matvec=lambda vector: self.solve(mass @ vector.ravel())[:, 0])
         start = np.random.default_rng(0).standard_normal(size)
         try:
-            values, vectors = splinalg.eigs(inverse, count, which='LM', tol=_MODE_TOLERANCE,
-                                           **arpack_start(size, start, np.complex128))
-        except splinalg.ArpackNoConvergence as exc:
+            values, vectors = general_pairs(lambda rows: self.solve(mass @ rows), size, count, start, _MODE_TOLERANCE)
+        except UnfinishedSearch as exc:
             raise ValueError(f'{self.label}: the resonances near the drive did not converge ({exc})') from None
         kept = np.abs(values) > 1e-300
         self.modes = np.sqrt(self.omega ** 2 + 1.0 / values[kept])

@@ -31,7 +31,7 @@ from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.run_log import modes_text
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
-from ...solvers.arpack_shift_invert import arpack_start
+from ...solvers.block_krylov import self_adjoint_pairs
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import SplitLoads, require_stable, split_pencil
 from .final_temperature import FinalTemperature
@@ -727,7 +727,6 @@ class BeamPhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, PhysicsSo
         mu: dense eigh up to DENSE_BUCKLING_DOFS free dofs, ARPACK 'LA' on one factor of K above); mode 1 shown.
         Constant loads: K + K_G of their state in place of K, K_G that of the others (buckling_loads)."""
         import scipy.linalg
-        import scipy.sparse.linalg
 
         from ...fem.line_fem import _equilibration, _scaled, restrict
         count = int(n_modes)
@@ -754,9 +753,8 @@ class BeamPhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, PhysicsSo
             converged = mu.size
         else:
             factor = equilibrated_superlu(stiffness)
-            inverse = scipy.sparse.linalg.LinearOperator(stiffness.shape, matvec=factor.solve, dtype=np.float64)
-            mu, vectors = scipy.sparse.linalg.eigsh(pencil.tocsc(), k=wanted, M=stiffness.tocsc(), Minv=inverse,
-                                                    which='LA', **arpack_start(free.size))
+            mu, vectors = self_adjoint_pairs(lambda rows: factor.solve(pencil @ rows), lambda rows: stiffness @ rows,
+                                             free.size, wanted, algebraic=True)
             converged = mu.size
         top = float(np.max(np.abs(mu))) if mu.size else 0.0
         positive = np.flatnonzero(mu > MU_FLOOR * top)

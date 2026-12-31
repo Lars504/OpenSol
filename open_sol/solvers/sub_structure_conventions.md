@@ -90,7 +90,7 @@ Records, recipes and steps:
 
 ## Iteration log streams (definition.py; core sub file "Iteration log")
 - The create of an iterating runtime sets `iteration_owner = (physics, role)`: the stream key and plot title.
-- Not recorded on purpose: ARPACK (scipy has no callback per iteration), the refinement in sparse_direct / cudss_factor
+- Not recorded on purpose: the eigenvalue searches, the refinement in sparse_direct / cudss_factor
   / host_direct (hashed files), line_block's few sweeps.
 
 ## pcg (`PCGSolver`)
@@ -270,7 +270,10 @@ Time recipe:
 
 ## arpack_shift_invert (`ArpackShiftInvertSolver`; role 'eigen'; cuDSS API: nvmath_guide.md in the repo root)
 - Set a tolerance floor (`tolerance_floor=`, grep `ARPACK_TOLERANCE_FLOOR`) only where nothing needs round-off
-  eigenvalues: CPML clusters, Rayleigh-polished solves. Every other caller passes 0.
+  eigenvalues: CPML clusters, Rayleigh-polished solves. Every other caller passes 0. A linewidth is wrong by about the
+  tolerance x Q, and so is a Q factor.
+- `eigs` on a state whose parts have different units ((u, omega u), several PDE variables): search the map scaled by
+  `field_sizes`, else rounding alone moves an eigenvalue by many linewidths.
 - A search that may continue with more pairs calls `eigs_resumable(wider_basis=)`, else `resume=` its state is invalid.
 - `single_basis` (complex64) needs tolerance >= SINGLE_BASIS_MIN_TOLERANCE and a float64 polish on a symmetric pencil:
   its relation holds to fp32 x |theta_max| only, so pairs far from the shift are not certified.
@@ -290,14 +293,18 @@ Time recipe:
 - Many pairs asked for, few kept (a PML cluster): `wanted_pairs.search_answer`, never a loose tolerance for all pairs
   and a selection by those vectors. Its module header says when a pair may be left out: a new way to rank or drop
   pairs is told to it (`value_of`, `share_grams`), never applied to its result only.
-- Recipe: a Krylov-Schur caller passes `SolverWork.restarts`, a host ARPACK one `applications_per_basis` (a judged
-  search too: `wanted_pairs.JUDGED_APPLICATIONS_PER_BASIS`, `run_backend='cpu'`); both together
-  raise. Only the polished search of em_fdfd_3d passes restarts so far.
+- Recipe: a Krylov-Schur caller passes `SolverWork.restarts`, a host search nothing (counted by
+  `block_krylov.search_applications`), a caller with counts of its own `applications_per_basis` (a judged search:
+  `wanted_pairs.JUDGED_APPLICATIONS_PER_BASIS`, `run_backend='cpu'`); both together raise. Only the polished
+  search of em_fdfd_3d passes restarts so far.
 - Several vectors per solve (`block_krylov`): a caller of `eigs_host` with a factor of its own passes `block_matvec=`
   (the map on (n, b)) and `factor=`; `eigsh_shifted` / `eigs_shifted` do it themselves. The block is chosen from
   counts and the machine profile, never from a clock: repeated runs give the same digits. Estimators count the vectors
   with `definition_helpers.eigen_search_rows`, not `arnoldi_basis_size`.
-- A Krylov search from b vectors sees only b copies of a degenerate eigenvalue; keep `_probe` in any change of its stop.
+- A Krylov search from b vectors sees only b copies of a degenerate eigenvalue: no new call of scipy `eigs` / `eigsh`
+  where more than one value or a vector is wanted. With an eigen solver at hand use its searches, without one
+  `block_krylov.self_adjoint_pairs` / `general_pairs` (they raise when unfinished). Keep `_probe` in any change of a
+  stop: fewer than b copies found prove that there are no more, b or more do not.
 - Recipe: a caller that sizes by equivalent unknowns also passes `operator_rows`: the *_mixed size rule reads real rows.
 
 ## block_eigen (`BlockEigenSolver`; opt-in 'eigen')
@@ -311,7 +318,7 @@ Time recipe:
   `vectors.T`, never the conjugate transpose. A callback with the wrong conjugate gives the right eigenvalues (K and
   K^* share them) and wrong vectors, so a test needs a residual with an independent K.
 - `start_rows` (sweeps): keep at least the guard rows random. A mode that the start rows are orthogonal to is found by
-  the random rows alone.
+  the random rows alone, so the stop also waits for the best of them (`WATCHED_RESIDUAL`).
 - Not yet: hard locking, a fused residual + norm kernel, dropping unconverged pairs (returned with a
   warning), FEM pencils, Maxwell, a price for a private multigrid build.
 

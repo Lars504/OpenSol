@@ -341,7 +341,7 @@ def solve_harmonic_resonances(stiffness, mass, target_frequency, n_resonances, *
     eigen_seconds = eigen_solver.total_eigen_seconds - eigen_seconds_before
     eigen_done = time.perf_counter()
     if not converged:
-        warnings.append(f'ARPACK converged only part of {n_wanted} eigenvalues near f = {target_frequency:.6g} Hz; '
+        warnings.append(f'the search converged only part of {n_wanted} eigenvalues near f = {target_frequency:.6g} Hz; '
                         'resonances may be missing')
     buckling = _buckling_info(counts['buckled'], buckling_cause)
     if counts['buckled']:
@@ -523,15 +523,15 @@ def solve_damped_resonances(stiffness, damping, mass, target_frequency, n_resona
     """HarmonicResonanceSolve of the quadratic (K + j omega C - omega^2 M) u = 0 (viscous damping C; K, M as
     solve_harmonic_resonances, any of them complex): up to n_resonances resonances nearest target_frequency [Hz].
     Linearised in omega with x = (u, omega u): [[K, 0], [0, M]] x = omega [[-j C, M], [M, 0]] x (both blocks complex
-    symmetric when K, C, M are), solved by shift-invert ARPACK at sigma = omega_t (1 + SHIFT_RELATIVE_OFFSET) with ONE
+    symmetric when K, C, M are), solved by a shift-invert search at sigma = omega_t (1 + SHIFT_RELATIVE_OFFSET) with ONE
     factor of Q = K + j sigma C - sigma^2 M of the free size n: (A - sigma B)^-1 B (z1, z2) = (x, sigma x + z1), x =
     Q^-1 (-j C z1 + M z2 + sigma M z1); theta = 1 / (omega - sigma). Every physical pair omega, -conj(omega) appears:
     _candidates keeps Re omega > 0 (overdamped, purely imaginary roots are dropped as invalid; those of negative
     stiffness come as a growing and a decaying root, counted once: _judged_roots). symmetric: K, C, M
     complex symmetric (False: a Bloch-reduced Hermitian pencil, general factor). Filters, field_of and the info as
-    solve_harmonic_resonances (pencil 'damped_quadratic'); host ARPACK on 2 n complex128 rows (the Krylov basis is
+    solve_harmonic_resonances (pencil 'damped_quadratic'); a host search on 2 n complex128 rows (the Krylov basis is
     twice the linear pencil's)."""
-    from ..solvers.arpack_shift_invert import ArpackShiftInvertSolver, pattern_combination
+    from ..solvers.arpack_shift_invert import ArpackShiftInvertSolver, field_sizes, pattern_combination
     started = time.perf_counter()
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     target_frequency = float(target_frequency)
@@ -565,12 +565,17 @@ def solve_damped_resonances(stiffness, damping, mass, target_frequency, n_resona
     eigen_seconds_before = eigen_solver.total_eigen_seconds
 
     def apply(vector):
-        upper, lower = vector[:n_free], vector[n_free:]
+        upper, lower = vector[:n_free], scale * vector[n_free:]
         mass_upper = complex_mass @ upper
         solved = factorization.solve_host(-1j * (complex_damping @ upper) + complex_mass @ lower + sigma * mass_upper)
-        return np.concatenate((solved, sigma * solved + upper))
+        return np.concatenate((solved, (sigma * solved + upper) / scale))
     random = np.random.default_rng(_START_VECTOR_SEED)
     start_vector = random.standard_normal(2 * n_free) + 1j * random.standard_normal(2 * n_free)
+    # the search measures (u, omega u / scale): halves of one size (field_sizes)
+    scale = sigma or 1.0
+    if not sigma:
+        sizes = field_sizes(apply, np.repeat((0, 1), n_free), start_vector)
+        scale = float(sizes[-1] / sizes[0])
     # the mirror roots -conj(omega) lie ~2 omega_t from the shift: the nearest Ritz values are the wanted ones
     n_wanted = min(2 * n_resonances + EXTRA_EIGENVALUES, 2 * n_free - 2)
     widenings, previous_count, warnings = 0, -1, []
@@ -599,7 +604,7 @@ def solve_damped_resonances(stiffness, damping, mass, target_frequency, n_resona
     eigen_seconds = eigen_solver.total_eigen_seconds - eigen_seconds_before
     eigen_done = time.perf_counter()
     if not converged:
-        warnings.append(f'ARPACK converged only part of {n_wanted} eigenvalues near f = {target_frequency:.6g} Hz; '
+        warnings.append(f'the search converged only part of {n_wanted} eigenvalues near f = {target_frequency:.6g} Hz; '
                         'resonances may be missing')
     buckling = _buckling_info(buckled_rates, buckling_cause)
     if buckled_rates:

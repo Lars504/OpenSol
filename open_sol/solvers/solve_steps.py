@@ -149,7 +149,7 @@ def frequency_sweep_steps(role, back_end, *, study, solution, factor=(), solve=(
         modal_count = int(study.get('modal_count', 20))
         where = 'the band centre' if centre is None else f'{float(centre):.6g} Hz'
         search = MethodStep(
-            'modes', f'Find the {modal_count} modes nearest the band centre (shift-invert, ARPACK)',
+            'modes', f'Find the {modal_count} modes nearest the band centre (shift-invert)',
             f'The vibration modes of the model without damping nearest {where} are found: one factorisation '
             'there, then repeated solves with it. Modes living in the absorbing layers are dropped.',
             role=modes_role, terms=('eigenvector', 'shift_invert', 'arnoldi'), creates=_held(modes, 'modes'),
@@ -217,8 +217,8 @@ def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wa
     """(factorise, iterate) MethodSteps of a shift-invert eigen search (arpack_shift_invert) by the solver job `role`
     on its `factorization`, worded as em's resonance_search_method: unknowns of the shifted matrix, symmetric = a real
     or Hermitian pencil (LDL^T where the library has one), wanted = what each round brings out ('the vibration modes
-    near 2.5 MHz'), n_wanted eigenpairs on n_basis basis vectors; lanczos = eigsh (ARPACK's symmetric iteration), else
-    eigs on the device Krylov-Schur (krylov_schur; basis_on_device) or host ARPACK; tolerance 0 = machine precision;
+    near 2.5 MHz'), n_wanted eigenpairs on n_basis basis vectors; lanczos = eigsh (the symmetric iteration), else
+    eigs on the device Krylov-Schur (krylov_schur; basis_on_device) or on the host; tolerance 0 = machine precision;
     shifts: one factorisation per target; factor / applied / basis = labels of the memory items of the factor, of one
     operator application and of the basis, held through step `until`; notation: how the equations write the pencil
     (PencilNotation); lowest: the shift is 0 and the lowest eigenvalues are wanted (the spectrum picture);
@@ -255,11 +255,11 @@ def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wa
                   'its triangular (and diagonal) factors')),
         diagram=f"factorisation:kind={'ldlt' if ldlt else 'lu'}")
     if lanczos:
-        method, term = 'Lanczos, ARPACK', 'lanczos'
+        method, term = 'Lanczos', 'lanczos'
     elif krylov_schur:
         method, term = 'Krylov-Schur', 'krylov_schur'
     else:
-        method, term = 'Arnoldi, ARPACK', 'arnoldi'
+        method, term = 'Arnoldi', 'arnoldi'
     if judged:
         limit = f'the relative tolerance {float(tolerance):.3g}' if float(tolerance) > 0.0 else 'machine precision'
         stops = (f'It stops when the results to keep pass the residual test at {limit} and none of the {int(n_wanted)} '

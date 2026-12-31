@@ -38,7 +38,7 @@ from ...core.model_check import model_check_of
 from ...core.power_balance import DrivenPowerBalance, DrivenPowerRecords
 from ...core.run_log import modes_text
 from ...core.solver_base import quasi_static_step
-from ...solvers.arpack_shift_invert import arpack_start
+from ...solvers.block_krylov import one_by_one, self_adjoint_pairs
 from .vibration_system import LinearMagnetoelasticLaw, magnetostrictive_law
 
 DISCRETIZATIONS = {'linear': 1, 'quadratic': 2}
@@ -135,7 +135,7 @@ class VibrationStudies(DrivenPowerRecords):
     axisymmetric = False
     tones = TONES               # rows of _held_ac and _load_ac
     permeability_names = ('mu_dc_xx', 'mu_dc_yy')
-    eigen_start_seed = None     # seed of the Lanczos start vector (None: arpack_start's)
+    eigen_start_seed = None     # seed of the Lanczos start vector (None: the search's own)
 
     # --- set-up ----------------------------------------------------------------
     def _check_settings(self, positive=(), non_negative=()) -> None:
@@ -620,8 +620,6 @@ class VibrationStudies(DrivenPowerRecords):
         and losses, every drive and held value at 0, every coil open (also a voltage-driven one); ARPACK shift-invert
         on the free displacements with the magnetic unknowns condensed by the solve (module header). The A part of a
         mode is that of one more application to its u. Mode 1 shown."""
-        import scipy.sparse.linalg
-
         self._ensure_bias()
         self._check_eigen_model()
         started = time.perf_counter()
@@ -649,18 +647,13 @@ class VibrationStudies(DrivenPowerRecords):
             rhs[mechanical] = vector
             return np.real(factor.solve_host(rhs))
 
-        def unused(vector):
-            raise RuntimeError('shift-invert eigsh applied A (only OPinv and M are used in that mode)')
-        shape = (mechanical.size, mechanical.size)
-        operator_inverse = scipy.sparse.linalg.LinearOperator(
-            shape, dtype=np.float64, matvec=lambda vector: solve_full(vector)[mechanical])
-        placeholder = scipy.sparse.linalg.LinearOperator(shape, dtype=np.float64, matvec=unused)
         start_vector = (None if self.eigen_start_seed is None
                         else np.random.default_rng(self.eigen_start_seed).standard_normal(mechanical.size))
         try:
-            values, vectors = scipy.sparse.linalg.eigsh(placeholder, k=count, M=mass, sigma=shift, which='LM',
-                                                        OPinv=operator_inverse,
-                                                        **arpack_start(mechanical.size, start_vector))
+            theta, vectors = self_adjoint_pairs(one_by_one(lambda vector: solve_full(vector)[mechanical]),
+                                                lambda rows: mass @ rows, mechanical.size, count, start_vector,
+                                                block=1)
+            values = shift + 1.0 / theta
             if np.any(values <= 0.0):
                 raise ValueError(f'{self._label()}: non-positive omega^2 {values}: a rigid motion the supports leave, '
                                  'or a bias that is not stable')

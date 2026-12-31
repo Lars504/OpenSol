@@ -677,8 +677,9 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
             single_basis=polish)
         n_accurate, n_outside = int(np.size(theta)), 0
     if not converged:
-        warnings.append(f'ARPACK converged {n_accurate} of {n_wanted} eigenvalues near n_eff = {problem.guess:.6g}; '
-                        f'modes may be missing (set the effective index guess near the wanted mode)')
+        warnings.append(f'the search converged {n_accurate} of {n_wanted} eigenvalues near n_eff = '
+                        f'{problem.guess:.6g}; modes may be missing (set the effective index guess near the wanted '
+                        'mode)')
     eigen_done = time.perf_counter()
     theta = np.asarray(theta, dtype=np.complex128)
     usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))

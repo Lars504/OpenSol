@@ -42,7 +42,7 @@ from ...core.run_log import modes_text
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
-from ...solvers.arpack_shift_invert import arpack_start
+from ...solvers.block_krylov import self_adjoint_pairs
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import require_stable, split_pencil
 from .final_temperature import FinalTemperature
@@ -857,7 +857,6 @@ class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
         0 (-K_sigma phi = mu K phi, lambda = 1 / mu: ARPACK regular mode, 'LA', K^-1 by one LU of the symmetrically
         scaled elastic K_ff); shapes at a peak |w| of 1 m; mode 1 shown. constant_prestress: its K_sigma joins K, lambda
         multiplies the rest (buckling_loads)."""
-        import scipy.sparse.linalg
 
         from ...fem.line_fem import _equilibration, _scaled
         self._leave_out_film('buckling loads')
@@ -885,11 +884,8 @@ class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
         if constant is not None:
             require_stable(self._label(), stiffness, factor.lu)
         factor_seconds = time.perf_counter() - started
-        inverse = scipy.sparse.linalg.LinearOperator(stiffness.shape, matvec=lambda b: host_solve(factor, b,
-                                                                                                    self._label()),
-                                                     dtype=np.float64)
-        mu, vectors = scipy.sparse.linalg.eigsh(pencil, k=wanted, M=stiffness, Minv=inverse, which='LA',
-                                                **arpack_start(stiffness.shape[0]))
+        mu, vectors = self_adjoint_pairs(lambda rows: host_solve(factor, pencil @ rows, self._label()),
+                                         lambda rows: stiffness @ rows, stiffness.shape[0], wanted, algebraic=True)
         top = float(np.max(np.abs(mu))) if mu.size else 0.0
         positive = np.flatnonzero(mu > MU_FLOOR * top)
         order = positive[np.argsort(-mu[positive])][:count]

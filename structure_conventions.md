@@ -71,7 +71,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - "Not a tensor mesh" is `kind in FREE_MESH_KINDS`, never `== TRIANGLE_MESH`. A rule for optical plus vibration modes
   tests `in schema.OPTOMECHANICAL_STUDIES`, never `== OPTOMECHANICS_STUDY`.
 - Two runs of a model give the same digits: nothing a result depends on (a stop, a sample, a criterion) may follow the
-  wall time or the length of a chunk sized by it, and random starts are seeded: scipy eigsh / eigs calls take
+  wall time or the length of a chunk sized by it, and random starts are seeded: the few scipy eigsh / eigs
+  calls left (one value, no vector; they show one copy of a degenerate eigenvalue: solvers' sub file) take
   `**solvers.arpack_shift_invert.arpack_start(n, start)`.
 - A new allocation changes the memory estimate, a new amount of work the run-time estimate, in the same edit
   ("Estimates mirror the solver").
