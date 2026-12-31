@@ -117,7 +117,7 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
    `python -m open_sol describe` lists every topic in one line; `describe <type>` documents one physics,
    feature or study type (a long one by one line per part; `--full`: all of it), `describe vortex trap light` searches
    for words, `describe examples superfluid` for templates and example models. Exit codes: 0 ok, 1 model / run failure,
-   2 usage.
+   2 usage, 3 too little free memory (a later try can pass).
 
 2. A multiphysics template: `thermo_optic_heater` (FDFD + heat + electric currents, stationary). A gold strip heater
    with sigma_dc(T) heats a silicon slab waveguide; Joule, thermo-optic and resistive feedback iterate:
@@ -170,6 +170,7 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
 | Photonic circuits: spectrum, or data link with reflections | `open_sol.api`: `run_circuit`, `run_circuit_variation` (Monte Carlo, corners, yield), `tune_circuit_heaters`, `check_circuit`, `photonic_component_catalogue`; CLI `circuit` |
 | Fast approximate model of a parameter study: yield, sensitivity, optimum | `open_sol.api`: `Results.surrogate`, `fit_surrogate`, `save_surrogate` / `load_surrogate` |
 | Best parameters of a model in few runs (Bayesian optimisation) | `open_sol.api`: `optimize_parameters` |
+| The same for a Python function, which may combine several models | `open_sol.api`: `optimize_function`, `SurrogateSearch` |
 | Custom loops over a built model (solver steps the studies do not offer) | `open_sol.build(spec)` -> Session (`physics`, `runner.couplings`, `field`, `derived_values`) |
 | EM scripts without a model file, direct solver access | `open_sol.Simulation` (quickstart 3) |
 | Interactive editing and plots | `python -m open_sol.web` (browser; `python -m open_sol.gui`: the Qt GUI being retired) |

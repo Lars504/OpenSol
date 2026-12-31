@@ -8,48 +8,48 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 60-75
 - open_sol/app_state/: lines 77-130
 - open_sol/circuit/: lines 132-146
-- open_sol/core/: lines 148-234
-- open_sol/coupling/: lines 236-314
-- open_sol/fem/: lines 316-431
-- open_sol/gui/: lines 433-469
-- open_sol/io/: lines 471-480
-- open_sol/laser/: lines 482-489
-- open_sol/materials/: lines 491-560
-- open_sol/mesh_study/: lines 562-572
-- open_sol/method_compare/: lines 574-583
-- open_sol/model/: lines 585-749
-- open_sol/photonic_circuit/: lines 751-770
-- open_sol/photonic_link/: lines 772-786
-- open_sol/physics/: lines 788-792
-- open_sol/physics/acoustics/: lines 794-847
-- open_sol/physics/ale/: lines 849-855
-- open_sol/physics/em/: lines 857-1009
-- open_sol/physics/em/solvers/: lines 1011-1035
-- open_sol/physics/em3d/: lines 1037-1134
-- open_sol/physics/eme/: lines 1136-1157
-- open_sol/physics/fluid/: lines 1159-1190
-- open_sol/physics/heat/: lines 1192-1236
-- open_sol/physics/magnetic/: lines 1238-1404
-- open_sol/physics/mechanics/: lines 1406-1694
-- open_sol/physics/membrane/: lines 1696-1732
-- open_sol/physics/migration/: lines 1734-1742
-- open_sol/physics/moisture/: lines 1744-1752
-- open_sol/physics/nlfd/: lines 1754-1787
-- open_sol/physics/particles/: lines 1789-1797
-- open_sol/physics/pde/: lines 1799-1811
-- open_sol/physics/potential/: lines 1813-1906
-- open_sol/physics/semiconductor/: lines 1908-1980
-- open_sol/physics/species/: lines 1982-1991
-- open_sol/physics/superfluid/: lines 1993-2123
-- open_sol/plane_wave/: lines 2125-2131
-- open_sol/quantum/: lines 2133-2149
-- open_sol/quantum_well/: lines 2151-2158
-- open_sol/rcwa/: lines 2160-2169
-- open_sol/solvers/: lines 2171-2200
-- open_sol/thin_film/: lines 2202-2208
-- open_sol/times_report/: lines 2210-2218
-- open_sol/viz/: lines 2220-2239
-- open_sol/web/: lines 2241-2280
+- open_sol/core/: lines 148-235
+- open_sol/coupling/: lines 237-315
+- open_sol/fem/: lines 317-432
+- open_sol/gui/: lines 434-470
+- open_sol/io/: lines 472-481
+- open_sol/laser/: lines 483-490
+- open_sol/materials/: lines 492-561
+- open_sol/mesh_study/: lines 563-573
+- open_sol/method_compare/: lines 575-584
+- open_sol/model/: lines 586-751
+- open_sol/photonic_circuit/: lines 753-772
+- open_sol/photonic_link/: lines 774-788
+- open_sol/physics/: lines 790-794
+- open_sol/physics/acoustics/: lines 796-849
+- open_sol/physics/ale/: lines 851-857
+- open_sol/physics/em/: lines 859-1011
+- open_sol/physics/em/solvers/: lines 1013-1037
+- open_sol/physics/em3d/: lines 1039-1136
+- open_sol/physics/eme/: lines 1138-1159
+- open_sol/physics/fluid/: lines 1161-1192
+- open_sol/physics/heat/: lines 1194-1238
+- open_sol/physics/magnetic/: lines 1240-1406
+- open_sol/physics/mechanics/: lines 1408-1699
+- open_sol/physics/membrane/: lines 1701-1737
+- open_sol/physics/migration/: lines 1739-1747
+- open_sol/physics/moisture/: lines 1749-1757
+- open_sol/physics/nlfd/: lines 1759-1792
+- open_sol/physics/particles/: lines 1794-1802
+- open_sol/physics/pde/: lines 1804-1816
+- open_sol/physics/potential/: lines 1818-1911
+- open_sol/physics/semiconductor/: lines 1913-1985
+- open_sol/physics/species/: lines 1987-1996
+- open_sol/physics/superfluid/: lines 1998-2128
+- open_sol/plane_wave/: lines 2130-2136
+- open_sol/quantum/: lines 2138-2155
+- open_sol/quantum_well/: lines 2157-2164
+- open_sol/rcwa/: lines 2166-2175
+- open_sol/solvers/: lines 2177-2206
+- open_sol/thin_film/: lines 2208-2214
+- open_sol/times_report/: lines 2216-2224
+- open_sol/viz/: lines 2226-2245
+- open_sol/web/: lines 2247-2286
 
 ## open_sol/
 
@@ -195,6 +195,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `maxwell_stress.py`: Maxwell-stress force densities of a field pair (F, G) = (H, B) magnetic or (E, D) electric on a tensor grid, a triangle or a tetrahedron mesh, real instantaneous or complex peak phasors (xp-generic: numpy / cupy arrays of the field's own ...
 - `memory_estimate.py`: CPU memory estimates made before a build (E8): MemoryEstimate, combine and the shared per-cell counters
 - `memory_guard.py`: The memory guards of the direct factors during a run and their override: with solver_defaults.memory_check 'warning' (guards_overridden, entered by run_study) a factor whose library expects it to be too large starts with a warning.
+- `memory_shortage.py`: NotEnoughMemoryError: common base of every refusal or failure for which too little memory (host RAM or GPU) is the only reason; MemoryShortage: its numbers as run records keep them
 - `mesh.py`: Physics-neutral non-uniform meshing with geometry-aware refinement (cell spacings for any solver).
 - `metric.py`: Coordinate metric of the 2D window (numpy only, GUI-thread safe): the Domain's in-plane grid (Coordinates: Cartesian or polar) times the solve's out-of-plane reduction (planar or axisymmetric) gives exact, separable face areas, physical ...
 - `mirror.py`: Mirror planes on the window edge (symmetry 2.5): the model's mirror faces, the image sign of a field component, the total factor of a selection touching a plane, TFSF boxes opening onto a plane, the unfolded copy of a field and the ...
@@ -610,6 +611,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `describe_brief.py`: Short views of the API reference (describe(topic, brief=True), and what the command shows of a long text): one line per part of a topic, params by name with unit and default, and without a topic every topic in one line.
 - `describe_goals.py`: The chapter 'goals' of the API reference: which physics type, study and features belong together for a goal ('how long does a vortex stay'), one table per family of goals, every name checked against the registry.
 - `describe_search.py`: Looking things up in the API reference without its exact topic name: a bare or partial name ('flux_monitor', 'heat.convection.h'), a name spelled otherwise, or words ('vortex trap light'), ranked over names, labels, help texts, result ...
+- `describe_solvers.py`: describe <physics type>.solvers: the solver roles of one physics type, what Automatic picks and when, and the solver types with the back ends each role takes; all of it read from the registry (SolverRole, SolverType, solver_misfit).
 - `describe_tools.py`: The Python tools of the package for describe: every name that a scripting package exports (its __all__), with signature and docstring, read from the source text: no package is imported and no list of names is kept here.
 - `edge_cells.py`: Cells of a 2D grid that the outline of a drawn object may cross, found from the outlines alone, and the material at the fine samples of such cells: all samples of any other cell share one material, so one of them is enough ...
 - `estimates.py`: One model's CPU estimate sequence (ModelEstimates): parameters and geometry resolved once, the used meshes, the memory estimate fitted to the budgets (plain roles), and the run-time estimates; a stage that raised keeps its message ...
@@ -1462,6 +1464,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_material_laws.py`: Model-layer pieces the two nonlinear solids share (definition_nonlinear_solid.py, definition_nonlinear_solid3d.py): the Params of the material laws (physics settings and the material_model feature), their translation into constitutive.Law ...
 - `definition_methods.py`: Solve methods of the solid mechanics estimators (core.solve_method; model sub file "Solve methods"): the steps of a static solve (assembled or matrix-free, CG or direct, Newton), a vibration-mode search (shift-invert, or the matrix-free ...
 - `definition_modal_response.py`: Features of the FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra) that superpose the modes of an eigenfrequency study: random_vibration (RMS and expected peaks under a power spectral density) and shock_response ...
+- `definition_mode_energy.py`: Model-layer definition of mode_energy, the energy and loss shares of the vibration modes of the solids per material or in a selection
 - `definition_nonlinear_solid.py`: Model-layer definition of the 'nonlinear_solid' physics type (nonlinear_solid.NonlinearSolidPhysics on triangle meshes): settings (material model and its constants, time integration, Newton and contact controls), features (supports, ...
 - `definition_nonlinear_solid3d.py`: Model-layer definition of the 'nonlinear_solid_3d' physics type (nonlinear_solid3d.NonlinearSolid3DPhysics on tetrahedron meshes): the settings of nonlinear_solid without its 2D geometry, 3D features (supports, time-dependent prescribed ...
 - `definition_object_surfaces.py`: Model-layer side of fem.object_surfaces, shared by the solids on element meshes: the help text on what counts as the surface of a selected object, and the warning where a load, support, gas film or contact on an object reaches a Roller ...
@@ -1520,8 +1523,10 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `material_params.py`: Material property Params shared verbatim by solid_mechanics and elastic_waves (one help text per name: the library youngs_modulus / poisson_ratio / photoelastic data serve both); definition-layer module (imports model.schema).
 - `material_points.py`: Quadrature points of a nonlinear solid with several materials (nonlinear_solid.py, nonlinear_solid3d.py): MaterialGroup (the points of one material law with its constants and temperature factors), MaterialPoints (all groups of a mesh: the ...
 - `materials.py`: Material vocabulary of the solid (2D plane strain and 3D): Young's modulus, Poisson ratio, the anisotropic c_ij (2D ten, 3D 21), the piezoelectric e and clamped permittivity (2D in-plane, 3D full), the thermal expansion arrays (the ...
+- `mesh_gap.py`: The gap between a tetrahedra solid and samples of light that lie on another mesh of the same drawing: which body a sample belongs to, the nearest point of the solid for one that fell between the two surfaces, and the share of the light ...
 - `modal.py`: Vibration modes (eigenfrequencies) K u = omega^2 M u on the free dofs, host numpy / scipy: shift-invert Lanczos of an assembled host pencil about the target (the 'eigen' role: SuperLU, or cuDSS LDL^T on the GPU), or matrix-free at sigma = ...
 - `modal_superposition.py`: Superposition of the vibration modes a FEM solid found last: participation factors, effective masses and Coriolis coupling (ModalBasis), the combination of modal amplitudes given by a covariance (or by absolute values) into nodal ...
+- `mode_energy.py`: Where the vibration modes of a solid store and lose their energy (feature mode_energy): strain, kinetic and electric energy shares per material or in a selection, and what the losses there bring to 1 / Q
 - `mode_shapes.py`: Surface mode shapes of the tetrahedra solid (feature mode_shapes, result kind 'mode_shapes'): the boundary triangles of the solid window elements at the displacement's Lagrange resolution and the complex nodal displacement of every ...
 - `multigrid3d.py`: Geometric multigrid V-cycle preconditioner of the matrix-free 3D brick elasticity (ElasticSystem3D): 2:1 coarsened tensor levels on kernels3d.BrickKernels, separable trilinear transfers, Chebyshev block-Jacobi smoothing and a dense ...
 - `nonlinear_solid.py`: Nonlinear 2D solid on triangle meshes (type nonlinear_solid, definition_nonlinear_solid.py): vector Lagrange P1 / P2, planar plane strain or axisymmetric (r, z), a material law per element group (constitutive.py: linear elastic, ...
@@ -1619,7 +1624,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_nonlinear_thermal.py`: Self-tests of material laws per domain, thermal strain and temperature-dependent constants of the nonlinear solids (definition_nonlinear_solid registers them), each against a closed form on a few P1 elements: free thermal expansion of ...
 - `selftests_optical_force.py`: Self-test of em_solid_optical_force: the total radiation force on a lossless dielectric slab against the momentum balance 2 (P_inc - P_trans) / c of the flux monitors; run only inside selftests_backend.solid_optics_cpu_gpu (the standalone ...
 - `selftests_optomechanics.py`: Self-tests of the optomechanical g0 overlap (optomechanics.py; CPU: photoelastic exactness, Hellmann-Feynman against eigen-solve differences, moving-boundary convergence to the slab / cavity relations, effective mass identity, shear ...
-- `selftests_optomechanics_3d.py`: Self-test of the optomechanics study with em_fdfd_3d optics beside PEC walls (optomechanics_3d.yee_overlap): the moving-boundary rate of a dielectric slab in a closed box on the Yee grid, the solid on its own tetrahedra mesh, against the ...
+- `selftests_optomechanics_3d.py`: Self-tests of the 3D optomechanical overlap: beside PEC walls (optomechanics_3d.yee_overlap) the moving-boundary rate of a dielectric slab in a closed box on the Yee grid, the solid on its own tetrahedra mesh, against the layered-cavity ...
 - `selftests_optomechanics_bor.py`: Self-tests of the optomechanics study with em_fdfd_bor optics on triangles (optomechanics_fem wiring): the silica sphere WGM moving-boundary rate of a uniform expansion and the symmetry zeros of a microdisk's flapping and crown modes ...
 - `selftests_optomechanics_crystal.py`: Self-test of the crystal photoelastic tensor in the g0 overlap (optomechanics.py): the em_modes / em_fdfd_hz / em_fdfd_ez photoelastic sums of a rotated lithium niobate region beside isotropic cells against an independent four-index ...
 - `selftests_optomechanics_fem.py`: Self-tests of the FEM / axisymmetric optomechanical overlaps (optomechanics_fem): a dielectric sphere in a PEC shell (exact TE / TM fields) vs the derivative of its characteristic roots, the photoelastic dilation coefficient and hoop / ...
@@ -2140,6 +2145,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `measures.py`: Figures of merit of Gaussian states and noise spectra (host numpy): occupation, quadrature variances and squeezing, spectra minimised over the quadrature angle, purity, symplectic eigenvalues, logarithmic negativity, thermal occupation and ...
 - `optomechanics.py`: Dispersive and dissipative cavity optomechanics from plain numbers (host numpy): the classical steady state of one driven optical mode with its static mechanical pull, the linearised GaussianSystem with one or several mechanical modes, and ...
 - `parametric.py`: Squeezed-light sources below threshold from plain numbers (host numpy): degenerate and non-degenerate parametric oscillators, Kerr (four-wave-mixing) squeezing linearised about a pumped mode, their output spectra per port with escape and ...
+- `photon_bath.py`: The bath of a vibration against the light in the resonator: a measured table of the occupation the vibration settles at, and of the damping the light adds, over the intracavity photon number (PhotonBath).
 - `photothermal.py`: Light whose absorbed part heats the body it vibrates in, from plain numbers (host numpy): PhotothermalSystem, one driven optical mode with vibration modes pushed by radiation pressure and by the delayed force of the absorbed heat ...
 - `selftests.py`: Self-test checks of the quantum package (CPU, no model run) against closed forms: linear open systems (damped cavity, Lindblad and Brownian oscillators, eigen vs solve spectra, FDT weights, measures), optomechanics (sideband cooling, ...
 - `selftests_counter_propagating.py`: Self-test checks of quantum.counter_propagating (CPU, no model run): closed forms of one pump on a smooth ring (cooling, heating, sidebands, threshold; sidebands resolved and not), and the operator equations written out here for light from ...

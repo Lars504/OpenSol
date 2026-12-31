@@ -1088,6 +1088,8 @@ class Issue:
     # a size or memory refusal on element counts estimated without the built mesh, reported as a warning: the build
     # meshes first and refuses on the real counts (an error then)
     awaits_mesh: bool = False
+    # core.memory_shortage.MemoryShortage when the memory free now is the only reason (validate, a build's failure)
+    memory: object = None
 
     def __post_init__(self):
         if self.awaits_mesh and self.level != 'warning':

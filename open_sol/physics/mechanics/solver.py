@@ -495,7 +495,8 @@ class SolidMechanicsPhysics(DrivenPowerRecords, PhysicsDriveHooks, MultiShiftMod
         """(V [V], Q [C/m]) of an electrode in the last static solve: its potential and the net free charge on it (a
         voltage electrode: the charge its source delivered)."""
         if electrode.name not in self._electrode_values:
-            raise RuntimeError(f"{self.system.label()}: electrode '{electrode.name}' values need a static solve first")
+            raise ResultNotSolved(f"{self.system.label()}: electrode '{electrode.name}' values need a static solve "
+                                  'first')
         return self._electrode_values[electrode.name]
 
     def reaction(self, region) -> tuple:

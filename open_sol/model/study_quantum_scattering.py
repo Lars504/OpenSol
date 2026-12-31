@@ -14,7 +14,7 @@ from ..core.constants import HBAR
 from ..core.model_check import model_check_of
 from .definition_quantum import (BACKWARD_POWER_PARAM, CAVITY_DRIVE_FEATURE, FEEDBACK_COOLING_FEATURE, HEAT_FIELDS,
                                  HEATING_FIELD, HEAT_STATED, LIGHT_HEATING_FEATURE, MECHANICAL_BATH_FEATURE,
-                                 MODE_SPLITTING_PARAM, OPTICAL_MODE_PARAM,
+                                 MODE_SPLITTING_PARAM, OPTICAL_MODE_PARAM, PHOTON_BATH_PARAM,
                                  QUANTUM_READOUT_FEATURE, SAME_PHOTONS, SCATTERING_COLUMNS, SCATTERING_HEAT_COLUMNS,
                                  SCATTERING_HEAT_SERIES, SCATTERING_SERIES, SCATTERING_WAVE_SERIES,
                                  SIDEBAND_SERIES, SIDEBAND_SPECTRUM_FEATURE, STEADY_PHOTONS, TRANSDUCER_FEATURE,
@@ -149,6 +149,9 @@ def _running_waves(run, record, couplings) -> tuple:
                 for name, coupling in couplings.items()}
     for bathed in bath_modes(run.session, baths, {name: coupling.name for name, coupling in couplings.items()}):
         name, number = bathed['physics'], bathed['mode']
+        if PHOTON_BATH_PARAM in bathed:
+            raise ValueError(f"{label}: the {PHOTON_BATH_PARAM} of '{name}' is not modelled for waves that turn the "
+                             'light around: empty that table and give their bath temperature')
         table = couplings[name].table
         rate = float(table['rows'][number - 1][table['columns'].index('counter_propagating_rate')])
         partner = partners[name][number - 1]

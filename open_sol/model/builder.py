@@ -15,6 +15,7 @@ from ..core.box_values import BoxValues
 from ..core.constants import DTYPE
 from ..core.build_progress import BuildProgress
 from ..core.kernels import axis_first_reduce
+from ..core.memory_shortage import NotEnoughMemoryError, shortage_of, worst_shortage
 from ..core.model_check import ModelCheck, model_check_of
 from ..core.picklable_error import PicklableError
 from ..coupling.coupling_term import TransferredPhysics, state_revisions
@@ -71,6 +72,21 @@ class ModelError(PicklableError, Exception):
                 lines[-1] += f'; {follow_on_text(len(followers), [labels[index] for index in followers])}'
         count = len(lines)
         super().__init__(f"{count} model error{'' if count == 1 else 's'}: " + '; '.join(lines))
+
+
+class ModelMemoryError(NotEnoughMemoryError, ModelError):
+    """ModelError of a model whose only problem is that it does not fit the memory free at that moment: it can be good
+    and fit later or elsewhere. where, needed_bytes, available_bytes, total_bytes of the largest shortage."""
+
+    def __init__(self, issues):
+        ModelError.__init__(self, issues)
+        self.shortage = worst_shortage(issue.memory for issue in self.issues)
+
+
+def model_error(issues) -> ModelError:
+    """The ModelError of these error issues: ModelMemoryError when memory is the reason of every one."""
+    memory_only = worst_shortage(issue.memory for issue in issues) is not None
+    return (ModelMemoryError if memory_only else ModelError)(issues)
 
 
 @dataclass
@@ -1578,7 +1594,7 @@ def _raise_errors(issues, log):
     errors = [issue for issue in issues if issue.level == 'error']
     if errors:
         _log_issues([issue for issue in issues if issue.level == 'warning'], log)
-        raise ModelError(errors)
+        raise model_error(errors)
 
 
 def _log_issues(issues, log):
@@ -1773,8 +1789,8 @@ def _deviation(measured_bytes, estimated_bytes, unseen_bytes=0):
 # ---- error reporting ----
 @contextmanager
 def _issue_at(path):
-    """Wrap any exception (except ModelError) into a ModelError with one Issue at path; a GPU out-of-memory message
-    names the budget and the remedies."""
+    """Wrap any exception (except ModelError) into a ModelError (ModelMemoryError: too little memory) with one Issue at
+    path; a GPU out-of-memory message names the budget and the remedies."""
     try:
         yield
     except ModelError:
@@ -1782,12 +1798,12 @@ def _issue_at(path):
     except Exception as exc:
         message = (gpu_memory.out_of_memory_message(exc) if gpu_memory.is_out_of_memory(exc)
                    else _exception_message(exc))
-        raise ModelError([Issue('error', path, message)]) from exc
+        raise model_error([Issue('error', path, message, memory=shortage_of(exc))]) from exc
 
 
 def _exception_message(exc):
     text = error_message(exc)
-    if isinstance(exc, (ValueError, KeyError, TypeError)):
+    if isinstance(exc, (ValueError, KeyError, TypeError, NotEnoughMemoryError)):
         return text or type(exc).__name__
     return f'{type(exc).__name__}: {text}' if text else type(exc).__name__
 

@@ -33,6 +33,7 @@ import numpy as np
 from ..core import gpu_memory, host_memory
 from ..core.backend import cp, to_host
 from ..core.kernels import twin
+from ..core.memory_shortage import NotEnoughMemoryError, gpu_shortage, host_shortage
 from ..solvers.block_eigen import block_bytes, block_size
 
 GPU_LAUNCH_BYTES = 256 * 2 ** 20   # complex64 grid values of one batched launch: larger ones gain nothing, cost memory
@@ -123,10 +124,12 @@ def fitted_launch_rows(shape, n_bands, guard_vectors, precision, components, bac
     while room is not None and needed() > room:
         if launch == 1:
             place = 'GPU' if backend == 'gpu' else 'host'
-            raise MemoryError(f"plane_wave: {n_bands} bands on a grid of {' x '.join(map(str, shape))} cells need "
-                              f'about {gpu_memory.format_bytes(needed())} of {place} memory, '
-                              f'{gpu_memory.format_bytes(room)} are free: take a coarser grid, fewer bands or fewer '
-                              'guard_vectors' + (", or backend='cpu'" if backend == 'gpu' else ''))
+            raise NotEnoughMemoryError(
+                f"plane_wave: {n_bands} bands on a grid of {' x '.join(map(str, shape))} cells need about "
+                f'{gpu_memory.format_bytes(needed())} of {place} memory, {gpu_memory.format_bytes(room)} are free: '
+                'take a coarser grid, fewer bands or fewer guard_vectors'
+                + (", or backend='cpu'" if backend == 'gpu' else ''),
+                (gpu_shortage if backend == 'gpu' else host_shortage)(needed(), room))
         launch //= 2
     return launch
 

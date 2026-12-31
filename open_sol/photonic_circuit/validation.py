@@ -15,6 +15,7 @@ import math
 from dataclasses import dataclass, field, replace
 
 from ..core.constants import C0
+from ..core.memory_shortage import NotEnoughMemoryError, worst_shortage
 from ..core.model_check import ERROR, ModelCheck
 from ..core.picklable_error import PicklableError
 from ..model.expressions import evaluate_parameters, is_identifier
@@ -39,6 +40,14 @@ class CircuitError(PicklableError, ValueError):
         self.issues = list(issues)
         super().__init__('\n'.join(f'{node_label(issue.path)}: {issue.message}' for issue in self.issues
                                    if issue.level == 'error'))
+
+
+class CircuitMemoryError(NotEnoughMemoryError, CircuitError):
+    """CircuitError of a circuit whose only problem is that it does not fit the memory free at that moment."""
+
+    def __init__(self, issues):
+        CircuitError.__init__(self, issues)
+        self.shortage = worst_shortage(issue.memory for issue in self.issues if issue.level == 'error')
 
 
 def issue_dict(issue) -> dict:
@@ -66,17 +75,18 @@ class CheckedCircuit:
     external: dict = field(default_factory=dict)         # {external port name: port}
     loose: list = field(default_factory=list)            # optical ports that lead nowhere
 
-    def add(self, level, path, message):
-        self.issues.append(Issue(level, path, message))
+    def add(self, level, path, message, memory=None):
+        self.issues.append(Issue(level, path, message, memory=memory))
 
     @property
     def errors(self) -> list:
         return [issue for issue in self.issues if issue.level == 'error']
 
     def raise_errors(self):
-        """CircuitError with all issues if one is an error."""
+        """CircuitError with all issues if one is an error (CircuitMemoryError: too little memory is the only one)."""
         if self.errors:
-            raise CircuitError(self.issues)
+            memory_only = worst_shortage(issue.memory for issue in self.errors) is not None
+            raise (CircuitMemoryError if memory_only else CircuitError)(self.issues)
 
     def model_check(self, path) -> ModelCheck:
         """The circuit's policy for doubtful models, reporting at `path`."""

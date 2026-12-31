@@ -126,6 +126,7 @@ from .definition_electrostatic_bias import (PULL_IN_STUDIES, electrostatic_trans
                                             with_transducer_time)
 from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
                                           transducer_feature)
+from .definition_mode_energy import mode_energy_feature
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_modal_response import modal_field_issues, modal_response_features
@@ -2825,6 +2826,7 @@ _FEATURES = (
                                          'piezoelectric modes with temperature_physics)'),
     feedback_cooling_feature(_BOTH_GRIDS),
     electromechanical_coupling_feature(_BOTH_GRIDS),
+    mode_energy_feature(_BOTH_GRIDS),
     transducer_feature((TENSOR_MESH,)),
     *duffing_features((TRIANGLE_MESH,), 'triangle meshes: plane strain, plane stress or axisymmetric at azimuthal_order '
                                          '0'),

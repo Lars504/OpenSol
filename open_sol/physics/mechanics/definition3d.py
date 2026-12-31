@@ -116,6 +116,7 @@ from .definition_rigid_connector import connector_held, connector_issues, rigid_
 from .definition_rotating_frame import ACCELERATION_LOAD, CENTRIFUGAL_LOAD, frame_features
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_solid_design import design_issues, design_solve_counts, solid_design_features
+from .definition_mode_energy import mode_energy_feature
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_unset import solid_unset_values
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
@@ -2669,6 +2670,7 @@ _FEATURES = (
                                                  'piezoelectric solid with temperature_physics)'),
     feedback_cooling_feature((TETRAHEDRON_MESH,)),
     electromechanical_coupling_feature((TETRAHEDRON_MESH,)),
+    mode_energy_feature((TETRAHEDRON_MESH,)),
     transducer_feature((TETRAHEDRON_MESH,)),
     *duffing_features((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh has no geometric nonlinearity)'),
     band_dispersion_feature(),

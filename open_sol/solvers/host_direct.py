@@ -73,6 +73,7 @@ import time
 
 import numpy as np
 
+from ..core.memory_shortage import MemoryRefusedError, host_shortage
 from .cudss_factor import (ACCEPT_RESIDUAL, BACKWARD_ERROR_TOLERANCE, GMRES_RESTART, MIXED_SOLVE_BACKWARD_ERROR,
                            MIXED_SOLVE_TOLERANCE, SYMMETRY_TOLERANCE, ProbedFactor, _FactorRejected, _figure,
                            canonical_csr, csr_rows, gmres_refine, relative_asymmetry, reusable)
@@ -122,7 +123,7 @@ class HostDirectAccuracyError(RuntimeError):
     ill-conditioned or singular operator)."""
 
 
-class HostDirectMemoryError(ValueError):
+class HostDirectMemoryError(MemoryRefusedError):
     """A MUMPS / PARDISO factorisation refused or failed for memory: its own estimate after the analysis over
     HOST_FRACTION of the available RAM, or an allocation failure of the library."""
 
@@ -921,7 +922,7 @@ class HostDirectFactorization(ProbedFactor):
                 return
             raise HostDirectMemoryError(
                 f'{text}: refused before it could swap the machine; coarsen the mesh or shrink the model, or set the '
-                f"Solvers memory_check to 'warning' to run it anyway")
+                f"Solvers memory_check to 'warning' to run it anyway", host_shortage(estimate, available))
 
     def _free_library(self) -> None:
         if self._library is not None:

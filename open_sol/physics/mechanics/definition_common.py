@@ -288,9 +288,10 @@ LOSS_PROPERTIES = (
                                  'eta) (exp(+j omega t)), so Q ~ 1 / eta. Read by the frequency_response study (3D: '
                                  'tetrahedra) and by the studies that solve vibration modes (eigenfrequency, '
                                  'optomechanics, quantum_noise) on triangle / tetrahedron meshes (damped complex '
-                                 'modes, Q in the resonance table; not with piezoelectric); on a 2D tensor mesh the '
-                                 'modes are undamped and optomechanical_coupling, mechanical_bath and '
-                                 'thermoelastic_damping take their Q from it. The '
+                                 'modes, Q in the resonance table). On a 2D tensor mesh and with piezoelectric the '
+                                 'modes are undamped: optomechanical_coupling and mechanical_bath add its first-order '
+                                 'effect to their Q (2D tensor: thermoelastic_damping too). mode_energy lists what '
+                                 'each material brings to 1 / Q. The '
                                  'stress_stiffening geometric stiffness stays lossless (dissipation dilution: Q above '
                                  '1 / eta). With viscoelastic moduli (viscosity, relaxation branches; see '
                                  'shear_relaxation_modulus_1) it multiplies only the relaxed G0 and K0. Triangle / '
@@ -303,11 +304,13 @@ LOSS_PROPERTIES = (
     _material_property('dielectric_loss_tangent', 'Dielectric loss tangent', '1', 0.0,
                        help_text='Dielectric loss tangent tan delta: the static permittivity becomes eps0 eps_dc (1 - j '
                                  'tan delta) (exp(+j omega t)), a conductance omega C tan delta parallel to the '
-                                 'electrode capacitance. Read only by the frequency_response study with piezoelectric '
-                                 'on (3D: tetrahedra, every window element). Unset = 0; typical 1e-4 to 1e-3 lithium '
+                                 'electrode capacitance. With piezoelectric on, read by the frequency_response study '
+                                 '(3D: tetrahedra, every window element) and, to first order, by the Q of vibration '
+                                 'modes in mode_energy, mechanical_bath and optomechanical_coupling. Unset = 0; '
+                                 'typical 1e-4 to 1e-3 lithium '
                                  'niobate, ~1e-2 PZT.',
-                       tip='Electric loss of the material as the loss tangent. Used only by the frequency response '
-                           'study with Piezoelectric on.'),
+                       tip='Electric loss of the material as the loss tangent. Used with Piezoelectric on: by the '
+                           'frequency response study and for the quality factor of vibration modes.'),
 )
 # Isotropic relaxed moduli and frequency-dependent (viscoelastic) moduli of the FEM solids (both types; physics/mechanics
 # viscoelastic.py, rules definition_viscoelastic.py). viscosity is laminar_flow's property too (same unit, bounds and
@@ -1392,7 +1395,8 @@ def thermoelastic_damping_feature(grids, where_text):
             f"Result 'table', one row per mode: {', '.join(TABLE_COLUMNS)} (Hz; Q inf without loss): q_other = the "
             "other losses (a damped pencil's Q: elastic PML and, on element meshes, mechanical_loss_factor; tensor "
             'mesh: the loss factor perturbatively, 1 / Q = u^H (eta K) u / u^H K u; tetrahedra: also q_gas), 1 / '
-            'q_total = 1 / q_ted + 1 / q_other. Extras T0, selected_resonance. Complex modes use Re omega and Re(u^H M '
+            'q_total = 1 / q_ted + 1 / q_other; mode_energy splits the material part of q_other. Extras T0, '
+            'selected_resonance. Complex modes use Re omega and Re(u^H M '
             'u). One complex host SuperLU per mode at the first read. Not modelled: piezoelectric, guided modes, '
             'azimuthal_order >= 1, Bloch cells; PML elements take no part. Q_TED versus a parameter: derived value '
             "source '<physics>.<this feature>', expression q_ted, operation at, at = 0."),

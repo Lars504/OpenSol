@@ -22,6 +22,7 @@ from ..core.grid import DEFAULT_COURANT_FACTOR, courant_time_step, edges_from_wi
 from ..core.grid3d import courant_time_step_3d
 from ..core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine, grid_transfer_estimate,
                                     solver_item_of)
+from ..core.memory_shortage import MemoryRefusedError, host_shortage
 from ..core.mesh import SEGMENT_PROFILES, MeshConfig, complete_axis_edges, has_uniform_spacing, segment_widths
 from ..core.model_check import STRICT
 from ..fem.mesh import wrapped_shift
@@ -735,13 +736,14 @@ def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log
 
 
 def _refuse_unbuildable_mesh(spec, name, estimate, log):
-    """ValueError (memory_check 'warning': a warning to log) when mesh_memory_problem names one for the RAM available
-    now; estimate None: not judged."""
-    problem = '' if estimate is None else mesh_memory_problem(estimate, host_memory.available_bytes())
+    """MemoryRefusedError (memory_check 'warning': a warning to log) when mesh_memory_problem names one for the RAM
+    available now; estimate None: not judged."""
+    available = None if estimate is None else host_memory.available_bytes()
+    problem = '' if estimate is None else mesh_memory_problem(estimate, available)
     if not problem:
         return
     if memory_check_level(spec) == 'error':
-        raise ValueError(f"mesh '{name}': {problem}")
+        raise MemoryRefusedError(f"mesh '{name}': {problem}", host_shortage(element_mesh_bytes(estimate), available))
     if log is not None:
         log('warning', f"mesh '{name}': {problem} (Solvers memory_check 'warning': meshing anyway)")
 

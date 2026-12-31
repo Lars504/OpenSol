@@ -194,6 +194,7 @@ class MechanicalModeData:
     heat_stated: bool = False
     heating_per_photon: float = 0.0          # K, steady rise at the hottest place, nan: not known; for warnings only
     steady_photons: float = 0.0              # photons whose steady heat the mode already has; for warnings only
+    photon_bath: tuple = ()      # rows (photon number, bath occupation, added linewidth [Hz]): _in_light
 
     def __post_init__(self):
         label = f"mechanical mode {self.mode} of '{self.physics}'"
@@ -310,6 +311,67 @@ def _mode_name(mode) -> str:
     return f'{mode.physics}:{mode.mode}'
 
 
+def photon_bath_problem(rows) -> str:
+    """What is wrong with the rows of a bath against the light ('' nothing): quantum.PhotonBath."""
+    try:
+        quantum.PhotonBath(rows)
+    except ValueError as error:
+        return str(error)
+    return ''
+
+
+def _in_light(mechanical, photon_numbers, model_check) -> list:
+    """[the MechanicalModeData `mechanical` with the bath each has at photon number n] per n of photon_numbers: a mode
+    with a photon_bath gets its occupation (as the temperature of the same number of quanta) and gamma + the added
+    linewidth, the others stay as they are. Photon numbers outside a table: refused (model_check 'warning': the value
+    of the nearest row)."""
+    numbers = [float(number) for number in np.asarray(photon_numbers, dtype=np.float64).reshape(-1)]
+    baths = [quantum.PhotonBath(mode.photon_bath) if mode.photon_bath else None for mode in mechanical]
+    for mode, bath in zip(mechanical, baths):
+        if bath is not None and not bath.covers(numbers):
+            low, high = bath.photon_numbers[0], bath.photon_numbers[-1]
+            here = ' to '.join(dict.fromkeys(f'{number:.6g}' for number in (min(numbers), max(numbers))))
+            model_check.refuse(
+                f"the bath of vibration mode {mode.mode} of '{mode.physics}' is given for {low:.6g} to {high:.6g} "
+                f'photons, but the light here has {here}: measure further, or change '
+                'power and detunings', 'the bath of the nearest row is used there',
+                key=('photon bath', mode.physics, mode.mode))
+    lit = []
+    for number in numbers:
+        modes = []
+        for mode, bath in zip(mechanical, baths):
+            if bath is not None:
+                occupation, added = bath.at(number)
+                gamma = mode.gamma + _TWO_PI * added
+                mode = dataclasses.replace(mode, gamma=gamma, quality_factor=mode.omega / gamma,
+                                           bath_temperature=quantum.occupation_temperature(mode.omega, occupation))
+            modes.append(mode)
+        lit.append(modes)
+    return lit
+
+
+def _lit_modes(optical, mechanical, drive, model_check) -> list:
+    """_in_light at the photon number of every detuning of the drive, so that a table too short for a scan is refused
+    before the first of them is solved."""
+    detunings = np.asarray(drive.detunings, dtype=np.float64)
+    if not any(mode.photon_bath for mode in mechanical):
+        return [mechanical] * detunings.size
+    pull = quantum.static_pull(_mechanical_modes(mechanical))
+    return _in_light(mechanical, [quantum.classical_steady_state(
+        optical.omega / _TWO_PI, optical.kappa, optical.kappa_external, drive.power, float(detuning) / _TWO_PI, pull,
+        drive.detuning_reference, 'lowest')['n_cav'] for detuning in detunings], model_check)
+
+
+def _bath_in_light(mechanical, lit) -> dict:
+    """{'bath_occupation', 'bath_linewidth' [rad/s]}: (n_det, n_mech) of the modes `lit` per detuning; {} where no mode
+    has a photon_bath."""
+    if not any(mode.photon_bath for mode in mechanical):
+        return {}
+    return {'bath_occupation': np.array([[float(quantum.thermal_occupation(mode.omega, mode.bath_temperature))
+                                          for mode in modes] for modes in lit]),
+            'bath_linewidth': np.array([[mode.gamma for mode in modes] for modes in lit])}
+
+
 def _mechanical_modes(mechanical) -> tuple:
     """quantum.MechanicalMode per MechanicalModeData: Omega, g0 rad/s -> Hz (the one conversion), Q, T, x_zpf (the
     table's; the effective mass is not passed: one source, no consistency refusal), bath brownian / lindblad.
@@ -355,16 +417,19 @@ def _unstable_text(detuning, reference, error) -> str:
             'parametric instability), move it to the red side or lower the power')
 
 
-def _linearise(optical, modes, channels, drive, detuning, model_check) -> dict:
-    """The linearised system at one detuning [rad/s]: {'system' (quantum.OptomechanicalSystem; None without
+def _linearise(optical, mechanical, channels, drive, detuning, model_check) -> dict:
+    """The linearised system at one detuning [rad/s] with the vibrations in their baths at its photon number: {'modes'
+    (quantum.MechanicalMode), 'system' (quantum.OptomechanicalSystem; None without
     mechanical modes), 'gaussian' (its GaussianSystem), 'model' (LinearModel), 'n_cav', 'detuning_effective',
     'laser_frequency' [rad/s], 'phases' {port: output carrier phase, 'input': input carrier phase} [rad]}. The input
     covariance is rotated from the input carrier frame into the intracavity frame here; model_check:
     LinearModel.model_check. ValueError naming the detuning when it is unstable."""
     frequency, hz = optical.omega / _TWO_PI, float(detuning) / _TWO_PI
-    pull = quantum.static_pull(modes) if modes else 0.0
+    modes = _mechanical_modes(mechanical)
+    pull = quantum.static_pull(modes) if modes else 0.0           # the bath does not change it
     state = quantum.classical_steady_state(frequency, optical.kappa, optical.kappa_external, drive.power, hz, pull,
                                            drive.detuning_reference, 'lowest')
+    modes = _mechanical_modes(_in_light(mechanical, [state['n_cav']], model_check)[0])
     covariance = quantum.rotated_input(drive.input_covariance,
                                        math.atan2(state['detuning_effective'], -0.5 * optical.kappa))
     try:
@@ -373,8 +438,9 @@ def _linearise(optical, modes, channels, drive, detuning, model_check) -> dict:
                                            quantum.Drive(optical.port, drive.power, hz, drive.detuning_reference,
                                                          'lowest', covariance))
             system.model.model_check = model_check
-            return {'system': system, 'gaussian': system.system, 'model': system.model, 'n_cav': system.n_cav,
-                    'detuning_effective': system.detuning_effective, 'laser_frequency': state['omega_laser'],
+            return {'modes': modes, 'system': system, 'gaussian': system.system, 'model': system.model,
+                    'n_cav': system.n_cav, 'detuning_effective': system.detuning_effective,
+                    'laser_frequency': state['omega_laser'],
                     'phases': system.carrier_phases()}
         gaussian = quantum.GaussianSystem((_OPTICAL,))
         gaussian.add_frequency(_OPTICAL, -state['detuning_effective'])
@@ -387,7 +453,7 @@ def _linearise(optical, modes, channels, drive, detuning, model_check) -> dict:
     except quantum.UnstableSystemError as error:
         raise ValueError(_unstable_text(detuning, drive.detuning_reference, error)) from None
     kappa = sum(channel.kappa for channel in channels)
-    return {'system': None, 'gaussian': gaussian, 'model': model, 'n_cav': state['n_cav'],
+    return {'modes': modes, 'system': None, 'gaussian': gaussian, 'model': model, 'n_cav': state['n_cav'],
             'detuning_effective': state['detuning_effective'], 'laser_frequency': state['omega_laser'],
             'phases': _carrier_phases(state['n_cav'], state['detuning_effective'], kappa, channels, optical.port)}
 
@@ -437,7 +503,8 @@ def cooling(optical, mechanical, drive, model_check=STRICT) -> dict:
     'occupation_thermal' + 'occupation_backaction', 'occupation_rates' (rate equation (Gamma_m n_th + A_+) / (Gamma_m +
     A_- - A_+); inf without positive total damping), 'occupation_limit' (back-action limit A_+ / (A_- - A_+); inf where
     the light heats), 'anti_stokes_rate' A_- / 'stokes_rate' A_+ [1/s], 'sideband_asymmetry' n / (n + 1);
-    'thermal_occupation' (n_mech,); floats 'uncertainty_margin' (least symplectic eigenvalue - 1/2 over every detuning)
+    'thermal_occupation' (n_mech,) at the main detuning; with a photon_bath 'bath_occupation' and 'bath_linewidth'
+    [rad/s] (n_det, n_mech); floats 'uncertainty_margin' (least symplectic eigenvalue - 1/2 over every detuning)
     and 'commutator_residual' (largest relative drift / input commutator defect of the Lindblad part); 'mode_names'.
     ValueError naming the detuning and the largest growth rate when one detuning is unstable. With heat of the absorbed
     light (MechanicalModeData.heated): _heated_cooling."""
@@ -449,8 +516,9 @@ def cooling(optical, mechanical, drive, model_check=STRICT) -> dict:
     per_mode = {key: np.full((n_det, n_mech), math.nan) for key, _name, _rate in _COOLING_KEYS}
     photons, effective, laser = np.empty(n_det), np.empty(n_det), np.empty(n_det)
     margin, commutator = math.inf, 0.0
+    lit = _lit_modes(optical, mechanical, drive, model_check)
     for index, detuning in enumerate(detunings):
-        point = _linearise(optical, modes, channels, drive, detuning, model_check)
+        point = _linearise(optical, mechanical, channels, drive, detuning, model_check)
         photons[index], effective[index] = point['n_cav'], point['detuning_effective']
         laser[index] = point['laser_frequency']
         system = point['system']
@@ -464,8 +532,8 @@ def cooling(optical, mechanical, drive, model_check=STRICT) -> dict:
     occupation = per_mode['occupation']
     return {'photon_number': photons, 'detuning_effective': effective, 'laser_frequency': laser, **per_mode,
             'sideband_asymmetry': occupation / (occupation + 1.0),
-            'thermal_occupation': np.array([mode.n_thermal for mode in modes], dtype=np.float64),
-            'uncertainty_margin': margin, 'commutator_residual': commutator,
+            'thermal_occupation': np.array([mode.n_thermal for mode in _mechanical_modes(lit[0])], dtype=np.float64),
+            **_bath_in_light(mechanical, lit), 'uncertainty_margin': margin, 'commutator_residual': commutator,
             'mode_names': [mode.name for mode in modes]}
 
 
@@ -561,6 +629,7 @@ def _heated_cooling(optical, mechanical, drive, model_check) -> dict:
         *(key for key, _, _ in keys), 'oscillation_shift', 'onset_photon_number', 'onset_power')}
     points = {key: np.empty(detunings.size) for key in ('photon_number', 'detuning_effective', 'laser_frequency')}
     margins, commutator, notes = [], 0.0, []
+    lit = _lit_modes(optical, mechanical, drive, model_check)
     for index, detuning in enumerate(detunings):
         state = quantum.classical_steady_state(optical.omega / _TWO_PI, optical.kappa, optical.kappa_external,
                                                drive.power, float(detuning) / _TWO_PI, quantum.static_pull(modes),
@@ -568,6 +637,7 @@ def _heated_cooling(optical, mechanical, drive, model_check) -> dict:
         delta, photons = state['detuning_effective'], state['n_cav']
         points['photon_number'][index], points['detuning_effective'][index] = photons, delta
         points['laser_frequency'][index] = state['omega_laser']
+        modes = _mechanical_modes(lit[index])
         covariance = quantum.rotated_input(drive.input_covariance, math.atan2(delta, -0.5 * optical.kappa))
         system = quantum.PhotothermalSystem(
             [dataclasses.replace(channel, input_covariance=covariance) if channel.name == optical.port else channel
@@ -592,7 +662,8 @@ def _heated_cooling(optical, mechanical, drive, model_check) -> dict:
             margins.append(system.uncertainty_margin())
     occupation = per_mode['occupation']
     return {**points, **per_mode, 'sideband_asymmetry': occupation / (occupation + 1.0),
-            'thermal_occupation': np.array([mode.n_thermal for mode in modes], dtype=np.float64),
+            'thermal_occupation': np.array([mode.n_thermal for mode in _mechanical_modes(lit[0])], dtype=np.float64),
+            **_bath_in_light(mechanical, lit),
             'uncertainty_margin': min(margins, default=math.nan), 'commutator_residual': commutator,
             'mode_names': [mode.name for mode in modes], 'absorption_rate': absorbed, 'notes': notes}
 
@@ -785,7 +856,7 @@ def readout_spectra(optical, mechanical, drive_index, drive, readout, frequencie
     _require(0 <= int(drive_index) < detunings.size, f'drive_index {drive_index!r} outside the {detunings.size} '
                                                      'drive detunings')
     port = _readout_port(optical, channels, readout)
-    point = _linearise(optical, modes, channels, drive, detunings[int(drive_index)], model_check)
+    point = _linearise(optical, mechanical, channels, drive, detunings[int(drive_index)], model_check)
     model, phase = point['model'], point['phases'][port]
     angle, efficiency = float(readout.angle) + phase, float(readout.efficiency)
     spectrum = 2.0 * model.output_spectrum(frequencies, [port])   # (n_f, 2, 2) shot-noise units
@@ -851,17 +922,17 @@ def feedback(optical, mechanical, drive, readout, mode_index, dampings, filter_b
     _require(0 <= int(mode_index) < len(modes), f'feedback mode_index {mode_index!r} outside the {len(modes)} coupled '
                                                 'mechanical mode(s)')
     _refuse_heat(mechanical, 'feedback cooling', model_check)
-    record, mode = mechanical[int(mode_index)], modes[int(mode_index)]
+    port = _readout_port(optical, channels, readout)
+    point = _linearise(optical, mechanical, channels, drive, float(np.asarray(drive.detunings, dtype=np.float64)[0]),
+                       model_check)
+    record, mode = mechanical[int(mode_index)], point['modes'][int(mode_index)]
     dampings = np.asarray(dampings if dampings is not None else (), dtype=np.float64).reshape(-1)
     if dampings.size == 0:
-        dampings = default_feedback_dampings(record)
+        dampings = default_feedback_dampings(_in_light([record], [point['n_cav']], model_check)[0][0])
     _require(np.all(np.isfinite(dampings)) and np.all(dampings > 0.0),
              f'feedback dampings must be finite > 0 rad/s, got {dampings!r}')
     _require(_finite(filter_bandwidth) and filter_bandwidth >= 0.0,
              f'feedback filter_bandwidth {filter_bandwidth!r} rad/s must be finite >= 0 (0 = 30 x Omega_m)')
-    port = _readout_port(optical, channels, readout)
-    point = _linearise(optical, modes, channels, drive, float(np.asarray(drive.detunings, dtype=np.float64)[0]),
-                       model_check)
     model, system = point['model'], point['system']
     angle, efficiency = float(readout.angle) + point['phases'][port], float(readout.efficiency)
     bandwidth = float(filter_bandwidth) or None
@@ -1331,8 +1402,9 @@ def transducer(optical, mechanical, electric, microwave, photon_number, detuning
     mode `reference` without conversion), 'spectra' (Transducer.scattering, (n_points,) arrays), 'summary'
     (Transducer.summary; frequencies and widths in Hz), 'mode_numbers' (closed forms of mode `reference` (0-based)),
     'uncertainty_margin', 'commutator_residual', 'output_commutator_error' (at the peak)}. The vibration baths are taken
-    rotating-wave. ValueError for an unstable system."""
+    rotating-wave, those with a photon_bath at photon_number. ValueError for an unstable system."""
     _refuse_heat(mechanical, 'the transducer', model_check)
+    mechanical = _in_light(mechanical, [photon_number], model_check)[0]
     channels = [quantum.DecayChannel(channel.name, channel.linewidth, channel.kind,
                                      input_covariance if channel.name == optical.port else None)
                 for channel in _channels(optical)]
@@ -1340,8 +1412,11 @@ def transducer(optical, mechanical, electric, microwave, photon_number, detuning
     root = math.sqrt(photon_number)
     modes = []
     for mode, (omega, rate) in zip(mechanical, electric, strict=True):
+        temperature = mode.bath_temperature
+        if mode.photon_bath:          # its quanta were counted: the same number at the frequency in the circuit
+            temperature = quantum.occupation_temperature(omega, quantum.thermal_occupation(mode.omega, temperature))
         modes.append(quantum.TransducerMode(
-            _mode_name(mode), omega / _TWO_PI, mode.gamma / _TWO_PI, mode.bath_temperature, mode.g0 * root / _TWO_PI,
+            _mode_name(mode), omega / _TWO_PI, mode.gamma / _TWO_PI, temperature, mode.g0 * root / _TWO_PI,
             **{'microwave_coupling' if resonant else 'line_linewidth': rate / _TWO_PI}))
     side = (quantum.MicrowaveResonator(microwave.omega / _TWO_PI, microwave.kappa_external / _TWO_PI,
                                        microwave.kappa_internal / _TWO_PI, microwave.temperature,

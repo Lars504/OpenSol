@@ -11,6 +11,7 @@ from itertools import chain
 
 from . import describe as reference_text
 from .describe_goals import EXAMPLES_DIR, goal_lines, step_text, table_blocks
+from .describe_solvers import role_lines
 
 MAX_HITS = 10            # entries a search or a list of owners shows (the record's n_hits counts all)
 MAX_SUGGESTIONS = 5
@@ -41,6 +42,13 @@ _STAY, _DETECT = ('trap', 'held', 'motion'), ('splitting', 'coupling', 'response
 SENSES = {'vortex': {**dict.fromkeys(('dwell', 'residence', 'lifetime'), _STAY),
                      **dict.fromkeys(('detect', 'detection', 'detector', 'readout', 'sensing', 'sensor'), _DETECT)}}
 _SENSE_SHARE = 0.35
+# What people ask for whole -> the topic that does it, listed first: their words are mostly names of other things (a
+# solver's tolerance, a material's yield stress). Any order, number or ending of the words.
+PURPOSES = {phrase: 'spec.ParameterStudySpec' for phrase in (
+    'tolerances', 'tolerance analysis', 'tolerance study', 'fabrication tolerance',
+    'manufacturing tolerance', 'fabrication variation', 'manufacturing variation', 'process variation',
+    'monte carlo', 'monte carlo analysis', 'yield', 'yield analysis', 'process corners', 'corner analysis',
+    'worst case', 'random samples', 'sampling')}
 # Weight of an entry with Entry.subjects in a search that names none of them, and its highest score over the best other
 # hit: with the bonus of _search for a sentence (up to 1.5) it stays behind that one.
 _OFF_SUBJECT, _OFF_SUBJECT_TOP = 0.3, 0.6
@@ -108,8 +116,11 @@ def _entries(reference):
     _add_model_entries(found, reference)
     for feature in reference['shared_features'].values():
         _add_type(found, feature['name'], 'feature of every physics type', feature, '')
-    for physics in reference['physics_types'].values():
+    for name, physics in reference['physics_types'].items():
         _add_physics(found, physics)
+        roles = reference['solvers']['physics_roles'].get(name, {})
+        found.append(Entry(f'{name}.solvers', 'solver roles', 'solvers', 'Solver roles', '', '',
+                           role_lines(name, roles, reference['solvers']['notes']), roles))
     for section, kind in (('coupling_types', 'coupling type'), ('study_types', 'study type')):
         for item in reference[section].values():
             _add_type(found, item['name'], kind, item, '')
@@ -142,11 +153,13 @@ def _add_model_entries(found, reference):
     """Entries of the chapters about the model file: spec, expressions, geometry, materials, mesh, solvers."""
     spec, mesh_params = reference['spec'], {param['name'] for param in reference['mesh']['params']}
     for item in spec['dataclasses']:
-        lines = [f"#### `{item['name']}` - {item['where']}", '',
+        about = item['about']
+        fields = ', '.join(entry['name'] for entry in item['fields'])
+        lines = [f"#### `{item['name']}` - {item['where']}", '', *([about, ''] if about else []),
                  *(line for entry in item['fields'] for line in reference_text._spec_field_lines(entry))]
-        found.append(Entry(f"spec.{item['name']}", 'part of the model file', item['name'], item['where'],
-                           'Fields: ' + ', '.join(entry['name'] for entry in item['fields']) + '.', lines=lines,
-                           data=item))
+        found.append(Entry(f"spec.{item['name']}", 'part of the model file', item['name'],
+                           about.partition('.')[0] or item['where'],
+                           f'{about} Fields: {fields}.'.lstrip(), lines=lines, data=item))
         for entry in item['fields']:
             if item['name'] == 'MeshSpec' and entry['name'] in mesh_params:   # documented as mesh.<name>
                 continue
@@ -493,6 +506,10 @@ def _look_up_model(query, registry, brief=False, index=None, search=False):
     stems, notes, is_guess, all_words = _query_stems(index, words)
     notes += [offer] if offer else []
     hits = _search(index, stems)
+    purpose = None if is_name else _purpose_entry(index, asked)
+    if purpose is not None:
+        hits = [(purpose, first_sentence(purpose.text)), *(hit for hit in hits if hit[0] is not purpose)]
+        notes, is_guess = [note for note in notes if not is_guess], False   # none of its words is mistyped
     if is_name or is_guess or not hits:
         return _refuse(index, query, query, stems, hits, notes, registry)
     groups = _groups([entry for entry, _ in hits])
@@ -506,6 +523,17 @@ def _look_up_model(query, registry, brief=False, index=None, search=False):
                                          f'{all_words}; ' if n_whole else '')
             + f'the best {len(shown)}:')
     return record, _text([' '.join([*notes, head])], shown, _READ_MORE)
+
+
+def _purpose_entry(index, words):
+    """The entry of PURPOSES the words ask for as a whole, None without one."""
+    def stems(text):
+        return {_stem(word) for word in text.lower().translate(_BLANKED).split() if word not in _STOP_WORDS}
+
+    asked = stems(' '.join(words))
+    topic = next((topic for phrase, topic in PURPOSES.items() if stems(phrase) == asked), None)
+    return None if topic is None else next(
+        (entry for entry in index.entries if entry.topic == topic), None)   # an index of the models only has none
 
 
 def _tools_named(word):
@@ -992,6 +1020,9 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('mesh triangles', 'entry', 'mesh.triangles'),
     ('Results.field', 'entry', 'results.python_api.field'),
     ('goals.time_held', 'entry', 'goals.helium_vortices.time_held'),
+    ('solid_mechanics_3d.solvers', 'entry', 'solid_mechanics_3d.solvers'),
+    ('tolerance analysis', 'search', 'spec.ParameterStudySpec'), ('yield', 'search', 'spec.ParameterStudySpec'),
+    ('corners', 'names', 'spec.ParameterStudySpec.corners'),
     ('dwell time', 'search', 'charged_particle_tracing.dwell_time'),
     ('vortex dwell time', 'search', 'goals.helium_vortices.time_held'),
     ('vortex lifetime', 'search', 'goals.helium_vortices.time_held'),

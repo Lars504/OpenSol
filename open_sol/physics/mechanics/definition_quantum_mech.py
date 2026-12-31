@@ -7,9 +7,9 @@ from ...core.constants import TETRAHEDRON_MESH
 from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
 from ...model.definition_quantum import (BATH_COLUMNS, BATH_PARAMS, BATH_WEIGHTINGS, COOLING_COLUMNS,
                                          FEEDBACK_COOLING_FEATURE, FEEDBACK_PARAMS, FEEDBACK_SERIES, HEAT_COLUMNS,
-                                         MECHANICAL_BATH_FEATURE, QUALITY_SOURCES, TEMPERATURE_FIELD,
-                                         TEMPERATURE_PHYSICS_PARAM, QuantumFeatureRecord, attach, bath_table,
-                                         record_result)
+                                         LIT_BATH_SERIES, MECHANICAL_BATH_FEATURE, PHOTON_BATH_PARAM, QUALITY_SOURCES,
+                                         TEMPERATURE_FIELD, TEMPERATURE_PHYSICS_PARAM, QuantumFeatureRecord, attach,
+                                         bath_table, record_result)
 from ...model.schema import (FREE_MESH_KINDS, QUANTUM_NOISE_STUDY, STATIONARY_STUDY, FeatureType, Issue, feature_path,
                              resolve_values)
 from .definition_common import MODAL_STUDIES, solid_study
@@ -106,6 +106,19 @@ def _validate_mechanical_bath(vctx, physics_spec, feature_spec, values):
                                              f'eigen-solve of this physics (it runs {study}): its result will be '
                                              'missing'))
     temperature_physics = values.get(TEMPERATURE_PHYSICS_PARAM)
+    if values.get(PHOTON_BATH_PARAM):
+        from ...model.quantum_seam import photon_bath_problem   # loads the quantum package
+        problem = photon_bath_problem(values[PHOTON_BATH_PARAM])
+        if not problem and int(values['n_modes']) != 1:
+            problem = ('holds for one vibration mode (occupations differ with the frequency): set n_modes 1 and give '
+                       'each mode its own mechanical_bath')
+        if not problem and temperature_physics:
+            problem = f"gives the bath in the light, and temperature_physics '{temperature_physics}' too: keep one"
+        if problem:
+            issues.append(Issue('error', path, f'{PHOTON_BATH_PARAM}: {problem}'))
+        elif model_study != QUANTUM_NOISE_STUDY:
+            issues.append(Issue('info', path, f'{PHOTON_BATH_PARAM} is read by the {QUANTUM_NOISE_STUDY} study only '
+                                              '(it needs the photon number of a cavity_drive)'))
     if temperature_physics:
         issues.extend(_temperature_physics_issues(vctx, path, physics_spec, temperature_physics))
         try:
@@ -151,8 +164,11 @@ def mechanical_bath_feature(grids, where_text):
             f'The thermal bath of vibration modes first_mode .. first_mode + n_modes - 1 of the last eigen-solve, '
             f'{where_text}. Q in this order: quality_factor (> 0), the q_total of the thermoelastic_damping feature an '
             "optomechanical_coupling names (quality_from), the damped pencil's Q (mechanical_loss_factor, elastic "
-            'PML; tensor meshes: the loss factor perturbatively, u^H (eta K) u / u^H K u; tetrahedra: + squeeze-film '
-            "gas), the coupling's mechanical_quality_factor; none fails the run naming the mode. Bath temperature: "
+            'PML; tensor meshes: the loss factor perturbatively, u^H (eta K) u / u^H K u; piezoelectric: mechanical '
+            'and '
+            'dielectric losses to first order; tetrahedra: + squeeze-film '
+            "gas; mode_energy splits the material part by material), the coupling's mechanical_quality_factor; none "
+            "fails the run naming the mode. Bath temperature: "
             f"bath_temperature, or with temperature_physics the mean of that heat physics' {TEMPERATURE_FIELD} (same "
             f"mesh, a background stationary solve) weighted by the mode's {' / '.join(BATH_WEIGHTINGS)} energy "
             'density at quadrature points of the solid (2 x 2 Gauss per tensor cell, degree 2 x order per element; '
@@ -167,7 +183,12 @@ def mechanical_bath_feature(grids, where_text):
             'optical_damping, optical_spring in Hz; occupation the steady state, occupation_rates the rate equation, '
             'occupation_limit the back-action limit (inf where the light heats), sideband_asymmetry n / (n + 1); NaN '
             'for a mode not coupled to the driven resonance, with a note), and where absorbed light heats and pushes '
-            f"the vibrations {', '.join(name for name, _ in HEAT_COLUMNS)} (cavity_drive). Not modelled with "
+            f"the vibrations {', '.join(name for name, _ in HEAT_COLUMNS)} (cavity_drive). With {PHOTON_BATH_PARAM} "
+            "the "
+            'drive, readout, feedback and transducer take the measured bath at their photon number (the columns '
+            f"{', '.join(name for name, _ in LIT_BATH_SERIES)} at the main detuning; the columns before the drive's "
+            "stay "
+            'those without light). Not modelled with '
             'temperature_physics: '
             'guided and piezoelectric modes.'),
         apply=_apply_mechanical_bath, result=_mechanical_bath_result, validate=_validate_mechanical_bath,

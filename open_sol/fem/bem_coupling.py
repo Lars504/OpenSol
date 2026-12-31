@@ -436,6 +436,7 @@ def exterior_block(surface, coefficient, *, max_boundary_dofs=MAX_BOUNDARY_DOFS,
     """ExteriorBlock of an ExteriorSurface at exterior coefficient c_e: refused (ValueError) above max_boundary_dofs
     trace dofs or when the build peak (exterior_bytes) exceeds the free host memory."""
     from ..core.host_memory import available_bytes
+    from ..core.memory_shortage import MemoryRefusedError, host_shortage
     coefficient = checked_coefficient(coefficient)
     n_d, n_p = surface.n_dofs, surface.panels.count
     if n_d > int(max_boundary_dofs):
@@ -446,8 +447,9 @@ def exterior_block(surface, coefficient, *, max_boundary_dofs=MAX_BOUNDARY_DOFS,
     needed = exterior_bytes(n_p, n_d)
     room = available_bytes()
     if room is not None and needed > room:
-        raise ValueError(f'{label}: the exterior block needs ~{needed / 1e9:.3g} GB of host memory, '
-                         f'{room / 1e9:.3g} GB are available: coarsen the mesh on the exterior faces')
+        raise MemoryRefusedError(f'{label}: the exterior block needs ~{needed / 1e9:.3g} GB of host memory, '
+                                 f'{room / 1e9:.3g} GB are available: coarsen the mesh on the exterior faces',
+                                 host_shortage(needed, room))
     counts = {}
     start = time.perf_counter()
     unit, equilibrium, robin = _steklov(surface, counts)

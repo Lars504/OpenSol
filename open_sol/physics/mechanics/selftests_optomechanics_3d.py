@@ -1,15 +1,17 @@
-"""Self-test of the optomechanics study with em_fdfd_3d optics beside PEC walls (optomechanics_3d.yee_overlap): the
-moving-boundary rate of a dielectric slab in a closed box on the Yee grid, the solid on its own tetrahedra mesh, against
-the layered-cavity closed form; a cpu-backend model run."""
+"""Self-tests of the 3D optomechanical overlap: beside PEC walls (optomechanics_3d.yee_overlap) the moving-boundary rate
+of a dielectric slab in a closed box on the Yee grid, the solid on its own tetrahedra mesh, against the layered-cavity
+closed form (a cpu-backend model run); light and solid on two meshes of one curved surface (mesh_gap)."""
 # Mirror planes, the D_n and photoelastic terms and m_eff are graded by the examples
 # examples/multiphysics/analytic_optomechanics_slab_cavity_3d.json (tetrahedra optics) and .._yee_3d.json (Yee), whose
 # slab touches no PEC cell.
 import functools
 import math
 
+import numpy as np
+
 from ...core.constants import C0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...model.schema import OPTOMECHANICS_STUDY, SelfTestCase
-from ...model.selftest_helpers import float_list
+from ...model.selftest_helpers import float_list, no_runs
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
 from .selftests_optomechanics_fem import _report
@@ -40,6 +42,19 @@ _YEE_DX = 0.05e-6
 # low in g_om at this cell size: second order, the tolerances sit just above
 _YEE_G_TOLERANCE = 2e-2                    # relative
 _YEE_WAVELENGTH_TOLERANCE = 1e-2           # relative
+
+# Two meshes of one box whose body ends at the curved surface x = 1/2 + bump (1 - cos(2 pi y)) / 2 (unit lengths, the
+# box moved with it linearly down to 0 at its faces), under a coat the solid leaves out, thinner than the gap between
+# the facets. A linear displacement is exact on every mesh, so q . n on the light's facets, the side of every sample
+# and the photoelastic sum (a uniform strain x the light's volume of the body) have closed forms. Only q_n sees the
+# gap, by the distance of the nearest point of the solid.
+_BUMP = 0.12
+_COAT = 0.004
+_LIGHT_CELLS, _SOLID_CELLS = (8, 6, 2), (2, 5, 3)            # along x (each side of the surface), y, z
+_GRADIENT = ((1.0, 0.3, -0.2), (0.1, -0.7, 0.4), (0.5, 0.2, 0.9))   # d u_c / d x_d
+_GAP_TOLERANCE = 0.01                      # mean |error of q_n| / mean |q_n| (0.0025; without the gap 0.46)
+_EXACT_TOLERANCE = 1e-12
+_DEGREE = 4                                # quadrature rules of the samples
 
 
 # ---- closed form ----
@@ -143,7 +158,98 @@ def _check_yee(results_by_name):
     return _report(errors, details)
 
 
+# ---- light and solid on two meshes ----
+def _bumped_mesh(cells, bump):
+    """TetrahedronMesh of the unit box with the regions body, coat and air (module comment)."""
+    from ...fem.mesh3d import build_tetrahedron_mesh, structured_box_mesh
+    x = np.concatenate([np.linspace(0.0, 0.5, cells[0] + 1), 0.5 + np.linspace(_COAT, 0.5, cells[0] + 1)])
+    box = structured_box_mesh(x, np.linspace(0.0, 1.0, cells[1] + 1), np.linspace(0.0, 1.0, cells[2] + 1))
+    centres = box.points[box.tets].mean(axis=1)[:, 0]
+    points = np.array(box.points)
+    share = np.interp(points[:, 0], (0.0, 0.5, 0.5 + _COAT, 1.0), (0.0, 1.0, 1.0, 0.0))
+    points[:, 0] += share * 0.5 * bump * (1.0 - np.cos(2.0 * np.pi * points[:, 1]))
+    return build_tetrahedron_mesh(points, box.tets, region=np.digitize(centres, (0.5, 0.5 + _COAT)),
+                                  region_names=('body', 'coat', 'air'))
+
+
+def _light_samples(mesh):
+    """Overlap3D of unit light on the faces between the regions (normals out of side 0) and in all elements."""
+    from ...fem.nedelec_faces3d import face_set
+    from ...fem.quadrature3d import tetrahedron_rule
+    from .optomechanics_3d import SIDE_SHIFT, Overlap3D, _element_samples
+    pairs = mesh.face_elements.astype(np.int64)
+    faces = np.flatnonzero((pairs[:, 1] >= 0) & (mesh.region[pairs[:, 0]] != mesh.region[pairs[:, 1]]))
+    facets = face_set(mesh, faces, pairs[faces, 0])
+    points, weights = facets.rule_points(_DEGREE)
+    normals = facets.point_normals(_DEGREE).reshape(-1, 3)
+    shift = np.repeat(SIDE_SHIFT * np.sqrt(2.0 * facets.areas), points.shape[1])[:, None] * normals
+    points = points.reshape(-1, 3)
+    elements = np.arange(mesh.n_elements)
+    places, volumes = _element_samples(mesh, elements, tetrahedron_rule(_DEGREE))
+    kernels = np.zeros((volumes.size, 6))
+    kernels[:, :3] = volumes.reshape(-1, 1)
+    return Overlap3D(omega=1.0, energy=1.0, points=points, normals=normals,
+                     side_points=np.stack([points - shift, points + shift]), boundary_weights=weights.reshape(-1) + 0j,
+                     volume_points=places.reshape(-1, 3), volume_eps=np.ones((volumes.size, 3)), volume_kernels=kernels,
+                     wavelength=1.0, q_factor=math.inf, mesh_kind=TETRAHEDRON_MESH, mesh=mesh, interface_faces=faces,
+                     volume_elements=elements)
+
+
+def _check_two_meshes(_results):
+    """The solid sampled across the gap against the linear field, and the refusal where a gap has no such cause."""
+    from ...core.model_check import STRICT
+    from ...fem.dofs3d import lagrange_dofs_3d
+    from .optomechanics_3d import _SolidSampler3D
+    light = _bumped_mesh(_LIGHT_CELLS, _BUMP)
+    overlap = _light_samples(light)
+    sides = np.repeat(light.region[light.face_elements[overlap.interface_faces]].T == 0,
+                      len(overlap.points) // len(overlap.interface_faces), axis=1)
+    gradient = np.array(_GRADIENT)
+    exact = np.where(sides.any(axis=0), np.einsum('kc,kc->k', overlap.points @ gradient.T, overlap.normals), 0.0)
+
+    def sampler(mesh):
+        return _SolidSampler3D({'dofs': lagrange_dofs_3d(mesh, 1), 'solid': mesh.region == 0,
+                                'p11': np.full(mesh.n_elements, 0.1), 'p12': np.full(mesh.n_elements, 0.3),
+                                'p44': None}, overlap)
+
+    solid = sampler(_bumped_mesh(_SOLID_CELLS, _BUMP))
+    mode = solid.dofs.dof_points() @ gradient.T
+    shares = solid.gap_shares(overlap)
+    fractions = np.stack(solid.solid_fractions())
+    # eps 1: Delta eps_ii = -(p11 S_ii + p12 (S_jj + S_kk)), summed over i
+    expected = -(0.1 + 2.0 * 0.3) * np.trace(gradient) * float(light.volumes()[light.region == 0].sum())
+    strained = solid.photoelastic(mode, [overlap])[0].real
+    try:
+        sampler(_bumped_mesh(_SOLID_CELLS, 0.0)).gap_shares(overlap).messages('coupling', STRICT)
+        refused = math.inf                                    # a flat body under the light of the curved one
+    except ValueError:
+        refused = 0.0
+    motion = solid.normal_displacements(mode)
+    errors = {'q_n': (np.abs(motion - exact).sum() / np.abs(exact).sum(), _GAP_TOLERANCE),
+              'coat moves': (np.abs(motion[~sides.any(axis=0)]).max(), _EXACT_TOLERANCE),
+              'sides': (np.abs(fractions - sides).max(), _EXACT_TOLERANCE),
+              'photoelastic': (_relative(strained, expected), _EXACT_TOLERANCE),
+              'lost': (max(shares.surface_lost, shares.volume_lost), _EXACT_TOLERANCE),
+              'nothing in the gap': (0.0 if min(10.0 * shares.surface_found, 1e3 * shares.volume_found) > 1.0
+                                     else math.inf, 1.0),
+              'one mesh searched': (float(len(sampler(light).near[0])), _EXACT_TOLERANCE),
+              'flat body not refused': (refused, 1.0)}
+    return _report(errors, {'surface_share_in_gap': shares.surface_found, 'volume_share_in_gap': shares.volume_found,
+                            'widest_gap': shares.widest})
+
+
 OPTOMECHANICS_3D_CASES = (
+    SelfTestCase(
+        name='om_3d_two_meshes',
+        label='Optomechanics with 3D optics: light and solid on two meshes of one curved surface',
+        description=(
+            'No model run: samples of light on the facets and in the elements of one tetrahedra mesh of a box, whose '
+            'body ends at a curved surface under a coat the solid leaves out, against the body on another mesh. A '
+            f'linear displacement: q . n on the facets of the light within {_GAP_TOLERANCE:g} (mean) although a large '
+            'share of the samples lies outside the solid mesh, no motion of the coat, the solid side of every sample '
+            f'and the photoelastic sum of the uniform strain within {_EXACT_TOLERANCE:g}, no light lost; on one mesh '
+            'nothing is searched, and a flat body under the light of the curved one is refused.'),
+        specs=no_runs, check=_check_two_meshes, max_wall_time=60.0),
     SelfTestCase(
         name='om_3d_slab_yee',
         label='Optomechanics with 3D optics on the Yee grid: slab touching PEC walls, solid on its own mesh',

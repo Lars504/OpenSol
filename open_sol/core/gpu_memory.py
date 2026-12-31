@@ -301,6 +301,16 @@ def is_out_of_memory(exc) -> bool:
     return any(_is_gpu_allocation_error(link) for link in _exception_chain(exc))
 
 
+def failed_allocation(exc) -> tuple:
+    """(bytes the pool would hold with the refused allocation, pool limit) of cupy's error behind exc; None each when
+    not known (a CUDA library's error does not say)."""
+    for link in reversed(_exception_chain(exc)):
+        size, held = getattr(link, '_size', None), getattr(link, '_total', None)
+        if isinstance(link, cp.cuda.memory.OutOfMemoryError) and size is not None and held is not None:
+            return int(size) + int(held), getattr(link, '_limit', None) or _budget
+    return None, _budget
+
+
 def out_of_memory_message(exc) -> str:
     """'out of GPU memory: <innermost GPU error>; <budget of device memory>. <remedies>' (the numbers are left out
     when the driver query fails)."""
