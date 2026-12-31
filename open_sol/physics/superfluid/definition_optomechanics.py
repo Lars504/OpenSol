@@ -9,7 +9,7 @@ import dataclasses
 from ...core.constants import FACES, FACES_3D, TRIANGLE_MESH
 from ...core.mirror import mirror_faces, own_mirror_faces
 from ...core.solver_base import ResultNotSolved
-from ...model.definition_helpers import enabled_feature_entities
+from ...model.definition_helpers import coupled_optical_name, enabled_feature_entities
 from ...model.definition_quantum import (BATH_PARAMS, FEEDBACK_COOLING_FEATURE, OPTICAL_MODE_PARAM, QUALITY_SOURCES,
                                          TEMPERATURE_PHYSICS_PARAM, quantum_optical_physics)
 from ...model.schema import (EIGENFREQUENCY_STUDY, OPTOMECHANICAL_STUDIES, OPTOMECHANICS_STUDY, FeatureType, Issue, Param,
@@ -333,8 +333,8 @@ def _validate_deformation(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', path, f'needs an enabled {COUPLING_FEATURE} on this film: without one the film is '
                                            'solved as a background, before the light'))
     solved = set(quantum_optical_physics(vctx.spec)) | {
-        feature.params.get('optical_physics') for physics in vctx.spec.physics
-        for feature in enabled(physics, COUPLING_FEATURE) if isinstance(feature.params, dict)}
+        coupled_optical_name(feature) for physics in vctx.spec.physics
+        for feature in enabled(physics, COUPLING_FEATURE)}
     if values['optical_physics'] and values['optical_physics'] not in solved:
         issues.append(Issue('error', path, f"the study does not solve the resonances of '{values['optical_physics']}': name "
                                            f'it in an {COUPLING_FEATURE} too'))

@@ -645,14 +645,14 @@ def mode_coupling_row(number, overlap, omega_mechanical, displacement, node_shap
 class OptomechanicalCoupling:
     """Runtime of an optomechanical_coupling feature: its settings and the 'table' of the last evaluate (the
     optomechanics study calls it after the optical and the mechanical eigen-solve)."""
-    typed_light = None   # a solid always reads a solved optical physics (superfluid films may type their light)
+    typed_light = None   # em3d.saved_light.SavedLight in place of a solved optical physics (films may type theirs)
     light_only = False   # a copy that compares resonances (other_resonances.py): evaluate leaves out the heat of light
     sampler = None       # (sample points, the solid located there) of the last evaluate (solid_sampler)
 
     def __init__(self, name, optical_physics, optical_mode, length, moving_boundary=True, photoelastic=True,
                  reference_point=None, quality_factor=None, scattering='forward', crystal_regions=(),
                  prescribed_normal_displacement=None, axis_point=(0.0, 0.0, 0.0), quality_from=None, mirror_factor=1.0,
-                 optical_normalisation='automatic'):
+                 optical_normalisation='automatic', saved_light=None, light_offset=(0.0, 0.0, 0.0), mirror_faces=()):
         if scattering not in SCATTERING:
             raise ValueError(f"scattering must be one of {', '.join(SCATTERING)}, got {scattering!r}")
         if optical_normalisation not in OPTICAL_NORMALISATIONS:
@@ -678,7 +678,11 @@ class OptomechanicalCoupling:
         self.quality_factor = quality_factor   # mechanical Q_m typed (None: the solid's own, _quality_factors)
         # name of a thermoelastic_damping feature of the solid: its per-mode q_total is Q_m instead (None: not used)
         self.quality_from = quality_from
-        self.optical_physics = optical_physics
+        self.optical_physics = optical_physics if saved_light is None else saved_light.name
+        if saved_light is not None:
+            self.typed_light = saved_light
+        # of light from a file (light_placement): its shift [m] and the mirror faces of the solid's model
+        self.light_offset, self.mirror_faces = tuple(map(float, light_offset)), tuple(mirror_faces)
         self.optical_mode = int(optical_mode)
         self.length = float(length)
         self.moving_boundary = bool(moving_boundary)

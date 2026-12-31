@@ -18,6 +18,10 @@ light that found none (host numpy, scipy inside functions)."""
 #   painted by the exact shape at their centres: the reach is the sagitta of the solid's facets alone, and the
 #   permittivity tells the bodies apart (cell_media). A cell beyond UNSURE x the reach belongs to no solid; one between
 #   the two counts as lost where its medium is mostly found in the solid.
+# Light from a file (em3d.saved_light): the names of its regions are those of another drawing. A region whose name the
+#   solid's mesh has too is matched by it; any other belongs to the solid when at least INSIDE of its light lies in it
+#   (label STIFF: the outer surface of the whole solid counts), to none when it is empty space or at most OUTSIDE does,
+#   else each element is asked. Empty space of the file inside the solid tells that the two do not draw the same body.
 # Everything here runs for samples that point location lost, and only on two meshes: one mesh stays bit-identical.
 import math
 from dataclasses import dataclass
@@ -30,7 +34,8 @@ UNSURE = 2.0                  # cells of a grid farther than this x the reach li
 OWN_MEDIUM, SHARED_MEDIUM = 0.5, 0.05  # share of the cells of a permittivity inside the solid: its own / also its own
 PURE = 0.99                   # share of a region's elements that makes it stiff (1 - PURE: void)
 WARN_SHARE, LIMIT_SHARE = 1e-3, 0.02   # share of the light at the solid's surface or inside it left without motion
-VOID, UNKNOWN = -2, -3        # labels beside the region numbers (>= -1)
+VOID, UNKNOWN, STIFF = -2, -3, -4   # labels beside the region numbers (>= -1); STIFF: of the solid, no region known
+INSIDE, OUTSIDE = 0.5, 0.05   # share of the light of a region of another model in the solid: of the solid / not
 _PAIR_CHUNK = 1 << 13         # samples per block of (sample, facet) pairs
 
 
@@ -199,28 +204,35 @@ def _octaves(values, smallest) -> list:
 class LightBodies:
     """The bodies the optical elements of another TetrahedronMesh belong to in the solid's mesh (header)."""
 
-    def __init__(self, light_mesh, mesh, solid, find):
-        """solid: bool per element of mesh; find(points) -> bool: inside a stiff element (mixed regions)."""
-        numbers = {name: number for number, name in enumerate(mesh.region_names)}
-        stiff = np.bincount(mesh.region + 1, weights=solid, minlength=len(numbers) + 1)
-        total = np.bincount(mesh.region + 1, minlength=len(numbers) + 1)
-        labels = [-1, *(numbers.get(name, UNKNOWN) for name in light_mesh.region_names)]
-        table = np.full(len(labels), UNKNOWN)
-        for place, label in enumerate(labels):
-            if label != UNKNOWN and total[label + 1]:
-                share = stiff[label + 1] / total[label + 1]
-                table[place] = label if share >= PURE else VOID if share <= 1.0 - PURE else UNKNOWN
-        self._mesh, self._table, self._find = light_mesh, table, find
+    def __init__(self, light_mesh, mesh, solid, find, decided=None):
+        """solid: bool per element of mesh; find(points) -> bool: inside a stiff element (mixed regions); decided:
+        PlacedBodies.decided of light from the file of another model, in place of the names alone."""
+        self._mesh, self._find = light_mesh, find
+        self._table = region_table(light_mesh, mesh, solid) if decided is None else decided
 
     def of(self, elements) -> tuple:
         """(stiff (p,) bool, labels (p,): region number in the solid's mesh, VOID or UNKNOWN) of optical elements."""
         labels = self._table[self._mesh.region[elements] + 1]
-        stiff = labels >= -1
+        stiff = (labels >= -1) | (labels == STIFF)
         asked = np.flatnonzero(labels == UNKNOWN)
         if asked.size:
             unique, back = np.unique(elements[asked], return_inverse=True)
             stiff[asked] = self._find(self._mesh.inset_centroids()[unique])[back.reshape(-1)]
-        return stiff, labels
+        return stiff, np.where(labels == STIFF, UNKNOWN, labels)
+
+
+def region_table(light_mesh, mesh, solid) -> np.ndarray:
+    """Label per region of the light (+ 1: the first is that outside every object) by the names of both meshes."""
+    numbers = {name: number for number, name in enumerate(mesh.region_names)}
+    stiff = np.bincount(mesh.region + 1, weights=solid, minlength=len(numbers) + 1)
+    total = np.bincount(mesh.region + 1, minlength=len(numbers) + 1)
+    labels = [-1, *(numbers.get(name, UNKNOWN) for name in light_mesh.region_names)]
+    table = np.full(len(labels), UNKNOWN)
+    for place, label in enumerate(labels):
+        if label != UNKNOWN and total[label + 1]:
+            share = stiff[label + 1] / total[label + 1]
+            table[place] = label if share >= PURE else VOID if share <= 1.0 - PURE else UNKNOWN
+    return table
 
 
 def cell_media(eps, inside, wanted) -> tuple:
@@ -248,8 +260,12 @@ class GapShares:
     volume_lost: float = 0.0
     widest: float = 0.0
 
-    def messages(self, label, check) -> list:
-        """[(level, text)] for the log; refuses through a ModelCheck where too much was lost."""
+    def messages(self, label, check, other_model=False) -> list:
+        """[(level, text)] for the log; refuses through a ModelCheck where too much was lost. other_model: the light
+        comes from the file of another model."""
+        remedy = ('Compare the shapes, the sizes and the light_offset of the two models: the solid must be where the '
+                  'light has it, or refine both meshes at the curved surfaces') if other_model else (
+                      'Give the light and the solid the same mesh, or refine both meshes at the curved surfaces')
         lost = max(self.surface_lost, self.volume_lost)
         place = ('the light and the solid use different meshes, whose facets on curved surfaces leave a gap of up to '
                  f'{self.widest:.2g} m. {_percent(self.surface_found)} of the light at the surface of the solid and '
@@ -261,12 +277,11 @@ class GapShares:
                 f'{_percent(self.volume_lost)} of the light inside it lie where the mesh of the solid has no solid, '
                 'farther away than the facets of the two meshes explain, and count without motion')
         if lost >= LIMIT_SHARE:
-            check.refuse(f'{label}: {text}, so g0 would be wrong. Give the light and the solid the same mesh, or '
-                         'refine both meshes at the curved surfaces',
+            check.refuse(f'{label}: {text}, so g0 would be wrong. {remedy}',
                          'g0 leaves this light out, and its moving-boundary part can be wrong by a multiple of the '
                          'share', key=('mesh gap', label))
         return [('warning', f'{text}: the moving-boundary part of g0 can be wrong by a multiple of this share. '
-                            'Refine both meshes at the curved surfaces, or use one mesh'
+                            + (remedy if other_model else 'Refine both meshes at the curved surfaces, or use one mesh')
                             + (f'. {place[0].upper()}{place[1:]}' if self.widest > 0.0 else ''))]
 
 
@@ -274,7 +289,57 @@ def _percent(share) -> str:
     return f'{100.0 * share:.2g} %'
 
 
-def share_of(weights, rows, members) -> float:
-    """Share of the weights (n,) >= 0 of the member samples (bool) that the samples `rows` hold."""
-    total = float(np.sum(weights[members]))
-    return float(np.sum(weights[rows])) / total if total > 0.0 else 0.0
+# ---- light from the file of another model ----
+class PlacedBodies:
+    """What each region of the light of another model is in the solid's: `decided` (LightBodies): by its name where that
+    is a stiff region; else of the solid where at least INSIDE of its light lies there; else left out where its name is
+    a void region or at most OUTSIDE lies there; else element by element."""
+
+    def __init__(self, light_mesh, mesh, solid, regions, inside, whole):
+        """regions (e,): of the elements of the light near the solid; inside, whole (e,): their light in the solid and
+        in all."""
+        self.decided = region_table(light_mesh, mesh, solid)
+        self.by_name, self.by_place, self.split = [], [], []
+        names = ('', *light_mesh.region_names)
+        count = len(names)
+        inside, whole = (np.bincount(regions + 1, weights=values, minlength=count) for values in (inside, whole))
+        for place in np.flatnonzero(whole > 0.0):
+            label, share = self.decided[place], inside[place] / whole[place]
+            name = f"'{names[place]}'" if names[place] else 'the space around'
+            if label >= -1:
+                self.by_name.append(name)
+            elif share >= INSIDE:
+                self.decided[place] = STIFF
+                self.by_place.append(name)
+            elif label == UNKNOWN and share <= OUTSIDE:
+                self.decided[place] = VOID
+            elif label == UNKNOWN:
+                self.split.append(f'{name} ({_percent(share)})')
+
+
+def placed_messages(label, name, bodies, energy_share, covered, images, check) -> list:
+    """[(level, text)] on where light from the file `name` lies in the solid (PlacedBodies, _ImagedSolid.light_shares);
+    refuses where there is none, or where the file has empty space in the solid."""
+    if not energy_share > 0.0:
+        raise ValueError(f'{label}: no light of {name} lies in the solid: check light_offset_x / _y / _z (a point of '
+                         'the light model moves by it into this one) and which part of the structure each model draws')
+    found = [text for text in (
+        f"{', '.join(bodies.by_name)} by name" if bodies.by_name else '',
+        f"{', '.join(bodies.by_place)} by the place (no such name in this model)" if bodies.by_place else '') if text]
+    messages = [('info', f'light of {name}'
+                         + (f' with {images} mirror images' if images > 1 else '')
+                         + f': {_percent(energy_share)} of its energy lies in the drawn solid. '
+                         + f"Parts of the light model that move with it: {' and '.join(found) or 'none as a whole'}")]
+    if bodies.split:
+        messages.append(('warning', f"{', '.join(bodies.split)} of {name} lies partly in the solid (the share of its "
+                                    'light): each mesh element moves or rests by the place of its centre. Give the '
+                                    'parts of both models the same names and shapes'))
+    if covered >= LIMIT_SHARE:
+        check.refuse(f'{label}: {_percent(covered)} of the light in the solid is where {name} has empty space '
+                     '(permittivity 1), so the two models do not draw the same body and g0 would be wrong. Compare '
+                     'their shapes (holes above all) and light_offset',
+                     'g0 misses the effect of the solid on this light', key=('empty light', label))
+    if covered >= WARN_SHARE:
+        messages.append(('warning', f'{_percent(covered)} of the light in the solid is where {name} has empty space '
+                                    '(permittivity 1): the two models do not draw quite the same body'))
+    return messages

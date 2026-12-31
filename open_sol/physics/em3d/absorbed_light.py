@@ -93,8 +93,12 @@ def element_heat(optical, resonance, number, rate=None, counter_propagating=Fals
 
 def absorption_rate(optical, number):
     """kappa_abs [rad/s] of solved resonance `number` (1-based) by the losses of its materials, as in element_heat: 0.0
-    where nothing absorbs, None where it is not known (typed or other light models, gain)."""
+    where nothing absorbs, None where it is not known (typed or other light models, gain); a saved light
+    (saved_light.SavedLight) brings that of its solve."""
     from ..em.resonance_budget import element_budget
+    saved = getattr(optical, 'absorption_rates', None)
+    if saved is not None:
+        return saved[number - 1]
     solve, on_triangles = getattr(optical, 'eigen_solve', None), getattr(optical, 'type_label', '') == 'em_fdfd_bor'
     on_tetrahedra = getattr(optical, 'type_label', '') == 'em_fdfd_3d' and getattr(optical, 'fem', None) is not None
     if solve is None or not (on_triangles or on_tetrahedra):

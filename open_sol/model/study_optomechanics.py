@@ -65,7 +65,8 @@ def optomechanical_roles(physics, selected=(), study_name=STUDY_NAME, extra_opti
 
 
 def coupled_light(physics, coupling):
-    """What an optomechanical_coupling reads its light from: the solved optical physics it names, or its typed light."""
+    """What an optomechanical_coupling reads its light from: the solved optical physics it names, or its typed light
+    (typed_optical_resonance of a film, em3d.saved_light.SavedLight of a 3D solid)."""
     typed = coupling.typed_light
     return physics[coupling.optical_physics] if typed is None else typed
 
@@ -90,8 +91,8 @@ def _run_optomechanics(session, values, emit, control, service):
     stage = _background_stage(
         session, background, mechanical + optical, values, emit, control, service,
         ('optomechanics', 'an optomechanics study feeds no optical or mechanical mode back into other physics'),
-        f"Optomechanics study: optical physics {', '.join(optical) or 'none (typed light)'}, mechanical physics "
-        f"{', '.join(mechanical)}; background physics {', '.join(background) or 'none'}",
+        f"Optomechanics study: optical physics {', '.join(optical) or 'none (typed light, or light from a file)'}, "
+        f"mechanical physics {', '.join(mechanical)}; background physics {', '.join(background) or 'none'}",
         [OPTICAL_STAGE, MECHANICAL_STAGE])
     status, n_found = stage.status, 0
     if status == 'completed':
@@ -322,8 +323,9 @@ _DESCRIPTION = (
     'own mesh); a superfluid_film_axisymmetric or superfluid_film_3d with an optomechanical_coupling is mechanical too: '
     'its waves take the place of the vibrations, with em_fdfd_bor or em_fdfd_3d light on the same mesh, and its '
     'optical_deformation features act on the film at rest between the optical solves and its own, and any superfluid '
-    'film may type its light (typed_optical_resonance) instead of naming an optical physics; every other physics '
-    'runs as a '
+    'film may type its light (typed_optical_resonance) instead of naming an optical physics; a 3D solid on tetrahedra '
+    'may read em_fdfd_3d light that another model has solved and saved (light_source file), the model then has no '
+    'light physics; every other physics runs as a '
     'stationary background physics first (an FDFD physics no feature names too), its couplings into the solved '
     'physics applied once; couplings or material properties reading a solid_mechanics, em_modes or em_fdfd_* physics '
     "are a validation error. Order: background, optical solves (the first coupling's optical mode is shown), the "
