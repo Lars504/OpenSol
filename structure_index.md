@@ -30,26 +30,26 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/fluid/: lines 1159-1190
 - open_sol/physics/heat/: lines 1192-1236
 - open_sol/physics/magnetic/: lines 1238-1404
-- open_sol/physics/mechanics/: lines 1406-1695
-- open_sol/physics/membrane/: lines 1697-1733
-- open_sol/physics/migration/: lines 1735-1743
-- open_sol/physics/moisture/: lines 1745-1753
-- open_sol/physics/nlfd/: lines 1755-1788
-- open_sol/physics/particles/: lines 1790-1798
-- open_sol/physics/pde/: lines 1800-1812
-- open_sol/physics/potential/: lines 1814-1907
-- open_sol/physics/semiconductor/: lines 1909-1981
-- open_sol/physics/species/: lines 1983-1992
-- open_sol/physics/superfluid/: lines 1994-2124
-- open_sol/plane_wave/: lines 2126-2132
-- open_sol/quantum/: lines 2134-2150
-- open_sol/quantum_well/: lines 2152-2159
-- open_sol/rcwa/: lines 2161-2170
-- open_sol/solvers/: lines 2172-2201
-- open_sol/thin_film/: lines 2203-2209
-- open_sol/times_report/: lines 2211-2219
-- open_sol/viz/: lines 2221-2240
-- open_sol/web/: lines 2242-2281
+- open_sol/physics/mechanics/: lines 1406-1697
+- open_sol/physics/membrane/: lines 1699-1735
+- open_sol/physics/migration/: lines 1737-1745
+- open_sol/physics/moisture/: lines 1747-1755
+- open_sol/physics/nlfd/: lines 1757-1790
+- open_sol/physics/particles/: lines 1792-1800
+- open_sol/physics/pde/: lines 1802-1814
+- open_sol/physics/potential/: lines 1816-1909
+- open_sol/physics/semiconductor/: lines 1911-1983
+- open_sol/physics/species/: lines 1985-1994
+- open_sol/physics/superfluid/: lines 1996-2126
+- open_sol/plane_wave/: lines 2128-2134
+- open_sol/quantum/: lines 2136-2153
+- open_sol/quantum_well/: lines 2155-2162
+- open_sol/rcwa/: lines 2164-2173
+- open_sol/solvers/: lines 2175-2204
+- open_sol/thin_film/: lines 2206-2212
+- open_sol/times_report/: lines 2214-2222
+- open_sol/viz/: lines 2224-2243
+- open_sol/web/: lines 2245-2284
 
 ## open_sol/
 
@@ -1462,6 +1462,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_material_laws.py`: Model-layer pieces the two nonlinear solids share (definition_nonlinear_solid.py, definition_nonlinear_solid3d.py): the Params of the material laws (physics settings and the material_model feature), their translation into constitutive.Law ...
 - `definition_methods.py`: Solve methods of the solid mechanics estimators (core.solve_method; model sub file "Solve methods"): the steps of a static solve (assembled or matrix-free, CG or direct, Newton), a vibration-mode search (shift-invert, or the matrix-free ...
 - `definition_modal_response.py`: Features of the FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra) that superpose the modes of an eigenfrequency study: random_vibration (RMS and expected peaks under a power spectral density) and shock_response ...
+- `definition_mode_energy.py`: Model-layer definition of mode_energy, the energy and loss shares of the vibration modes of the solids per material or in a selection
 - `definition_nonlinear_solid.py`: Model-layer definition of the 'nonlinear_solid' physics type (nonlinear_solid.NonlinearSolidPhysics on triangle meshes): settings (material model and its constants, time integration, Newton and contact controls), features (supports, ...
 - `definition_nonlinear_solid3d.py`: Model-layer definition of the 'nonlinear_solid_3d' physics type (nonlinear_solid3d.NonlinearSolid3DPhysics on tetrahedron meshes): the settings of nonlinear_solid without its 2D geometry, 3D features (supports, time-dependent prescribed ...
 - `definition_object_surfaces.py`: Model-layer side of fem.object_surfaces, shared by the solids on element meshes: the help text on what counts as the surface of a selected object, and the warning where a load, support, gas film or contact on an object reaches a Roller ...
@@ -1523,6 +1524,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mesh_gap.py`: The gap between a tetrahedra solid and samples of light that lie on another mesh of the same drawing: which body a sample belongs to, the nearest point of the solid for one that fell between the two surfaces, and the share of the light ...
 - `modal.py`: Vibration modes (eigenfrequencies) K u = omega^2 M u on the free dofs, host numpy / scipy: shift-invert Lanczos of an assembled host pencil about the target (the 'eigen' role: SuperLU, or cuDSS LDL^T on the GPU), or matrix-free at sigma = ...
 - `modal_superposition.py`: Superposition of the vibration modes a FEM solid found last: participation factors, effective masses and Coriolis coupling (ModalBasis), the combination of modal amplitudes given by a covariance (or by absolute values) into nodal ...
+- `mode_energy.py`: Where the vibration modes of a solid store and lose their energy (feature mode_energy): strain, kinetic and electric energy shares per material or in a selection, and what the losses there bring to 1 / Q
 - `mode_shapes.py`: Surface mode shapes of the tetrahedra solid (feature mode_shapes, result kind 'mode_shapes'): the boundary triangles of the solid window elements at the displacement's Lagrange resolution and the complex nodal displacement of every ...
 - `multigrid3d.py`: Geometric multigrid V-cycle preconditioner of the matrix-free 3D brick elasticity (ElasticSystem3D): 2:1 coarsened tensor levels on kernels3d.BrickKernels, separable trilinear transfers, Chebyshev block-Jacobi smoothing and a dense ...
 - `nonlinear_solid.py`: Nonlinear 2D solid on triangle meshes (type nonlinear_solid, definition_nonlinear_solid.py): vector Lagrange P1 / P2, planar plane strain or axisymmetric (r, z), a material law per element group (constitutive.py: linear elastic, ...
@@ -2141,6 +2143,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `measures.py`: Figures of merit of Gaussian states and noise spectra (host numpy): occupation, quadrature variances and squeezing, spectra minimised over the quadrature angle, purity, symplectic eigenvalues, logarithmic negativity, thermal occupation and ...
 - `optomechanics.py`: Dispersive and dissipative cavity optomechanics from plain numbers (host numpy): the classical steady state of one driven optical mode with its static mechanical pull, the linearised GaussianSystem with one or several mechanical modes, and ...
 - `parametric.py`: Squeezed-light sources below threshold from plain numbers (host numpy): degenerate and non-degenerate parametric oscillators, Kerr (four-wave-mixing) squeezing linearised about a pumped mode, their output spectra per port with escape and ...
+- `photon_bath.py`: The bath of a vibration against the light in the resonator: a measured table of the occupation the vibration settles at, and of the damping the light adds, over the intracavity photon number (PhotonBath).
 - `photothermal.py`: Light whose absorbed part heats the body it vibrates in, from plain numbers (host numpy): PhotothermalSystem, one driven optical mode with vibration modes pushed by radiation pressure and by the delayed force of the absorbed heat ...
 - `selftests.py`: Self-test checks of the quantum package (CPU, no model run) against closed forms: linear open systems (damped cavity, Lindblad and Brownian oscillators, eigen vs solve spectra, FDT weights, measures), optomechanics (sideband cooling, ...
 - `selftests_counter_propagating.py`: Self-test checks of quantum.counter_propagating (CPU, no model run): closed forms of one pump on a smooth ring (cooling, heating, sidebands, threshold; sidebands resolved and not), and the operator equations written out here for light from ...
