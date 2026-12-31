@@ -1132,7 +1132,8 @@ def _host_factor_items(context, superlu_label, superlu_bytes, unknowns, entries,
     return [(f"{label} LU factor ({'float32' if mixed else 'float64'}, {counted})",
              int(superlu_bytes * superlu_bytes_scale(back_end, symmetric=False, complex_values=False))),
             (f'{label} solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
-             solver_host_bytes(unknowns, entries, complex_values=False, mixed=mixed, symmetric=False))]
+             solver_host_bytes(unknowns, entries, complex_values=False, mixed=mixed, symmetric=False,
+                               library=back_end))]
 
 
 def _memory_estimate(settings_values, mesh, context):

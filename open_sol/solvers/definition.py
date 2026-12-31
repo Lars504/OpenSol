@@ -298,7 +298,7 @@ SPARSE_DIRECT_PARAMS = (
                'axis) lies outside the GPU budget: validation warns above 512 MiB and refuses above 2 GiB, the '
                'solver refuses more than half the free GPU memory. auto: scipy_splu (cusolver_qr without scipy; '
                'always scipy_splu on the cpu backend, except: with pydiso installed, pardiso for an operator of at '
-               'least 1e5 unknowns, decided by the first one the solver factorises, a PARDISO refusal then switching '
+               'least 1e5 unknowns, decided by the first one the solver factorises, a refusal then switching '
                'it to scipy_splu with a warning; eigen solvers: their factorization setting); on the gpu backend with '
                'nvmath-python the cuDSS back end that line names per mesh kind (e.g. drift_diffusion: cudss, '
                'solid_mechanics_3d on tetrahedra: cudss_mixed; none named: scipy_splu; the run summary records the '
@@ -327,8 +327,9 @@ SPARSE_DIRECT_PARAMS = (
               'graphics card with nvmath-python installed, GPU cuDSS takes sound and membrane sweeps and 3D solid '
               'mechanics (mixed precision), 2D frequency-domain light, round (axisymmetric) wave and semiconductor '
               'models, and 2D solid mechanics, heat, electric and magnetostatic models on finite element meshes; a '
-              'model it refuses goes back to the processor solver. On the processor with pydiso installed, Intel '
-              'PARDISO takes models of 100 000 unknowns or more (2 to 30 times faster there).\n'
+              'model it refuses goes back to the processor solver. On the processor, Intel PARDISO '
+              '(pydiso installed) or else MUMPS (python-mumps installed) takes models of 100 000 unknowns or more, '
+              'often several times faster there.\n'
               '- Direct solver on the processor: up to about a million unknowns, absorbing layers included.\n'
               '- Direct solver on the graphics card: small models only, about 100 000 unknowns; larger ones run out of '
               'graphics card memory.\n'
@@ -339,7 +340,7 @@ SPARSE_DIRECT_PARAMS = (
               'refused for very high material contrasts.\n'
               f'- {_GUI_HOST_LIBRARIES} on the processor: fast exact solvers using every processor core, for large '
               'models, limited by computer memory; need the optional python-mumps or pydiso package (Intel PARDISO: '
-              'Intel / AMD 64-bit processors only); Automatic picks PARDISO only for large models on the processor.'
+              'Intel / AMD 64-bit processors only); Automatic picks one of them only for large models on the processor.'
               f'{_HOST_DIRECT_MIXED_TIP}'),
     _pivoting_param('back_end', ('auto', 'scipy_splu')),
 )
@@ -359,9 +360,9 @@ def _create_sparse_direct(ctx, request):
 
 
 def _superlu_fallback_refusal(ctx):
-    """fallback_refusal hook of an 'auto' solver: in 3D no change from a refused cuDSS or PARDISO factor to host SuperLU
-    above its 3D size limit. Validation judged the size for the first back end only, SuperLU needs more memory than it
-    and does not estimate it. None in 2D (the runtime itself stops at the 2D limit)."""
+    """fallback_refusal hook of an 'auto' solver: in 3D no change from a refused cuDSS, PARDISO or MUMPS factor to host
+    SuperLU above its 3D size limit. Validation judged the size for the first back end only, SuperLU needs more memory
+    than it and does not estimate it. None in 2D (the runtime itself stops at the 2D limit)."""
     from .direct_estimates import SPLU_3D_LIMIT_UNKNOWNS
     if not ctx.spec.is_3d:
         return None
@@ -500,9 +501,10 @@ ARPACK_PARAMS = (
           choices=arpack_shift_invert.FACTORIZATIONS,
           choice_labels=tuple((name, _FACTORIZATION_LABELS[name]) for name in arpack_shift_invert.FACTORIZATIONS),
           help="LU of the shifted operator (the choices a role offers: its line under Roles by physics type). auto: "
-               "superlu, except: on the cpu backend with pydiso installed, pardiso for a (complex) symmetric operator "
+               "superlu, except: on the cpu backend pardiso (pydiso installed), else mumps (python-mumps installed), "
+               "for a (complex) symmetric operator "
                f"of at least {arpack_shift_invert.AUTO_EIGEN_MIN_UNKNOWNS:,} unknowns, decided by the first one the "
-               "solver factorises, a PARDISO refusal then switching it to superlu with a warning (em_modes on tensor "
+               "solver factorises, a refusal then switching it to superlu with a warning (em_modes on tensor "
                "meshes, EME sections and Bloch phases have no symmetric operator: superlu); on the gpu backend with "
                "nvmath-python the cuDSS factor that line names per mesh kind "
                "(e.g. solid_mechanics_3d on tetrahedra: cudss), where a cuDSS refusal (zero pivot, missed accuracy, "
@@ -526,8 +528,8 @@ ARPACK_PARAMS = (
           tip='Which direct solver the eigenvalue search uses for its repeated solves near the target.\n\n'
               '- Automatic: the direct solver on the processor. On the graphics card with nvmath-python installed, '
               'GPU cuDSS takes vibration and membrane modes on finite element meshes, 3D light resonances and '
-              'waveguide modes on rectangular meshes; a model it refuses goes back to the processor. On the processor '
-              'with pydiso installed, Intel PARDISO takes most searches of '
+              'waveguide modes on rectangular meshes; a model it refuses goes back to the processor. On the processor, '
+              'Intel PARDISO (pydiso installed) or else MUMPS (python-mumps installed) takes most searches of '
               f'{arpack_shift_invert.AUTO_EIGEN_MIN_UNKNOWNS:,} unknowns or more.\n'
               '- Direct solver on the processor (SuperLU): works everywhere, limited by computer memory.\n'
               '- GPU cuDSS: often much faster on large 3D models, limited by graphics card memory; needs '
@@ -537,7 +539,7 @@ ARPACK_PARAMS = (
               'accuracy.\n'
               f'- {_GUI_HOST_LIBRARIES} on the processor: exact factorisation using every processor core, often '
               'faster than host SuperLU on large models; needs the optional python-mumps or pydiso package; Automatic '
-              'picks PARDISO only, for larger models on the processor.'
+              'picks one of them for larger models on the processor.'
               f'{_HOST_FACTORIZATION_MIXED_TIP}'),
     _pivoting_param('factorization', ('auto', 'superlu')),
 )

@@ -28,6 +28,7 @@ from ...model.definition_periodic import enabled_periodic
 from ...model.geometry import SHEET_KIND
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS, mesh_factor_entries
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import circuit_port_count, external_circuit_feature, validate_circuit_drive
@@ -824,10 +825,12 @@ def _validate_ac_3d(vctx, physics_spec, settings_values):
         elif unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
             issues.append(Issue('error', path, f'{unknowns:,} complex unknowns exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} '
                                                'limit of the host direct solver: coarsen the mesh away from the '
-                                               'conductors, use linear elements or run on the gpu with cuDSS'))
+                                               'conductors, use linear elements or run on the gpu with cuDSS, or take '
+                                               f'{host_library_remedy()}'))
         elif unknowns > SPLU_VECTOR_3D_WARN_UNKNOWNS:
             issues.append(Issue('warning', path, f'{unknowns:,} complex unknowns: the host direct factor needs many GB '
-                                                 'and minutes; consider cuDSS on the gpu backend'))
+                                                 'and minutes; consider cuDSS on the gpu backend, '
+                                                 f'or {host_library_remedy()}'))
     if not everywhere and reports_model_checks(vctx, physics_spec, MAGNETIC_AC_3D_TYPE_NAME) and not any(
             conducts(properties, vctx.parameters, 'sigma_dc') or sets_london_depth(properties, vctx.parameters)
             for _, properties, _ in selected_material_data(vctx.spec)):

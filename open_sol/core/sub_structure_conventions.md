@@ -268,6 +268,9 @@ Ops:
 - A new op needs its curve in `run_profile`. An engine that switches to another primitive needs its own curve; another
   operator or fill is the caller's `scale`, never an extra curve.
 - One-block `cp.ReductionKernel`s are underpriced: the 'dot' curve times the multi-block dot.
+- Beyond its last point a host direct curve goes on as a n + b n^p, p counted from the elimination order
+  (`_DISSECTION_GROWTH`, `_MINIMUM_DEGREE_GROWTH`), never by the slope of its last points: a new curve takes a prefix of
+  HOST_DIRECT_CURVE_PREFIXES.
 - Host direct curves come from the cpu profile only: `profile --backend gpu` alone leaves those items not estimated.
 
 Profiles:

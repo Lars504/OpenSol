@@ -47,7 +47,7 @@ from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATI
 from ...solvers.device_matrices import device_matrix_bytes, device_product_bytes
 from ...solvers.direct_estimates import mesh_factor_entries, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
 from ...solvers.host_direct import (HOST_DIRECT_BACK_ENDS, double_of, factor_label, host_direct_precision,
-                                    solver_host_bytes, superlu_bytes_scale)
+                                    host_library_remedy, solver_host_bytes, superlu_bytes_scale)
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, device_pencil_bytes
 from ...solvers.solve_steps import STIFFNESS_MASS_PENCIL, frequency_sweep_steps, shift_invert_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
@@ -1234,11 +1234,11 @@ def _solver_issues(vctx, physics_spec, settings_values, path, one_d) -> list:
     if vctx.study_type in (*_DRIVEN_STUDIES, TIME_DEPENDENT_STUDY):
         role = 'linear'
         remedy = ("assign a sparse_direct solver node with back_end 'cudss' or 'cudss_mixed' (GPU backend) as the "
-                  "membrane's linear solver, or coarsen the mesh")
+                  "membrane's linear solver, coarsen the mesh or take " + host_library_remedy())
     elif vctx.study_type == EIGENFREQUENCY_STUDY:
         role = 'eigen'
         remedy = ("assign an arpack_shift_invert solver node with factorization 'cudss' (GPU backend) as the "
-                  "membrane's eigen solver, or coarsen the mesh")
+                  "membrane's eigen solver, coarsen the mesh or take " + host_library_remedy())
     else:
         return []
     order = element_order(settings_values)
@@ -1737,7 +1737,8 @@ def _memory_estimate(settings_values, mesh, context):
                        int(library_bytes * superlu_bytes_scale(scaled, symmetric=True, complex_values=complex_values))),
                       (solver_item(role, f'{label} solver copies (equilibrated operator, row scale; mixed: GMRES '
                                          'vectors)'),
-                       solver_host_bytes(dofs, entries, complex_values=complex_values, mixed=mixed, symmetric=True))]
+                       solver_host_bytes(dofs, entries, complex_values=complex_values, mixed=mixed, symmetric=True,
+                                         library=scaled))]
         names['factor'] += [label for label, _ in host_items]
         if study in _DRIVEN_STUDIES:   # fem.harmonic's sparse_direct.HostPencil: K, M in their own dtype
             host_items.append((solver_item(role, f'{label} host pencil terms (K, M values on the free pattern)'),

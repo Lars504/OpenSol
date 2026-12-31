@@ -17,6 +17,7 @@ from ...model.definition_helpers import (build_refusal_issues, coupling_target, 
                                          reports_model_checks, superlu_sized, validate_points_inside)
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS, mesh_factor_entries
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
@@ -153,10 +154,12 @@ def _validate_h_ac_3d(vctx, physics_spec, settings_values):
             if unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
                 issues.append(Issue('error', path, f'{unknowns:,} complex unknowns exceed the '
                                                    f'{SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host direct '
-                                                   'solver: coarsen the mesh or run on the gpu with cuDSS'))
+                                                   'solver: coarsen the mesh or run on the gpu with cuDSS, or take '
+                                                   f'{host_library_remedy()}'))
             elif unknowns > SPLU_VECTOR_3D_WARN_UNKNOWNS:
                 issues.append(Issue('warning', path, f'{unknowns:,} complex unknowns: the host direct factor needs '
-                                                     'many GB and minutes; consider cuDSS on the gpu backend'))
+                                                     'many GB and minutes; consider cuDSS on the gpu backend, '
+                                                     f'or {host_library_remedy()}'))
         issues.extend(h_ac_air_issues(mesh, settings_values, path))
     return issues
 

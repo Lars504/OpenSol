@@ -113,10 +113,10 @@ def _pivots(values) -> bool:
 
 
 def _size_decides(values, backend) -> bool:
-    """Whether a library setting still 'auto' may become PARDISO by the size of the system (processor only)."""
-    from ..solvers.host_direct import host_direct_available
+    """Whether a library setting still 'auto' may become PARDISO / MUMPS by the size of the system (processor only)."""
+    from ..solvers.host_direct import automatic_library
     return (backend == 'cpu' and any(values.get(name) == AUTOMATIC for name in ('back_end', 'factorization'))
-            and host_direct_available('pardiso'))
+            and bool(automatic_library()))
 
 
 def solver_boxes(spec, registry, parameters=None) -> list:

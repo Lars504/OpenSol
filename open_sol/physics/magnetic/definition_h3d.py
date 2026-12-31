@@ -26,6 +26,7 @@ from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, build_ref
 from ...model.geometry import resolve_geometry
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS, mesh_factor_entries
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, DEFAULT_TIME_TOLERANCE, EXTERNAL_CIRCUIT_FEATURE,
@@ -321,11 +322,13 @@ def _validate_h3d(vctx, physics_spec, settings_values):
             if unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
                 issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the '
                                                    f'{SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host direct '
-                                                   'solver: coarsen the mesh or run on the gpu with cuDSS'))
+                                                   'solver: coarsen the mesh or run on the gpu with cuDSS, or take '
+                                                   f'{host_library_remedy()}'))
             elif unknowns > SPLU_VECTOR_3D_WARN_UNKNOWNS:
                 issues.append(Issue('warning', path, f'{unknowns:,} unknowns: a Newton iteration whose CG '
                                                      're-solve on the kept factor fails refactorises a host '
-                                                     'factor of many GB; consider cuDSS on the gpu backend'))
+                                                     'factor of many GB; consider cuDSS on the gpu backend, '
+                                                     f'or {host_library_remedy()}'))
         rho = (settings_values or {}).get('air_resistivity', _AIR_RESISTIVITY)
         step = (settings_values or {}).get('time_step')
         if isinstance(rho, (int, float)) and isinstance(step, (int, float)) and mesh.dx_min > 0.0:

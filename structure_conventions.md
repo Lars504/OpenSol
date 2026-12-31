@@ -61,6 +61,9 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   A plain exception only where nothing can be computed. A result that is only approximate warns (`ModelCheck.warn`).
 - An exception class with its own `__init__` or attributes has `core.picklable_error.PicklableError` as its first base:
   a worker process that raises one that cannot be pickled hangs its pool (selftest `picklable_errors`).
+- A refusal whose only reason is too little free memory raises `core.memory_shortage.MemoryRefusedError` (a ValueError;
+  a validation Issue: its `memory`) with the MemoryShortage: scripts try such a run again, a plain ValueError reads as a
+  bad design. Raised inside `except`, another error does not count as a memory failure; `raise ... from` one does.
 - Study names, mesh kinds, faces and mirror signs come from their constants, never as literals, self-tests included:
   `model.schema.*_STUDY`, `core.constants.TENSOR_MESH / TRIANGLE_MESH / TETRAHEDRON_MESH / FACES / FACES_3D`,
   `core.mirror.MIRROR_SIGNS`. Literals stay for physics and feature type names, texts, and the modules kept free of
@@ -223,8 +226,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - A host SuperLU factor goes through `SparseDirectSolver`, or a direct `splu` runs inside
   `host_direct.limited_blas_threads(sparse_direct.SUPERLU_BLAS_THREADS)` and solves by `sparse_direct.superlu_solve`:
   with threaded BLAS it is 3x slower on an idle machine, 50 to 300x on a loaded one.
-- 'auto' may become PARDISO: code that branches on `runtime.back_end`, or on the `factorization` of an eigen solver,
-  calls `hint_unknowns(n)` (eigen: `hint_unknowns(n, symmetric=...)`) first.
+- 'auto' may become PARDISO or MUMPS: code that branches on `runtime.back_end`, or on the `factorization` of an eigen
+  solver, calls `hint_unknowns(n)` (eigen: `hint_unknowns(n, symmetric=...)`) first.
 - Refactor one pencil at many frequencies by `SparseDirectSolver.pencil` and `factorize_pencil`, never by building
   A(omega) on the host for `factorize_host`: its host checks cost more than the factorisation (250 of 370 ms).
 

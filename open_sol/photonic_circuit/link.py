@@ -24,6 +24,7 @@ import numpy as np
 
 from ..circuit import Circuit, termination
 from ..core.host_memory import available_bytes
+from ..core.memory_shortage import host_shortage
 from ..photonic_link.eye import count_errors, estimate_ber, eye_diagram, eye_levels
 from ..photonic_link.modulators import continuous_wave, optical_waveform
 from .document import LINK
@@ -488,7 +489,8 @@ def _check_memory(checked, components, connections, external, faces, size, step)
     if room is not None and needed > 0.8 * room:
         checked.add('error', ('analysis', LINK, 'pattern_order'),
                     f'the link needs about {needed / 1e9:.3g} GB of memory, {room / 1e9:.3g} GB are free: use a '
-                    'shorter pattern, fewer samples per symbol or fewer noisy repeats, and a shorter laser run-in')
+                    'shorter pattern, fewer samples per symbol or fewer noisy repeats, and a shorter laser run-in',
+                    memory=host_shortage(needed, room))
         checked.raise_errors()
 
 

@@ -189,7 +189,7 @@ def _library_factor_bytes(size, points, library, complex_values=False, symmetric
         1.0 if complex_values else FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES)
     return int(values * superlu_bytes_scale(library, symmetric=symmetric, complex_values=complex_values)
                ) + solver_host_bytes(unknowns, entries, complex_values=complex_values, symmetric=symmetric,
-                                     mixed=host_direct_precision(library) == 'mixed')
+                                     mixed=host_direct_precision(library) == 'mixed', library=library)
 
 
 def _pairs(settings_values, context) -> int:

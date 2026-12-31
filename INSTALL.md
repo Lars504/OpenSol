@@ -11,8 +11,8 @@ Run the commands in an **Anaconda Prompt** (Windows) or a terminal with conda on
 | Level | Packages | What it means |
 |---|---|---|
 | Essential | numpy, scipy, matplotlib, threadpoolctl (+ PySide6, pyqtgraph for the Qt GUI only; the browser GUI needs neither) | open_sol does not run without them; scipy holds the CPU backend and the host direct solvers (SuperLU, ARPACK), there is no fallback; threadpoolctl lets open_sol set the BLAS threads itself (host SuperLU runs about 3 times slower without it) |
-| Preferred | numba and pydiso (CPU, pydiso on Intel / AMD 64-bit only); cupy and nvmath-python (NVIDIA GPU) | used on their own once installed (Automatic solvers pick them, nothing to set: PARDISO on the CPU for linear solves of 100 000 unknowns or more and most eigenmode searches of 15 000 or more); without them the same models run, slower or on the CPU only |
-| Optional | python-mumps, gmsh, psutil | used only where a solver node or mesh setting selects them (MUMPS, gmsh; on a Linux server gmsh also needs system libraries: 7a); psutil only refines a RAM reading |
+| Preferred | numba and pydiso (CPU, pydiso on Intel / AMD 64-bit only; python-mumps on ARM and macOS instead); cupy and nvmath-python (NVIDIA GPU) | used on their own once installed (Automatic solvers pick them, nothing to set: PARDISO, else MUMPS, on the CPU for linear solves of 100 000 unknowns or more and most eigenmode searches of 15 000 or more); without them the same models run, slower or on the CPU only |
+| Optional | python-mumps beside pydiso, gmsh, psutil | used only where a solver node or mesh setting selects them (MUMPS, gmsh; on a Linux server gmsh also needs system libraries: 7a); psutil only refines a RAM reading |
 
 Install the essential packages (step 2), then the preferred ones your machine can use (step 3, step 6, pydiso in
 step 7b), and an optional one only when a model asks for it (step 7).
@@ -203,8 +203,8 @@ python -c "from open_sol.solvers.cudss_factor import cudss_available; print(cuds
 
 ## 7. Optional packages
 
-Apart from PARDISO (pydiso, picked by Automatic for larger CPU models: 7b), none of these is chosen on its own:
-install one when a model or solver node asks for it.
+Apart from PARDISO and MUMPS (Automatic picks one of them for larger CPU models: 7b), none of these is chosen on its
+own: install one when a model or solver node asks for it.
 
 ### 7a. gmsh and psutil
 
@@ -228,6 +228,8 @@ object file`. On Debian and Ubuntu this brings all of them:
 sudo apt-get install libglu1-mesa libgl1 libxcursor1 libxinerama1 libxft2 libgomp1
 ```
 
+On ARM Linux pip has no gmsh package: use the conda-forge line above or `sudo apt-get install gmsh`.
+
 Check it: `gmsh --version` prints a version number.
 
 ### 7b. Multicore direct solvers on the CPU (MUMPS, PARDISO)
@@ -235,24 +237,43 @@ Check it: `gmsh --version` prints a version number.
 Two host sparse direct solvers use several processor cores: MUMPS and Intel MKL PARDISO. A solver node selects them
 (`sparse_direct` back_end / `arpack_shift_invert` factorization `mumps` or `pardiso`, and their `_mixed`
 single-precision variants) where the physics offers them, on both the CPU and the GPU backend (the factor stays in
-host memory). Automatic picks PARDISO by itself on the CPU backend in two cases:
+host memory). Automatic picks PARDISO by itself on the CPU backend, or MUMPS where PARDISO is not
+installed, in two cases:
 
-- a linear solve of 100 000 unknowns or more (2 to 30 times faster than SuperLU there);
-- an eigenmode search of 15 000 unknowns or more whose matrix is symmetric (repeated solves up to 3 times faster in
-  2D, 2 to 8 times in 3D). Waveguide modes on rectangular meshes and models with a Bloch phase have no symmetric matrix
-  and stay on SuperLU.
+- a linear solve of 100 000 unknowns or more (PARDISO: 2 to 30 times faster than SuperLU there);
+- an eigenmode search of 15 000 unknowns or more whose matrix is symmetric (PARDISO: repeated solves up to 3 times
+  faster in 2D, 2 to 8 times in 3D). Waveguide modes on rectangular meshes and models with a Bloch phase have no
+  symmetric matrix and stay on SuperLU.
 
-Smaller models stay on SuperLU, which is as fast for them, and a PARDISO refusal switches to SuperLU with a warning. So
-pydiso is worth installing on any x86-64 machine; MUMPS is never picked by Automatic. Without the package a node that
-names it is a validation error and its self-tests pass as skipped. Install either, both or neither.
+Smaller models stay on SuperLU, which is as fast for them, and a refusal of either library switches to SuperLU with a
+warning. So install pydiso on Windows and Linux with an Intel or AMD processor, and python-mumps where pydiso has no
+build (ARM processors such as Apple silicon, macOS). With both installed Automatic takes PARDISO. MUMPS needs about as
+much memory as PARDISO, half to three quarters of SuperLU's in 3D; measured on one thread it is 3 to 6 times faster than
+SuperLU in 3D at 50 000 unknowns, and about even in 2D (at most 1.5 times slower for one factorisation of a scalar field
+such as temperature, 2 to 5 times faster when it factorises again). Without the package a node that names it is a
+validation error and its self-tests pass as skipped.
 
 **MUMPS (python-mumps).** python-mumps is a BSD-licensed wrapper of MUMPS (CeCILL-C licence, LGPL-like; neither is
-bundled with open_sol). conda-forge ships both prebuilt; `pip install python-mumps` builds the wrapper against a MUMPS
-installation of your own.
+bundled with open_sol). conda-forge ships both prebuilt:
 
 ```bash
 conda install -c conda-forge python-mumps
 ```
+
+pip builds the wrapper against a MUMPS of your own (Python 3.12 or newer) and finds that through pkg-config files, which
+the Debian / Ubuntu package does not have: `MUMPS dependency not found: dmumps_seq`. Four small files help (tried on
+Ubuntu 24.04):
+
+```bash
+sudo apt-get install libmumps-seq-dev pkg-config gcc
+mkdir -p mumps_pc
+for x in s d c z; do
+  printf 'Name: %smumps_seq\nDescription: MUMPS\nVersion: 5\nLibs: -l%smumps_seq\n' $x $x > mumps_pc/${x}mumps_seq.pc
+done
+PKG_CONFIG_PATH="$PWD/mumps_pc" pip install python-mumps
+```
+
+The folder `mumps_pc` can be deleted afterwards.
 
 Check it (prints True):
 
@@ -299,21 +320,28 @@ Use Python 3.12 or newer (on 3.11 leave out `pydiso`: step 1). In the repository
 ```bash
 python3 -m venv env
 source env/bin/activate
-pip install numpy scipy matplotlib threadpoolctl numba pydiso
+pip install numpy scipy matplotlib threadpoolctl
 pip install -e . --no-deps
+pip install numba
+pip install pydiso
 python -m open_sol selftest templates_validate
 ```
+
+Keep each optional package on a line of its own: when pip has no package of one for your machine, it installs nothing of
+that line.
 
 On Windows (Command Prompt) the first two lines are `py -m venv env` and `env\Scripts\activate`; the rest is the same.
 Activate the environment again in every new prompt.
 
-- Leave out `pydiso` on ARM processors (Apple silicon, ARM Linux or Windows) and on macOS: its wheels are for Linux and
-  Windows on Intel / AMD 64-bit only. open_sol then uses SuperLU.
-- NVIDIA GPU: `pip install "cupy-cuda12x" "nvmath-python[cu12]"` (step 6: route 2 needs the CUDA Toolkit).
-- `pip install gmsh`, only for models that select it. If open_sol does not find it, set `OPEN_SOL_GMSH` to the path of
-  the gmsh program (from gmsh.info, for example). Linux: its system libraries are listed in 7a.
-- `pip install psutil`, and for the Qt GUI `pip install PySide6 pyqtgraph`, as in the steps above. MUMPS is easier with
-  conda (step 7b).
+- `pydiso` fails on ARM processors (Apple silicon, ARM Linux or Windows) and on macOS: its wheels are for Linux and
+  Windows on Intel / AMD 64-bit only. Go on without it: open_sol then uses SuperLU.
+- NVIDIA GPU: `pip install cupy-cuda12x`, then `pip install "nvmath-python[cu12]"` (step 6: route 2 needs the CUDA
+  Toolkit).
+- `pip install gmsh`, only for models that select it (not on ARM Linux or Windows: 7a). If open_sol does not find it,
+  set `OPEN_SOL_GMSH` to the path of the gmsh program (from gmsh.info, for example). Linux: its system libraries
+  are listed in 7a.
+- `pip install psutil`, and for the Qt GUI `pip install PySide6 pyqtgraph`, as in the steps above. MUMPS needs a
+  few more lines, or conda (step 7b).
 
 To remove everything delete the folder `env`.
 

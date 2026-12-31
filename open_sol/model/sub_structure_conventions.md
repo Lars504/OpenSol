@@ -42,7 +42,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - The description of a feature with a result names the series, columns or extra keys as they are spelled in the dict.
 - A new kind of entry in `describe._reference` is found by a search only after an `_add_*` line in
   `describe_search._entries`. `SYNONYMS` holds only words that no text has; `SENSES` those that mean something else
-  beside a certain word ('vortex lifetime').
+  beside a certain word ('vortex lifetime'); `PURPOSES` leads a whole phrase to the topic that does it when its words
+  are names of other things ('tolerances', 'yield').
 - Which features belong together for a goal is a `GoalTable` a definition module registers (`register_goals`; chapter
   'goals', `describe_goals`). Names in its texts go in backticks: describe checks those against the parts of the goal. A
   search with none of the `subjects` of a table ranks its goals behind the best other hit.
@@ -389,8 +390,8 @@ Masks and paint order:
   option adds its solid there and its twins in fem.gmsh3d, and is told to users in `schema.GMSH_SHAPES_TEXT` /
   `GMSH_SIZES_TEXT` only (help texts quote them).
 - `check` starts gmsh (`gmsh_io.gmsh_start_problem`, once per process) only for a mesh with mesher gmsh.
-- gmsh counts are estimates (TETRAHEDRON_FILL, uncalibrated); builtin and polar swept counts are exact, since mesher and
-  estimate share `builtin_axis_edges` / `polar_sizing`.
+- gmsh counts are estimates (volume fill + layers at every region face and curved wall: `_tetrahedron_estimate`);
+  builtin and polar swept counts are exact, since mesher and estimate share `builtin_axis_edges` / `polar_sizing`.
 - A physics whose unknowns live on part of the mesh scales its estimate by `material_elements` (elements per material by
   the builder's rule, exact once the mesh is built; solids: `definition_common.solid_share` with the ring of an elastic
   PML).
@@ -843,6 +844,8 @@ Masks and paint order:
   `coupling_target`, `material_follows_state`; `TimeContext.static_solves` for a stationary fixed point.
 - Items counted from the code of another module change with that code: `scalar_harmonic_build_items` and
   `harmonic_frequency_items` with fem (dofs, elements, assembly, harmonic), `snapshot_read_items` with fem.sampling.
+- A run time on element counts that are not built yet names its meshes (`TimeEstimate.guessed_meshes`, shown by
+  `caveat_text`); `check` builds them when that time is long (`check_report.MESH_FOR_TIME_SECONDS`).
 - `estimate_overheads` (build and output) stays outside `estimate_time`: time_check and study totals never hold it.
 - Every owner of memory items gets a build item ('build of <owner>'), so a host item that is allocated only in the study
   is priced as build work too. Heavy build work that no counter times goes into `PhysicsType.build_time_estimate`.

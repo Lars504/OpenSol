@@ -27,6 +27,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from ...core.picklable_error import PicklableError
 from .snap_through import RATE_LAWS, TOLD_SNAPS, IncrementTrace, Jump, NotConverged
 
 FLOW_STEPS = 400            # damped steps of one snap at most
@@ -39,7 +40,7 @@ _SETTINGS = ('point', 'normal', 'axis')   # arrays of a contact that are setting
 _FUNCTIONS = ('motion', 'pressure', 'thermal', 'check')   # attributes of a contact that belong to its own model
 
 
-class SnapAhead(Exception):
+class SnapAhead(PicklableError, Exception):
     """The equilibrium ends in the increment [start, end] of a quasi-static time step (_step_march goes over it);
     before: the state at `start`, jump: where, None: Newton fails (reason)."""
 

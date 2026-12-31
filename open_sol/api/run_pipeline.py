@@ -15,6 +15,7 @@ import numpy as np
 from .. import __version__
 from ..core import gpu_memory, host_memory
 from ..core.backend import default_backend_name
+from ..core.memory_shortage import MemoryShortage, NotEnoughMemoryError, shortage_of, worst_shortage
 from ..core.picklable_error import PicklableError
 from ..core.renderer import primary_field_info
 from ..core.run_times import checked_level
@@ -69,6 +70,22 @@ class RunError(PicklableError, Exception):
         self.results = results
 
 
+class RunMemoryError(NotEnoughMemoryError, RunError):
+    """RunError of a run that only too little free memory stopped (a refusal before the build or a failed allocation),
+    so the model can be good and a later try can pass: where, needed_bytes, available_bytes, total_bytes."""
+
+    def __init__(self, message, traceback_text, warnings=(), errors=(), results=None, shortage=None):
+        RunError.__init__(self, message, traceback_text, warnings, errors, results)
+        self.shortage = shortage
+
+
+def _run_error(shortage, message, traceback_text, warnings, errors, results=None):
+    """RunError, or RunMemoryError with the MemoryShortage `shortage`."""
+    if shortage is None:
+        return RunError(message, traceback_text, warnings, errors, results)
+    return RunMemoryError(message, traceback_text, warnings, errors, results, shortage)
+
+
 def _warnings_text(messages) -> str:
     """The warnings that came before a failure, for the text of its exception; '' without any."""
     return ''.join(['\nWarnings before it failed:', *(f'\n- {message}' for message in messages)]) if messages else ''
@@ -101,7 +118,10 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     stopped). raise_on_failure sets when it raises: None (default) for 'failed'; True for 'partial' too; False never:
     with out_dir a failed run returns its Results with status 'failed'. Without out_dir there is no report to look at:
     whatever raise_on_failure is, an invalid model or a failed build raises its own exception (ValueError, KeyError of
-    an unknown parameter, ModelError, no GPU budget: RuntimeError) and a failed study RunError."""
+    an unknown parameter, ModelError, no GPU budget: RuntimeError) and a failed study RunError. When only the memory
+    free at that moment was too small, every one of them is a NotEnoughMemoryError as well (ModelMemoryError,
+    RunMemoryError; open_sol.NotEnoughMemoryError) with where, needed_bytes, available_bytes and total_bytes, and the
+    summary has them as 'memory_shortage': a script that runs designs side by side can try such a one again later."""
     if raise_on_failure not in (None, True, False):
         raise ValueError(f'raise_on_failure must be None, True or False, got {raise_on_failure!r}')
     if progress is True:
@@ -175,7 +195,8 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
         issues = spec_issues or ([] if collector.build_failure is None else list(collector.build_failure.issues))
         outcome = _RunOutcome(status, message, traceback_text,
                               final.summary if isinstance(final, StudyFinished) else None, issues,
-                              _model_file(spec), wall_time, final.run_times if isinstance(final, StudyFailed) else None)
+                              _model_file(spec), wall_time, final.run_times if isinstance(final, StudyFailed) else None,
+                              final.memory_shortage if isinstance(final, StudyFailed) else None)
         collector.new_stage('figures and files')
         _post_run(results, outcome, collector, figures, save_arrays, written_files, html)
         _add_to_history(source, results._data.summary, input_spec)
@@ -184,7 +205,8 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
         interrupted = exc
     except BaseException as exc:   # no report: the process may live on (a notebook), so the file must say so
         if collector.status_file is not None:
-            collector.status_file.ended(_error_text(exc))
+            shortage = shortage_of(exc)
+            collector.status_file.ended(_error_text(exc), None if shortage is None else shortage.record())
         raise
     if interrupted is not None:
         _after_interrupt(collector, tracker, results, out_dir, written_files)
@@ -192,8 +214,9 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     if results.status in {None: ('failed',), True: ('failed', 'partial'), False: ()}[raise_on_failure]:
         results.close()   # nobody else will: the exception keeps its host copies only
         summary = results.summary()
-        error = RunError(summary.get('message') or f'the run ended {results.status}',
-                         summary.get('traceback') or outcome.traceback, collector.warnings, collector.errors, results)
+        error = _run_error(_shortage(summary.get('memory_shortage')),
+                           summary.get('message') or f'the run ended {results.status}',
+                           summary.get('traceback') or outcome.traceback, collector.warnings, collector.errors, results)
         if out_dir is not None:
             error.add_note(f'The report of the run is in {out_dir}; raise_on_failure=False returns its Results '
                            'instead of raising.')
@@ -253,6 +276,7 @@ class _RunOutcome:
     model_file: str | None
     wall_time: float
     failed_run_times: dict | None = None   # StudyFailed.run_times (core.run_times)
+    failed_shortage: MemoryShortage | None = None   # StudyFailed.memory_shortage
 
 
 class _Collector:
@@ -524,15 +548,20 @@ def _unconverged_text(study_summary):
 
 def _raise_failure(session, collector, recorder, message, traceback_text):
     """No out_dir and a failed run: close the session nobody will receive, then re-raise the failed build's own
-    exception (frames cleared, the warnings as a note) when no build succeeded, else raise RunError."""
+    exception (frames cleared, the warnings as a note; a bare allocation failure as RunMemoryError) when no build
+    succeeded, else raise RunError."""
     release_session(None, session, emit=collector.emit)
     if collector.built_summary is None and recorder.exception is not None:
         build_exception = recorder.exception
         gpu_memory.drop_exception_frames(build_exception)   # build_session's frame has finished since it was kept
         if collector.warnings:
             build_exception.add_note(_warnings_text(collector.warnings).lstrip())
-        raise build_exception
-    raise RunError(message, traceback_text, collector.warnings, collector.errors)
+        shortage = None if isinstance(build_exception, NotEnoughMemoryError) else shortage_of(build_exception)
+        if shortage is None:
+            raise build_exception
+        raise _run_error(shortage, message, traceback_text, collector.warnings, collector.errors) from build_exception
+    raise _run_error(getattr(collector.final_event, 'memory_shortage', None), message, traceback_text,
+                     collector.warnings, collector.errors)
 
 
 def _after_interrupt(collector, tracker, results, out_dir, written_files):
@@ -580,7 +609,7 @@ def _post_run(results, outcome, collector, figures, save_arrays, written_files, 
     """Summary + host cache, figures, web page and save. With out_dir a failure here becomes a minimal summary.json +
     log.txt; without, it propagates after the session was closed."""
     out_dir = results.out_dir
-    stage_exception, failure_text, failure_traceback = None, None, ''
+    stage_exception, failure_text, failure_traceback, shortage = None, None, '', None
     try:
         # save() and, without out_dir, the caller's close() would stack them anyway: fetch every frequency once
         stack_dft = save_arrays
@@ -597,7 +626,7 @@ def _post_run(results, outcome, collector, figures, save_arrays, written_files, 
             stage_exception = exc
         else:   # text only: the session stays usable for the returned Results
             failure_text = f'post-run failure: {_error_text(exc)}'
-            failure_traceback = traceback.format_exc()
+            failure_traceback, shortage = traceback.format_exc(), shortage_of(exc)
     if stage_exception is not None:
         results._close(copy_to_host=False)   # nobody receives this Results
         raise stage_exception
@@ -607,7 +636,7 @@ def _post_run(results, outcome, collector, figures, save_arrays, written_files, 
         results.status = 'failed'
         results._data.summary = _write_fallback_report(out_dir, 'failed', f'{failure_text}; {study_text}',
                                                        collector.errors, failure_traceback, written_files,
-                                                       results._data.figure_files, collector.lines)
+                                                       results._data.figure_files, collector.lines, shortage)
 
 
 def save_session_run(directory, spec, session, build_summary, study_summary, log_entries, model_file=None,
@@ -727,6 +756,7 @@ def _run_summary(results, outcome, collector, stack_dft):
             if text.rstrip() not in known:
                 collector.add_line('warning', text)
     conservation = _conservation(results, outcome, collector)   # may turn the status 'failed': before the dict
+    shortage = _memory_shortage(outcome)
     summary = {
         'open_sol_version': __version__,
         'status': outcome.status,
@@ -753,6 +783,7 @@ def _run_summary(results, outcome, collector, stack_dft):
         'errors': list(collector.errors),
         'issues': [_issue_record(issue) for issue in outcome.issues],
         'traceback': outcome.traceback,
+        'memory_shortage': None if shortage is None else shortage.record(),
         'memory': _memory_record(build_summary),
         'failed_build_memory': None if collector.build_failure is None else collector.build_failure.build_memory,
         'derived': dict.fromkeys(study.get('derived', {}), math.nan) if unsolved else dict(study.get('derived', {})),
@@ -786,6 +817,27 @@ def _run_summary(results, outcome, collector, stack_dft):
             summary[key] = json_safe(study[key])
     summary['files'] = None   # set by results_io.save_results
     return summary
+
+
+def _memory_shortage(outcome):
+    """MemoryShortage of a run that only too little memory stopped, wholly ('failed') or in every one of its lost
+    values ('partial'); else None."""
+    if outcome.status == 'failed':
+        return outcome.failed_shortage
+    if outcome.status != 'partial':
+        return None
+    sweep, report = (outcome.study_summary.get(key) for key in ('sweep', 'parameter_study'))
+    if sweep is not None:
+        records = [entry['memory_shortage'] for entry in sweep['failed']]
+    else:
+        table = report['table']
+        records = [record for status, record in zip(table['status'], table['memory_shortage']) if status == 'failed']
+    return worst_shortage(map(_shortage, records))
+
+
+def _shortage(record):
+    """The MemoryShortage of its record; None for None."""
+    return None if record is None else MemoryShortage(**record)
 
 
 def _conservation(results, outcome, collector):
@@ -998,8 +1050,8 @@ def _sweep_record(sweep, curve_errors, collector):
             'error': {name: list(values) for name, values in sweep.get('error', {}).items()},
             'curve_error': curve_errors,
             'results': _result_digest_list(sweep['results'], collector, lambda index: f'sweep value {index}'),
-            'failed': [{'index': entry['index'], 'value': float(entry['value']), 'message': entry['message']}
-                       for entry in sweep['failed']],
+            'failed': [{'index': entry['index'], 'value': float(entry['value']), 'message': entry['message'],
+                        'memory_shortage': entry['memory_shortage']} for entry in sweep['failed']],
             'converged': list(sweep['converged']),
             'derived_series': list(sweep.get('derived_series') or []), **kept_record,
             **({'resonance_window': list(sweep['resonance_window'])} if 'resonance_window' in sweep else {}),
@@ -1067,14 +1119,15 @@ def _write_web_page(results, collector, html):
 
 
 def _write_fallback_report(out_dir, status, message, errors, traceback_text, written_files, figure_files,
-                           log_lines):
+                           log_lines, shortage=None):
     """Minimal summary.json (plain values only) + log.txt after a post-run failure or an interrupt, returned; 'files'
     lists only what save_results wrote in this run. Never raises: an unwritable out_dir is noted in errors, files None."""
     files = {'summary': SUMMARY_FILE, 'log': LOG_FILE, 'arrays': written_files.get('arrays'),
              'meshes': written_files.get('meshes'), 'model': written_files.get('model'), 'figures': list(figure_files),
              'pages': []}
     summary = {'open_sol_version': __version__, 'status': status, 'message': message, 'errors': list(errors),
-               'traceback': traceback_text, 'files': files}
+               'traceback': traceback_text, 'memory_shortage': None if shortage is None else shortage.record(),
+               'files': files}
     try:   # log.txt first: summary.json names it
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / LOG_FILE).write_text(''.join(f'{line}\n' for line in log_lines), encoding='utf-8', newline='\n')

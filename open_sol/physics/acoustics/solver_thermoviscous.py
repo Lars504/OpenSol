@@ -313,7 +313,7 @@ class ThermoviscousAcousticsPhysics(DrivenPowerRecords, PhysicsSolver):
         n = space.n_dofs
         runtime = self.linear_solver
         if runtime is not None:
-            runtime.hint_unknowns(int(free.sum()))   # a cpu 'auto' decides SuperLU / PARDISO before the factor
+            runtime.hint_unknowns(int(free.sum()))   # a cpu 'auto' decides SuperLU / PARDISO / MUMPS before the factor
         empty = _to_csr([], [], [], (n, n))
         self.harmonic = HarmonicSystem(s0, None, empty, free, runtime=runtime,
                                        terms=(FrequencyTerm(s1, lambda omega: 1j * omega, 'j omega S1'),),

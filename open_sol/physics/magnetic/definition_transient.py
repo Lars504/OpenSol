@@ -25,7 +25,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
 from ...model.expressions import ExpressionError, compile_expression, error_message
 from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
-from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, mesh_factor_entries
+from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, host_curve_library, mesh_factor_entries
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end, scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, TIME_TOLERANCE_SETTING, circuit_probe_feature,
@@ -819,7 +820,8 @@ def _validate_transient(vctx, physics_spec, settings_values):
         unknowns = _unknowns(mesh)
         if unknowns > SPLU_LIMIT_UNKNOWNS:
             issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the '
-                                               'host direct solver: coarsen the mesh or run on the gpu with cuDSS'))
+                                               'host direct solver: coarsen the mesh or run on the gpu with cuDSS, or '
+                                               f'take {host_library_remedy()}'))
         elif unknowns > SPLU_WARN_UNKNOWNS:
             issues.append(Issue('warning', path, f'{unknowns:,} unknowns: every nonlinear Newton iteration '
                                                  'refactorises (or recycles) a host factor of many GB'))
@@ -1363,8 +1365,7 @@ def _time_estimate(settings_values, mesh, context):
     changed_operators = first_angles if condensed else iterations   # condensed: in all, else per step
     resolved = (context.solvers or {}).get('linear')
     choice = 'auto' if resolved is None else resolved.values.get('back_end', 'auto')
-    library = ('pardiso' if not on_cudss and expected_back_end(choice, 'cpu', n_unknowns=unknowns) == 'pardiso'
-               else 'superlu')
+    library = host_curve_library('' if on_cudss else expected_back_end(choice, 'cpu', n_unknowns=unknowns))
     if condensed:
         block_solve = (te.DeviceSolve(unknowns, 2, rhs=amplitudes) if on_cudss else
                        te.HostSolve(unknowns, 2, False, rhs=amplitudes, scale=FEM_FILL_FACTOR, library=library))

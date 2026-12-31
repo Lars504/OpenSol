@@ -179,7 +179,7 @@ def _check_sparse_direct(results_by_name):
         failed.append('cpu_auto_resolves_scipy_splu')
     _refused(failed, 'cpu_refuses_cusolver_qr',
              lambda: SparseDirectSolver(back_end='cusolver_qr', backend='cpu').back_end, ValueError)
-    _check_auto_pardiso_rule(failed, back_ends)
+    _check_auto_host_rule(failed, back_ends)
     _check_auto_eigen_rule(failed, back_ends)
     return _outcome(errors, failed, {'back_ends': back_ends, 'backends': list(backends)})
 
@@ -203,13 +203,14 @@ def _check_kept_factor_cg(rng, nx, ny, errors, failed) -> None:
 
 
 def refusing_solver():
-    """A cpu 'auto' SparseDirectSolver that its first operator size puts on PARDISO, whose factors miss their accuracy
-    check at the solve, as a refactorised one can (a stand-in: runs without pydiso); refused_factor() makes one."""
+    """A cpu 'auto' SparseDirectSolver that its first operator size puts on a host library, whose factors miss their
+    accuracy check at the solve, as a refactorised one can (a stand-in: runs without pydiso); refused_factor() makes
+    one."""
     from .host_direct import HostDirectAccuracyError
-    from .sparse_direct import AUTO_PARDISO_BACK_END, SparseDirectSolver
+    from .sparse_direct import SparseDirectSolver
 
     class RefusedFactor:
-        back_end = AUTO_PARDISO_BACK_END
+        back_end = 'pardiso'
         host_bytes = 0
 
         def solve_host(self, rhs, **options):
@@ -226,58 +227,70 @@ def refusing_solver():
         def hint_unknowns(self, n_unknowns):
             if self.auto_decided_unknowns is None:
                 self.auto_decided_unknowns = int(n_unknowns)
-                self._back_end, self.fallback_back_end = AUTO_PARDISO_BACK_END, 'scipy_splu'
+                self._back_end, self.fallback_back_end = 'pardiso', 'scipy_splu'
 
         def factorize_values(self, *args, **options):
-            if self.back_end == AUTO_PARDISO_BACK_END:
+            if self.back_end == 'pardiso':
                 return RefusedFactor()
             return super().factorize_values(*args, **options)
 
         def factorize_pencil(self, *args, **options):
-            if self.back_end == AUTO_PARDISO_BACK_END:
+            if self.back_end == 'pardiso':
                 return RefusedFactor()
             return super().factorize_pencil(*args, **options)
     return RefusingSolver(backend='cpu')
 
 
-def _check_auto_pardiso_rule(failed, back_ends) -> None:
-    """cpu 'auto' with pydiso: a 1e5-unknown hint decides PARDISO (with the SuperLU fallback, which a refusal takes), a
-    smaller one SuperLU; without pydiso both stay SuperLU (no factorisation run)."""
+def _check_auto_host_rule(failed, back_ends) -> None:
+    """cpu 'auto': a 1e5-unknown hint decides PARDISO, without pydiso MUMPS (with the SuperLU fallback, which a refusal
+    takes), a smaller one SuperLU, and without both libraries both stay SuperLU: every case with the libraries said to
+    be installed, then as on this machine (no factorisation run)."""
+    from unittest import mock
+    from . import host_direct
+    for installed, expected in ((('pardiso', 'mumps'), 'pardiso'), (('mumps',), 'mumps'), ((), 'scipy_splu')):
+        with mock.patch.object(host_direct, 'host_direct_available', installed.__contains__):
+            _check_auto_host_case(failed, back_ends, expected)
+    _check_auto_host_case(failed, back_ends, host_direct.automatic_library() or 'scipy_splu')
+
+
+def _check_auto_host_case(failed, back_ends, expected) -> None:
+    """_check_auto_host_rule with a large operator expected on the back end `expected`."""
     import warnings
     from .host_direct import HostDirectAccuracyError
-    from .sparse_direct import AUTO_PARDISO_MIN_UNKNOWNS, SparseDirectSolver, _auto_pardiso_available
+    from .sparse_direct import AUTO_HOST_MIN_UNKNOWNS, SparseDirectSolver, expected_back_end
     small, large = SparseDirectSolver(backend='cpu'), SparseDirectSolver(backend='cpu')
-    small.hint_unknowns(AUTO_PARDISO_MIN_UNKNOWNS - 1)
-    large.hint_unknowns(AUTO_PARDISO_MIN_UNKNOWNS)
+    small.hint_unknowns(AUTO_HOST_MIN_UNKNOWNS - 1)
+    large.hint_unknowns(AUTO_HOST_MIN_UNKNOWNS)
     back_ends.update(cpu_auto_small_hint=small.back_end, cpu_auto_large_hint=large.back_end)
     if small.back_end != 'scipy_splu':
         failed.append('cpu_auto_small_hint_resolves_scipy_splu')
-    if not _auto_pardiso_available():
-        if large.back_end != 'scipy_splu':
-            failed.append('cpu_auto_without_pydiso_resolves_scipy_splu')
+    if not large.back_end == expected_back_end('auto', 'cpu', AUTO_HOST_MIN_UNKNOWNS) == expected:
+        failed.append(f'cpu_auto_large_hint_resolves_{expected}')
         return
-    if large.back_end != 'pardiso' or large.fallback_back_end != 'scipy_splu':
-        failed.append('cpu_auto_large_hint_resolves_pardiso')
+    if expected == 'scipy_splu':
+        return
+    if large.fallback_back_end != 'scipy_splu':
+        failed.append(f'cpu_auto_{expected}_has_a_fallback')
         return
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', RuntimeWarning)
-        switched = large.fall_back(HostDirectAccuracyError('self-test refusal'), AUTO_PARDISO_MIN_UNKNOWNS)
+        switched = large.fall_back(HostDirectAccuracyError('self-test refusal'), AUTO_HOST_MIN_UNKNOWNS)
     if not switched or large.back_end != 'scipy_splu' or large.work_counters().get('auto_fallbacks') != 1:
-        failed.append('cpu_auto_pardiso_refusal_falls_back_to_scipy_splu')
+        failed.append(f'cpu_auto_{expected}_refusal_falls_back_to_scipy_splu')
 
 
 def _check_auto_eigen_rule(failed, back_ends) -> None:
     """Eigen 'auto' marked by schema.auto_back_end_values on the cpu: the runtime and the estimators'
-    expected_factorization decide alike by size and symmetry, once; a PARDISO refusal falls back to SuperLU; an
-    unmarked 'auto' stays SuperLU (no factorisation run)."""
+    expected_factorization decide alike by size and symmetry, once; a refusal of the host library falls back to SuperLU;
+    an unmarked 'auto' stays SuperLU (no factorisation run)."""
     import warnings
     from ..model.definition_helpers import eigen_role
     from ..model.schema import auto_back_end_values
-    from .arpack_shift_invert import (AUTO_BY_SIZE_KEY, AUTO_EIGEN_BACK_END, AUTO_EIGEN_MIN_UNKNOWNS,
-                                      ArpackShiftInvertSolver, auto_by_size_available, expected_factorization)
-    from .host_direct import HostDirectAccuracyError
+    from .arpack_shift_invert import (AUTO_BY_SIZE_KEY, AUTO_EIGEN_MIN_UNKNOWNS, ArpackShiftInvertSolver,
+                                      expected_factorization)
+    from .host_direct import HostDirectAccuracyError, automatic_library
     size = AUTO_EIGEN_MIN_UNKNOWNS
-    large = AUTO_EIGEN_BACK_END if auto_by_size_available() else 'superlu'
+    large = automatic_library() or 'superlu'
     values = auto_back_end_values({'factorization': 'auto'}, eigen_role(), 'cpu', 'tensor')
     if not values.get(AUTO_BY_SIZE_KEY) or auto_back_end_values(
             {'factorization': 'auto'}, eigen_role(), 'gpu', 'tensor').get(AUTO_BY_SIZE_KEY):
@@ -3061,8 +3074,9 @@ SOLVER_SELFTEST_CASES = (
                     'numpy solutions), GPU scipy_splu and GPU cusolver_qr; solve, transposed solve and (SuperLU) '
                     'GMRES on the factor of a 1e-3-perturbed operator, each against scipy spsolve (relative error <= '
                     f'{_PARITY_TOLERANCE:g}; the recycled solve stops at a 1e-10 residual); the CPU backend refuses '
-                    'cusolver_qr; a CPU auto hinted below AUTO_PARDISO_MIN_UNKNOWNS resolves scipy_splu, one hinted '
-                    'at it pardiso with pydiso installed (else scipy_splu) and a PARDISO refusal falls back to '
+                    'cusolver_qr; a CPU auto hinted below AUTO_HOST_MIN_UNKNOWNS resolves scipy_splu, one hinted '
+                    'at it pardiso with pydiso, else mumps with python-mumps (else scipy_splu); a refusal falls '
+                    'back to '
                     'scipy_splu (counted).',
         specs=lambda: {}, check=_check_sparse_direct, max_wall_time=120.0, backends=('cpu', 'gpu')),
     SelfTestCase(

@@ -53,6 +53,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..core.memory_shortage import NotEnoughMemoryError, gpu_shortage, host_shortage
 from ..core.model_check import SCRIPT_STRICT
 from .crystal import (DEFAULT_TOLERANCE, BandResult, PhotonicCrystal, _checked_lattice, _checked_shape, _real_values,
                       reciprocal_vectors)
@@ -272,12 +273,13 @@ class _GapProblem:
         for place, count in needed.items():
             room = _room_bytes(place) if place == self.backend else host_memory.available_bytes()
             if room is not None and count > room:
-                raise MemoryError(
+                raise NotEnoughMemoryError(
                     f"design_gap needs about {format_bytes(count)} of {'GPU' if place == 'gpu' else 'host'} memory, "
                     f'{format_bytes(room)} are free ({format_bytes(store)} on the {self.backend} for the derivatives '
                     f'of {n_pairs} pairs of bands at {nk} k_points by {self.n_variables} variables): tie cells '
                     '(cell_map: the symmetry of the crystal), take fewer k_points (the irreducible part), a smaller '
-                    "n_above or a coarser grid" + (", or backend='cpu'" if place == 'gpu' else ''))
+                    "n_above or a coarser grid" + (", or backend='cpu'" if place == 'gpu' else ''),
+                    (gpu_shortage if place == 'gpu' else host_shortage)(count, room))
         return self.xp.empty(nk * n_pairs * self.n_variables, dtype=np.complex64)
 
     # --- design -> bands ---

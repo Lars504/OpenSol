@@ -8,6 +8,9 @@ GUESS_RANGE = 3.0            # a 'guess' count spans count / GUESS_RANGE .. coun
 # an estimate's price per unit is good to about this factor either way: on a full machine profile, on a quick or an
 # outdated one (seconds_low / seconds_high span it besides the counts)
 PRICE_BAND, ROUGH_PRICE_BAND = 2.0, 3.0
+# ... times this while the elements of a mesh are a guess (within ~1.5 x of the built ones; a 3D factor grows with their
+# square)
+GUESSED_MESH_BAND = 2.0
 UNIT_RATIO_BAND = (1.0 / 3.0, 3.0)   # measured / estimated seconds per unit outside this band: a time_check warning
 EXACT_COUNT_TOLERANCE = 0.01  # an 'exact' count off by more than this fraction (and one unit): a warning
 MIN_CHECK_SECONDS = 0.5      # groups measuring less than this are recorded, never warned about (timer noise, compiles)
@@ -69,9 +72,9 @@ class Transfer:
 @dataclass(frozen=True)
 class HostLU:
     """Host SuperLU factorisation of a 2D 5-point (dimensions 2) or 3D 7-point (3) grid operator; scale = measured
-    seconds over that curve for other operators of the same size (several unknowns per cell). library 'pardiso': the
-    profile's pardiso curves, analysis_share of the factorisations a new analysis, the rest a refactor (SuperLU's
-    curve when the profile has none)."""
+    seconds over that curve for other operators of the same size (several unknowns per cell). library 'pardiso' /
+    'mumps': the profile's curves of that library, analysis_share of the factorisations a new analysis, the rest a
+    refactor (SuperLU's curve when the profile has none)."""
     unknowns: float
     dimensions: int = 2
     complex: bool = False
@@ -467,9 +470,8 @@ def price(op, profile, backend) -> float:
         return op.count * profile.scalar('sync') if on_gpu else 0.0
     if isinstance(op, Transfer):
         return profile.seconds('transfer', op.bytes) if on_gpu and op.bytes > 0 else 0.0
-    if isinstance(op, (HostLU, HostSolve)) and op.library == 'pardiso' and profile.has(
-            f'pardiso_solve_{int(op.dimensions)}d'):
-        return _pardiso_seconds(op, profile)
+    if isinstance(op, (HostLU, HostSolve)) and profile.has(f'{op.library}_solve_{int(op.dimensions)}d'):
+        return _host_library_seconds(op, profile)
     if isinstance(op, (HostLU, HostSolve)):
         kind = 'host_lu' if isinstance(op, HostLU) else 'host_solve'
         curve = f'{kind}_{int(op.dimensions)}d'
@@ -519,22 +521,22 @@ def price(op, profile, backend) -> float:
     raise TypeError(f'unknown time op {type(op).__name__}')
 
 
-def _pardiso_seconds(op, profile) -> float:
-    """Seconds of a PARDISO HostLU (analysis_share x 'pardiso_analysis' + the rest x 'pardiso_refactor') or HostSolve
-    ('pardiso_solve') on the profile's curves of its dimensions (the complex one when measured, else the real one x
-    COMPLEX_LU_FACTOR), times op.scale (and rhs)."""
+def _host_library_seconds(op, profile) -> float:
+    """Seconds of a PARDISO / MUMPS HostLU (analysis_share x '<library>_analysis' + the rest x '<library>_refactor') or
+    HostSolve ('<library>_solve') on the profile's curves of its dimensions (the complex one when measured, else the
+    real one x COMPLEX_LU_FACTOR), times op.scale (and rhs)."""
     suffix, factor = f'_{int(op.dimensions)}d', 1.0
     if op.complex:
-        if profile.has(f'pardiso_solve{suffix}_complex'):
+        if profile.has(f'{op.library}_solve{suffix}_complex'):
             suffix = f'{suffix}_complex'
         else:
             factor = COMPLEX_LU_FACTOR
     unknowns = max(op.unknowns, 1.0)
     if isinstance(op, HostSolve):
-        return factor * profile.seconds(f'pardiso_solve{suffix}', unknowns) * op.scale * op.rhs
+        return factor * profile.seconds(f'{op.library}_solve{suffix}', unknowns) * op.scale * op.rhs
     share = min(max(float(op.analysis_share), 0.0), 1.0)
-    seconds = (share * profile.seconds(f'pardiso_analysis{suffix}', unknowns)
-               + (1.0 - share) * profile.seconds(f'pardiso_refactor{suffix}', unknowns))
+    seconds = (share * profile.seconds(f'{op.library}_analysis{suffix}', unknowns)
+               + (1.0 - share) * profile.seconds(f'{op.library}_refactor{suffix}', unknowns))
     return factor * seconds * op.scale
 
 
@@ -629,13 +631,15 @@ class TimeItem:
 @dataclass(frozen=True)
 class TimeEstimate:
     """Estimated run time: items (TimeItem), not_estimated (labels of work without a recipe: never counted as 0 s),
-    dt_limit (largest time step of a time-stepped physics part, inf otherwise) and the profile it was priced with
-    ({key, date} or None while unpriced). seconds_low / seconds_high: the low / high counts at the price divided /
-    multiplied by price_band, so every priced estimate is a range: a rough guess, never a measurement."""
+    dt_limit (largest time step of a time-stepped physics part, inf otherwise), the profile it was priced with
+    ({key, date} or None while unpriced) and the names of the meshes whose number of elements is a guess (not built).
+    seconds_low / seconds_high: the low / high counts at the price divided / multiplied by price_band, so every priced
+    estimate is a range: a rough guess, never a measurement."""
     items: tuple = ()
     not_estimated: tuple = ()
     dt_limit: float = math.inf
     profile: dict | None = None
+    guessed_meshes: tuple = ()
 
     def labelled(self, prefix):
         """Copy with every item / not-estimated label prefixed by '<prefix>: '."""
@@ -684,7 +688,8 @@ class TimeEstimate:
         """The factor either way the price of a unit is good to (1 while unpriced)."""
         if self.profile is None:
             return 1.0
-        return ROUGH_PRICE_BAND if self.profile.get('quick') or self.profile.get('outdated') else PRICE_BAND
+        band = ROUGH_PRICE_BAND if self.profile.get('quick') or self.profile.get('outdated') else PRICE_BAND
+        return band * (GUESSED_MESH_BAND if self.guessed_meshes else 1.0)
 
     @property
     def seconds_low(self) -> float:
@@ -713,15 +718,27 @@ class TimeEstimate:
             return ''
         return f" (outdated {self.profile['backend']} profile)"
 
+    def guessed_mesh_text(self) -> str:
+        """' (for a guessed number of elements: mesh 'm' is not built yet)' with guessed_meshes, else ''."""
+        if not self.guessed_meshes:
+            return ''
+        names = ', '.join(repr(name) for name in self.guessed_meshes)
+        return (f' (for a guessed number of elements: mesh{"es" if len(self.guessed_meshes) > 1 else ""} {names} '
+                f'{"are" if len(self.guessed_meshes) > 1 else "is"} not built yet)')
+
+    def caveat_text(self) -> str:
+        """What else the seconds rest on: outdated_text and guessed_mesh_text."""
+        return self.outdated_text() + self.guessed_mesh_text()
+
     def text(self, count=1) -> str:
-        """'estimated run time 40 s (rough guess; 15 s - 2 min), largest: <item> 12 ms x 3400 steps (exact)' (+ not
+        """'estimated run time 40 s (rough guess; 15 s - 2 min), largest: <item>: 3400 steps, each about 12 ms' (+ not
         estimated work)."""
         if self.profile is None:
             return 'run time not estimated (no machine profile)'
         guess = format_seconds(self.seconds_guess)
         span = f' (rough guess; {format_seconds(self.seconds_low)} - {format_seconds(self.seconds_high)})'
         largest = '; '.join(item_text(item) for item in self.largest_items(count))
-        text = (f'estimated run time {guess}{span}{self.outdated_text()}'
+        text = (f'estimated run time {guess}{span}{self.caveat_text()}'
                 + (f', largest: {largest}' if largest else ''))
         if self.not_estimated:
             text += f"; not estimated: {', '.join(self.not_estimated)}"
@@ -731,6 +748,7 @@ class TimeEstimate:
         """JSON-ready record (check.json / summary.json time_estimate)."""
         return {'profile': self.profile, 'seconds_low': self.seconds_low, 'seconds_guess': self.seconds_guess,
                 'seconds_high': self.seconds_high, 'not_estimated': list(self.not_estimated),
+                'guessed_meshes': list(self.guessed_meshes),
                 'items': [{'label': item.label, 'unit': item.unit, 'count': item.count, 'count_kind': item.count_kind,
                            'limit': item.limit, 'seconds_per_unit': item.seconds_per_unit,
                            'seconds': self.item_seconds(item)} for item in self.largest_items(len(self.items))]}
@@ -755,12 +773,14 @@ def kept_factor_solves(context, unknowns, entries, stencil_entries, dimensions, 
 
 
 def combine(estimates) -> TimeEstimate:
-    """Sum of parts: items and not-estimated labels concatenated, the smallest dt_limit, the first profile."""
+    """Sum of parts: items and not-estimated labels concatenated, the smallest dt_limit, the first profile,
+    every guessed mesh once."""
     estimates = list(estimates)
     return TimeEstimate(tuple(item for estimate in estimates for item in estimate.items),
                         tuple(label for estimate in estimates for label in estimate.not_estimated),
                         min((estimate.dt_limit for estimate in estimates), default=math.inf),
-                        next((estimate.profile for estimate in estimates if estimate.profile is not None), None))
+                        next((estimate.profile for estimate in estimates if estimate.profile is not None), None),
+                        tuple(dict.fromkeys(name for estimate in estimates for name in estimate.guessed_meshes)))
 
 
 def format_seconds(seconds) -> str:
@@ -779,10 +799,21 @@ def format_seconds(seconds) -> str:
     return f'{seconds / 3600.0:.3g} h'
 
 
+def units_text(count, unit) -> str:
+    """'1 upload', '8 passes', '2.5e+04 iterations'."""
+    if count == 1:
+        return f'1 {unit}'
+    plural = unit + ('es' if unit.endswith(('s', 'sh', 'ch', 'x')) else 's')
+    return f'{count:.4g} {plural}'
+
+
 def item_text(item) -> str:
-    """'<label> 12 ms x 3400 steps (exact)'."""
-    return (f'{item.label} {format_seconds(item.seconds_per_unit or 0.0)} x {item.count:.4g} {item.unit}s '
-            f'({item.count_kind})')
+    """'<label>: 3400 steps, each about 12 ms'; 'at most' / 'roughly' before a count that is a bound / a guess. The
+    count can be certain, the time per unit is always an estimate."""
+    certainty = {'exact': '', 'bounded': 'at most ', 'guess': 'roughly '}[item.count_kind]
+    seconds = format_seconds(item.seconds_per_unit or 0.0)
+    return (f'{item.label}: {certainty}{units_text(item.count, item.unit)}, '
+            + (f'about {seconds}' if item.count == 1 else f'each about {seconds}'))
 
 
 # --- post-run comparison ------------------------------------------------------------------------------------------

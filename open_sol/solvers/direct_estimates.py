@@ -3,6 +3,7 @@ workspace (validation and solver refusals), DevicePencil and cuDSS pool / factor
 count and the sparse_direct run-time recipe. numpy only at module level."""
 # Apart from the runtimes they size (sparse_direct, cudss_factor) because core.time_profile hashes those two files: a
 # rule refitted here never outdates the stored machine profiles.
+import itertools
 import math
 from functools import lru_cache
 
@@ -10,8 +11,8 @@ import numpy as np
 
 from . import cudss_factor
 from .cudss_factor import GMRES_RESTART
-from .host_direct import HOST_DIRECT_BACK_ENDS, factor_label
-from .sparse_direct import (CUDSS_BACK_ENDS, HOST_FACTOR_BACK_ENDS, MIXED_BACK_ENDS, ND_LEAF_CELLS, expected_back_end,
+from .host_direct import HOST_DIRECT_BACK_ENDS, factor_label, host_library_remedy
+from .sparse_direct import (CUDSS_BACK_ENDS, HOST_FACTOR_BACK_ENDS, ND_LEAF_CELLS, expected_back_end,
                             qr_band_order, scipy_available)
 
 # Size guards (validation errors and solver refusals alike). An overrun does not fail cleanly: the cusolver_qr workspace
@@ -45,10 +46,9 @@ _QR_BYTES_PER_BAND_ENTRY = 64
 _QR_DEVICE_FRACTION = 0.5             # largest share of the free device memory the QR workspace may claim
 _SMALLER_MODEL = ('coarsen the mesh or shrink the domain (large models: em_fdtd_ez / em_fdtd_hz in a time_dependent '
                   'study, DFT-based monitors)')
-# run-time recipe of the host direct back ends: the SuperLU items (HostLU / HostSolve on the cpu profile) times these
-# (uncalibrated: the multicore speed-up of MUMPS / PARDISO over SuperLU is not measured; profile curves not yet), and
-# solves of a *_mixed factor x HOST_DIRECT_MIXED_FULL_SOLVES (low-precision solves + refinement, as
-# CUDSS_MIXED_FULL_SOLVES; uncalibrated)
+# run-time recipe of the mixed host direct back ends: the SuperLU items (HostLU / HostSolve on the cpu profile) times
+# these (uncalibrated; the double ones have profile curves), and solves of a *_mixed factor x
+# HOST_DIRECT_MIXED_FULL_SOLVES (low-precision solves + refinement, as CUDSS_MIXED_FULL_SOLVES; uncalibrated)
 HOST_DIRECT_FACTOR_TIME = 1.0
 HOST_DIRECT_SOLVE_TIME = 1.0
 HOST_DIRECT_MIXED_FULL_SOLVES = 4.0
@@ -61,7 +61,7 @@ CUDSS_REAL_BYTES = 0.5
 CUDSS_REAL_FLOPS = 0.25
 CUDSS_MIXED_FULL_SOLVES = 4.0
 CUDSS_FIT_MIN_UNKNOWNS = 1.4e5        # smallest factor of the 3D fit (arpack_shift_invert CUDSS_* note)
-PARDISO_FLOP_CUBE = 64_000.0          # 40^3, the largest cube of the profile's pardiso 3D curves (PARDISO_GRIDS)
+FLOP_CUBE = 64_000.0   # 40^3, the largest cube of the profile's PARDISO / MUMPS curves (HOST_DIRECT_GRIDS)
 # A plan that finds a kept ordering (cudss_factor "Ordering reuse": no host reordering, symbolic phase and upload only)
 # over a fresh plan: romero2019 E2a 0.26 / 4.79 s, hirsch2025 E5 (R1a, upload included) 1.05 / 4.5 s; the larger share
 # kept (uncalibrated: two cases)
@@ -106,10 +106,12 @@ def size_issue(back_end, nx, ny, periodic_x, periodic_y, unknowns_per_cell=1, re
         solver_text = "the sparse_direct back end 'scipy_splu'" if scalar else 'the host SuperLU solver'
         if n_unknowns > SPLU_LIMIT_UNKNOWNS:
             return 'error', (f'{cells} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of {solver_text}: its L + U factors '
-                             f'would fill the host memory and swap the machine to a halt; {remedy}')
+                             f'would fill the host memory and swap the machine to a halt; {remedy}; or '
+                             f'take {host_library_remedy()}')
         if n_unknowns > SPLU_WARN_UNKNOWNS:
             return 'warning', (f'{cells} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of {solver_text} (host '
-                               f'memory for the SuperLU factors grows faster than the unknowns); {remedy}')
+                               f'memory for the SuperLU factors grows faster than the unknowns); {remedy}; or '
+                               f'take {host_library_remedy()}')
         return None
     if unknowns_per_cell != 1:
         raise ValueError(f"size_issue: back end {back_end!r} sizes scalar (one unknown per cell) systems only")
@@ -164,10 +166,11 @@ def diffusion_size_issue(n_unknowns, dimensions=2, back_end='scipy_splu', unknow
     if n_unknowns > limit:
         return 'error', (f'{cells} exceed the {limit:,} limit of the sparse_direct linear solver (host SuperLU, the '
                          'Automatic choice on the cpu backend): its L + U factors would fill the host memory; '
-                         f'{_TO_PCG}')
+                         f'{_TO_PCG}, or take {host_library_remedy()}')
     if n_unknowns > warn:
         return 'warning', (f'{cells} exceed ~{warn:,}, the practical size of the sparse_direct linear solver (host '
-                           f'SuperLU): factor memory and time grow faster than the cells; {_TO_PCG}')
+                           f'SuperLU): factor memory and time grow faster than the cells; {_TO_PCG}, '
+                           f'or take {host_library_remedy()}')
     return None
 
 
@@ -179,10 +182,11 @@ def vector_3d_size_issue(n_unknowns):
     if n_unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
         return 'error', (f'{unknowns} exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host SuperLU '
                          f'factor of the 3D curl-curl system: its L + U factors would fill the host memory; '
-                         f'{_SMALLER_3D_MODEL}')
+                         f'{_SMALLER_3D_MODEL}, or take {host_library_remedy()}')
     if n_unknowns > SPLU_VECTOR_3D_WARN_UNKNOWNS:
         return 'warning', (f'{unknowns} exceed ~{SPLU_VECTOR_3D_WARN_UNKNOWNS:,}: the host SuperLU factor of the 3D '
-                           f'curl-curl system grows ~ n^(4/3) (tens of GB and minutes here); {_SMALLER_3D_MODEL}')
+                           f'curl-curl system grows ~ n^(4/3) (tens of GB and minutes here); {_SMALLER_3D_MODEL}, or '
+                           f'take {host_library_remedy()}')
     return None
 
 
@@ -417,11 +421,33 @@ _LAYER_UNKNOWNS = {('lagrange', 1): {2: 1.0, 3: 1.0}, ('lagrange', 2): {2: 2.0, 
                    ('nedelec', 1): {2: 1.0, 3: 3.0}, ('nedelec', 2): {2: 2.0, 3: 10.0}}
 
 
-def size_factor_entries(vertices, order, components=1, element='lagrange', dimensions=2) -> float:
-    """grid_factor_entries of a finite element operator on a square / cube of so many mesh vertices: its separators are
-    layers of element faces (_LAYER_UNKNOWNS)."""
+def _box_factor_entries(vertices, lengths) -> float:
+    """grid_factor_entries of a box with these side lengths: a grid of `vertices` nodes at one spacing h, L / h + 1 per
+    side (a thin plate fills far less than a cube of as many); between whole numbers of nodes interpolated in the
+    logarithm."""
+    low, high = 0.0, max(lengths) ** -1.0 * float(vertices)   # 1 / h: the product grows with it
+    for _ in range(60):
+        middle = 0.5 * (low + high)
+        if math.prod(length * middle + 1.0 for length in lengths) < vertices:
+            low = middle
+        else:
+            high = middle
+    logarithm = 0.0
+    sides = [length * high + 1.0 for length in lengths]
+    for corner in itertools.product((0, 1), repeat=len(sides)):
+        weight = math.prod((side % 1.0) if up else 1.0 - side % 1.0 for side, up in zip(sides, corner))
+        if weight > 0.0:
+            logarithm += weight * math.log(box_dissection_entries([int(side) + up for side, up in zip(sides, corner)]))
+    return math.exp(logarithm)
+
+
+def size_factor_entries(vertices, order, components=1, element='lagrange', dimensions=2, lengths=()) -> float:
+    """grid_factor_entries of a finite element operator on a square / cube, or a box of these side `lengths`, of so many
+    mesh vertices: its separators are layers of element faces (_LAYER_UNKNOWNS)."""
     layer = _LAYER_UNKNOWNS[element, 2 if int(order) == 2 else 1][dimensions] * components
-    return grid_factor_entries(max(float(vertices), 1.0), dimensions) * layer ** 2
+    vertices = max(float(vertices), 1.0)
+    entries = _box_factor_entries(vertices, lengths) if lengths else grid_factor_entries(vertices, dimensions)
+    return entries * layer ** 2
 
 
 def mesh_factor_entries(mesh, order, unknowns, components=1, element='lagrange', periodic=(),
@@ -429,10 +455,10 @@ def mesh_factor_entries(mesh, order, unknowns, components=1, element='lagrange',
     """Entries of one factor triangle (diagonal included) of a finite element operator of `unknowns` factorised dofs on
     a triangle / tetrahedron MeshEstimate, components per Lagrange node or a 'nedelec' field of degree `order`:
     counted on the built mesh (MeshEstimate.dissection: site pairs x dofs per site^2 x the factored share of its
-    dofs), before the build size_factor_entries of its vertices. part: the elements that carry the operator where these
-    are not all (definition_helpers.material_part): counted on them alone, before the build on a square / cube of the
-    vertices of so many unknowns. periodic: a bool per axis, True for one closed on itself (periodic_fill_ratio; a part
-    that does not reach both its ends is open)."""
+    dofs), before the build size_factor_entries of its vertices in the box it fills. part: the elements that carry the
+    operator where these are not all (definition_helpers.material_part): counted on them alone, before the build on a
+    square / cube of the vertices of so many unknowns. periodic: a bool per axis, True for one closed on itself
+    (periodic_fill_ratio; a part that does not reach both its ends is open)."""
     order = 2 if int(order) == 2 else 1
     dissection = getattr(mesh, 'dissection', None)
     counted = None if dissection is None else dissection.count(element, order, part)   # None: a GUI, not counted yet
@@ -441,7 +467,8 @@ def mesh_factor_entries(mesh, order, unknowns, components=1, element='lagrange',
         extent, vertices, share = mesh.extent, float(mesh.n_nodes), min(float(unknowns) / max(full, 1), 1.0)
         if part is not None:
             vertices, share = vertices * share, 1.0
-        entries = size_factor_entries(vertices, order, components, element, len(mesh.extent) // 2)
+        lengths = [float(high) - float(low) for low, high in zip(extent[0::2], extent[1::2])] if part is None else ()
+        entries = size_factor_entries(vertices, order, components, element, len(extent) // 2, lengths)
     else:
         per_site = order if element == 'nedelec' else components
         entries, extent, vertices = per_site ** 2 * counted.pairs, counted.extent, counted.vertices
@@ -531,23 +558,32 @@ def factor_time_scales(entries, n_unknowns, dimensions=3) -> tuple:
     return ratio ** 1.5, ratio
 
 
-def pardiso_factor_ops(n_unknowns, dimensions, complex_values, factor_scale, analysis_share=1.0) -> tuple:
-    """HostLU ops of one PARDISO factorisation whose flops are factor_scale x the curve operator's, the slower of two
-    bounds (te.Slowest): its rows (the pardiso curve at equal unknowns, unscaled: PARDISO is row-bound up to ~1e6
-    unknowns in 2D) or its flops (all of them on the 3D refactorisation curve, the flop-bound one, at the cube that
-    takes as many, + the analysis share at equal unknowns)."""
+def host_curve_library(back_end) -> str:
+    """HostLU / HostSolve library of a host back end: 'pardiso' / 'mumps' (double) on their own profile curves, else
+    'superlu'."""
+    return back_end if back_end in ('pardiso', 'mumps') else 'superlu'
+
+
+def host_direct_factor_ops(library, n_unknowns, dimensions, complex_values, factor_scale, analysis_share=1.0) -> tuple:
+    """HostLU ops of one factorisation on the profile's curves of `library` whose flops are factor_scale x the curve
+    operator's. SuperLU: the curve x factor_scale. PARDISO / MUMPS: the slower of two bounds (te.Slowest): its rows (the
+    analysis curve at equal unknowns, unscaled: PARDISO is row-bound up to ~1e6 unknowns in 2D) or its flops (all of
+    them on the 3D refactorisation curve, the flop-bound one, at the cube that takes as many, + the analysis share at
+    equal unknowns)."""
     from ..core import time_estimate as te
     n_unknowns, factor_scale = float(n_unknowns), float(factor_scale)
-    curve = te.HostLU(n_unknowns, dimensions, complex_values, scale=min(factor_scale, 1.0), library='pardiso',
+    if library == 'superlu':
+        return (te.HostLU(n_unknowns, dimensions, complex_values, scale=factor_scale),)
+    curve = te.HostLU(n_unknowns, dimensions, complex_values, scale=min(factor_scale, 1.0), library=library,
                       analysis_share=analysis_share)
     if factor_scale <= 1.0:
         return (curve,)
     flops = factor_scale * grid_factor_flops(n_unknowns, dimensions) * (4.0 if complex_values else 1.0)
-    cube = PARDISO_FLOP_CUBE * math.sqrt(flops / grid_factor_flops(PARDISO_FLOP_CUBE, 3))   # flops ~ n^2
-    flop_bound = (te.HostLU(cube, 3, library='pardiso', analysis_share=0.0),)
+    cube = FLOP_CUBE * math.sqrt(flops / grid_factor_flops(FLOP_CUBE, 3))   # flops ~ n^2
+    flop_bound = (te.HostLU(cube, 3, library=library, analysis_share=0.0),)
     if analysis_share > 0.0:   # analysis_share x the analysis curve
         flop_bound += (te.HostLU(n_unknowns, dimensions, complex_values, scale=float(analysis_share),
-                                 library='pardiso', analysis_share=1.0),)
+                                 library=library, analysis_share=1.0),)
     return (te.Slowest(((curve,), flop_bound)),)
 
 
@@ -611,11 +647,11 @@ def time_estimate(values, work):
     """Run-time recipe of a sparse_direct role (core.time_estimate.SolverWork): host SuperLU factorisations (+ the
     CSR transfer on the gpu) and triangular solves (+ rhs / solution transfers), the grid curves times
     work.factor_scale (flops) / solve_scale (fill); cuDSS by _cudss_time_items from work.nnz, without those two; 'auto'
-    as the runtime decides it (expected_back_end: PARDISO on the cpu from AUTO_PARDISO_MIN_UNKNOWNS work.auto_unknowns);
-    PARDISO (double) on the profile's pardiso curves (one analysis per sweep of factorizations, the rest refactors;
-    factor_scale by pardiso_factor_ops); the other host direct back ends by the SuperLU items x
-    HOST_DIRECT_FACTOR_TIME / HOST_DIRECT_SOLVE_TIME (mixed solves x HOST_DIRECT_MIXED_FULL_SOLVES; uncalibrated);
-    cusolver_qr is not estimated."""
+    as the runtime decides it (expected_back_end: PARDISO / MUMPS on the cpu from AUTO_HOST_MIN_UNKNOWNS
+    work.auto_unknowns); PARDISO and MUMPS (double) on their own profile curves (one analysis per sweep of
+    factorizations, the rest refactors; factor_scale by host_direct_factor_ops); the mixed host back ends by the SuperLU
+    items x HOST_DIRECT_FACTOR_TIME / HOST_DIRECT_SOLVE_TIME (mixed solves x HOST_DIRECT_MIXED_FULL_SOLVES;
+    uncalibrated); cusolver_qr is not estimated."""
     from ..core import time_estimate as te
     back_end = expected_back_end(values.get('back_end', 'auto'), work.backend,
                                  n_unknowns=work.auto_unknowns or work.unknowns)
@@ -623,21 +659,17 @@ def time_estimate(values, work):
         return te.TimeEstimate(_cudss_time_items(back_end, work))
     if back_end not in HOST_FACTOR_BACK_ENDS:
         return te.TimeEstimate(not_estimated=(f"sparse_direct back_end '{back_end}' ({work.dimensions}D)",))
-    host_direct = back_end in HOST_DIRECT_BACK_ENDS
-    pardiso_curves = back_end == 'pardiso'   # double PARDISO: its own profile curves
+    library = host_curve_library(back_end)
+    mixed = back_end in HOST_DIRECT_BACK_ENDS and library == 'superlu'
     label = factor_label(back_end)   # 'SuperLU' for scipy_splu
-    factor_scale = work.factor_scale * (HOST_DIRECT_FACTOR_TIME if host_direct and not pardiso_curves else 1.0)
-    solve_scale = work.solve_scale * ((HOST_DIRECT_SOLVE_TIME * (HOST_DIRECT_MIXED_FULL_SOLVES
-                                                                 if back_end in MIXED_BACK_ENDS else 1.0))
-                                      if host_direct and not pardiso_curves else 1.0)
-    library = 'pardiso' if pardiso_curves else 'superlu'
+    factor_scale = work.factor_scale * (HOST_DIRECT_FACTOR_TIME if mixed else 1.0)
+    solve_scale = work.solve_scale * (HOST_DIRECT_SOLVE_TIME * HOST_DIRECT_MIXED_FULL_SOLVES if mixed else 1.0)
     gpu = work.backend == 'gpu'
     solve = (te.HostSolve(work.unknowns, work.dimensions, work.complex, work.rhs, scale=solve_scale,
                           library=library),) + (
         (te.Transfer(2.0 * work.unknowns * work.value_bytes * work.rhs),) if gpu else ())
-    factor = (pardiso_factor_ops(work.unknowns, work.dimensions, work.complex, factor_scale,
-                                 analysis_share=1.0 / max(float(work.factorizations), 1.0)) if pardiso_curves
-              else (te.HostLU(work.unknowns, work.dimensions, work.complex, scale=factor_scale, library=library),))
+    factor = host_direct_factor_ops(library, work.unknowns, work.dimensions, work.complex, factor_scale,
+                                    analysis_share=1.0 / max(float(work.factorizations), 1.0))
     labels = time_item_labels(back_end)
     items = [te.TimeItem(labels['factorisations'], 'factorisation', float(work.factorizations),
                          work.factorizations_kind, factor,

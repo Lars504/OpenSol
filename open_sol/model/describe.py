@@ -22,6 +22,7 @@ from .analytic import (CURVE_FUNCTION_DESCRIPTIONS, CURVE_RESULT_KINDS, DERIVED_
                        MAX_FIT_DEGREE, PEAK_FIT_QUANTITIES)
 from .app_layout import LAYOUT_HELP
 from .describe_goals import goal_problems, goals_blocks, goals_section
+from .describe_solvers import role_solver_types
 from .geometry import GEOMETRY_KINDS
 from .layout_rules import RULES as LAYOUT_RULES
 from .meshing import MAX_AXIS_CELLS, MAX_MESH_CELLS
@@ -152,7 +153,8 @@ _SPEC_FIELD_HELP = {
         'then swap to disk or the system may stop the program. cuDSS: against 80 % of the free GPU memory; warning '
         'goes on up to all of it, more is refused either way, because it could only fail. A refused factor of an '
         "Automatic solver falls back to SuperLU, one of a chosen solver raises. The GPU pool limit always raises "
-        'OutOfMemoryError.'),
+        'OutOfMemoryError. A model or run stopped by nothing but too little free memory raises a NotEnoughMemoryError '
+        "(section 'Python API'; the command line ends with exit code 3)."),
     'SolverDefaultsSpec.model_check': (
         'error (default) | warning: what a refusal of a model that could still be computed does. The message of every '
         'such refusal ends with this override; one that does not mention it cannot be overridden. Examples: negative '
@@ -466,7 +468,8 @@ _SPEC_FIELD_HELP = {
                                        'for two normal parameters, close to it for the others. latin_hypercube '
                                        'reaches it approximately (rank reordering keeps the intervals). '
                                        'Contradicting coefficients (no positive semidefinite matrix) are refused.',
-    'ParameterStudySpec.corners': "method 'corners': named parameter sets (CornerSpec).",
+    'ParameterStudySpec.corners': "Process corners, worst cases: named parameter sets (CornerSpec) of method "
+                                  "'corners'.",
     'ParameterStudySpec.corner_sigma': "method 'corners': k > 0 also runs all 2^n combinations of +-k sigma of the n "
                                        'parameters (labels such as "w- t+"); more than 8 parameters are refused '
                                        '(model_check). null = the named corners only.',
@@ -1269,22 +1272,26 @@ _RESULTS_NOTES = (
         'cannot take.',
         '2: usage errors: bad arguments, a missing model file, an unknown describe topic, template key or selftest '
         'name, an existing template FILE without --force.',
+        '3 (check, run, app): too little free memory at that moment is the only reason (summary.json memory_shortage): '
+        'a later try can pass.',
     )),
     ('JSON files', (
         'UTF-8 with ASCII escapes, indent 2. Non-finite floats are the strings "nan", "inf" and "-inf"; tuples '
         'become lists; node paths are lists of strings.',
         'Issue record: {level (error | warning | info), path [...], node (the path label, e.g. "feature '
-        'em/source"), message}.',
+        'em/source"), message, memory_shortage (as in summary.json; only where too little free memory is the '
+        'reason)}.',
     )),
     ('check.json', (
         '{open_sol_version, status (ok | warnings | errors), model {title, file (null for a spec not read from a '
         'file)}, n_errors, n_warnings, n_infos, issues [issue records], mesh, mesh_error, meshes, transfers, study, '
         'memory_estimate, time_estimate, solvers}.',
         'time_estimate: the run-time estimate on this machine\'s stored profile (CLI profile; seconds_low / '
-        'seconds_guess / seconds_high, its items), also given as an info issue at ("study",); null without a profile '
+        'seconds_guess / seconds_high, its items; guessed_meshes: the meshes not built yet, whose number of elements '
+        'and with it the time is a guess), also given as an info issue at ("study",); null without a profile '
         'or an estimate (the info says why). Its build: the same keys for building every run (build stages, upload, '
-        'triangle meshing: a mesh that does not change between sweep values is made once), null when it fails; the '
-        'build log line "Build estimate" compares it with the measured stage times.',
+        'triangle and tetrahedron meshing: a mesh that does not change between sweep values is made once), null when '
+        'it fails; the build log line "Build estimate" compares it with the measured stage times.',
         'meshes [{name, kind, mode, shape ([nx, ny] or [nx, ny, nz], null for triangles or without an estimate), '
         'elements (triangles: estimated count, else null), cells, dx_min, dx_max, max_ratio (resolved), physics (names '
         'on it), used, gpu_bytes, host_bytes (its share of memory_estimate, null without one), error (its estimate '
@@ -1408,7 +1415,8 @@ _RESULTS_NOTES = (
         'derived values with a reference; sweep null or {parameter, values, derived {name: [value per sweep value]}, '
         'reference {name: [reference per sweep value]} and error {name: [relative error per sweep value]} (derived '
         'values with a reference; a failed value keeps its reference), results [{"physics.feature": digest} per '
-        'sweep value], failed [{index, value, message} per value whose build or run failed], converged [true | false '
+        'sweep value], failed [{index, value, message, memory_shortage} per value whose build or run failed], '
+        'converged [true | false '
         '| null per sweep value: fixed_point.converged, null for a failed value or no fixed point], curve_error '
         '{name: [curve_error record per sweep value]} of the analytic curves on a feature result, derived_series '
         '[derived_series record or null per sweep value], builds (model builds of the sweep: 1 with '
@@ -1485,6 +1493,7 @@ _RESULTS_NOTES = (
         'or {derived name: {coefficients {parameter: {standardised, standard_error, slope}} or null, r_squared, note}} '
         '(least-squares line through the samples: a low r_squared = the result is not linear over the spread), table '
         '{label, kind (nominal | sample | corner | grid | list), status (completed | not_converged | failed), message, '
+        'memory_shortage [null or as in summary.json], '
         'parameters {name: [value per run]}, derived, reference, error {name: [value per run]}, within_limits}, '
         'message}. Failed and not converged runs are in no statistic; fraction counts them as outside the limits, '
         'computed leaves them out; the nominal run is in the table only.',
@@ -1584,7 +1593,13 @@ _RESULTS_NOTES = (
         'status failed: see message (an out-of-GPU-memory failure says so and names the budget and the remedies), '
         'issues, errors (list of texts, each different error once, with the sweep values or parameter-study runs it '
         "cost behind it: '<error> (sweep P = 1, 2: the results are NaN)') "
-        'and traceback; timeout: max_wall_time was reached and the results are partial; partial: '
+        'and traceback; memory_shortage: null, or {where host | gpu, needed_bytes (at least), available_bytes, '
+        'total_bytes '
+        '(of the machine; each null when not known)} when only too little memory free at that moment stopped the run '
+        '(or '
+        'every lost value of a partial one): the model can be good and a later try can pass while needed_bytes is '
+        'below total_bytes; the command line then ends with exit code 3, also of check and app; timeout: '
+        'max_wall_time was reached and the results are partial; partial: '
         'a sweep finished but some values failed (message "k/n sweep values failed ...", sweep.failed; their derived '
         'values are NaN and their results empty).',
         'A digest that cannot be computed is {error: "Type: message"}. A result that may be wrong adds its warnings '
@@ -1594,7 +1609,8 @@ _RESULTS_NOTES = (
         'last value failed keeps the sweep table but has empty fields and results.',
         'When writing the report itself fails, the status is failed (exit 1) and summary.json holds only '
         'open_sol_version, status, message ("post-run failure: Type: message; the study ended <its status>"), '
-        'errors, traceback and files; when even that cannot be written, Results.summary() holds it with files null '
+        'errors, traceback, memory_shortage and files; when even that cannot be written, Results.summary() holds it '
+        'with files null '
         'and the reason in errors.',
     )),
     ('show.json', (
@@ -1840,7 +1856,9 @@ _RESULTS_NOTES = (
         'Only while a run is under way, and after one that ended without a report (out of memory, the system '
         'stops a program): status running, model {title, file}, process {id, computer, started}, started, '
         'updated (local time of the last write), stage and stage_percent, available_host_bytes and memory_estimate '
-        '{host_bytes, gpu_bytes, gpu_budget_bytes} (null before the build has one), max_wall_time, log (last lines). '
+        '{host_bytes, gpu_bytes, gpu_budget_bytes} (null before the build has one), max_wall_time, log (last lines), '
+        'memory_shortage (as in '
+        'summary.json, only with status ended without a report). '
         'Written at the start and at each new stage, deleted once summary.json is there. A summary.json beside it is '
         'that of an EARLIER run. python -m open_sol show FOLDER tells whether the run still goes on (exit 0) or in '
         'which stage it ended (exit 1 without earlier results).',
@@ -2103,11 +2121,17 @@ _RESULTS_NOTES = (
         "raise_on_failure=True raises for 'partial' too, False never (with out_dir a failed run returns with status "
         "'failed'). Without out_dir a failed build raises its own exception (ModelError with .issues), a failed study "
         'RunError(message, traceback, warnings), whatever raise_on_failure is; the text of a RunError ends with the '
-        'warnings before the failure. progress=True prints to stdout '
+        'warnings before the failure. Every failure whose only reason is too little free memory (host or GPU, refused '
+        'by an estimate or run out) is also an open_sol.NotEnoughMemoryError (ModelMemoryError, RunMemoryError; a '
+        "Python MemoryError too) with where ('host' | 'gpu'), needed_bytes (at least), available_bytes and total_bytes "
+        '(None when not known). It does not say that the design is bad: a script that runs several at once can catch '
+        'this type and run that one again when others have ended, but only while needed_bytes is below total_bytes. '
+        'progress=True prints to stdout '
         'through ProgressPrinter(stream=None, period=2.0) (the CLI printer: build, log and sweep lines, Progress '
         'lines at most every period s). Events, in open_sol.api: LogEvent(level, message), SweepStep(index (0-based), '
         'count, parameter, value), Built(summary: BuildSummary with nx, ny, n_cells, dt, build_seconds, ...), '
-        'BuildFailed(message, traceback, issues, out_of_memory, build_memory), StudyStarted(), Progress(fraction, t, '
+        'BuildFailed(message, traceback, issues, out_of_memory, build_memory, memory_shortage), StudyStarted(), '
+        'Progress(fraction, t, '
         "t_end [s], tick, wall_elapsed, ticks_per_second, message, tick_unit 'step' | 'iteration' | 'wavelength' | "
         "'mode solve' | 'eigen solve' | 'factorisation' | 'channel solve', "
         'stages (stage names of the run in order, e.g. Background solve, Wavelength solves), stage_index (0-based), '
@@ -2117,7 +2141,7 @@ _RESULTS_NOTES = (
         'SweepValueDone(index, count, parameter, value, sweep: a copy of the study sweep table so far, after each '
         'computed or failed sweep value), '
         'StudyFinished(summary dict), StudyFailed(message, traceback, out_of_memory, session_live, build_memory, '
-        'run_times). '
+        'run_times, memory_shortage). '
         'build_memory: the build ledger record (summary.json failed_build_memory layout) or null.',
         'Results: status, spec, out_dir, session (live only), build_summary, is_live; log is a list attribute (the '
         "lines of log.txt), warnings a list attribute too, summary() a method -> the summary.json dict; "
@@ -2138,9 +2162,12 @@ _RESULTS_NOTES = (
         'Results.load(path).',
         "Results.warnings -> list of str, the warnings of the run (summary()['warnings']), also of a closed or loaded "
         'Results: read them before the numbers.',
-        "Results.rows(physics, feature=None, **options) -> a table result as [{column: value}, ...]: rows('film."
-        "splitting')[0]['frequency']; columns and their units: result(...)['columns'], ['units']. A curve has no rows: "
+        "Results.rows(physics, feature=None, **options) -> a table result as a list of dicts, one per row: "
+        "rows('film.splitting')[0]['frequency'], units: rows('film.splitting').units['frequency']; "
+        "rows('parameter_study'): the runs of a parameter study. A curve has no rows: "
         "result(key)['x'] and result(key)['series'][NAME].",
+        "Results.sweep_rows(physics, feature=None) -> the rows of a table of every sweep value in one list, each dict "
+        'with the swept parameter first; a failed value has none.',
         'Results.field(name, physics=None, plane=None, unfold=False, native=False, samples=None) -> FieldData: values '
         'float32 (nx, ny) on the native window cells, x_centers / y_centers float64 in m, extent, info, time, plane, '
         "axes. unfold=True mirrors over the model's x / y mirror faces (ValueError for a field without a parity). 3D: "
@@ -2339,7 +2366,7 @@ _RESULTS_NOTES = (
         '(ValueError for a name that is no input or a value outside [min, max]; the sweep is dropped); writes the run '
         "directory (no arrays), app/<output>.png and app_result.json = the record {'title', 'status', 'message', "
         "'inputs', 'values': {name: {label, unit, value, reference}}, 'images': {name: {label, path}}, 'errors': "
-        "{output or 'run': text}, 'out_dir'}.",
+        "{output or 'run': text}, 'memory_shortage' (as in summary.json), 'out_dir'}.",
         "fit_surrogate(parameters, outputs, marginals=None, correlations=(), limits=None, kernel='matern52', "
         "trend='linear', noise='fit', log=(), starts=5, seed=0, ...) -> Surrogate: Gaussian process regression of "
         'runs at parameters {name: values} with outputs {result: real values, NaN = failed run}, one per result, on '
@@ -2703,12 +2730,23 @@ def _spec_classes():
     return found
 
 
+# what a dataclass is for, where one looks for it by other words than its name (the search ranks these first)
+_SPEC_ABOUT = {
+    'ParameterStudySpec':
+        'Tolerance analysis (Monte Carlo, yield, corners). How fabrication tolerances (process variation, the spread '
+        'of '
+        'dimensions, materials or settings) change the derived values: many runs over random samples, worst-case '
+        'corners, a grid or a list of several parameters. The report has the mean, standard deviation and percentiles, '
+        'the yield within the limits and the sensitivity to each parameter: Results.parameter_study(). '
+        'Results.surrogate() makes a fast approximate model of its runs.'}
+
+
 def _spec_section():
     return {
         'about': 'A model is one JSON object (ModelSpec.to_dict(); api.save / api.load) made of the dataclasses '
                  'below. Unknown keys, missing required keys, a wrong list / dict / text type and another version '
                  'fail on load; everything else is reported by validation (check) as issues at node paths.',
-        'dataclasses': [{'name': spec_class.__name__, 'where': place,
+        'dataclasses': [{'name': spec_class.__name__, 'where': place, 'about': _SPEC_ABOUT.get(spec_class.__name__, ''),
                          'fields': [_spec_field_entry(spec_class, spec_field) for spec_field in fields(spec_class)]}
                         for spec_class, place in _spec_classes()],
         'param_kinds': {kind: _PARAM_KIND_HELP[kind] for kind in PARAM_KINDS},
@@ -3120,7 +3158,9 @@ def _solvers_section(registry, physics_types):
                  "out is Automatic (the role's default type at its default settings, precision per "
                  'SolverDefaultsSpec.precision). check.json solvers shows what every role resolves to, summary.json '
                  'solvers what ran (type, node, backend, precision, settings, counters): Automatic depends on the '
-                 'machine, so that record is the reference for comparing runs.',
+                 'machine, so that record is the reference for comparing runs. describe <physics type>.solvers shows '
+                 'the '
+                 'roles of one type: what Automatic picks and what it takes.',
         'notes': [
             'Roles: ' + '; '.join(f'{role} ({text})' for role, text in SOLVER_ROLES.items()) + '. A role is used only '
             'in the studies listed for it (else all); an assignment in another study is a warning and ignored.',
@@ -3140,14 +3180,15 @@ def _solvers_section(registry, physics_types):
             "sparse_direct back_end / arpack_shift_invert factorization auto: a role's auto_back_end_by_grid (its "
             'line under Roles by physics type) applies on the gpu backend when nvmath-python is installed, for '
             'Automatic and for nodes leaving it auto; else auto is host SuperLU, or on the cpu backend with '
-            f'pydiso PARDISO: for linear solves from {sparse_direct.AUTO_PARDISO_MIN_UNKNOWNS:,.0f} unknowns, for '
+            f'pydiso PARDISO, else with python-mumps MUMPS: for linear solves from '
+            f'{sparse_direct.AUTO_HOST_MIN_UNKNOWNS:,.0f} unknowns, for '
             f'eigen searches of a symmetric operator from {arpack_shift_invert.AUTO_EIGEN_MIN_UNKNOWNS:,} unknowns.',
             'sparse_direct back_end / arpack_shift_invert factorization '
             f"{', '.join(host_direct.HOST_DIRECT_BACK_ENDS)}: the optional multicore host solvers MUMPS "
             '(python-mumps) and Intel MKL PARDISO (pydiso, x86-64 only) on both backends, opt-in (only roles whose '
-            'line under Roles by physics type lists them, else a misfit; auto takes only PARDISO, as above; without '
-            'the package '
-            'a validation error). SuperLU\'s size limits do not apply to them: each factor checks its own estimate '
+            'line under Roles by physics type lists them, else a misfit; auto takes their double precision '
+            'ones, as above; without the package a validation error). '
+            'SuperLU\'s size limits do not apply to them: each factor checks its own estimate '
             f'against {round(100 * host_direct.HOST_FRACTION)} % of the available RAM, a refusal of a chosen '
             "one raises (no fallback; memory_check 'warning': it warns and goes on).",
         ],
@@ -3171,7 +3212,8 @@ def _solvers_section(registry, physics_types):
                                    for (study, grid), (type_name, settings) in solver_role.study_defaults.items()},
             'auto_back_end_by_grid': dict(solver_role.auto_back_ends),
             'precisions': list(solver_role.precisions),
-            'setting_choices': {name: list(values) for name, values in solver_role.setting_choices.items()}}
+            'setting_choices': {name: list(values) for name, values in solver_role.setting_choices.items()},
+            'solver_types': role_solver_types(registry, physics_type, role)}
             for role, solver_role in physics_type.solver_roles.items()}
             for physics_type in physics_types if physics_type.solver_roles},
     }
@@ -3503,6 +3545,8 @@ def _spec_blocks(section):
     blocks = [['## Model spec'], [section['about']], ['### Spec dataclasses']]
     for entry in section['dataclasses']:
         blocks.append([f"#### `{entry['name']}` - {entry['where']}"])
+        if entry['about']:
+            blocks.append([entry['about']])
         blocks.append([line for field_entry in entry['fields'] for line in _spec_field_lines(field_entry)])
     blocks.append(['### Param kinds'])
     blocks.append([f'- `{kind}`: {text}' for kind, text in section['param_kinds'].items()])
@@ -3660,6 +3704,9 @@ def _feature_blocks(physics_name, entry, shared):
     if entry['result_kind'] is not None and 'result_keys' in entry:   # feature topic: the keys inline
         names = {kind: f'; the names of its {parts}: description above, or summary.json of a run'
                  for kind, parts in (('xy', 'series'), ('table', 'columns'))}
+        if entry['result_kind'] == 'table':
+            lines.append("- As a list of dicts, one per row: Results.load(DIR).rows('<physics name>.<feature name>'), "
+                         'with .units {column: unit}')
         lines.append("- Keys of the result, Results.load(DIR).result('<physics name>.<feature name>')"
                      f"{names.get(entry['result_kind'], '')}:")
         lines += [f"  - `{item['key']}`: {item['meaning']}" for item in entry['result_keys']]

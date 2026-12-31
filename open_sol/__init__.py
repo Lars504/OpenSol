@@ -52,12 +52,13 @@ from .viz import Visualizer, plot_field_array
 # model-layer twins of the api names (load_model, save_model, make_template, validate, run_study) stay in their
 # submodules: the top level exposes one spelling each
 from .model import ModelSpec, get_registry
-from .model.builder import ModelError, build
+from .core.memory_shortage import NotEnoughMemoryError
+from .model.builder import ModelError, ModelMemoryError, build
 from .model.templates import template_entries
 from .io import export_field, export_result
 
 from . import api
-from .api import (describe, template, load, save, check, run, scene_figure, selftest, Results, RunError,
+from .api import (describe, template, load, save, check, run, scene_figure, selftest, Results, RunError, RunMemoryError,
                   SurrogateSearch, optimize_function, optimize_parameters)
 
 __all__ = [
@@ -88,5 +89,6 @@ __all__ = [
     'template_entries',
     'export_field', 'export_result',
     'api', 'describe', 'template', 'load', 'save', 'check', 'run', 'scene_figure', 'selftest', 'Results', 'RunError',
+    'NotEnoughMemoryError', 'ModelMemoryError', 'RunMemoryError',
     'SurrogateSearch', 'optimize_function', 'optimize_parameters',
 ]

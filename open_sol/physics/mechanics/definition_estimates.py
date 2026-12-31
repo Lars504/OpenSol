@@ -48,7 +48,7 @@ def split_linear_items(items, factors=()) -> tuple:
 def factor_fill(mesh, order, unknowns, components, periodic_axes=(), part=None):
     """The direct_estimates.FactorFill (fill of factor_device_bytes, host_factor_items) of a Lagrange operator of
     `unknowns` dofs, components per node, on an element mesh: direct_estimates.mesh_factor_entries, counted on the
-    built mesh, before it on a square / cube of its vertices. periodic_axes: names of the axes closed on themselves;
+    built mesh, before it on a square / box of its vertices. periodic_axes: names of the axes closed on themselves;
     part: the elements of the solid (definition_common.solid_part)."""
     from ...solvers.direct_estimates import FactorFill, mesh_factor_entries
     periodic = tuple(axis in periodic_axes for axis in 'xyz'[:len(mesh.extent) // 2])
@@ -261,7 +261,7 @@ def host_factor_items(name, superlu_label, superlu_bytes, n_unknowns, entries, s
     return ((label,
              int(superlu_bytes * superlu_bytes_scale(name, symmetric=symmetric, complex_values=complex_values))),
             (f'{library} solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
-             solver_host_bytes(n_unknowns, entries, complex_values=complex_values, symmetric=symmetric,
+             solver_host_bytes(n_unknowns, entries, complex_values=complex_values, symmetric=symmetric, library=name,
                                mixed=host_direct_precision(name) == 'mixed')))
 
 
