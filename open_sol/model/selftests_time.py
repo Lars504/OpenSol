@@ -167,7 +167,7 @@ def _boundary_element_checks(add, te, registry, profile):
     sized_panels = panels_per_edge * 8.0 * radius / sized.dx_min
     sized_arguments = bessel_arguments(items('last', {mesh_name: sized})[1][0])
     mesh, _ = meshing.element_mesh(spec, {}, registry)
-    built = meshing.with_built_counts(sized, meshing.built_mesh_counts(mesh))
+    built = meshing.with_built_counts(sized, meshing.built_mesh_counts(mesh, meshing.resolve_geometry(spec, {})))
     body_kind = np.where(mesh.region == mesh.region_names.index('disc'), 0, -1)
     solver_panels = outline_panels(mesh, body_kind, np.zeros(mesh.n_elements), panels_per_edge, geometry_order=2).count
     built_arguments = bessel_arguments(items('last', {mesh_name: built})[1][0])

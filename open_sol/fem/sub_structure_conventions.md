@@ -256,11 +256,19 @@ Estimates and solve method:
   summary.json it means that cuDSS orders worse.
 - Cut at the elements wholly above the plane, never by centroid: a centroid cut tears swept prism columns (1.56x the
   entries).
-- Take the axis with the fewest separator nodes, not the longest one (Nedelec 2: 1.13x against 1.32x cuDSS).
+- Weigh every cut position of every axis, not the middle or the longest axis: a perforated slab has its thin places
+  between the holes (a middle cut counted 2.9x PARDISO's own entries there, the chosen one 1.25x).
 - "Wholly above" is judged by the element's vertices (`element_lowest`), never by clique points inside it (1.77x). A
   clique cover whose points are not the vertices passes `element_lowest`.
 - Check a change of the cut rule with `tools_profilers/memory_profilers/dissection_vs_cudss.py`.
-- `estimate.dissection` is None on an unbuilt mesh. The GUI's first count of a built mesh runs on the GUI thread.
+- `estimate.dissection` is None on an unbuilt mesh: ask `direct_estimates.mesh_factor_entries`, which then counts on a
+  square / cube of the vertices, an upper figure.
+- One `MeshDissection` per mesh (`mesh.dissection`), so a count serves the build, its checks and the GUI. The document's
+  thread holds a `CountedPairs`, which never counts: `count` may be None there, so keep a figure for that case.
+- An operator that lives on a part of the mesh passes `part=` to `mesh_factor_entries`
+  (`definition_helpers.material_part` / `entity_part`): the share of the whole mesh's count is far too much for a thin
+  solid in air. The key names selections only; `model.meshing.part_elements` turns it into elements by the builder's
+  paint rules.
 
 ## Error indicators (`indicators.py`, `indicators3d.py`)
 - `edge_sides`, `add_edge_terms`, `lagrange_at` and `nedelec_at` are shared by em, magnetic, membrane and the solids: a

@@ -9,14 +9,14 @@ from ...core import time_estimate as te
 from ...core.circuit import response_cache_bytes
 from ...core.constants import TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     INT64_BYTES, MemoryEstimate, host_lu_bytes)
+                                     INT64_BYTES, MemoryEstimate)
 from ...core.mirror import mirror_faces
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_helpers import (build_refusal_issues, coupling_target, face_conflicts, linear_solver_cudss,
                                          material_follows_state, mirror_feature_issues, numpy_calls,
                                          reports_model_checks, superlu_sized, validate_points_inside)
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
-from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS, mesh_factor_entries
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
@@ -201,7 +201,8 @@ def _memory_estimate(settings_values, mesh, context):
     from .h_formulation3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
     dofs, elements, entries = h3d_unknowns(mesh), int(mesh.n_elements), h3d_operator_entries(mesh)
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, '
-                                          'uncalibrated)', host_lu_bytes(dofs, dimensions=3), dofs, entries)
+                                          'uncalibrated)', 0, dofs, entries,
+                                          fill=mesh_factor_entries(mesh, 1, dofs, element='nedelec'))
     built_items = (('operator pattern (indices, slots) and its data arrays (host)',
                     (2 * INT64_BYTES + _PATTERN_DATA * FLOAT64_BYTES) * entries + 36 * INT64_BYTES * elements),
                    ('full mass and free operator (CSR, host)', 2 * COMPLEX128_CSR_ENTRY_BYTES * entries),

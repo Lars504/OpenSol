@@ -19,7 +19,8 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import FULL, INELASTIC
 from .definition3d import _TET_FILL_FACTOR, _TET_LU_TIME_SCALE
 from .definition_common import (CIJ_ONLY, STIFFNESS_TENSOR_PROPERTIES_3D, SYMMETRY_FEATURE, background_context,
-                                material_issues, plain_value, solid_share, solid_study, support_result, union_masks)
+                                material_issues, plain_value, solid_part, solid_share, solid_study, support_result,
+                                union_masks)
 from .definition_contact3d import CONTACT_FEATURES_3D
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
@@ -355,7 +356,7 @@ def _memory_estimate(settings_values, mesh, context):
                            4 * FLOAT64_CSR_ENTRY_BYTES * entries))
     back_end = linear_back_end(context, unknowns)
     on_gpu = context.spec.solver_defaults.backend != 'cpu'
-    fill = factor_fill(mesh, order, unknowns, 3, 3)
+    fill = factor_fill(mesh, order, unknowns, 3, part=solid_part(context.spec, mesh, settings_values))
     run_items, transient_items, factors = linear_factor_items(unknowns, entries, back_end, on_gpu, fill,
                                                               refreshed=True)
     if back_end not in CUDSS_BACK_ENDS:

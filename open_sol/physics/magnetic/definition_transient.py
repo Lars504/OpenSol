@@ -10,8 +10,8 @@ from dataclasses import replace
 from ...core import time_estimate as te
 from ...core.circuit import response_cache_bytes
 from ...core.constants import AXISYMMETRIC, GEOMETRY_SETTING, TRIANGLE_MESH
-from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, host_lu_bytes)
+from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
+                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate)
 from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
 from ...fem.quadrature import triangle_rule
@@ -25,7 +25,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
 from ...model.expressions import ExpressionError, compile_expression, error_message
 from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
-from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, mesh_factor_entries
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end, scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, TIME_TOLERANCE_SETTING, circuit_probe_feature,
@@ -942,13 +942,13 @@ def _memory_estimate(settings_values, mesh, context):
     points = elements * _rule_points()[is_axisymmetric(settings_values)]
     entries = int(round(lagrange_entries_per_dof(mesh, 1) * dofs))
     moving = bool(motion_term_features(context.physics_spec))   # the motion term makes the operator an LU
-    complex_lu = FEM_FILL_FACTOR * host_lu_bytes(dofs)
+    fill = mesh_factor_entries(mesh, 1, dofs)
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, FEM heuristic, uncalibrated)',
-                                          complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES, dofs,
-                                          entries, value_bytes=FLOAT64_BYTES, symmetric=not moving)
+                                          0, dofs, entries, value_bytes=FLOAT64_BYTES, symmetric=not moving,
+                                          fill=fill)
     # one operator's complex factor: the harmonic balance's per order (periodic_fem)
     single_factor = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
-                                           complex_lu, dofs, entries, symmetric=not moving)
+                                           0, dofs, entries, symmetric=not moving, fill=fill)
     built_items = (('host matrices (CSR copies)', _CSR_COPIES * FLOAT64_CSR_ENTRY_BYTES * entries),
                    ('rule-point arrays (host float64)', _POINT_VALUES * FLOAT64_BYTES * points),
                    ('element blocks, integrals and dof maps (host)', _ELEMENT_VALUES * FLOAT64_BYTES * elements

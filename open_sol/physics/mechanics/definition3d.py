@@ -24,6 +24,7 @@ from ...fem.squeeze_film import GAS_TABLE_COLUMNS, GAS_TABLE_UNITS, gas_damping_
 from ...fem.object_surfaces import object_facets
 from ...model.definition_gas_film import SQUEEZE_FILM_GAS_STATE_PARAMS
 from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATION_PARAM, bloch_memory_settings,
+                                         linear_back_end_at,
                                          cg_solver_issues, cudss_external, eigen_factorization, eigen_role,
                                          eigen_search_counts, element_order, held_face_issues, kept_resonance_count,
                                          linear_solver_mixed, linear_solver_multigrid, linear_solver_precision,
@@ -70,7 +71,8 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 nonlinear_state_infos, outer_faces, piezo_material_issues, plain_value,
                                 pyroelectric_solid_issues,
                                 pml_sweep_issues, prestress_issues, register_support,
-                                resonance_table_feature, solid_linear_solver, solid_scalar_dofs, solid_share,
+                                resonance_table_feature, solid_linear_solver, solid_part,
+                                solid_scalar_dofs, solid_share,
                                 solid_study, static_background, static_cell_issues,
                                 stiff_material_names,
                                 stiffness_follows_state,
@@ -78,10 +80,11 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 support_result, symmetry_issues, thermoelastic_damping_feature, union_masks,
                                 periodic_axes_of)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
-                                   PERIODIC_STATIC_ITEM, band_number_factorizations, band_number_items,
+                                   PERIODIC_STATIC_ITEM, band_number_factorizations, counts_vibrations,
+                                   earlier_shift_items,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
-                                   harmonic_pencil_items, host_factor_items, linear_factor_items, numbers_bands,
-                                   pattern_sum_stream, split_eigen_items, split_linear_items)
+                                   harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
+                                   shift_count_items, split_eigen_items, split_linear_items)
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
                                          with_interface_layers)
@@ -823,11 +826,13 @@ def _tetrahedra_factor_scales(settings_values, mesh, context) -> tuple:
     order = element_order(settings_values)
     unknowns = _tetrahedra_unknowns(settings_values, mesh, context.spec)
     viscoelastic = _viscoelastic_counts(settings_values, mesh, context.spec, context.parameters)
-    fill = scaled_fill(factor_fill(mesh, order, unknowns - viscoelastic.pressure_dofs,
-                                   4 if settings_values.get('piezoelectric') else 3, 3), viscoelastic)
-    entries = getattr(fill, 'entries', None)
-    factor, solve = ((_TET_LU_TIME_SCALE[order], _TET_SOLVE_TIME_SCALE[order]) if entries is None
-                     else factor_time_scales(entries, unknowns))
+    if getattr(mesh, 'dissection', None) is None:
+        factor, solve = _TET_LU_TIME_SCALE[order], _TET_SOLVE_TIME_SCALE[order]
+    else:
+        fill = scaled_fill(factor_fill(mesh, order, unknowns - viscoelastic.pressure_dofs,
+                                       4 if settings_values.get('piezoelectric') else 3,
+                                       part=solid_part(context.spec, mesh, settings_values)), viscoelastic)
+        factor, solve = factor_time_scales(fill.entries, unknowns)
     periodic_axes = _periodic_axes(settings_values)
     ring = periodic_fill_ratio(mesh.extent, _tetrahedra_scalar_dofs(settings_values, mesh),
                                tuple(axis in periodic_axes for axis in _AXES))
@@ -1762,8 +1767,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     response_state = frequency_response and _static_state_solved(
         dict(settings_values, stress_stiffening=_linear_stiffened(settings_values) or _newton_static(settings_values)),
         context, False)
-    resolved = (context.solvers or {}).get('linear')
-    linear_back_end = None if resolved is None else resolved.values.get('back_end')
+    linear_back_end = linear_back_end_at(context, factored)
     factorization = eigen_factorization(context.solvers) if eigenfrequency else None
     loaded = _resistive_load(settings_values, getattr(context, 'physics_spec', None))
     eigen_bytes = (_COMPLEX_BYTES if _complex_pencil(settings_values) or loaded or _lossy_pencil(settings_values, context)
@@ -1771,10 +1775,12 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     factored_entries = _tetrahedra_entries(settings_values, mesh, spec)
     on_gpu = context.spec.solver_defaults.backend != 'cpu'
     transient_items, factors = [], []
-    # cuDSS fill of every factor of this operator: counted on the built mesh (a film of a few layers or a refined band
-    # fills far less than a compact 3D mesh), else the 3D growth law
+    # fill of every factor of this operator (cuDSS, MUMPS, PARDISO): counted on the built mesh (a film of a few layers
+    # or a refined band fills far less than the compact cube it is counted on before)
     # (mixed u-p: the u block counted, scaled to the saddle point by ViscoelasticCounts.fill_scale)
-    fill = scaled_fill(factor_fill(mesh, order, displacement_factored, 4 if piezoelectric else 3, 3), viscoelastic)
+    fill = scaled_fill(factor_fill(mesh, order, displacement_factored, 4 if piezoelectric else 3,
+                                   _periodic_axes(settings_values), solid_part(spec, mesh, settings_values)),
+                       viscoelastic)
     # the item tuples of each solve step (_tetrahedra_method builds the SolveMethod from them)
     parts = {'assembled': [], 'static': [], 'factor': [], 'solve': [], 'stiffened': [], 'newton': [],
              'outputs': list(run_items), 'reduced': [], 'device': (), 'eigen_host': ()}
@@ -1935,25 +1941,26 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
             host_items.append(('Bloch masters, phases and prolongation', (2 * _INT64_BYTES + 2 * _COMPLEX_BYTES)
                                * factored))
             parts['assembled'].append(host_items[-1])
+        symmetric, factor_items = _trivial_bloch_phase(settings_values), ()
         if factorization not in CUDSS_FACTORIZATIONS:
             kind = 'complex128' if complex_factor > 1 else 'float64'
-            symmetric = _trivial_bloch_phase(settings_values)
             factor_items = host_factor_items(eigen_host_direct(context.solvers, factored, symmetric),
                                              f'SuperLU factor of {pencil} ({kind}, heuristic)',
                                              complex_factor * factor_bytes, factored, factored_entries,
                                              complex_values=complex_factor > 1,
                                              symmetric=symmetric, fill=fill)
-            if numbers_bands(context, settings_values, not (_pml_faces(settings_values) or loaded or _lossy_pencil(
-                    settings_values, context))):
-                factor_items += band_number_items(context, factored, symmetric, complex_factor * factor_bytes)
-            host_items.extend(factor_items)
-            parts['factor'] += factor_items
+        if counts_vibrations(context, settings_values, not (_pml_faces(settings_values) or loaded or _lossy_pencil(
+                settings_values, context))):
+            factor_items += shift_count_items(context, factored, factored_entries, symmetric,
+                                              complex_factor * factor_bytes, factor_items, fill)
+        host_items.extend(factor_items)
+        parts['factor'] += factor_items
         # a PML, loss or resistive load: the complex symmetric pencil runs eigs_shifted (device Krylov-Schur on a
         # DevicePencil); a real or Hermitian (Bloch phase) one eigsh_shifted
         pml = bool(_pml_faces(settings_values))
         complex_eigs = pml or loaded or _lossy_pencil(settings_values, context)
         rigid_motions = _estimated_rigid_motions(settings_values, context)
-        _, n_basis = eigen_basis_counts(context, factored, rigid_motions, pml)
+        n_wanted, n_basis = eigen_basis_counts(context, factored, rigid_motions, pml)
         # the ShiftPencil (DevicePencil, mass product, factor), released after each solve
         eigen_transient, eigen_host_items, eigen_factors, eigen_phases, basis_on_device = eigen_device_items(
             context, factored, factored_entries, eigen_bytes, terms=3 if loaded else 2,
@@ -1968,13 +1975,17 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
             mass_bytes=_COMPLEX_BYTES if _complex_pencil(settings_values) else FLOAT64_BYTES)
         eigen_host = _eigen_host_items(context, factored, rigid_motions, pml, basis_on_device)
         host_items.extend((name, complex_factor * value) for name, value in eigen_host)
+        other_shifts = earlier_shift_items(context, n_wanted, complex_factor * FLOAT64_BYTES * factored)
+        host_items.extend(other_shifts)
         host_items.extend(eigen_host_items)
         parts['device'] = (eigen_transient, eigen_host_items, eigen_factors)
-        parts['eigen_host'] = eigen_host
+        parts['eigen_host'], parts['other_shifts'] = eigen_host, other_shifts
         # the static factor's phase (solve_static_state releases it before the pencil's is planned)
         phases = {**{factor[0]: LINEAR_STATIC_STATE_PHASE for factor in factors}, **eigen_phases}
         estimate = MemoryEstimate.from_items(device_items, host_items=host_items, run_items=run_items,
                                              transient_items=transient_items + list(eigen_transient),
+                                             host_search_labels=[label for label, _ in (
+                                                 *parts['factor'], *eigen_host[:1], *other_shifts, *eigen_host_items)],
                                              **cudss_external(factors + list(eigen_factors), phases=phases))
         method = _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, unknowns=factored,
                                     entries=factored_entries, scalar_dofs=scalar_dofs, viscoelastic=viscoelastic,
@@ -2093,7 +2104,7 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
             assembled=assembled, before=before,
             factor=item_labels(parts['factor'], device_host, device_factors) + device_factor,
             applied=device_applied, basis=() if eigen['basis_on_device'] else item_labels([basis_item]),
-            eigenvectors=item_labels([basis_item]) if eigen['basis_on_device'] else (),
+            eigenvectors=item_labels([basis_item] if eigen['basis_on_device'] else (), parts['other_shifts']),
             mode_shapes=item_labels([shapes_item]) + outputs, sort_work=(SQUEEZE_FILM_ITEM, BAND_ITEM, KERR_ITEM),
             set_up=where,
             element=element, formulation=formulation)

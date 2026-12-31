@@ -2,11 +2,11 @@
 of every solver with solve_eigenfrequencies (em_fdfd_ez / _hz / _bor, solid_mechanics(_3d), membrane, beam, frame,
 plate, shell, magnetostrictive_vibration(_3d), superfluid_film(_axisymmetric, _3d)), one labelled snapshot per resonance
 number."""
-import math
 from dataclasses import replace
 
 from ..core import run_times
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
+from .definition_helpers import search_counts
 from .definition_quantum import NONLINEAR_COUPLING_FEATURE, feature_records
 from .resonance_follow import begin as begin_following, follow_issues, follow_params
 from .schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
@@ -32,11 +32,6 @@ _SOLVED_TYPES_TEXT = ('em_fdfd_ez, em_fdfd_hz, em_fdfd_bor, em_fdfd_conical, em_
 SEARCH_CHOICES = ('nearest', 'targets', 'band')   # setting search (PhysicsType.eigen_searches lists a type's)
 _TARGETS_SEARCH = (('search', ('targets',)),)     # visible_if
 _BAND_SEARCH = (('search', ('band',)),)
-# run-time estimate of a band without a mode density (optics has one, em.definition_common.over_shifts): a band chosen
-# to hold a few times n_resonances, searched in half-overlapping trusted windows (B1 march), a guess
-_BAND_SLICES = 3
-_BAND_SHIFTS_PER_SLICE = 2.0
-_BAND_COUNT_FACTORIZATIONS = 2      # inertia counts at the band edges (symmetric pencils)
 
 
 def _search_text(values) -> str:
@@ -410,22 +405,6 @@ def _time_counts(values):
     n_resonances = int(values['n_resonances'])
     return {'eigenpairs': n_resonances, **search_counts(values, n_resonances),
             'fixed_point_limit': int(values['max_iterations'])}
-
-
-def search_counts(values, n_resonances) -> dict:
-    """The counts of the search setting for n_resonances per shift (_time_counts)."""
-    counts = {'eigen_shifts': 1, 'resonances': n_resonances}
-    search = values['search']
-    if search == 'targets':
-        shifts = max(len(values.get('target_frequencies') or ()), 1)
-        counts.update(eigen_shifts=shifts, resonances=n_resonances * shifts)
-    elif search == 'band':
-        bound = int(values['max_resonances'])
-        found = min(_BAND_SLICES * n_resonances, bound)
-        counts.update(eigen_shifts=int(math.ceil(_BAND_SHIFTS_PER_SLICE * found / n_resonances)),
-                      eigen_count_factorizations=_BAND_COUNT_FACTORIZATIONS, eigen_band=1, resonances=found,
-                      resonances_limit=bound)
-    return counts
 
 
 def register(registry):

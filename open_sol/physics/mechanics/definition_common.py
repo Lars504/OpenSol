@@ -9,10 +9,10 @@ from ...core.constants import FACES, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (MODAL_NONLINEARITY_FEATURES, conducting_fraction, element_order,
-                                         enabled_feature_entities, evaluates_to, material_follows_state,
+                                         enabled_feature_entities, evaluates_to, material_follows_state, material_part,
                                          merged_materials, mirror_feature_issues, on_triangles, optional_material_param,
-                                         pyroelectric_params, reports_model_checks, spec_merged_materials,
-                                         static_permittivity_param, study_frequencies)
+                                         pyroelectric_params, reports_model_checks, search_counts,
+                                         spec_merged_materials, static_permittivity_param, study_frequencies)
 from ...model.expressions import ExpressionError, evaluate_scalar
 from ...model.geometry import bounding_box, expand_entities, material_selections
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
@@ -1153,6 +1153,14 @@ def modal_kept_count(context) -> int:
     return count
 
 
+def vibration_shifts(context) -> int:
+    """Shifts of the search for vibration modes (memory estimators; a band: the expected ones, as time counts)."""
+    if vibration_search(context.spec) == 'nearest':
+        return 1
+    values = _study_values(context)
+    return int(search_counts(values, modal_resonance_count(context))['eigen_shifts']) if values else 1
+
+
 def shown_state_count(context) -> int:
     """States whose fields the study stores (memory estimators): the kept modes, the frequencies or output times, else
     1."""
@@ -1310,6 +1318,15 @@ def solid_share(spec, mesh, settings_values=None) -> float:
         return 1.0
     stiff = sum(painted.get(name, 0.0) for name in stiff_material_names(spec, settings_values))
     return min(stiff / int(mesh.n_elements) + pml_ring_share(mesh, settings_values), 1.0)
+
+
+def solid_part(spec, mesh, settings_values=None):
+    """definition_helpers.material_part of solid_share: the elements a factor of the displacements is counted on; None
+    (every element) when piezoelectric: the potential lives in the void too."""
+    if settings_values and settings_values.get('piezoelectric'):
+        return None
+    return material_part(spec, stiff_material_names(spec, settings_values),
+                         ring=pml_ring_share(mesh, settings_values) > 0.0)
 
 
 def solid_outline_edges(spec, mesh, settings_values) -> int:

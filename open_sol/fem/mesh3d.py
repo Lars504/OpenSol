@@ -101,6 +101,12 @@ class TetrahedronMesh:
         return self.points[self.tets[elements]].mean(axis=1)
 
     @cached_property
+    def dissection(self):
+        """fem.dissection.MeshDissection of this mesh: factor entries counted on first ask, kept with the mesh."""
+        from .dissection import MeshDissection
+        return MeshDissection(self)
+
+    @cached_property
     def _centroids(self) -> np.ndarray:
         """Read-only (n_elements, 3) centroids of every element (centroids() hands out copies)."""
         centroids = self.points[self.tets].mean(axis=1)

@@ -2659,7 +2659,8 @@ def _check_arpack_host_direct(results_by_name):
     """arpack_shift_invert factorizations mumps / pardiso (+ _mixed): count_below and eigsh_shifted(inertia=True) of
     the Laplacian with the consistent mass against the dense eigh counts (mixed recorded only), eigsh_shifted
     eigenvalues against eigh, one analysis for every shift (double), eigs_shifted of a complex symmetric pencil against
-    superlu, a Hermitian count_below by the counting SuperLU; passes as skipped without python-mumps / pydiso."""
+    superlu, a Hermitian count_below by the real operator of twice the rows; passes as skipped without python-mumps /
+    pydiso."""
     import scipy.linalg
     import scipy.sparse
     from ..model.selftest_helpers import available_host_direct
@@ -2715,9 +2716,10 @@ def _check_arpack_host_direct(results_by_name):
         if not converged:
             failed.append(f'{factorization}_eigs_shifted_converged')
         factor.release()
-        hermitian, _previous = solver.count_below(stiffness.astype(np.complex128), mass, sigmas[2])   # Hermitian
+        hermitian, factor = solver.count_below(stiffness.astype(np.complex128), mass, sigmas[2])   # HermitianFactor
         if hermitian is None or hermitian.n_below != int(np.count_nonzero(exact < sigmas[2])):
             failed.append(f'{factorization}_hermitian_count')
+        factor.release()
         outcomes[f'{factorization}_counters'] = solver.work_counters()
     return _outcome(errors, failed, {'libraries': list(libraries), 'outcomes': outcomes})
 
@@ -3344,8 +3346,8 @@ SOLVER_SELFTEST_CASES = (
                     'only), the eigsh_shifted eigenvalues nearest each sigma against eigh (relative error <= '
                     f'{_PARITY_TOLERANCE:g}), one analysis for all eight shifts (double; one more when the PARDISO '
                     'thread rule re-analysed after a one-thread solve), eigs_shifted of the complex '
-                    'symmetric pencil (1 + 0.01 j) K, M against superlu, a Hermitian count_below by the counting '
-                    'SuperLU. Passes as skipped without python-mumps / pydiso.',
+                    'symmetric pencil (1 + 0.01 j) K, M against superlu, a Hermitian count_below by the '
+                    'real operator of twice the rows. Passes as skipped without python-mumps / pydiso.',
         specs=lambda: {}, check=_check_arpack_host_direct, max_wall_time=120.0),
     SelfTestCase(
         name='solver_superlu_check',

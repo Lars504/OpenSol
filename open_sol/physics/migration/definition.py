@@ -17,8 +17,8 @@ from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CG_DIFFUSION_LINEAR_ROLE, axisymmetric_issues,
                                          cg_solver_issues, evaluates_to, face_conflicts, geometry_param,
                                          is_axisymmetric, linear_solver_direct, linear_solver_mixed,
-                                         linear_solver_multigrid, linear_solver_precision, merged_materials,
-                                         possible_material_names, validate_points_inside)
+                                         linear_solver_multigrid, linear_solver_precision, material_part,
+                                         merged_materials, possible_material_names, validate_points_inside)
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path)
 from .laws import (ATOMIC_VOLUME, DIFFUSION_ENERGY, DIFFUSIVITY, EFFECTIVE_CHARGE, HEAT_OF_TRANSPORT, MODULUS, REQUIRED,
@@ -377,7 +377,9 @@ def _memory_estimate(settings_values, mesh, context):
     system = estimator(mesh, 1, element_fields=len(FIELD_INFOS), nodal_fields=6, direct=linear_solver_direct(context),
                        multigrid=linear_solver_multigrid(context), cudss=cudss_back_end(context.solvers),
                        refactorizes=settings_values['temperature_source'] == COUPLED,
-                       active_fraction=_fraction(context, mesh), precision=linear_solver_precision(context),
+                       active_fraction=_fraction(context, mesh),
+                       part=material_part(context.spec, possible_material_names(context.spec, _migrates)),
+                       precision=linear_solver_precision(context),
                        mixed=linear_solver_mixed(context))
     laws = MemoryEstimate.from_items(host_items=(
         (f'migration laws per element ({_HOST_ELEMENT_ARRAYS} x float64)',

@@ -20,8 +20,8 @@ from ..solvers.pcg import CG_ITERATIONS_PER_AXIS_CELL, SOLVER_DTYPE_NAMES, auto_
 from ..solvers.roles import SolverRole, resolved_precision
 from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, Expression, ExpressionError, evaluate_scalar,
                           referenced_names)
-from .geometry import (bounding_box, domain_object_rasterizer, domain_size_z, expand_entities, perimeter_weights,
-                       point_z, preview_pixel_centers)
+from .geometry import (bounding_box, domain_object_rasterizer, domain_size_z, expand_entities, material_selections,
+                       perimeter_weights, point_z, preview_pixel_centers)
 from .schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, PERMITTIVITY_PROPERTY_NAMES,
                      TIME_DEPENDENT_STUDY, Issue, Param, feature_path, known_physics, model_check_level, refusal_issue,
                      resolve_values, solver_backend, state_field_names)
@@ -475,11 +475,39 @@ def linear_solver_direct(context) -> str:
     """Back end name (truthy) when the physics' resolved 'linear' solver is sparse_direct with a host factor, else ''
     (the cpu Automatic of the diffusion types: 'scipy_splu', its estimator adds the host SuperLU factor; a host direct
     name, `host_direct_back_end`: the MUMPS / PARDISO factor; a cuDSS back end's device factor lies outside the cupy
-    pool: an external item, direct_estimates.factor_device_bytes). Callers use it as a bool or pass it on as direct=."""
+    pool: an external item, direct_estimates.factor_device_bytes). The cpu 'auto' stays 'auto': the run decides it by
+    the size of its operator, so an estimator does too (sized_direct). Callers use it as a bool or pass it on as
+    direct=."""
     resolved = context.solvers.get('linear')
     if resolved is None or resolved.solver_type.name != 'sparse_direct' or linear_solver_cudss(context.solvers):
         return ''
+    if resolved.values.get('back_end') == 'auto' and solver_backend(context.spec) == 'cpu':
+        return 'auto'
     return resolved_back_end(context.solvers) or 'scipy_splu'
+
+
+def window_factor_entries(context, mesh):
+    """factor_entries of core.memory_estimate.diffusion_system_estimate: the counted nested dissection of the window
+    cells (direct_estimates.box_dissection_entries), None without a sparse_direct host 'linear' solver."""
+    if not linear_solver_direct(context):
+        return None
+    from ..solvers.direct_estimates import box_dissection_entries   # numpy only at module level
+    return box_dissection_entries(mesh.window_axis_cells)
+
+
+def linear_back_end_at(context, unknowns):
+    """The back end the 'linear' sparse_direct solver of a MemoryContext runs an operator of `unknowns` rows on (an
+    'auto' as the run decides it: sparse_direct.expected_back_end); None without a back_end setting."""
+    from ..solvers.sparse_direct import expected_back_end   # numpy only at module level
+    resolved = (context.solvers or {}).get('linear')
+    choice = None if resolved is None else resolved.values.get('back_end')
+    return None if choice is None else expected_back_end(choice, solver_backend(context.spec), int(unknowns))
+
+
+def linear_host_direct_at(context, unknowns):
+    """linear_back_end_at when it is a MUMPS / PARDISO back end (HOST_DIRECT_BACK_ENDS), else None."""
+    name = linear_back_end_at(context, unknowns)
+    return name if name in HOST_DIRECT_BACK_ENDS else None
 
 
 def host_direct_back_end(solvers, role='linear'):
@@ -810,6 +838,30 @@ def eigen_search(spec) -> str:
         return 'nearest'
     search = (study.settings if isinstance(study.settings, dict) else {}).get('search', 'nearest')
     return search if isinstance(search, str) else 'nearest'
+
+
+# run-time estimate of a band without a mode density (optics has one, em.definition_common.over_shifts): a band chosen
+# to hold a few times n_resonances, searched in half-overlapping trusted windows (B1 march), a guess
+_BAND_SLICES = 3
+_BAND_SHIFTS_PER_SLICE = 2.0
+_BAND_COUNT_FACTORIZATIONS = 2      # inertia counts at the band edges (symmetric pencils)
+
+
+def search_counts(values, n_resonances) -> dict:
+    """The run-time counts (StudyType.time_counts, read by eigen_search_counts) of a vibration study's search setting
+    for n_resonances per shift; the memory estimates take its number of shifts."""
+    counts = {'eigen_shifts': 1, 'resonances': n_resonances}
+    search = values['search']
+    if search == 'targets':
+        shifts = max(len(values.get('target_frequencies') or ()), 1)
+        counts.update(eigen_shifts=shifts, resonances=n_resonances * shifts)
+    elif search == 'band':
+        bound = int(values['max_resonances'])
+        found = min(_BAND_SLICES * n_resonances, bound)
+        counts.update(eigen_shifts=int(math.ceil(_BAND_SHIFTS_PER_SLICE * found / n_resonances)),
+                      eigen_count_factorizations=_BAND_COUNT_FACTORIZATIONS, eigen_band=1, resonances=found,
+                      resonances_limit=bound)
+    return counts
 
 
 def eigen_search_counts(context) -> tuple:
@@ -1697,6 +1749,22 @@ def possible_material_names(spec, predicate) -> list:
     fem.diffusion.painted_fraction."""
     return [material.name for material, properties, _ in spec_merged_materials(spec)
             if properties is None or predicate(properties)]
+
+
+def material_part(spec, names, ring=False):
+    """part= of direct_estimates.mesh_factor_entries: the elements of a mesh that the named spec materials win (ring:
+    an absorbing ring of triangles too); None (the whole mesh) without a material. Names the selections alone, so a mesh
+    counts a part once whatever the materials' values are."""
+    names = set(names)
+    painted = tuple((tuple(entities), material.name in names)
+                    for material, entities in zip(spec.materials, material_selections(spec, failed=())))
+    return (painted, bool(ring)) if painted else None
+
+
+def entity_part(spec, selections):
+    """material_part of the elements of the entities in `selections` (e.g. those of features); None without any."""
+    entities = tuple(dict.fromkeys(name for selection in selections for name in expand_entities(spec, selection)))
+    return (((entities, True),), False) if entities else None
 
 
 def selected_material_data(spec, unresolved=False) -> list:

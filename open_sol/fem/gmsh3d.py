@@ -66,6 +66,7 @@ as fem.gmsh_io), the .msh 4.1 ASCII tetrahedra read back into a TetrahedronMesh.
 # `gmsh -0` run, kept per file stat) gives the volume count and boxes in file units.
 # The model geometry export is model.tetrahedral_meshing.
 import contextlib
+import contextvars
 import hashlib
 import os
 import subprocess
@@ -316,7 +317,8 @@ def loop_samples(loop) -> np.ndarray:
 
 
 def wall_pieces(solids, curvature_factor, h_min, spacing, low, high) -> tuple:
-    """(points (n, 3), areas (n,), element sizes (n,) along the outline, (n,) up the wall) [m, m^2] of the walls that
+    """(points (n, 3), areas (n,), element sizes (n,) along the outline, (n,) up the wall, edge lengths (n,) up the wall
+    where a curved piece meets a flat one) [m, m^2] of the walls that
     Mesh.MeshSizeFromCurvature refines, in pieces of about `spacing`, prisms and cylinders cut at the box low .. high
     along their axis: curvature_factor x the radius of curvature, floored at h_min; a flat piece has its own length
     along the outline and no size (inf) up. The rims of the end faces count as one more row of elements each. Copies
@@ -350,11 +352,12 @@ def wall_pieces(solids, curvature_factor, h_min, spacing, low, high) -> tuple:
             points = points[:, np.argsort(FRAME_AXES[solid.axis])]
         parts.append((points, *measures))
     if not parts:
-        return np.zeros((0, 3)), np.zeros(0), np.zeros(0), np.zeros(0)
-    points, areas, along, up, curved = (np.concatenate(columns) for columns in zip(*parts))
+        return np.zeros((0, 3)), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0)
+    points, areas, along, up, ends, arcs, curved = (np.concatenate(columns) for columns in zip(*parts))
     factor = np.where(curved, curvature_factor, 1.0)
     floor = np.where(curved, h_min, 0.0)   # a chord is an element edge however short
-    return points, areas, np.maximum(factor * along, floor), np.maximum(factor * up, floor)
+    # an arc shorter than its curvature size is one element edge
+    return points, areas, np.minimum(np.maximum(factor * along, floor), arcs), np.maximum(factor * up, floor), ends
 
 
 def _sphere_pieces(radius, spacing) -> tuple:
@@ -364,16 +367,19 @@ def _sphere_pieces(radius, spacing) -> tuple:
     polar, turn = polar.ravel(), turn.ravel()
     points = radius * np.column_stack([np.sin(polar) * np.cos(turn), np.sin(polar) * np.sin(turn), np.cos(polar)])
     radii = np.full(len(points), radius)
-    return points, (radius * np.pi / count) ** 2 * np.sin(polar), radii, radii, np.ones(len(points), dtype=bool)
+    return points, (radius * np.pi / count) ** 2 * np.sin(polar), radii, radii, np.zeros(len(points)), np.full(
+        len(points), np.inf), np.ones(len(points), dtype=bool)
 
 
 def _loft_pieces(loops, origin, ends, spacing, low, high) -> tuple:
-    """(points (n, 3) about `origin`, areas, radii of curvature or chord lengths along, .. up (inf: flat), bool curved)
-    of the walls between the two loops of a prism (Solid) and of its rims, cut at low .. high along the axis."""
+    """(points (n, 3) about `origin`, areas, radii of curvature or chord lengths along, .. up (inf: flat), edge
+    lengths to flat neighbours, lengths of the whole arc, bool curved) of the walls between the two loops of a prism
+    (Solid) and of its rims, cut at low .. high along the axis."""
     start, end = ends
     bottom, top = max(start, low), min(end, high)
     if not top > bottom:
-        return np.zeros((0, 3)), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0, dtype=bool)
+        return np.zeros((0, 3)), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(
+            0, dtype=bool)
     straight = loops[0] is loops[1] or loops[0] == loops[1]
     layers = max(int(np.ceil((top - bottom) / spacing)), 1 if straight else _LOFT_LAYERS)
     heights = np.array([bottom, *(bottom + (np.arange(layers) + 0.5) * (top - bottom) / layers), top])
@@ -413,8 +419,15 @@ def _loft_pieces(loops, origin, ends, spacing, low, high) -> tuple:
             turning = np.abs(frames[..., 0, 0] * frames[..., 1, 1] - frames[..., 0, 1] * frames[..., 1, 0])
             along = up = speed ** 3 / turning * np.where(rim, 1.0, slant / speed)
         areas = np.where(rim, speed * along, slant * steps) * step
+        edges = np.zeros(speed.shape)
+        whole = np.broadcast_to(speed.sum(axis=1, keepdims=True) * step if centre is not None else np.inf, speed.shape)
+        if centre is not None:
+            segments = loops[0]
+            edges[:, 0] += steps[:, 0] * (segments[index - 1][1] is None)
+            edges[:, -1] += steps[:, 0] * (segments[(index + 1) % len(segments)][1] is None)
         parts.append((np.concatenate([at, np.broadcast_to(heights[:, None, None], (*at.shape[:2], 1))],
-                                     axis=2).reshape(-1, 3), areas.ravel(), along.ravel(), up.ravel(),
+                                     axis=2).reshape(-1, 3), areas.ravel(), along.ravel(), up.ravel(), edges.ravel(),
+                      whole.ravel(),
                       np.full(areas.size, centre is not None)))
     return tuple(np.concatenate(columns) for columns in zip(*parts))
 
@@ -827,6 +840,21 @@ def default_disk_cache_off():
             _DEFAULT_CACHE_OFF[0] -= 1
 
 
+class MeshNotCached(RuntimeError):
+    """Inside cached_meshes_only: the mesh would need a mesher run."""
+
+
+@contextlib.contextmanager
+def cached_meshes_only():
+    """Inside (this thread): `gmsh -3` never runs; a mesh whose raw result is neither in memory nor in the disk cache
+    raises MeshNotCached."""
+    token = _cached_only.set(True)
+    try:
+        yield
+    finally:
+        _cached_only.reset(token)
+
+
 def gmsh_run_count() -> int:
     """Number of `gmsh -3` runs in this process (self-tests: a mesh read from a cache runs none)."""
     return _GMSH_RUNS[0]
@@ -850,6 +878,8 @@ def _cached_gmsh_mesh(executable, geo, bounds, window, timeout, disk_cache=None,
         path = None if folder is None else _disk_cache_path(folder, executable, geo)
         raw = None if path is None else _read_disk_mesh(path)
         completed, source = None, 'disk'
+        if raw is None and _cached_only.get():
+            raise MeshNotCached('no kept gmsh result for this mesh')
         if raw is None:
             *raw, completed = _run_gmsh(executable, geo, timeout)
             source = 'gmsh'
@@ -995,6 +1025,7 @@ def _clipped_mesh(unit_nodes, tets, entities, bounds, window, completed=None, n_
 _GMSH_CACHE = OrderedDict()
 _GMSH_CACHE_LOCK = threading.Lock()   # the build worker and the GUI mesh preview may mesh at the same time
 _GMSH_RUNS = [0]                      # gmsh_run_count
+_cached_only = contextvars.ContextVar('gmsh_cached_only', default=False)   # cached_meshes_only
 _DEFAULT_CACHE_OFF = [0]              # open default_disk_cache_off contexts (self-tests)
 _CAD_BOUNDS = {}                      # cad_volume_bounds per (gmsh, file path, size, mtime)
 

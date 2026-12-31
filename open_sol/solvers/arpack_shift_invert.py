@@ -26,8 +26,10 @@ from .timed_direct import TimedDirectSolver
 # equilibration is a congruence; mixed: float32 pivots, exact=False) or from a SuperLU factor whose pivots stayed on the
 # diagonal (else one counting SuperLU with diag_pivot_thresh 0, counted as an eigen factorisation). Pencils and the
 # shifted operator stay host CSR: SuperLU converts to CSC itself (_ordered_superlu). MUMPS / PARDISO factorizations
-# (host_direct) count from their real LDL^T / Cholesky pivots (MUMPS INFOG(12), PARDISO iparm[21] / [22]); an LU,
-# perturbed / null pivots or a Hermitian pencil get the counting SuperLU; previous= refactorises on the kept analysis.
+# (host_direct) count from their real LDL^T / Cholesky pivots (MUMPS INFOG(12), PARDISO iparm[21] / [22]); perturbed /
+# null pivots get the counting SuperLU; previous= refactorises on the kept analysis. They tell nothing of a complex
+# factor: a Hermitian pencil whose count is wanted is factorised as the real symmetric [[A, -B], [B, A]]
+# (HermitianFactor), which both solves and counts, one analysis for every shift of a band search.
 # ShiftPencil (H2): the terms of K - sigma M put on one canonical pattern once; per shift SuperLU gets a one-pass host
 # combination of the values, a cuDSS factorization one DevicePencil (uploaded and symmetry-checked once, through a
 # private sparse_direct runtime) refreshed by factorize_pencil on the device (host CSR, asymmetry check and lower take
@@ -97,6 +99,52 @@ def pattern_combination(matrices, coefficients):
     combined = scipy.sparse.coo_matrix((data, (rows, columns)), shape=parts[0].shape).tocsr()
     combined.sum_duplicates()
     return combined
+
+
+def doubled_hermitian(operator):
+    """The real symmetric canonical CSR [[A, -B], [B, A]] of a canonical complex Hermitian CSR A + j B: every eigenvalue
+    twice, an LDL^T as large as the complex LU, and signs of the pivots that a library tells. Its pattern follows the
+    operator's alone (every stored entry kept)."""
+    import scipy.sparse
+    n_rows, n_entries = int(operator.shape[0]), int(operator.data.size)
+    starts = np.asarray(operator.indptr, dtype=np.int64)
+    rows, entries = csr_rows(starts), np.arange(n_entries)
+    left, right = entries + starts[rows], entries + starts[rows + 1]   # of a row: its A or B part, then the other
+    data, indices = np.empty(4 * n_entries), np.empty(4 * n_entries, dtype=np.int64)
+    for offset, first, second in ((0, operator.data.real, -operator.data.imag),
+                                  (2 * n_entries, operator.data.imag, operator.data.real)):
+        data[offset + left], data[offset + right] = first, second
+        indices[offset + left], indices[offset + right] = operator.indices, operator.indices + np.int64(n_rows)
+    doubled = scipy.sparse.csr_matrix((data, indices, np.concatenate([2 * starts, 2 * n_entries + 2 * starts[1:]])),
+                                      shape=(2 * n_rows, 2 * n_rows))
+    doubled.has_canonical_format = True
+    return doubled
+
+
+class HermitianFactor:
+    """A real factor of doubled_hermitian(H) in the place of a complex one of H: solves H x = b and tells H's inertia;
+    everything else (sizes, precision, back end) is the real factor's."""
+
+    def __init__(self, factor, n_unknowns):
+        self.factor, self.n_unknowns = factor, int(n_unknowns)
+        self.description = f"{getattr(factor, 'description', 'SuperLU')} of the real operator of twice the rows"
+
+    def __getattr__(self, name):
+        if name == 'factor':   # not built yet (copy, pickle)
+            raise AttributeError(name)
+        return getattr(self.factor, name)
+
+    def solve_host(self, rhs):
+        solution = self.factor.solve_host(np.concatenate([np.real(rhs), np.imag(rhs)]))
+        return solution[:self.n_unknowns] + 1j * solution[self.n_unknowns:]
+
+    def inertia(self):
+        """(n_positive, n_negative) of H, None when the real factor has none or a pair of pivots was split."""
+        counts = self.factor.inertia()
+        return None if counts is None or any(count % 2 for count in counts) else tuple(int(n) // 2 for n in counts)
+
+    def release(self) -> None:
+        release_factor(self.factor)
 
 
 def _shift_factor_error(error, sigma) -> CudssAccuracyError:
@@ -763,17 +811,28 @@ class ArpackShiftInvertSolver:
 
     @timed(FACTORISE)
     def _factorize_shift(self, pencil, coefficients, row_scale=None, previous=None, defer_check=True,
-                         singular_fallback=True):
+                         singular_fallback=True, counted=False):
         """(factor, host operator or None) of sum_k c_k X_k of a ShiftPencil, counted: factorize_pencil on its
         DevicePencil (row_scale None = pencil.row_scale; previous refreshed on the device, its probe deferred to the
         first solve unless defer_check is False; after a B1b fall_back inside it: the runtime's SuperLU of the
         combination, the DevicePencil dropped), else factorize_host of pencil.operator. singular_fallback False: a cuDSS
-        zero pivot raises instead of a B1b fall_back (count_below moves the shift first)."""
+        zero pivot raises instead of a B1b fall_back (count_below moves the shift first). counted: the factor is to tell
+        its inertia: on MUMPS / PARDISO a complex Hermitian pencil then gets a HermitianFactor (in double also on the
+        *_mixed ones: a pivot near the shift keeps its sign)."""
         self.hint_unknowns(pencil.n_rows, symmetric=pencil.symmetric)
         start = time.perf_counter()   # eigen_factor_seconds include the combination and the row scale
         real = pencil.dtype.kind != 'c' and all(not np.iscomplexobj(coefficient) for coefficient in coefficients)
         if row_scale is None and self.factorization in LDLT_FACTORIZATIONS:
             row_scale = pencil.row_scale(coefficients)
+        if counted and pencil.dtype.kind == 'c' and self.factorization in HOST_DIRECT_FACTORIZATIONS:
+            operator = pencil.operator(coefficients)
+            doubled = doubled_hermitian(operator)
+            self._own_factor_seconds += time.perf_counter() - start
+            if isinstance(previous, HermitianFactor):
+                previous = previous.factor
+            factor = self.factorize_host(doubled, real=True, symmetric=True, row_scale=np.tile(row_scale, 2),
+                                         previous=previous, factorization=double_of(self.factorization))
+            return HermitianFactor(factor, pencil.n_rows), operator
         if pencil.device is None:
             operator = pencil.operator(coefficients)   # canonical CSR: cuDSS may skip its asymmetry check when vouched
             self._own_factor_seconds += time.perf_counter() - start
@@ -790,21 +849,24 @@ class ArpackShiftInvertSolver:
         return factor, None
 
     def factorize_host(self, matrix, real=False, ordering=None, symmetric=False, row_scale=None, previous=None,
-                       symmetric_known=False, singular_fallback=True):
+                       symmetric_known=False, singular_fallback=True, factorization=None):
         """Factorization (solve_host; float64 with real) of the shifted host scipy operator, counted on the runtime
-        (SparseDirectSolver.factorize_host on the back end of factorization_for, S5c): host SuperLU with the caller's
-        elimination ordering (None = minimum degree), or cuDSS on the GPU (its own ordering; symmetric: LDL^T of a
-        (complex) symmetric matrix once its symmetry check passes; row_scale: the cuDSS equilibration, None =
-        |diag|^-1/2; previous: a cuDSS factor refactorised in place, plan reused for an unchanged pattern;
+        (SparseDirectSolver.factorize_host on the back end of `factorization`, None: of factorization_for, S5c): host
+        SuperLU with the caller's elimination ordering (None = minimum degree), or cuDSS on the GPU (its own ordering;
+        symmetric: LDL^T of a (complex) symmetric matrix once its symmetry check passes; row_scale: the cuDSS
+        equilibration, None = |diag|^-1/2; previous: a cuDSS factor refactorised in place, plan reused for an unchanged
+        pattern;
         symmetric_known: a canonical CSR vouched symmetric, no canonicalising copy or asymmetry check; SuperLU ignores
         all four), or MUMPS / PARDISO (host_arrays solves; refusals raise). A runtime resolved from 'auto' falls back
         to SuperLU on a cuDSS or PARDISO refusal (SparseDirectSolver.fall_back; a cuDSS zero pivot only with
         singular_fallback)."""
         self.hint_unknowns(matrix.shape[0], symmetric=symmetric)
+        if factorization is None:
+            factorization = self.factorization_for(matrix.shape[0])
         factor = self._runtime.factorize_host(matrix, real=real, symmetric=symmetric, row_scale=row_scale,
                                               previous=previous, symmetric_known=symmetric_known and symmetric,
                                               ordering=ordering, singular_fallback=singular_fallback,
-                                              back_end=_back_end_of(self.factorization_for(matrix.shape[0])))
+                                              back_end=_back_end_of(factorization))
         if is_host_direct_factor(factor):
             factor.host_arrays = True
         if is_host_direct_factor(factor) or is_cudss_factor(factor):
@@ -836,7 +898,7 @@ class ArpackShiftInvertSolver:
         pencil: this pencil's ShiftPencil (None: one is built). A Hermitian pencil on cuDSS (general LU, no count):
         None, nothing factorised (factor = previous); a runtime resolved from 'auto' counts it by one counting host
         SuperLU instead (factor = previous), so band searches stay verified; on a host direct factorization (MUMPS /
-        PARDISO) a Hermitian pencil is always counted by that counting SuperLU (factor = previous)."""
+        PARDISO) it is a HermitianFactor, whose analysis serves the shifts of the search."""
         hermitian = (pencil.dtype.kind == 'c' if pencil is not None else
                      np.iscomplexobj(stiffness.data) or np.iscomplexobj(mass.data))
         if hermitian and self.factorization in CUDSS_FACTORIZATIONS and self.fallback_factorization is None:
@@ -844,41 +906,42 @@ class ArpackShiftInvertSolver:
         pencil = self._checked_pencil(pencil, (stiffness,), mass, np.complex128 if hermitian else np.float64,
                                       symmetric=not hermitian)
         sigma = float(sigma)
-        if hermitian and self.factorization in CUDSS_FACTORIZATIONS + HOST_DIRECT_FACTORIZATIONS:
-            return self._superlu_count(pencil, sigma), previous   # a host direct LU has no count: SuperLU counts
+        if hermitian and self.factorization in CUDSS_FACTORIZATIONS:
+            return self._superlu_count(pencil, sigma), previous   # its LU has no count: SuperLU counts
         for attempt in range(2):
+            factor = None
             try:
                 # probed now: a count is never solved with, so a deferred check would never judge the factor whose
                 # (perturbed) pivots it reads
                 # a zero pivot at the first shift is the eigenvalue, not cuDSS: nudge before any B1b fall_back
                 factor, operator = self._factorize_shift(pencil, pencil.coefficients(None, sigma), previous=previous,
-                                                         defer_check=False, singular_fallback=bool(attempt))
-            except RuntimeError:
+                                                         defer_check=False, singular_fallback=bool(attempt),
+                                                         counted=True)
+                return self._shift_inertia(factor, operator, sigma), factor
+            except RuntimeError:   # singular, in the factorisation or in the counting SuperLU of perturbed pivots
+                release_factor(factor)
                 if attempt:
                     raise
                 previous = None
                 sigma = sigma * (1.0 + COUNT_SHIFT_NUDGE) if sigma else COUNT_SHIFT_NUDGE
-                continue
-            return self._shift_inertia(factor, operator, sigma), factor
         raise AssertionError('unreachable')
 
     def own_count(self, pencil, sigma):
         """ShiftInertia (or None: no count on this back end) of a real symmetric / Hermitian ShiftPencil at sigma by a
-        factorisation for the count alone, none kept: a Hermitian H = A + j B on a library (cuDSS, MUMPS, PARDISO: no
-        inertia of a complex factor) as the real symmetric [[A, -B], [B, A]], which has every eigenvalue twice and a
-        factor of the same size in bytes as the complex LU; else a counting host SuperLU."""
+        factorisation for the count alone, none kept: a Hermitian one on a library (cuDSS, MUMPS, PARDISO: no inertia of
+        a complex factor) by a HermitianFactor, else a counting host SuperLU."""
         if pencil.dtype.kind == 'c' and self.factorization in CUDSS_FACTORIZATIONS + HOST_DIRECT_FACTORIZATIONS:
-            import scipy.sparse
-            shifted = pencil.operator(pencil.coefficients(None, float(sigma)))
-            doubled = canonical_csr(scipy.sparse.bmat([[shifted.real, -shifted.imag], [shifted.imag, shifted.real]],
-                                                      format='csr'), np.dtype(np.float64))
-            factor = self.factorize_host(doubled, real=True, symmetric=True)
+            coefficients = pencil.coefficients(None, float(sigma))
+            if self.factorization in HOST_DIRECT_FACTORIZATIONS:
+                factor, shifted = self._factorize_shift(pencil, coefficients, counted=True)
+            else:
+                shifted = pencil.operator(coefficients)
+                factor = HermitianFactor(self.factorize_host(doubled_hermitian(shifted), real=True, symmetric=True),
+                                         pencil.n_rows)
             try:
-                count = self._shift_inertia(factor, doubled, sigma)
+                return self._shift_inertia(factor, shifted, sigma)
             finally:
-                release_factor(factor)
-            return None if count is None or count.n_below % 2 else ShiftInertia(count.sigma, count.n_below // 2,
-                                                                                count.exact)
+                factor.release()
         if self.factorization in CUDSS_FACTORIZATIONS and self.fallback_factorization is None:
             return None
         return self._superlu_count(pencil, float(sigma))
@@ -911,7 +974,8 @@ class ArpackShiftInvertSolver:
         sigma M (its ShiftPencil `pencil`, None: one is built; float64 for a real pencil, sigma = shift (1 +
         EIGSH_SHIFT_RELATIVE_OFFSET); cuDSS equilibration row_scale, None = ShiftPencil.row_scale; previous: a factor to
         refactorise, plan reused) and scipy eigsh shift-invert about the same sigma; RuntimeError when that factor is
-        singular. inertia=True appends a sixth item: ShiftInertia at that sigma, or None (uncountable)."""
+        singular. inertia=True appends a sixth item: ShiftInertia at that sigma, or None (uncountable), read from the
+        same factor where it can tell (_factorize_shift counted)."""
         import scipy.sparse.linalg
         hermitian = np.issubdtype(stiffness.dtype, np.complexfloating) or np.issubdtype(mass.dtype, np.complexfloating)
         dtype = np.complex128 if hermitian else np.float64
@@ -919,7 +983,8 @@ class ArpackShiftInvertSolver:
         pencil = self._checked_pencil(pencil, (stiffness,), mass, dtype, symmetric=not hermitian)
         mass = pencil.mass_operator()   # cuDSS: products on the device
         sigma = float(shift) * (1.0 + EIGSH_SHIFT_RELATIVE_OFFSET)
-        factor, operator = self._factorize_shift(pencil, pencil.coefficients(None, sigma), row_scale, previous)
+        factor, operator = self._factorize_shift(pencil, pencil.coefficients(None, sigma), row_scale, previous,
+                                                 counted=inertia)
         try:
             shift_inertia = self._shift_inertia(factor, operator, sigma) if inertia else None
         except BaseException:

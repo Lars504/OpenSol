@@ -33,7 +33,8 @@ assembled host pencil about the target (the 'eigen' role: SuperLU, or cuDSS LDL^
 # off. Complex eigenvalues fill a circle: TRUSTED_WIDTH of r on the real axis is complete for Q > sigma / (r sqrt(1 -
 # width^2)). Band numbers (Bloch cells and guided modes, MechanicalResonance.band): counted from the lowest eigenvalue,
 # rigid modes included, so that bands keep their number along k: n_below(sigma) by the inertia of the factor at hand,
-# else (a Hermitian pencil on a library without one) by a factorisation of its own (ArpackShiftInvertSolver.own_count),
+# else (a Hermitian pencil on a library, but for a band search: its factors count) by a factorisation of its own
+# (ArpackShiftInvertSolver.own_count),
 # the eigenvalues of the shift in order around sigma.
 import math
 import time

@@ -622,7 +622,7 @@ def boundary_config_difference_text(first, other) -> str:
                      f'{shown(getattr(other, name))}' for name in differences)
 
 
-_kept_element_meshes = None   # mesh name -> (element_mesh_key, mesh) while remember_element_meshes is on, else None
+_kept_element_meshes = None   # name -> (element_mesh_key, mesh, shapes) while remember_element_meshes is on, else None
 
 
 def remember_element_meshes(enabled=True):
@@ -647,7 +647,7 @@ def kept_element_mesh_counts() -> dict:
     is off): the GUI reads them after a build that meshed and then failed."""
     if _kept_element_meshes is None:
         return {}
-    return {name: (key, built_mesh_counts(mesh)) for name, (key, mesh) in _kept_element_meshes.items()}
+    return {name: (key, built_mesh_counts(mesh, shapes)) for name, (key, mesh, shapes) in _kept_element_meshes.items()}
 
 
 def element_meshes_kept():
@@ -684,11 +684,13 @@ def element_window_size(spec, parameters, kind) -> tuple:
     return size + (domain_size_z(spec, parameters),) if kind == TETRAHEDRON_MESH else size
 
 
-def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log=None, estimate=None):
+def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log=None, estimate=None,
+                 cached_only=False):
     """(fem TriangleMesh | TetrahedronMesh, reused) of a 'triangles' / 'tetrahedra' mesh (its name; None =
     default_mesh_name); reused True = the kept mesh of the same element_mesh_key (remember_element_meshes); log(level,
     text) gets the mesher stage times; estimate (its mesh estimate): ValueError before meshing when the mesh cannot
-    fit in the available RAM (mesh_memory_problem; a warning to log with memory_check 'warning')."""
+    fit in the available RAM (mesh_memory_problem; a warning to log with memory_check 'warning'). cached_only: no mesher
+    runs; fem.gmsh3d.MeshNotCached unless the mesh is kept or its gmsh result is in the gmsh cache."""
     registry = registry if registry is not None else get_registry()
     mesh_spec = spec.mesh_by_name(default_mesh_name(spec) if mesh is None else mesh)
     shapes = resolve_geometry(spec, parameters) if shapes is None else shapes
@@ -701,6 +703,16 @@ def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log
         from .triangle_meshing import triangulate
         mesher = partial(triangulate, log=log)   # logs its stage times (time_estimate mesh items)
         sizing = triangle_sizing(spec, mesh_spec, parameters, registry, shapes)
+    if cached_only:
+        kept = (_kept_element_meshes or {}).get(mesh_spec.name)
+        window = element_window_size(spec, parameters, kind)
+        if kept is not None and kept[0] == element_mesh_key(sizing, window, shapes):
+            return kept[1], True
+        from ..fem.gmsh3d import MeshNotCached, cached_meshes_only
+        if kind != TETRAHEDRON_MESH or sizing.mesher != 'gmsh' or sizing.sweep_axis or sizing.film_solids:
+            raise MeshNotCached(f"mesh '{mesh_spec.name}': only gmsh's tetrahedra are kept on disk")
+        with cached_meshes_only():
+            return mesher(spec, parameters, registry, mesh_spec.name, shapes=shapes, sizing=sizing), True
     if _kept_element_meshes is None:
         _refuse_unbuildable_mesh(spec, mesh_spec.name, estimate, log)
         return mesher(spec, parameters, registry, mesh_spec.name, shapes=shapes, sizing=sizing), False
@@ -712,7 +724,7 @@ def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log
     kept = None
     _refuse_unbuildable_mesh(spec, mesh_spec.name, estimate, log)
     built = mesher(spec, parameters, registry, mesh_spec.name, shapes=shapes, sizing=sizing)
-    _kept_element_meshes[mesh_spec.name] = (key, built)
+    _kept_element_meshes[mesh_spec.name] = (key, built, shapes)
     return built, False
 
 
@@ -728,11 +740,11 @@ def _refuse_unbuildable_mesh(spec, name, estimate, log):
         log('warning', f"mesh '{name}': {problem} (Solvers memory_check 'warning': meshing anyway)")
 
 
-def built_mesh_counts(mesh) -> dict:
+def built_mesh_counts(mesh, shapes) -> dict:
     """{'n_elements', 'n_nodes', 'n_edges'(, 'n_faces': tetrahedra)} of a built fem TriangleMesh / TetrahedronMesh
-    (plain ints) + 'dissection': its fem.dissection.MeshDissection (factor entries counted lazily on first ask) +
+    (plain ints) + 'dissection': its fem.dissection.MeshDissection (factor entries counted on first ask, kept with the
+    mesh), whose parts (part_elements) are painted with `shapes`, the resolved geometry the mesh was made from, +
     'outline_edges' {domain object name: edges on its outline} and 'ring_elements' (triangles)."""
-    from ..fem.dissection import MeshDissection
     counts = {'n_elements': int(mesh.n_elements), 'n_nodes': int(mesh.n_points), 'n_edges': int(mesh.n_edges)}
     n_faces = getattr(mesh, 'n_faces', None)
     if n_faces is not None:
@@ -740,7 +752,7 @@ def built_mesh_counts(mesh) -> dict:
     else:
         counts['outline_edges'] = {name: len(mesh.edge_tags[name]) for name in mesh.region_names}
         counts['ring_elements'] = int(np.count_nonzero(mesh.pml_faces))
-    counts['dissection'] = MeshDissection(mesh)
+    counts['dissection'] = mesh.dissection.with_parts(partial(part_elements, mesh, shapes))
     return counts
 
 
@@ -810,22 +822,29 @@ def mesh_memory_problem(estimate, host_budget) -> str:
     mesh_bytes = element_mesh_bytes(estimate)
     if mesh_bytes <= host_budget:
         return ''
-    return (f'the mesh itself does not fit in memory: ~{estimate.n_elements:,} {estimate.kind} (estimated) need at '
-            f'least {format_bytes(mesh_bytes)} of host memory, {format_bytes(host_budget)} is available; use larger '
-            'elements (dx, refinement sizes) or a smaller domain')
+    counted = ' (estimated)' if has_estimated_counts(estimate) else ''
+    return (f'the mesh itself does not fit in memory: ~{estimate.n_elements:,} {estimate.kind}{counted} need at '
+            f'least {format_bytes(mesh_bytes)} of host memory, {format_bytes(host_budget)} is free (swap space not '
+            'counted); use larger elements (dx, refinement sizes) or a smaller domain; lengths are in m')
 
 
-def built_mesh_estimates(spec, parameters, registry, mesh_estimates, shapes=None, log=None) -> dict:
+def built_mesh_estimates(spec, parameters, registry, mesh_estimates, shapes=None, log=None, cached_only=False) -> dict:
     """mesh_estimates {mesh name: estimate} with every element mesh built (element_mesh: a kept one is reused, one
     that cannot fit in memory raises ValueError) and its counts in place (with_built_counts: its MeshDissection
     attached; the elements of each material counted on the mesh): the numbers a memory or size judgement is final
-    on."""
+    on. cached_only: only the meshes that need no mesher run (element_mesh); the others keep their estimate."""
+    from ..fem.gmsh3d import MeshNotCached
     built = {}
     for name, estimate in mesh_estimates.items():
         if awaits_built_mesh(estimate):
-            mesh, _reused = element_mesh(spec, parameters, registry, name, shapes=shapes, log=log, estimate=estimate)
+            try:
+                mesh, _reused = element_mesh(spec, parameters, registry, name, shapes=shapes, log=log,
+                                             estimate=None if cached_only else estimate, cached_only=cached_only)
+            except MeshNotCached:
+                built[name] = estimate
+                continue
             shapes = resolve_geometry(spec, parameters) if shapes is None else shapes
-            estimate = replace(with_built_counts(estimate, built_mesh_counts(mesh)),
+            estimate = replace(with_built_counts(estimate, built_mesh_counts(mesh, shapes)),
                                material_elements=_built_material_elements(spec, shapes, mesh))
         built[name] = estimate
     return built
@@ -834,21 +853,29 @@ def built_mesh_estimates(spec, parameters, registry, mesh_estimates, shapes=None
 def _built_material_elements(spec, shapes, mesh) -> dict:
     """{material name: elements it paints} counted on a built mesh by the builder's rules (element masks and paint
     order; triangles: window elements, the absorbing ring left out)."""
+    in_window = (np.ones(int(mesh.n_elements)) if not hasattr(mesh, 'pml_faces')
+                 else (mesh.pml_faces == 0).astype(np.float64))
+    return _painted_elements(spec, shapes, in_window, _element_mask(mesh, shapes))
+
+
+def _element_mask(mesh, shapes):
+    """window_mask(name) of _paint_index for the elements of a built mesh, by the rules of the builder's masks."""
     if hasattr(mesh, 'pml_faces'):
         from .triangle_meshing import element_masks
-        window = mesh.pml_faces == 0
-        centroids = mesh.centroids()[window]
+        centroids = mesh.centroids()
+        return lambda name: (slice(None), element_masks(shapes, (name,), mesh.window, centroids)[name])
+    from .tetrahedral_meshing import element_membership
+    return lambda name: (slice(None), element_membership(mesh, name, shapes))
 
-        def member(name):
-            return element_masks(shapes, (name,), mesh.window, centroids)[name]
-        ones = np.ones(len(centroids))
-    else:
-        from .tetrahedral_meshing import element_membership
 
-        def member(name):
-            return element_membership(mesh, name, shapes)
-        ones = np.ones(int(mesh.n_elements))
-    return _painted_elements(spec, shapes, ones, lambda name: (slice(None), member(name)))
+def part_elements(mesh, shapes, part) -> np.ndarray:
+    """Bool per element of a built mesh: those of definition_helpers.material_part / entity_part (((entities, whether
+    they carry the operator) in order), with the absorbing ring of triangles too)."""
+    painted, ring = part
+    index = _paint_index([list(entities) for entities, _ in painted], shapes, (int(mesh.n_elements),),
+                         _element_mask(mesh, shapes))
+    carries = np.array([False] + [carrying for _, carrying in painted])[index]
+    return carries if ring or not hasattr(mesh, 'pml_faces') else carries & (mesh.pml_faces == 0)
 
 
 def make_domain(spec, parameters, registry=None, *, resolved_geometry=None, mesh=None, log=None, model_check=STRICT):
@@ -2195,12 +2222,16 @@ def _segment_distance(x, y, values):
 def _add_curved_walls(density, solids, sizing, centres, sampling) -> float:
     """Add the elements of the curved walls (gmsh3d.wall_pieces) to a density of tetrahedron_element_density and return
     their smallest size [m]. gmsh sizes the wall only and coarsens as fast as it can beside it: a wall adds a layer
-    CURVED_WALL_LAYER of its element size thick, counted from its outline whatever the voxel, less where the
-    elements are as small already."""
+    c = CURVED_WALL_LAYER of its element size h thick, counted from its outline whatever the voxel, less where the
+    elements are as small already. That is the integral of 1 / size^3 to both sides of the wall when the size
+    grows by 1 / c per length; around the edge where a curved piece ends at a flat one the size grows from h along the
+    flat wall too, half a turn more: pi c^2 / (2 h) per length of edge, for small rounded corners as much
+    as the arcs."""
     from ..fem.gmsh3d import wall_pieces
     low = np.array([axis_centres[0] - 0.5 * step for axis_centres, step in zip(centres, sampling)])
     high = low + np.array(density.shape) * sampling
-    points, areas, along, up = wall_pieces(solids, sizing.curvature_factor, sizing.h_min, max(sampling), low, high)
+    points, areas, along, up, edges = wall_pieces(solids, sizing.curvature_factor, sizing.h_min, max(sampling), low,
+                                                  high)
     inside = ((points >= low) & (points <= high)).all(axis=1) & (along < sizing.h_max)
     if not inside.any():
         return math.inf
@@ -2208,8 +2239,10 @@ def _add_curved_walls(density, solids, sizing, centres, sampling) -> float:
     voxels = np.ravel_multi_index(tuple(voxels.T), density.shape)
     around = density.ravel()[voxels] ** (-1.0 / 3.0)
     per_area = 1.0 / (np.minimum(along[inside], around) * np.minimum(up[inside], around)) - around ** -2.0
-    density += (CURVED_WALL_LAYER / math.prod(sampling) * np.bincount(
-        voxels, weights=per_area * areas[inside], minlength=density.size)).reshape(density.shape)
+    per_edge = (0.5 * math.pi * CURVED_WALL_LAYER ** 2 / up[inside]
+                * np.maximum(1.0 - along[inside] / around, 0.0) ** 2)
+    added = CURVED_WALL_LAYER * per_area * areas[inside] + per_edge * edges[inside]
+    density += (np.bincount(voxels, weights=added, minlength=density.size) / math.prod(sampling)).reshape(density.shape)
     return float(along[inside].min())
 
 
@@ -2258,9 +2291,6 @@ def _triangle_estimate(spec, mesh_spec, parameters, registry, shapes):
     layer_triangles, thinnest = boundary_layer_triangles(sizing, shapes, (size_x, size_y))
     smallest = min(smallest, thinnest)
     n_elements = max(int(math.ceil(counted['window'])) + counted['ring'] + layer_triangles, 2)
-    if n_elements > MAX_MESH_CELLS:
-        raise ValueError(f"mesh '{mesh_spec.name}' too large: ~{n_elements:,} triangles; the limit is "
-                         f'{MAX_MESH_CELLS:,}; lengths are in m, so check the domain size and element sizes')
     return TriangleMeshEstimate(
         name=mesh_spec.name, sizing=sizing, n_elements=n_elements, n_nodes=n_elements // 2 + 1,
         n_edges=3 * n_elements // 2 + 1, dx_min=smallest, dx_max=sizing.h_max,
@@ -2276,14 +2306,9 @@ def _material_elements_2d(spec, shapes, centres, elements) -> dict:
                              lambda name: rasterize_window(name, shapes, centres[0], centres[1], np), centres, (0, 1))
 
 
-def _painted_elements(spec, shapes, elements, window_mask, centres=None, sampled=()) -> dict:
-    """{material name: sum of `elements` over the raster cells it wins}: geometry.paint_material_index (the builder's
-    order) of window_mask(name) -> (window, cropped bool mask) or None; names missing from shapes (outer faces, failed
-    objects) and masks that fail paint nothing (validate reports them). sampled: the axes whose cells (1D centres) are a
-    raster, not the mesh's own: an object that holds at most one centre across such a side counts every cell its
-    bounding box touches, else a thin plate would count no element (an upper bound: its neighbours keep theirs)."""
-    selections = material_selections(spec, failed=())
-
+def _paint_index(selections, shapes, cells_shape, window_mask) -> np.ndarray:
+    """geometry.paint_material_index of `selections` with window_mask(name); names missing from shapes and masks that
+    fail paint nothing (_painted_elements)."""
     def object_mask(name):
         if name not in shapes:
             return None
@@ -2291,8 +2316,17 @@ def _painted_elements(spec, shapes, elements, window_mask, centres=None, sampled
             return window_mask(name)
         except (ValueError, KeyError, TypeError):
             return None
+    return paint_material_index(selections, object_mask, cells_shape, np)
 
-    index = paint_material_index(selections, object_mask, elements.shape, np)
+
+def _painted_elements(spec, shapes, elements, window_mask, centres=None, sampled=()) -> dict:
+    """{material name: sum of `elements` over the raster cells it wins}: geometry.paint_material_index (the builder's
+    order) of window_mask(name) -> (window, cropped bool mask) or None; names missing from shapes (outer faces, failed
+    objects) and masks that fail paint nothing (validate reports them). sampled: the axes whose cells (1D centres) are a
+    raster, not the mesh's own: an object that holds at most one centre across such a side counts every cell its
+    bounding box touches, else a thin plate would count no element (an upper bound: its neighbours keep theirs)."""
+    selections = material_selections(spec, failed=())
+    index = _paint_index(selections, shapes, elements.shape, window_mask)
     counts = {}
     for number, (material, entities) in enumerate(zip(spec.materials, selections)):
         won = index == number + 1
@@ -2761,9 +2795,6 @@ def _tetrahedron_estimate(spec, mesh_spec, parameters, registry, shapes):
         n_elements = max(int(math.ceil(float(elements.sum()))), 6)
         n_nodes = int(n_elements / TETRAHEDRA_PER_NODE) + 4
         n_edges = n_nodes + n_elements
-    if n_elements > MAX_MESH_CELLS:
-        raise ValueError(f"mesh '{mesh_spec.name}' too large: ~{n_elements:,} tetrahedra; the limit is "
-                         f'{MAX_MESH_CELLS:,}; lengths are in m, so check the domain size and element sizes')
     return TetrahedronMeshEstimate(
         name=mesh_spec.name, sizing=sizing, n_elements=n_elements, n_nodes=n_nodes, n_edges=n_edges,
         n_faces=1 - n_nodes + n_edges + n_elements, dx_min=smallest, dx_max=sizing.h_max,

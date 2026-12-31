@@ -202,6 +202,8 @@ Factorising:
   check. Catch CudssAccuracyError / HostDirectAccuracyError there, and factorise again when `fall_back(error, n)` is
   True (`DiffusionDirectSolver.solve` does it itself). `factorize` / `factorize_host` defer on cuDSS only.
 - A factor that is never solved (inertia) passes `defer_check=False`.
+- No library tells the inertia of a complex factor: a Hermitian pencil to be counted goes through
+  `_factorize_shift(counted=True)`, whose one `HermitianFactor` solves and counts.
 - SuperLU ignores `row_scale` unless `scale_superlu=True`. Pass it only for operators whose rows have different units
   (saddle points, port borders, coupled structures): the pivot test compares |a_jj| with its column. bead_drag unscaled
   had 105x fill instead of 5.2x.
@@ -236,6 +238,11 @@ Memory items of a cuDSS factor (eigen role too), only through the direct_estimat
   operator takes `fused_index_map_bytes` + `fused_refresh_peak_bytes` instead.
 - The factor is an external item, `factor_device_bytes`, with a counted `FactorFill` wherever the mesh gives one.
 - On MUMPS / PARDISO a pencil sweep books the copied terms of its HostPencil as a host item.
+- A MUMPS / PARDISO factor is two items, both booked: its values (the counted fill x `host_direct.superlu_bytes_scale`)
+  and `solver_host_bytes` (what the library keeps beside them: PARDISO_*_BYTES per stored entry and row, read off its
+  iparm counters on patterns of known fill, and our own copies).
+- An estimator that names a cpu 'auto' passes the unknowns (`linear_host_direct_at`, `host_direct.sized_direct`): the
+  run takes PARDISO from AUTO_PARDISO_MIN_UNKNOWNS on, and the estimate must book the same library.
 - Refit the factor rule from cudss_permanent_bytes / eigen_permanent_bytes and *_lu_entries, never from
   *_factor_device_bytes: those include the copies booked above.
 

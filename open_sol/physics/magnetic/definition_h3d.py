@@ -16,7 +16,7 @@ from ...core import time_estimate as te
 from ...core.circuit import RESPONSE_CACHE_SIZE, response_cache_bytes
 from ...core.constants import MU0, TETRAHEDRON_MESH
 from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES,
-                                     MemoryEstimate, host_lu_bytes)
+                                     MemoryEstimate)
 from ...core.mirror import mirror_faces
 from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
 from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, build_refusal_issues, enabled_feature_entities,
@@ -25,7 +25,7 @@ from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, build_ref
                                          superlu_sized, validate_points_inside)
 from ...model.geometry import resolve_geometry
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
-from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS, mesh_factor_entries
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, DEFAULT_TIME_TOLERANCE, EXTERNAL_CIRCUIT_FEATURE,
@@ -383,7 +383,6 @@ def h3d_held_edges(mesh) -> int:
 
 
 _N_FIELDS = 17                   # h_formulation3d.H3_FIELD_NAMES
-_REAL_FACTOR_SHARE = 12.0 / 20.0   # real SuperLU factor bytes / complex (8 B values + indices against 16 B + indices)
 _PATTERN_DATA = 4                # float64 data arrays on the pattern: mass, linear curl, constant, the Newton copy
 # float64 values per window element kept: volume, barycentric gradients (12), Whitney curls (18), mean operator (18),
 # centroid (3), mu (3), rho (3), mean B (3), J (3), the step's J and E (6), one Newton pass's temporaries (dof gather
@@ -440,8 +439,8 @@ def _memory_estimate(settings_values, mesh, context):
     entries = h3d_operator_entries(mesh)
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, 3D curl-curl heuristic, '
                                           'uncalibrated)',
-                                          int(host_lu_bytes(dofs, dimensions=3) * _REAL_FACTOR_SHARE),
-                                          dofs, entries, value_bytes=FLOAT64_BYTES)
+                                          0, dofs, entries, value_bytes=FLOAT64_BYTES,
+                                          fill=mesh_factor_entries(mesh, 1, dofs, element='nedelec'))
     built_items = (('operator pattern (indices, slots) and its float64 data arrays (host)',
                     2 * INT64_BYTES * entries + _PATTERN_DATA * FLOAT64_BYTES * entries
                     + 36 * INT64_BYTES * elements),

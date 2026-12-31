@@ -5,13 +5,14 @@ resonances), the vibration modes (film waves), the g0 tables, then one labelled 
 import math
 
 from ..core import run_times
+from .definition_helpers import search_counts
 from .schema import OPTOMECHANICS_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import EigenfrequencySolver, ModeSolver, OpticalLoadSolver, OptomechanicalSolver
 from .study import (LogEvent, _background_fixed_point_params, _background_stage, _count_progress, _log_eigen_solve,
                     _numbered_snapshots, _refuse_stepping_background, _reselect_first_resonance, _scipy_issues,
                     _selected_physics, _solve_static_states, _study_solved_types, join_modes, joint_order, run_clock,
                     tell_unabsorbing_materials)
-from .study_eigenfrequency import search_counts, search_issues, search_solve, vibration_search_params
+from .study_eigenfrequency import search_issues, search_solve, vibration_search_params
 
 STUDY_NAME = OPTOMECHANICS_STUDY
 # progress stage names; the stage helpers below (optomechanical_roles, coupled_optical_modes, solve_optical_stage,
@@ -347,7 +348,7 @@ def _time_counts(values):
 
 def mode_counts(values) -> dict:
     """Counts of both eigen solves: the vibrations' with those of their search (only beside a search that is not
-    'nearest': study_eigenfrequency.search_counts), 'optical_eigenpairs'."""
+    'nearest': definition_helpers.search_counts), 'optical_eigenpairs'."""
     vibrations = int(values['n_mechanical_modes'])
     return {'eigenpairs': vibrations, 'optical_eigenpairs': int(values['n_optical_resonances']),
             **({} if values['search'] == 'nearest' else search_counts(values, vibrations))}

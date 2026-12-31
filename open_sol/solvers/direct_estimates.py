@@ -402,6 +402,72 @@ def box_dissection_entries(shape, unknowns_per_cell=1.0, leaf_cells=ND_LEAF_CELL
     return _box_counts(box, per_cell, int(leaf_cells), bool(yee_faces))[0]
 
 
+def grid_factor_entries(n_unknowns, dimensions=2) -> float:
+    """box_dissection_entries of a scalar +-1 cell operator on a square / cube of n_unknowns cells, the shape of a
+    given size that fills most: the factor of MUMPS / PARDISO (nested dissection) where only the size is known."""
+    side = max(int(round(max(float(n_unknowns), 1.0) ** (1.0 / dimensions))), 2)
+    growth = 4.0 / 3.0 if dimensions == 3 else 1.0   # of the rounding of the side
+    return box_dissection_entries((side,) * dimensions) * (float(n_unknowns) / side ** dimensions) ** growth
+
+
+# unknown sites a layer of element faces (triangles: of edges) holds per vertex of the layer, one component: a planar
+# triangulation has 3 edges and 2 triangles per vertex. Lagrange orders 1 / 2 hold vertices (+ edges), Nedelec degrees
+# 1 / 2 edges (+ 2 dofs per edge and per face; triangles: the edges of the line)
+_LAYER_UNKNOWNS = {('lagrange', 1): {2: 1.0, 3: 1.0}, ('lagrange', 2): {2: 2.0, 3: 4.0},
+                   ('nedelec', 1): {2: 1.0, 3: 3.0}, ('nedelec', 2): {2: 2.0, 3: 10.0}}
+
+
+def size_factor_entries(vertices, order, components=1, element='lagrange', dimensions=2) -> float:
+    """grid_factor_entries of a finite element operator on a square / cube of so many mesh vertices: its separators are
+    layers of element faces (_LAYER_UNKNOWNS)."""
+    layer = _LAYER_UNKNOWNS[element, 2 if int(order) == 2 else 1][dimensions] * components
+    return grid_factor_entries(max(float(vertices), 1.0), dimensions) * layer ** 2
+
+
+def mesh_factor_entries(mesh, order, unknowns, components=1, element='lagrange', periodic=(),
+                        part=None) -> float:
+    """Entries of one factor triangle (diagonal included) of a finite element operator of `unknowns` factorised dofs on
+    a triangle / tetrahedron MeshEstimate, components per Lagrange node or a 'nedelec' field of degree `order`:
+    counted on the built mesh (MeshEstimate.dissection: site pairs x dofs per site^2 x the factored share of its
+    dofs), before the build size_factor_entries of its vertices. part: the elements that carry the operator where these
+    are not all (definition_helpers.material_part): counted on them alone, before the build on a square / cube of the
+    vertices of so many unknowns. periodic: a bool per axis, True for one closed on itself (periodic_fill_ratio; a part
+    that does not reach both its ends is open)."""
+    order = 2 if int(order) == 2 else 1
+    dissection = getattr(mesh, 'dissection', None)
+    counted = None if dissection is None else dissection.count(element, order, part)   # None: a GUI, not counted yet
+    if counted is None:
+        full = _mesh_dofs(mesh, order, components, element)
+        extent, vertices, share = mesh.extent, float(mesh.n_nodes), min(float(unknowns) / max(full, 1), 1.0)
+        if part is not None:
+            vertices, share = vertices * share, 1.0
+        entries = size_factor_entries(vertices, order, components, element, len(mesh.extent) // 2)
+    else:
+        per_site = order if element == 'nedelec' else components
+        entries, extent, vertices = per_site ** 2 * counted.pairs, counted.extent, counted.vertices
+        share = min(float(unknowns) / max(per_site * counted.sites, 1), 1.0)
+    closed = tuple(wraps and part_reaches(extent, mesh.extent, axis) for axis, wraps in enumerate(periodic))
+    ratio = periodic_fill_ratio(extent, vertices, closed) if any(closed) else 1.0
+    return max(entries * share * ratio, float(unknowns))
+
+
+def part_reaches(extent, mesh_extent, axis) -> bool:
+    """Whether elements of `extent` (lo, hi per axis [m]; () = none) reach both ends of the mesh along an axis."""
+    if not extent:
+        return False
+    low, high = mesh_extent[2 * axis:2 * axis + 2]
+    margin = 1e-6 * (high - low)
+    return extent[2 * axis] <= low + margin and extent[2 * axis + 1] >= high - margin
+
+
+def _mesh_dofs(mesh, order, components, element) -> int:
+    """Dofs of the whole mesh estimate (mesh_factor_entries)."""
+    if element == 'nedelec':
+        inner = getattr(mesh, 'n_faces', 0) or mesh.n_elements
+        return mesh.n_edges if order == 1 else 2 * (mesh.n_edges + inner)
+    return components * (mesh.n_nodes + (mesh.n_edges if order == 2 else 0))
+
+
 def grid_factor_flops(n_unknowns, dimensions) -> float:
     """Flops (real, LDL^T) of the factor of the host curves' operator, one unknown per cell of a square / cube, counted
     on box_dissection_entries' elimination order: a column of c entries updates c^2 / 2 entries, 2 flops each."""

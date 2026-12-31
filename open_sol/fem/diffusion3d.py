@@ -12,7 +12,7 @@ import numpy as np
 from ..core.backend import to_host
 from ..core.constants import FACES_3D, TETRAHEDRON_MESH
 from ..core.fv_diffusion import BCSide
-from ..core.memory_estimate import MemoryEstimate, host_real_lu_bytes
+from ..core.memory_estimate import MemoryEstimate
 from ..core.monitors import FieldProbe
 from .assembly3d import (SplitCoefficient, assemble_face_load_3d, assemble_face_mass_3d,
                          assemble_lagrange_gradient_load_3d, assemble_lagrange_load_3d, assemble_lagrange_mass_3d,
@@ -576,16 +576,15 @@ class FEMDiffusionPhysicsBase3D(FEMDiffusionPhysicsCommon):
 
 def fem_diffusion_estimate_3d(mesh, order, element_fields, nodal_fields=1, direct=False, multigrid=False, cudss=None,
                               refactorizes=False, active_fraction=1.0, *, precision,
-                              mixed, unsymmetric=False) -> MemoryEstimate:
+                              mixed, unsymmetric=False, part=None) -> MemoryEstimate:
     """FEMDiffusionSystem3D + its physics on a TetrahedronMeshEstimate (fem.diffusion.fem_system_estimate,
-    uncalibrated; SuperLU fill FEM_FILL_FACTOR_3D on the 3D heuristic, MUMPS / PARDISO scaled from it:
-    fem.diffusion.direct_factor_item); cudss = the 'linear' cuDSS back end or None;
-    unsymmetric: a general LU."""
+    uncalibrated; direct: fem.diffusion.direct_factor_item); cudss = the 'linear' cuDSS back end or None;
+    unsymmetric: a general LU; part: as fem_diffusion_estimate."""
     n_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     n_active = active_dofs(n_dofs, active_fraction)
-    direct_factor = direct_factor_item(direct, FEM_FILL_FACTOR_3D[order] * host_real_lu_bytes(n_active, dimensions=3),
-                                       'host SuperLU factor L + U (float64, FEM 3D, uncalibrated)', 'FEM 3D',
-                                       unsymmetric)
+    from ..solvers.host_direct import sized_direct   # numpy only at module level
+    direct = sized_direct(direct, n_active)
+    direct_factor = direct_factor_item(direct, mesh, order, n_active, unsymmetric, part)
     return fem_system_estimate(n_dofs, lagrange_entries_per_dof(mesh, order), 10 if order == 2 else 4,
                                int(mesh.n_elements),
                                element_fields, nodal_fields, 3, direct_factor=direct_factor, multigrid=multigrid,

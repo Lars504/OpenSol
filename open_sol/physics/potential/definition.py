@@ -26,12 +26,12 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          linear_solver_direct, linear_solver_mixed, linear_solver_multigrid,
                                          linear_solver_precision, make_apply_inward_flux, make_point_probe,
                                          mapped_domain_issues, material_follows_state, material_follows_sweep,
-                                         merged_materials,
+                                         material_part, merged_materials,
                                          mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
                                          optional_material_param, own_mirror_face_conflicts,
                                          possible_material_names, pyroelectric_params, reports_model_checks,
                                          static_permittivity_param,
-                                         validate_points_inside, validated_linear_precision)
+                                         validate_points_inside, validated_linear_precision, window_factor_entries)
 from ...model.expressions import is_identifier
 from ...model.geometry import expand_entities
 from ...model.definition_diffusion_design import diffusion_design_features, diffusion_optimization_iterations
@@ -1405,6 +1405,7 @@ def _box_grid_memory(mesh, context, window_cells, n_fields, refactorizes, cudss)
     fields = MemoryEstimate.from_items(((f'fields ({n_fields} x float32)',
                                          n_fields * FLOAT32_BYTES * int(mesh.n_cells)),))
     system = diffusion_system_estimate(window_cells, linear_solver_precision(context), dimensions=3,
+                                       factor_entries=window_factor_entries(context, mesh),
                                        mixed=linear_solver_mixed(context), multigrid=linear_solver_multigrid(context),
                                        direct=linear_solver_direct(context), pcg=pcg_linear_solver(context.solvers),
                                        flux=True, backend=solver_backend(context.spec), refactorizes=refactorizes)
@@ -1442,10 +1443,11 @@ def _make_memory_estimate(kind):
             triangles = mesh.kind == TRIANGLE_MESH
             estimator = fem_diffusion_estimate if triangles else fem_diffusion_estimate_3d
             order = element_order(settings_values)
-            fraction = _active_fraction(context, mesh, kind)
+            fraction, names = _active_fraction(context, mesh, kind), _active_materials(context, kind)
             fem_estimate = estimator(mesh, order, element_fields=n_fields + (0 if triangles else 2),
                                      direct=linear_solver_direct(context), multigrid=linear_solver_multigrid(context),
                                      cudss=cudss, refactorizes=refactorizes, active_fraction=fraction,
+                                     part=None if names is None else material_part(context.spec, names),
                                      precision=linear_solver_precision(context), mixed=linear_solver_mixed(context),
                                      unsymmetric=kind == 'currents' and enabled_hall(context.physics_spec))
             n_dofs, entries = fem_time_system(mesh, order)
@@ -1722,12 +1724,18 @@ def _coefficient_properties(spec, three_d=False) -> tuple:
 def _active_fraction(context, mesh, kind) -> float:
     """Element share of the materials joining the FEM system: electric_currents those with sigma_dc > 0 (or an
     electrolyte: all), electrostatics all; fem.diffusion.painted_fraction (1 without material_elements)."""
+    names = _active_materials(context, kind)
+    return 1.0 if names is None else painted_fraction(mesh, names)
+
+
+def _active_materials(context, kind):
+    """Names of the materials of _active_fraction; None: every element joins."""
     if kind != 'currents' or any(feature.enabled and feature.type == _ELECTROLYTE_FEATURE
                                  for feature in context.physics_spec.features):
-        return 1.0
+        return None
     prefix = _KIND_NAMES[kind].property_prefix
-    return painted_fraction(mesh, possible_material_names(
-        context.spec, lambda properties: conducts(properties, context.parameters, prefix)))
+    return possible_material_names(context.spec,
+                                   lambda properties: conducts(properties, context.parameters, prefix))
 
 
 # where V is held, for the Jacobi-PCG condition estimate: voltages, terminals and the electrolyte's Debye screening

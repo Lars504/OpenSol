@@ -139,13 +139,14 @@ class MemoryEstimate:
     external_transient_items: tuple = ()
     methods: tuple = ()
     room_sized: tuple = ()
+    host_search: int = 0   # share of host that lives only in this part's own eigen search (combine: the largest one)
 
     def __post_init__(self):
         object.__setattr__(self, 'methods', tuple(self.methods))
         object.__setattr__(self, 'room_sized', tuple(self.room_sized))
         object.__setattr__(self, 'gpu_steady', int(self.gpu_steady))
         object.__setattr__(self, 'gpu_build_peak', max(int(self.gpu_build_peak), int(self.gpu_steady)))
-        for name in ('host', 'gpu_run', 'gpu_external', 'external_extra'):
+        for name in ('host', 'gpu_run', 'gpu_external', 'external_extra', 'host_search'):
             object.__setattr__(self, name, int(getattr(self, name)))
         for name in ('items', 'host_items', 'run_items', 'external_items'):
             object.__setattr__(self, name, tuple((str(label), int(size)) for label, size in getattr(self, name)))
@@ -155,14 +156,15 @@ class MemoryEstimate:
 
     @classmethod
     def from_items(cls, items=(), build_extra=0, host_items=(), run_items=(), transient_items=(), external_items=(),
-                   external_extra=0, external_transient_items=(), methods=(), room_sized=()):
+                   external_extra=0, external_transient_items=(), methods=(), room_sized=(), host_search_labels=()):
         """Estimate whose gpu_steady / host / gpu_external are the sums of the items (zero-byte items dropped), gpu_run
         = run_items + the largest transient phase; gpu_build_peak = gpu_steady + build_extra, the transient device bytes
         of this part's own build step; external_extra = the transient cuDSS bytes of its largest factorisation;
         external_transient_items ((phase, label, bytes)): factors alive only in that run phase (a factor alive in
         several phases is listed once per phase). methods (core.solve_method.SolveMethod): the solve steps over these
         items; a step naming a label no item here has raises, zero-byte items leave the steps too. room_sized
-        (RoomSized): each names a run or transient item here (ValueError otherwise; dropped with a zero-byte item)."""
+        (RoomSized): each names a run or transient item here (ValueError otherwise; dropped with a zero-byte item).
+        host_search_labels: the host items released when the part's own eigen search ends (its factor and basis)."""
         groups = [list(group) for group in (items, host_items, run_items, external_items)]
         phase_groups = [list(group) for group in (transient_items, external_transient_items)]
         given = ({str(label) for group in groups for label, _ in group}
@@ -191,7 +193,8 @@ class MemoryEstimate:
                    sum(size for _, size in external_items), max(int(external_extra), 0), external_items,
                    external_transient_items, tuple(method.with_items(kept) for method in methods),
                    tuple(replace(entry, replaces=tuple(label for label in entry.replaces if label in kept))
-                         for entry in room_sized if entry.label in kept))
+                         for entry in room_sized if entry.label in kept),
+                   sum(size for label, size in host_items if label in set(host_search_labels)))
 
     @property
     def build_extra(self) -> int:
@@ -324,7 +327,8 @@ class MemoryEstimate:
         phase, phase_bytes = largest_phase(self.transient_items)
         return {'gpu_steady': self.gpu_steady, 'gpu_build_peak': self.gpu_build_peak, 'gpu_run': self.gpu_run,
                 'gpu_peak': self.gpu_peak, 'gpu_external': self.gpu_external, 'external_extra': self.external_extra,
-                'device_peak': self.device_peak, 'host': self.host, 'items': records(self.items),
+                'device_peak': self.device_peak, 'host': self.host,
+                'host_search': self.host_search, 'items': records(self.items),
                 'host_items': records(self.host_items), 'run_items': records(self.run_items),
                 'transient_items': [{'phase': phase_name, 'label': label, 'bytes': size} for phase_name, label, size
                                     in sorted(self.transient_items, key=lambda item: -item[2])],
@@ -346,15 +350,18 @@ def combine(estimates, build_cache_bytes=0) -> MemoryEstimate:
     """Sum of parts built one after another: steady, host, run, external and items add; the build peak = total steady +
     the build caches alive during the whole build (build_cache_bytes) + the largest transient extra of a single part;
     transient run phases (pool and phase-bound factors) and the external factorisation extra: the largest of all parts
-    (they never overlap); the parts' solve methods and room-sized items are kept."""
+    (they never overlap); host_search, what a part's own eigen search holds and releases: the largest of all parts
+    (one search runs at a time; host_items still lists them all); the parts' solve methods and room-sized items are
+    kept."""
     estimates = list(estimates)
     steady = sum(estimate.gpu_steady for estimate in estimates)
     largest_extra = max((estimate.build_extra for estimate in estimates), default=0)
+    largest_search = max((estimate.host_search for estimate in estimates), default=0)
     transient_items = tuple(item for estimate in estimates for item in estimate.transient_items)
     run_items = tuple(item for estimate in estimates for item in estimate.run_items)
     external_items = tuple(item for estimate in estimates for item in estimate.external_items)
     return MemoryEstimate(steady, steady + max(int(build_cache_bytes), 0) + largest_extra,
-                          sum(estimate.host for estimate in estimates),
+                          sum(estimate.host - estimate.host_search for estimate in estimates) + largest_search,
                           tuple(item for estimate in estimates for item in estimate.items),
                           tuple(item for estimate in estimates for item in estimate.host_items),
                           sum(size for _, size in run_items) + largest_phase(transient_items)[1],
@@ -363,7 +370,7 @@ def combine(estimates, build_cache_bytes=0) -> MemoryEstimate:
                           max((estimate.external_extra for estimate in estimates), default=0), external_items,
                           tuple(item for estimate in estimates for item in estimate.external_transient_items),
                           tuple(method for estimate in estimates for method in estimate.methods),
-                          tuple(entry for estimate in estimates for entry in estimate.room_sized))
+                          tuple(entry for estimate in estimates for entry in estimate.room_sized), largest_search)
 
 
 def grid_transfer_estimate(source_edges, target_edges, kind) -> tuple:
@@ -507,7 +514,7 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
                               dimensions=2, mixed=False, multigrid=False, direct=False,
                               azimuthal=False, wrap=False, flux=False, dissipation=False,
                               backend=None, conformal=False, pcg=True, refactorizes=False, polar=False,
-                              caller_arrays=0, role='linear') -> MemoryEstimate:
+                              caller_arrays=0, role='linear', factor_entries=None) -> MemoryEstimate:
     """DiffusionSystem (core.fv_diffusion) on window_cells (3D: all window voxels, dimensions=3): prepare buffers, CSR
     pattern, the one kept operator (A_solve: no A_eff CSR is kept) and assembly vectors (steady; azimuthal: the kept
     azimuthal diagonal of an (r, z) order m != 0; ONE assembly: a re-assembly drops its predecessor first,
@@ -523,8 +530,10 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
     multigrid preconditioner): its hierarchy, setup products and the host aggregation (not on backend 'gpu', which
     aggregates on the device inside the setup's transients; None: booked); direct (a host SuperLU
     sparse_direct linear solver, the 2D cpu Automatic: True or 'scipy_splu'): the host factor and its float64 CSC input
-    copy; a host direct back end name (MUMPS / PARDISO, solvers.host_direct.HOST_DIRECT_BACK_ENDS): its heuristic
-    factor (host_direct.factor_host_bytes, uncalibrated) and the arrays the factor object keeps beside it
+    copy; a host direct back end name (MUMPS / PARDISO, solvers.host_direct.HOST_DIRECT_BACK_ENDS): its factor
+    from factor_entries, the entries of one factor triangle the caller counts on its window's shape
+    (definition_helpers.window_factor_entries; None: a square / cube of window_cells), and the arrays the factor object
+    keeps beside it
     (solver_host_bytes) instead (a cuDSS one: the caller adds fem.diffusion.cudss_diffusion_estimate). wrap (phi wrap
     of a polar window or a cylindrical sector, symmetry 2.21): 2 more slots in the dense build array; its CSR entries stay within
     the 5 / 7 per row. flux (a caller computing flux_at_centres after its solves): its temporaries, transient phase
@@ -618,12 +627,14 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
             host_items.append((kept_host, amg.kept_host_bytes(cells)))
     if direct:   # solvers.diffusion_direct.DiffusionDirectSolver: one factor per assembly, the previous one dropped
         from ..solvers import host_direct   # numpy only (a function-level exception of the core rule)
+        direct = host_direct.sized_direct(direct, cells)
         if direct in host_direct.HOST_DIRECT_BACK_ENDS:   # real SPD: PARDISO Cholesky / MUMPS LDL^T
             mixed_factor = host_direct.host_direct_precision(direct) == 'mixed'
             host_items.append((f"host {host_direct.factor_label(direct)} factor "
-                               f"({'float32' if mixed_factor else 'float64'}, heuristic, uncalibrated)",
+                               f"({'float32' if mixed_factor else 'float64'}, counted nested dissection)",
                                host_direct.factor_host_bytes(cells, dimensions, complex_values=False, symmetric=True,
-                                                             mixed=mixed_factor)))
+                                                             mixed=mixed_factor,
+                                                             counted_triangle_entries=factor_entries)))
             host_items.append((f'host {host_direct.factor_label(direct)} solver arrays (equilibrated operator, its '
                                'library copy, row scale; mixed: refinement vectors)',
                                host_direct.solver_host_bytes(cells, entries_per_row * cells, complex_values=False,

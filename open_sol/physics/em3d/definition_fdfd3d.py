@@ -11,15 +11,15 @@ from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import C0, FACE_LABELS_3D, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES,
-                                     FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, host_counted_lu_bytes, host_lu_bytes,
-                                     solver_item, solver_items)
+                                     FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, host_counted_lu_bytes,
+                                     phase_before_items, solver_item, solver_items)
 from ...core.mirror import mirror_faces, touch_factor
 from ...core.solve_method import HeldObject
 from ...fem.assembly3d import nedelec_stream_bytes
 from ...fem.curved3d import curved_estimates
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM, eigen_factorization,
                                          eigen_role, eigen_search, eigen_subspace_size, element_order, evaluates_to,
-                                         host_direct_back_end, linear_solver_cudss, merged_materials,
+                                         linear_host_direct_at, linear_solver_cudss, merged_materials,
                                          optimization_evaluations, parkable_material_arrays, plain_number,
                                          resolved_back_end, selected_material_data, superlu_size_issues, superlu_sized)
 from ...model.definition_periodic import periodic_shift_of, periodic_shift_param, shifted_optics_issues
@@ -909,17 +909,16 @@ def _memory_estimate(settings_values, mesh, context):
     general = config.has_bloch_phase   # a Bloch phase: an LU of the whole matrix
     factorization = eigen_factorization(context.solvers, unknowns, symmetric=not general)
     # A5: counted fill of the box nested dissection (SuperLU factors in that order, operators3d
-    # nested_dissection_ordering; cuDSS's own ND as FactorFill) instead of the n^(4/3) growth laws; MUMPS / PARDISO:
-    # the LDL^T of D A (LU with a Bloch phase) at that SuperLU count x superlu_bytes_scale. cuDSS orders the unknowns
-    # itself: its plane separators hold the two tangential E components only (yee_faces; the cell-wise count read the
-    # nanobeam eighth model's factor 54 % high)
+    # nested_dissection_ordering; cuDSS's own ND as FactorFill). cuDSS, MUMPS and PARDISO (the LDL^T of D A, an LU
+    # with a Bloch phase) order the unknowns themselves: their plane separators hold the two tangential E
+    # components only (yee_faces; the cell-wise count read the nanobeam eighth model's factor 54 % high)
     grid_shape = (int(mesh.nx), int(mesh.ny), int(mesh.nz))
     counted = _box_fill(grid_shape, unknowns / max(n_cells, 1))
     cudss_counted = _box_fill(grid_shape, unknowns / max(n_cells, 1), True)
     factor_items = () if factorization in CUDSS_FACTORIZATIONS else tuple(host_factor_items(
         factorization, 'SuperLU L + U factors (3D curl-curl, counted box nested dissection)',
         host_counted_lu_bytes(counted, unknowns), unknowns, _ROW_ENTRIES * unknowns, symmetric=not general,
-        eigen=True, role=EIGEN_ROLE))
+        eigen=True, role=EIGEN_ROLE, fill=cudss_counted))
     from ...solvers.direct_estimates import FactorFill
     cudss_items, external_items, external_extra = _cudss_eigen_items(factorization, unknowns, _ROW_ENTRIES * unknowns,
                                                                      general, 'the curl-curl operator',
@@ -978,7 +977,8 @@ def _memory_estimate(settings_values, mesh, context):
                                                  single_basis=_single_basis(False))
         if factorization not in CUDSS_FACTORIZATIONS:
             host = host + host_factor_items(factorization, 'SuperLU L + U factors', host_counted_lu_bytes(
-                counted, unknowns), unknowns, _ROW_ENTRIES * unknowns, symmetric=False, eigen=True, role=EIGEN_ROLE)
+                counted, unknowns), unknowns, _ROW_ENTRIES * unknowns, symmetric=False, eigen=True, role=EIGEN_ROLE,
+                fill=cudss_counted)
         return host + [('resonance vectors', modes * vector_bytes)], pool + tuple(transient), external
     band_host, band_transient, band_external, band_steps = band_sweep_items(
         context, unknowns, _ROW_ENTRIES * unknowns, full_solve,
@@ -1116,10 +1116,25 @@ def nedelec_factor_entries(mesh, order, unknowns):
 
 
 def _counted_nedelec_entries(dissection, order, unknowns):
-    """nedelec_factor_entries of a fem.dissection.MeshDissection."""
-    dofs_per_site = 2 if order == 2 else 1
-    share = min(float(unknowns) / max(dofs_per_site * dissection.n_nedelec_sites(order), 1), 1.0)
-    return dofs_per_site ** 2 * dissection.nedelec_pairs(order) * share
+    """nedelec_factor_entries of a fem.dissection.MeshDissection (None: CountedPairs without them yet)."""
+    dofs_per_site, counted = 2 if order == 2 else 1, dissection.count('nedelec', order)
+    if counted is None:
+        return None
+    return dofs_per_site ** 2 * counted.pairs * min(float(unknowns) / max(dofs_per_site * counted.sites, 1), 1.0)
+
+
+def _operator_factor_entries(settings_values, mesh, order, unknowns) -> float:
+    """direct_estimates.mesh_factor_entries of the Nedelec operator (counted on the built mesh, before it on a cube of
+    its vertices), its periodic axes closed."""
+    from ...solvers.direct_estimates import mesh_factor_entries
+    config = _boundary_config(settings_values)
+    return mesh_factor_entries(mesh, order, unknowns, element='nedelec',
+                               periodic=tuple(bool(config.periodic(name)) for name in AXES))
+
+
+def _counted_on(mesh) -> str:
+    return ('counted on the built mesh: nested dissection of the Nedelec dof sites'
+            if getattr(mesh, 'dissection', None) is not None else 'counted on a cube of the estimated elements')
 
 
 def _slow_superlu_text(entries, unknowns, role='eigen'):
@@ -1140,9 +1155,7 @@ def _nedelec_fallback_refusal(mesh, order, role='eigen'):
     """fallback_refusal of a tetrahedral em_fdfd_3d eigen (ArpackShiftInvertSolver) or linear (SparseDirectSolver)
     runtime (A4): the counted fill of the built TetrahedronMesh, counted only when a cuDSS refusal would fall back."""
     def refusal(n_unknowns):
-        from ...fem.dissection import MeshDissection
-        return _slow_superlu_text(_counted_nedelec_entries(MeshDissection(mesh), order, n_unknowns), n_unknowns,
-                                  role)
+        return _slow_superlu_text(_counted_nedelec_entries(mesh.dissection, order, n_unknowns), n_unknowns, role)
     return refusal
 
 
@@ -1173,7 +1186,7 @@ def _driven_memory_estimate(settings_values, mesh, context):
     materials. Boundary-term matrices and their port data are the term features' own estimates."""
     order = element_order(settings_values)
     unknowns = nedelec_unknowns(mesh, settings_values)
-    counted = nedelec_factor_entries(mesh, order, unknowns)
+    counted = _operator_factor_entries(settings_values, mesh, order, unknowns)
     row_entries = _NEDELEC_ROW_ENTRIES[order]
     entries = row_entries * unknowns
     n_local = 6 if order == 1 else 20
@@ -1186,7 +1199,7 @@ def _driven_memory_estimate(settings_values, mesh, context):
     symmetric = not (_boundary_config(settings_values).has_bloch_phase or _enabled_count(context, BEAM_ENVELOPE)
                      or periodic_port_count(context.physics_spec) or _gyrotropic(context))
     on_device = linear_solver_cudss(context.solvers)
-    back_end = host_direct_back_end(context.solvers) or 'superlu'
+    back_end = linear_host_direct_at(context, unknowns) or 'superlu'
     krylov = _linear_krylov(context.solvers, context.spec.study.type)
     krylov_kinds = {}   # nedelec_krylov: tagged label -> its raw label (the solve method sorts them by it)
     krylov_transient, krylov_external, krylov_extra = (), (), 0
@@ -1210,16 +1223,11 @@ def _driven_memory_estimate(settings_values, mesh, context):
         on_device = False
     elif on_device:
         factor_items = ()
-    elif counted is not None:
-        factor_items = tuple(host_factor_items(
-            back_end, 'SuperLU L + U factors of the driven operator (counted on the built mesh: nested dissection of '
-            'the Nedelec dof sites)', host_counted_lu_bytes(counted, unknowns), unknowns, entries, symmetric=symmetric,
-            role='linear'))
     else:
         factor_items = tuple(host_factor_items(
-            back_end, 'SuperLU L + U factors of the driven operator (3D heuristic at the Yee-equivalent unknowns)',
-            host_lu_bytes(int(unknowns * YEE_EQUIVALENT_UNKNOWNS[order]), dimensions=3), unknowns, entries,
-            symmetric=symmetric, role='linear'))
+            back_end, f'SuperLU L + U factors of the driven operator ({_counted_on(mesh)})',
+            host_counted_lu_bytes(counted, unknowns), unknowns, entries, symmetric=symmetric,
+            role='linear'))
     run_items, transient_items, external_items, external_extra = [], [], [], 0
     if on_device:   # one factor kept across the frequencies, refactorised in place (FEMPhysics3D._kept_factors)
         from ...solvers.direct_estimates import FactorFill
@@ -1233,7 +1241,7 @@ def _driven_memory_estimate(settings_values, mesh, context):
                                                                              'result; complex128)'),
                                     4 * columns * vector_bytes))
         external_items, external_extra = cudss_factor_items(
-            'the Nedelec driven operator', unknowns, entries, dimensions=3 if counted is None else FactorFill(counted),
+            'the Nedelec driven operator', unknowns, entries, dimensions=FactorFill(counted),
             mixed=mixed, general=not symmetric, role='linear')
     assembled_items = (
         (f'streamed assembly: one chunk of K and M blocks ({n_local} x {n_local}) and the kept slot map (int32 per '
@@ -1383,7 +1391,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         return _driven_memory_estimate(settings_values, mesh, context)
     order = element_order(settings_values)
     unknowns = nedelec_unknowns(mesh, settings_values)
-    counted = nedelec_factor_entries(mesh, order, unknowns)
+    counted = _operator_factor_entries(settings_values, mesh, order, unknowns)
     row_entries = _NEDELEC_ROW_ENTRIES[order]
     n_local = 6 if order == 1 else 20
     n_elements = int(mesh.n_elements)
@@ -1395,20 +1403,13 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     factorization = eigen_factorization(context.solvers, unknowns, symmetric=symmetric)
     if factorization in CUDSS_FACTORIZATIONS:
         factor_items = ()
-    elif counted is not None:
-        factor_items = tuple(host_factor_items(
-            factorization, 'SuperLU L + U factors (counted on the built mesh: nested dissection of the Nedelec dof '
-            'sites)', host_counted_lu_bytes(counted, unknowns), unknowns, row_entries * unknowns,
-            symmetric=symmetric, eigen=True, role=EIGEN_ROLE))
     else:
         factor_items = tuple(host_factor_items(
-            factorization, 'SuperLU L + U factors (3D heuristic at the Yee-equivalent unknowns)',
-            host_lu_bytes(int(unknowns * YEE_EQUIVALENT_UNKNOWNS[order]), dimensions=3), unknowns,
-            row_entries * unknowns, symmetric=symmetric, eigen=True, role=EIGEN_ROLE))
-    fill = 3
-    if counted is not None:
-        from ...solvers.direct_estimates import FactorFill
-        fill = FactorFill(counted)
+            factorization, f'SuperLU L + U factors ({_counted_on(mesh)})',
+            host_counted_lu_bytes(counted, unknowns), unknowns, row_entries * unknowns,
+            symmetric=symmetric, eigen=True, role=EIGEN_ROLE))
+    from ...solvers.direct_estimates import FactorFill
+    fill = FactorFill(counted)
     # a Bloch phase or a gyration makes A nonsymmetric: the LU keeps the whole matrix, not the LDL^T lower triangle
     cudss_items, external_items, external_extra = _cudss_eigen_items(
         factorization, unknowns, row_entries * unknowns, not symmetric, 'the Nedelec curl-curl operator', fill,
@@ -1424,9 +1425,12 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                                                            sparse_mass_entries=row_entries * unknowns,
                                                            symmetric_mass=symmetric, symmetric_operator=symmetric,
                                                            single_basis=fem_single_basis, real_values=fem_real)
+    search_only = factor_items + tuple(search_host)   # after the assembly, released when the search ends
     assembled_items = (
         (f'streamed assembly: one chunk of K, M and W blocks ({n_local} x {n_local}; a single assembly keeps '
-         'no slot map)', nedelec_stream_bytes(n_elements, n_local, 3, slot_map=False)),
+         'no slot map), beyond the factor that follows it',
+         phase_before_items(nedelec_stream_bytes(n_elements, n_local, 3, slot_map=False),
+                            sum(size for _, size in search_only))),
         (f'operator A, K, M, energy W and their free-dof slices (~{row_entries} entries per row)', 6 * matrix_bytes),
         ('system vectors (equilibration, window flags, energies, solve vectors)', 6 * vector_bytes),
         ('host element materials (complex eps x 3, 1 / mu, PEC)', n_elements * (4 * COMPLEX128_BYTES + 1)),
@@ -1444,7 +1448,8 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                                symmetric_operator=symmetric, single_basis=fem_single_basis, real_values=fem_real),
         assembled_items, factor_items, cudss_items, external_items, vectors_item, order=order)
     return MemoryEstimate.from_items((), host_items=host_items, transient_items=cudss_items + tuple(search_transient),
-                                     external_items=external_items, external_extra=external_extra, methods=(method,))
+                                     external_items=external_items, external_extra=external_extra, methods=(method,),
+                                     host_search_labels=[label for label, _ in search_only])
 
 
 def _curl_curl_factor_scale(unknowns):

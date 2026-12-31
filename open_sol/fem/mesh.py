@@ -3,6 +3,7 @@ frozen TriangleMesh. Host numpy only; coordinates in m with the origin at the ph
 import hashlib
 import math
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 
@@ -165,6 +166,12 @@ class TriangleMesh:
     @property
     def n_edges(self) -> int:
         return len(self.edges)
+
+    @cached_property
+    def dissection(self):
+        """fem.dissection.MeshDissection of this mesh: factor entries counted on first ask, kept with the mesh."""
+        from .dissection import MeshDissection
+        return MeshDissection(self)
 
     def centroids(self) -> np.ndarray:
         return self.points[self.triangles].mean(axis=1)

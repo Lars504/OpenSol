@@ -376,8 +376,10 @@ class _PencilMass:
         for start, stop in zip(bounds[:-1], bounds[1:]):
             if stop > start:
                 first, last = int(indptr[start]), int(indptr[stop])
-                rows = scipy.sparse.csr_matrix((matrix.data[first:last], matrix.indices[first:last],
-                                                indptr[start:stop + 1] - first), shape=(int(stop - start), n_rows))
+                rows = scipy.sparse.csr_matrix((int(stop - start), n_rows), dtype=matrix.dtype)
+                # set after: the constructor copies a view of less than half its array (scipy's _prune_array)
+                rows.data, rows.indices = matrix.data[first:last], matrix.indices[first:last]
+                rows.indptr = indptr[start:stop + 1] - first
                 blocks.append((int(start), int(stop), rows))
         return tuple(blocks) if len(blocks) > 1 else None
 

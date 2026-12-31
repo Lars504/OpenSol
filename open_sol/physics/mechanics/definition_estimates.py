@@ -11,7 +11,8 @@ from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, DEVICE_PENCIL_
                                             SINGLE_BASIS_MIN_TOLERANCE, arnoldi_basis_bytes, arnoldi_basis_size)
 from ...solvers.host_direct import (HOST_DIRECT_BACK_ENDS, double_of, factor_label, host_direct_precision,
                                     solver_host_bytes, superlu_bytes_scale)
-from .definition_common import modal_resonance_count, vibration_search
+from ...solvers.sparse_direct import AUTO_BACK_END_KEY
+from .definition_common import modal_resonance_count, vibration_search, vibration_shifts
 from .modal import EXTRA_EIGENVALUES
 
 # FEM host assembly price of the run-time recipes (solver_fem / solver_fem3d, host float64; uncalibrated: compare with
@@ -44,17 +45,14 @@ def split_linear_items(items, factors=()) -> tuple:
     return tuple(factor), tuple(solve)
 
 
-def factor_fill(mesh, order, unknowns, components, dimensions):
-    """The fill argument of direct_estimates.factor_device_bytes for a Lagrange operator of `unknowns` dofs (components
-    per node) on an element mesh: a FactorFill counted on the built mesh (MeshEstimate.dissection: nested-dissection
-    node pairs at this element order x components^2, scaled by the factored share of the mesh's dofs), else `dimensions`
-    (the growth law: size-based counts have no mesh to count on)."""
-    dissection = getattr(mesh, 'dissection', None)
-    if dissection is None:
-        return dimensions
-    from ...solvers.direct_estimates import FactorFill
-    share = min(float(unknowns) / max(components * dissection.n_nodes(order), 1), 1.0)
-    return FactorFill(components ** 2 * dissection.node_pairs(order) * share)
+def factor_fill(mesh, order, unknowns, components, periodic_axes=(), part=None):
+    """The direct_estimates.FactorFill (fill of factor_device_bytes, host_factor_items) of a Lagrange operator of
+    `unknowns` dofs, components per node, on an element mesh: direct_estimates.mesh_factor_entries, counted on the
+    built mesh, before it on a square / cube of its vertices. periodic_axes: names of the axes closed on themselves;
+    part: the elements of the solid (definition_common.solid_part)."""
+    from ...solvers.direct_estimates import FactorFill, mesh_factor_entries
+    periodic = tuple(axis in periodic_axes for axis in 'xyz'[:len(mesh.extent) // 2])
+    return FactorFill(mesh_factor_entries(mesh, order, unknowns, components, periodic=periodic, part=part))
 
 
 def linear_factor_items(dofs, entries, back_end, on_gpu, dimensions, kept=True, refreshed=False) -> tuple:
@@ -244,11 +242,11 @@ def host_factor_items(name, superlu_label, superlu_bytes, n_unknowns, entries, s
                       complex_values=False, fill=None) -> tuple:
     """Host items of a factor booked by its SuperLU heuristic: ((superlu_label, bytes),) for any name but a MUMPS /
     PARDISO back end / factorization (host_direct.HOST_DIRECT_BACK_ENDS; eigen names through eigen_host_direct first),
-    which gets the bytes x host_direct.superlu_bytes_scale with the library's factor kind in place of 'SuperLU L + U'
-    in the label, plus its own copies beside the library factor (host_direct.solver_host_bytes of n_unknowns and the
-    stored entries: equilibrated operator, row scale; mixed: GMRES vectors), as fem_system_estimate books them
-    (uncalibrated). fill: a counted direct_estimates.FactorFill (factor_fill on a built mesh) replaces the SuperLU
-    heuristic bytes for MUMPS / PARDISO (nested-dissection orderings, as the count)."""
+    which gets its values at that fill (host_direct.superlu_bytes_scale) with the library's factor kind in place of
+    'SuperLU L + U' in the label, plus what is kept beside them (host_direct.solver_host_bytes of n_unknowns and the
+    stored entries: equilibrated operator, row scale, the library's index arrays; mixed: GMRES vectors), as
+    fem_system_estimate books them. fill: a counted direct_estimates.FactorFill (factor_fill on a built mesh) replaces
+    the SuperLU heuristic bytes for MUMPS / PARDISO (nested-dissection orderings, as the count)."""
     if name not in HOST_DIRECT_BACK_ENDS:
         return ((superlu_label, int(superlu_bytes)),)
     library = factor_label(name)
@@ -260,7 +258,7 @@ def host_factor_items(name, superlu_label, superlu_bytes, n_unknowns, entries, s
         if not complex_values:
             superlu_bytes = superlu_bytes * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
         label = label.replace('heuristic', 'counted fill')
-    return ((f"{label} ({'' if counted_entries is not None else 'SuperLU heuristic '}scaled, uncalibrated)",
+    return ((label,
              int(superlu_bytes * superlu_bytes_scale(name, symmetric=symmetric, complex_values=complex_values))),
             (f'{library} solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
              solver_host_bytes(n_unknowns, entries, complex_values=complex_values, symmetric=symmetric,
@@ -279,6 +277,12 @@ def eigen_host_direct(solvers, unknowns, symmetric=True):
     return name
 
 
+def counts_vibrations(context, settings_values, undamped=True) -> bool:
+    """The modal solve counts the eigenvalues below its shifts: to number the bands, or to check a band search (a
+    'symmetric' modal.ModalPencil only)."""
+    return undamped and (vibration_search(context.spec) == 'band' or numbers_bands(context, settings_values))
+
+
 def numbers_bands(context, settings_values, undamped=True) -> bool:
     """The modal solve numbers its bands (modal.ModalPencil.numbered: a Bloch cell or a guided wave), which takes a
     count: a lossless pencil without absorbing layers."""
@@ -286,18 +290,48 @@ def numbers_bands(context, settings_values, undamped=True) -> bool:
     return undamped and (guided or any(settings_values.get(f'periodic_{axis}') for axis in 'xyz'))
 
 
-def band_number_items(context, unknowns, symmetric, factor_bytes) -> tuple:
-    """Host items of the count behind the band numbers: SuperLU hands out its pivots only with copies of L and U beside
-    the factor (factor_bytes again). The libraries tell the signs themselves; for a Hermitian pencil their second factor
-    (ArpackShiftInvertSolver.own_count, as large as the first) comes after the first is released: no more at once."""
-    if eigen_factorization(context.solvers, unknowns, symmetric) != 'superlu':
+def shift_count_items(context, unknowns, entries, symmetric, superlu_bytes, first, fill=None) -> tuple:
+    """Host items of the counts of counts_vibrations beside `first`, the items of the pencil's factor
+    (host_factor_items; () on cuDSS); superlu_bytes: of that pencil on SuperLU, fill: its counted FactorFill. SuperLU
+    tells its pivots only with copies of L and U, kept with it. A library tells the signs of a real factor, not of a
+    Hermitian (Bloch) one, so it factorises the real symmetric [[A, -B], [B, A]] of twice the rows and 4 x the entries
+    (arpack_shift_invert.HermitianFactor, in double): in place of the complex factor in a band search, once that one is
+    released for the numbers of the bands (own_count). Booked is what it holds beyond the complex one. cuDSS chosen by
+    'auto' in a band search: a counting SuperLU at the ends of the band, before the first factor."""
+    name = eigen_factorization(context.solvers, unknowns, symmetric)
+    if name == 'superlu':
+        return (('copies of L and U read for the counts of modes (heuristic)', int(superlu_bytes)),)
+    if symmetric:
         return ()
-    return (('copies of L and U read for the band numbers (heuristic)', int(factor_bytes)),)
+    if vibration_search(context.spec) == 'band' and name in CUDSS_FACTORIZATIONS:
+        if not context.solvers['eigen'].values.get(AUTO_BACK_END_KEY):
+            return ()   # no count there
+        return (('counting SuperLU L + U factors with their copies (complex128, heuristic)', int(2 * superlu_bytes)),)
+    doubled = COMPLEX128_CSR_ENTRY_BYTES * entries + FLOAT64_CSR_ENTRY_BYTES * 4 * entries   # K - sigma M, doubled
+    if name in HOST_DIRECT_BACK_ENDS:
+        counted_entries = getattr(fill, 'entries', None)
+        second = host_factor_items(
+            double_of(name), 'SuperLU factor (heuristic)',
+            4 * superlu_bytes * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES, 2 * unknowns, 4 * entries,
+            fill=None if counted_entries is None else type(fill)(4 * counted_entries))
+        doubled += sum(size for _, size in second) - sum(size for _, size in first)
+    return (('real operator of twice the rows for the counts of modes, beyond the complex factor',
+             max(int(doubled), 0)),)
+
+
+def earlier_shift_items(context, n_wanted, vector_bytes) -> tuple:
+    """Host item of the eigenvectors that a search at several shifts holds until its end (modal._Candidate: views of
+    the n_wanted vectors of their shift), but for the shift booked with the basis; a band: at the expected shifts."""
+    shifts = vibration_shifts(context)
+    if shifts < 2:
+        return ()
+    return ((f'eigenvectors of the other shifts ({shifts - 1} x {n_wanted} vectors)',
+             (shifts - 1) * n_wanted * vector_bytes),)
 
 
 def band_number_factorizations(context, settings_values, unknowns, symmetric, undamped=True) -> float:
     """Factorisations beside those of the shifts: one per shift of a Hermitian (Bloch) pencil on a library. A band
-    search counts at its ends anyway."""
+    search counts with its factors, and at its ends (search_counts)."""
     if symmetric or vibration_search(context.spec) == 'band' or not numbers_bands(context, settings_values, undamped):
         return 0.0
     if eigen_factorization(context.solvers, unknowns, symmetric) == 'superlu':

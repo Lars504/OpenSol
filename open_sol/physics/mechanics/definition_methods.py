@@ -368,11 +368,11 @@ def coupled_solid(context) -> bool:
 def linear_back_end(context, unknowns) -> str:
     """The back end the run-time recipe prices the 'linear' sparse_direct job with (sparse_direct.expected_back_end of
     its setting on the run backend at `unknowns`), so a step names the recipe's labels."""
+    from ...model.definition_helpers import linear_back_end_at
     from ...model.schema import solver_backend
     from ...solvers.sparse_direct import expected_back_end
-    resolved = (context.solvers or {}).get('linear')
-    choice = 'auto' if resolved is None else resolved.values.get('back_end', 'auto')
-    return expected_back_end(choice, solver_backend(context.spec), n_unknowns=int(unknowns))
+    return linear_back_end_at(context, unknowns) or expected_back_end('auto', solver_backend(context.spec),
+                                                                      n_unknowns=int(unknowns))
 
 
 # ---- static solve (stationary, the background of other studies) ----

@@ -130,8 +130,10 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
     `vctx.mesh` / `vctx.meshes`.
   - Whoever calls validate and acts on an awaits_mesh warning must mesh (`built_mesh_estimates`) and validate again; the
     builder, api.check and `study_adaptation._next_level` do.
-  - Refused on estimated counts all the same: a mesh that cannot be built (MAX_MESH_CELLS, `mesh_memory_problem`) and
-    adaptation `max_cells`.
+  - Refused on estimated counts all the same: a mesh that would not fit in the free RAM itself (`mesh_memory_problem`)
+    and adaptation `max_cells`. MAX_MESH_CELLS holds for tensor grids only, whose counts are exact.
+  - A mesh made before is judged on its own counts at any memory_check level: `built_mesh_estimates(cached_only=True)`
+    reads the kept mesh or the gmsh cache on disk and never runs a mesher (`fem.gmsh3d.cached_meshes_only`).
 - `schema.solver_backend` 'auto' says 'gpu' on cupy alone until some thread has asked `gpu_available` (worker start, api
   `_apply_backend`); before that a machine without a device looks like one with.
 - Periodic sides (`periodic_sides`): a type with a periodic / Bloch pair whose holes or empty materials carry no
