@@ -1,6 +1,7 @@
 """Model-layer definition of saved_light, the feature of em_fdfd_3d on tetrahedra that writes its resonances into a file
 for the optomechanical coupling of another model, and what the reading side checks of a file before a run (no cupy at
 module level)."""
+import json
 import math
 import os
 
@@ -105,9 +106,11 @@ def stale_issues(light, folder, path) -> list:
                  if os.path.isfile(os.path.join(place, record['file']))), None)
     if file is None:
         return []
-    from ...io.model_io import load_model
+    from ...model.spec import ModelSpec
     try:
-        changed = changed_sections(record, load_model(file), light.header['physics'])
+        with open(file, encoding='utf-8-sig') as stream:
+            spec = ModelSpec.from_dict(json.load(stream))
+        changed = changed_sections(record, spec, light.header['physics'])
     except (OSError, ValueError, KeyError, StopIteration):
         return []
     if not changed:
