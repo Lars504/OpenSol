@@ -1,16 +1,17 @@
 """Model-run self-tests of the electric side of a vibrating piezoelectric solid (CPU): electromechanical_coupling of the
 bar of selftests_piezo against its exact discrete modes and against the open / short frequencies, of a 3D thickness bar
 on tetrahedra against the continuum; the microwave_optical_transducer stage of quantum_noise on a bar inside a closed
-optical cavity (g0 of a piezoelectric solid, coupling, efficiency); the refusals. Tolerances uncalibrated."""
+optical cavity (g0 of a piezoelectric solid, coupling, efficiency); a half model with an odd potential; the
+refusals. Tolerances uncalibrated."""
 import math
 
 import numpy as np
 
 from ...core.constants import C0, EPS0, HBAR
-from ...model.schema import QUANTUM_NOISE_STUDY, SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, no_runs
-from ...model.spec import (DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, SolverDefaultsSpec,
-                           StudySpec)
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                           SolverDefaultsSpec, StudySpec)
 from . import selftests_piezo as bar
 
 _FEATURE = 'electromechanical_coupling'
@@ -306,8 +307,73 @@ def _check_validation(results_by_name):
     refused('squeezed_light', 'phase-insensitive', params('laser', input_state='squeezed', squeezing_db=3.0))
 
     def mirrored(spec, solid, features):
+        # an optical mirror face without a Symmetry feature of the solid
         next(physics for physics in spec.physics if physics.name == 'em').settings['bc_y_lo'] = 'symmetric'
     refused('mirror_plane', 'draw the full structure', mirrored)
+    return checks.result()
+
+
+# ---- solid_piezo_mirror_planes: half of an aluminium nitride film with a pad and its mirror pad ----
+# c along y, plane y_hi through the middle of the film: the crystal reverses e there, so phi is odd and the pads are at
+# +V / -V. The full model has the image pad as the second terminal of the circuit. The tensor mesh repeats across the
+# plane, so both give the same discrete numbers.
+_FILM_CELL, _FILM_CELLS = 62.5e-9, 16   # m; the drawn half: 16 x 16 cells
+_FILM_TARGET = 3e9                      # Hz
+_MIRROR_TOLERANCE = 1e-6                # relative
+# class of the planes normal to x, y, z (1 even, -1 odd, 0 none) at an euler_deg (tables of the crystal classes)
+_PLANE_CLASSES = (('aluminum_nitride', (0.0, 0.0, 0.0), (1, 1, -1)), ('aluminum_nitride', (0.0, 3.0, 0.0), (1, 0, 0)),
+                  ('lithium_niobate', (0.0, 0.0, 0.0), (1, 0, 0)), ('lithium_niobate', (90.0, 90.0, 30.0), (0, 0, 1)),
+                  ('quartz', (0.0, 0.0, 0.0), (-1, 0, 0)), ('gallium_arsenide', (0.0, 0.0, 0.0), (-1, -1, -1)),
+                  ('gallium_arsenide', (45.0, 0.0, 0.0), (1, 1, -1)))
+
+
+def _film_spec(full):
+    side = _FILM_CELLS * _FILM_CELL
+    top = 2.0 * side if full else side
+    pads = {'pad': (0.25 * side, 0.5 * side), **({'image': (1.5 * side, 1.75 * side)} if full else {})}
+    boxes = {'film': (0.75 * side, 0.5 * side, top - 0.5 * side if full else top),
+             **{name: (0.25 * side, *span) for name, span in pads.items()}}
+    features = [FeatureSpec('anchor', 'fixed', ['x_lo']), FeatureSpec('modes', 'resonance_table'),
+                *(FeatureSpec(f'{name}_electrode', 'electrode_domain', [name], {'connection': 'voltage'})
+                  for name in pads),
+                FeatureSpec('circuit', _FEATURE, params={'electrode': 'pad_electrode', 'length': 1e-6,
+                                                         'total_capacitance': 1e-14})]
+    if not full:
+        features.append(FeatureSpec('mirror', 'symmetry', ['y_hi']))
+    entry = {'model': 'crystal', 'crystal': 'aluminum_nitride', 'euler_deg': [0.0, 0.0, 0.0]}
+    return ModelSpec(
+        title=f"Self-test: piezoelectric film, {'full' if full else 'half'} model",
+        domain=DomainSpec(size_x=side, size_y=top),
+        geometry=[GeometrySpec(name, 'rectangle', {'x0': 0.0, 'x1': width, 'y0': low, 'y1': high})
+                  for name, (width, low, high) in boxes.items()],
+        materials=[MaterialSpec('nitride', dispersion=[entry], selection=['film']),
+                   MaterialSpec('metal', selection=list(pads),
+                                properties={'youngs_modulus': 70e9, 'poisson_ratio': 0.35, 'rho': 2700.0})],
+        physics=[PhysicsSpec('solid', 'solid_mechanics', features=features,
+                             settings={'piezoelectric': True, 'target_frequency': _FILM_TARGET})],
+        mesh=MeshSpec(mode='uniform', dx=_FILM_CELL), solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 8 if full else 2}))
+
+
+def _check_mirror_planes(results_by_name):
+    """Every column of the half model's coupling table against the same mode of the full one; the class table."""
+    from ...materials.crystal_tensors import full_crystal, mirror_violation
+    from .piezo_mirror import shared_class
+    checks = SubChecks()
+    half, full = (results_by_name[name].result('solid', 'circuit') for name in ('half', 'full'))
+    frequencies = _column(full, 'frequency')
+    for number, frequency in enumerate(_column(half, 'frequency')):
+        twin = int(np.argmin(np.abs(frequencies - frequency)))
+        for name in half['columns'][1:]:
+            measured, expected = abs(_column(half, name)[number]), abs(_column(full, name)[twin])   # sign: free
+            checks.add_relative(f'mode_{number + 1}_{name}', measured, expected, _MIRROR_TOLERANCE)
+    for crystal, euler_deg, expected in _PLANE_CLASSES:
+        properties = full_crystal({'model': 'crystal', 'crystal': crystal, 'plane': 'full',
+                                   'euler_deg': list(euler_deg)}).properties
+        stiffness = {name: value for name, value in properties.items() if name[0] == 'c'}
+        found = tuple(0 if mirror_violation(stiffness, axis)[1] else shared_class([(crystal, properties)], axis)[0] or 0
+                      for axis in range(3))
+        checks.add(f'classes_{crystal}_{euler_deg}', found == expected, value=found, expected=expected)
     return checks.result()
 
 
@@ -340,7 +406,17 @@ _VALIDATION_CASE = SelfTestCase(
                 'drive light and a mirror plane each give their error. error = number of failed sub-checks, tolerance '
                 '0.',
     specs=no_runs, check=_check_validation)
-ELECTROMECHANICAL_CASES = (_BAR_CASE, _TRANSDUCER_CASE, _VALIDATION_CASE)
+_MIRROR_CASE = SelfTestCase(
+    name='solid_piezo_mirror_planes',
+    label='Solid mechanics: half model of a piezoelectric film with an odd potential',
+    description='eigenfrequency study (cpu, 16 x 16 cells) of half an aluminium nitride film with a metal pad, a '
+                'symmetry face through the middle of the film (the potential is odd there), against the full film with '
+                'both pads (16 x 32 cells): frequency, charge, mass, capacitances, k_eff^2 and circuit columns of '
+                f'electromechanical_coupling ({_MIRROR_TOLERANCE:g}); the planes that cuts of aluminium nitride, '
+                'lithium niobate, quartz and gallium arsenide allow, and their class. error = number of failed '
+                'sub-checks, tolerance 0.',
+    specs=lambda: {'half': _film_spec(False), 'full': _film_spec(True)}, check=_check_mirror_planes)
+ELECTROMECHANICAL_CASES = (_BAR_CASE, _TRANSDUCER_CASE, _VALIDATION_CASE, _MIRROR_CASE)
 ELECTROMECHANICAL_3D_CASES = (SelfTestCase(
     name='solid_fem3d_electromechanical_coupling',
     label='Solid mechanics 3D: coupling of a lithium niobate thickness mode to a microwave circuit',

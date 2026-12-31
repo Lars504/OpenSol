@@ -4,8 +4,9 @@ mass, motional and clamped capacitance per mode, the coupling rate to a microwav
 # The modes are those of the eigen-solve with every voltage electrode at 0 V. One mode shape x (any scale) carries the
 # charge theta x on the electrode (PiezoSystem.electrode_values) and the mass x^T M x of the displacement dofs (the
 # potential rows of M are empty); only theta^2 / m enters, so the scale drops out except in the two columns that name it
-# (peak |u| = 1 m). A 2D solid is per metre of depth: charge, mass and capacitance x length. No mirror planes
-# (validation: the parity of the potential depends on the crystal). The circuit formulas are quantum.transducer's
+# (peak |u| = 1 m). A 2D solid is per metre of depth: charge, mass and capacitance x length. Mirror planes: the numbers
+# of the full structure, one circuit on the electrode and its images (piezo_mirror header). The circuit formulas are
+# quantum.transducer's
 # (through model.quantum_seam, imported when evaluated).
 import math
 from dataclasses import dataclass, replace
@@ -78,7 +79,7 @@ class ElectromechanicalCoupling:
         return system
 
     def _mode_values(self, system, mass, number, displacement):
-        """(charge [C/m], mass [kg]) of a mode of the device at peak |u| = 1 m."""
+        """(charge [C/m], mass [kg]) of the drawn part of a mode at peak |u| = 1 m."""
         mode = np.asarray(displacement)
         if np.iscomplexobj(mode):
             if np.max(np.abs(mode.imag)) > _IMAGINARY * np.max(np.abs(mode.real)):
@@ -90,7 +91,7 @@ class ElectromechanicalCoupling:
         peak = math.sqrt(float(np.max(np.sum(nodal ** 2, axis=1))))
         if not peak > 0.0:
             raise ValueError(f'{self._label()}: vibration mode {number} has no displacement')
-        charge = system.electrode_values(mode, system.operator @ mode)[self.electrode][1]
+        charge = system.electrode_values(mode, system.operator @ mode, drawn=True)[self.electrode][1]
         depth = self._depth()
         return depth * charge / peak, depth * float(mode @ (mass @ mode)) / peak ** 2
 
@@ -102,16 +103,18 @@ class ElectromechanicalCoupling:
         from ...model.quantum_seam import ElectrodeCircuitData, ElectromechanicalModeData, electromechanical_numbers
         system = self._electrode_system(solver)
         omega = None if self.microwave_frequency is None else _TWO_PI * float(self.microwave_frequency)
-        circuit = ElectrodeCircuitData(self._depth() * system.clamped_capacitance(self.electrode),
+        copies, terminal, voltage, images = system.planes.circuit(self.electrode)
+        circuit = ElectrodeCircuitData(self._depth() * terminal / voltage * system.clamped_capacitance(self.electrode),
                                        self.total_capacitance, self.impedance, omega, self.line_impedance)
         highest = max((float(resonance.omega) for resonance in solve.resonances), default=0.0)
-        modes, rows, notes, matched = {}, [], [], 0
+        modes, rows, notes, matched = {}, [], [images] if images else [], 0
         for number, resonance in enumerate(solve.resonances, start=1):
             if not float(resonance.omega) > _RIGID_RATIO * highest:
                 rows.append([number, float(resonance.frequency)] + [math.nan] * (len(COUPLING_COLUMNS) - 2))
                 notes.append(f'mode {number}: a rigid motion, no coupling')
                 continue
             charge, mass = self._mode_values(system, solver.modal_mass, number, resonance.displacement)
+            charge, mass = terminal * charge, copies * mass
             mode = ElectromechanicalModeData(getattr(solver, 'name', 'solid'), number, float(resonance.omega), charge,
                                              mass)
             modes[number] = mode

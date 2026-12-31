@@ -3,13 +3,13 @@ of the vibration modes to a microwave resonator or line on one electrode) and mi
 between microwaves and light through a vibration; solved by the quantum_noise study). Registered by definition.py (2D;
 the transducer on rectangular cells only) and definition3d.py (tetrahedra). No cupy at module level."""
 from ...core.constants import TETRAHEDRON_MESH
-from ...core.mirror import mirror_faces
 from ...model.definition_quantum import (ELECTROMECHANICAL_PARAM, MECHANICAL_BATH_FEATURE, TRANSDUCER_CIRCUIT_RESONATOR,
                                          TRANSDUCER_FEATURE, TRANSDUCER_PARAMS, TRANSDUCER_SERIES,
                                          QuantumFeatureRecord, attach, record_result)
 from ...model.schema import QUANTUM_NOISE_STUDY, FeatureType, Issue, Param, feature_path
 from .definition_common import MODAL_STUDIES, solid_study
 from .definition_optomechanics import backward_scattering
+from .definition_piezo_mirror import CIRCUIT_HELP, circuit_issues, grounded_by_plane
 from .definition_quantum_mech import _owning_physics
 from .electromechanical import COUPLING_COLUMNS, ElectromechanicalCoupling
 
@@ -57,34 +57,22 @@ _ELECTRODE_PARAM = Param(
     tip='Name of the electrode that the microwave circuit is connected to.')
 
 
-def _mirror_issues(vctx, path) -> list:
-    """Error for a model with mirror planes (a symmetry feature or an optical mirror face)."""
-    faces = mirror_faces(vctx.spec)
-    if not faces:
-        return []
-    return [Issue('error', path, f"{', '.join(faces)}: a piezoelectric vibration is not modelled across a mirror plane "
-                                 '(the mirror image of its potential depends on the crystal): draw the full structure')]
-
-
 def piezo_optomechanics_issues(vctx, physics_spec, path) -> list:
-    """Issues of a piezoelectric solid in an optomechanics study: the info on what g0 leaves out, errors for mirror
-    planes and backward scattering (guided modes)."""
+    """Issues of a piezoelectric solid in an optomechanics study: the info on what g0 leaves out, an error
+    for backward scattering (guided modes)."""
     issues = [Issue('info', path, 'piezoelectric: g0 counts the motion and strain of a vibration mode, not the '
                                   'electro-optic (Pockels) index change by the electric field the mode carries; the '
                                   'modes are solved with the voltage electrodes at 0 V')]
     if backward_scattering(physics_spec):
         issues.append(Issue('error', path, 'piezoelectric has no guided (2.5D) modes: backward scattering is not '
                                            'available'))
-    return issues + _mirror_issues(vctx, path)
+    return issues
 
 
 # ---- electromechanical_coupling ----
 def _apply_coupling(ctx, solver, feature_spec, values, selection):
     if not solver.piezoelectric:
         raise ValueError(f"{ELECTROMECHANICAL_FEATURE} '{feature_spec.name}' needs piezoelectric on")
-    if mirror_faces(ctx.spec):
-        raise ValueError(f"{ELECTROMECHANICAL_FEATURE} '{feature_spec.name}': a piezoelectric vibration is not "
-                         'modelled across a mirror plane: draw the full structure')
     whole_rings = getattr(solver, '_axisymmetric', False)   # charges already in C: no length along the hoop
     coupling = ElectromechanicalCoupling(
         feature_spec.name, values['electrode'], None if whole_rings else values.get('length'),
@@ -120,11 +108,11 @@ def _electrode_connections(vctx, physics_spec) -> dict:
 
 
 def _validate_coupling(vctx, physics_spec, feature_spec, values):
-    """Errors: mirror planes, piezoelectric off, an electrode that is no enabled voltage electrode, no second voltage
-    electrode, a resistive_load electrode, both total_capacitance and impedance. Warnings: no eigen-solve of this
-    solid, a length other than its optomechanical_coupling's. Info: no resonator given."""
+    """Errors: piezoelectric off, an electrode that is no enabled voltage electrode, mirror planes that leave it no
+    circuit, no second terminal, a resistive_load electrode, both total_capacitance and impedance. Warnings: no
+    eigen-solve of this solid, a length other than its optomechanical_coupling's. Info: no resonator given."""
     path = feature_path(physics_spec, feature_spec)
-    issues = _mirror_issues(vctx, path)
+    issues = []
     study = solid_study(vctx.spec, physics_spec.name)
     if study not in MODAL_STUDIES:
         issues.append(Issue('warning', path, f'{ELECTROMECHANICAL_FEATURE} needs the vibration modes of an '
@@ -141,9 +129,11 @@ def _validate_coupling(vctx, physics_spec, feature_spec, values):
     elif connections[name] not in (None, 'voltage'):
         issues.append(Issue('error', path, f"electrode '{name}' has connection {connections[name]}: set voltage (the "
                                            'modes are solved with it at 0 V, the circuit is described here)'))
-    elif not any(connection in (None, 'voltage') for other, connection in connections.items() if other != name):
+    elif not (any(connection in (None, 'voltage') for other, connection in connections.items() if other != name)
+              or grounded_by_plane(vctx, physics_spec)):
         issues.append(Issue('error', path, f"'{name}' is the only voltage electrode: a second one (the ground) must "
                                            'take the opposite charge'))
+    issues.extend(circuit_issues(vctx, physics_spec, path, name))
     for other, connection in connections.items():
         if connection == 'resistive_load' and other != name:
             issues.append(Issue('error', path, f"electrode '{other}' has a resistive_load, which damps the modes: the "
@@ -177,8 +167,9 @@ _COUPLING_DESCRIPTION = (
     'and coupling_rate g / (2 pi) = (f / 2) sqrt(C_m / C) sqrt(f_microwave / f_loaded) [Hz], the sign of theta (half '
     'the splitting of the two modes in tune; the sign matters only between modes). With a line of impedance Z on the '
     'electrode instead: line_linewidth = C_m w^2 Z / (1 + s^2) / (2 pi), line_shift = line_linewidth s / 2, s = w C_0 '
-    'Z (first order: linewidth << frequency). A rigid motion gives NaN and a note. Not modelled: mirror planes (draw '
-    'the full structure), a Bloch phase, damped modes, several driven electrodes, magnetostriction.')
+    'Z (first order: linewidth << frequency). A rigid motion gives NaN and a note. '
+    + CIRCUIT_HELP + ' Not modelled: mirror planes on both faces of one axis, a Bloch phase, damped modes, '
+    'several driven electrodes, magnetostriction.')
 
 
 def electromechanical_coupling_feature(grids):

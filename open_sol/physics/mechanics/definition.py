@@ -130,6 +130,7 @@ from .definition_mode_energy import mode_energy_feature
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_modal_response import modal_field_issues, modal_response_features
+from .definition_piezo_mirror import CUTS_HELP, grounded_by_plane, plane_issues, solid_mirror_planes
 from .definition_point_hold import hold_points, point_constraint_feature, point_held
 from .definition_process_steps import process_features, process_issues, with_process_time
 from .definition_reduced_model import reduced_model_features
@@ -257,7 +258,7 @@ _PIEZOELECTRIC_PARAM = Param(
          'are dielectric) coupled through the piezo_e* arrays (solid cells), clamped permittivity eps0 eps_dc (every '
          'window cell, unset = 1): T = c S - e^T E, D = e S + eps E, E = -grad phi, div D = 0. Electrode features '
          'hold phi (connection voltage; at least one, the ground, except in a Bloch cell with bloch_k != 0 '
-         'and no stress_stiffening) or float '
+         'and no stress_stiffening, or with a Symmetry face that makes phi odd) or float '
          'with a net charge; '
          'other outer faces are insulating (D . n = 0). The symmetric indefinite coupled operator (3 unknowns '
          "per node) takes on a tensor mesh one host SuperLU (float64, counters piezo_*), not the pcg: ~10^6 dofs at "
@@ -875,8 +876,9 @@ def _support_issues(vctx, physics_spec, path, axial_wavenumber=None, guided_by_s
 
 def _piezo_issues(vctx, physics_spec, settings_values, path, triangles):
     """Electrodes without piezoelectric (warning); with it: errors for axial_wavenumber and no voltage electrode; in the
-    optomechanics studies piezo_optomechanics_issues; the electrode loads and values of t and the triangle solid's rules
-    (definition_piezo); warnings for no material with piezo_e* and per piezo material without youngs_modulus."""
+    optomechanics studies piezo_optomechanics_issues; mirror planes (definition_piezo_mirror); the electrode loads and
+    values of t and the triangle solid's rules (definition_piezo); warnings for no material with piezo_e* and per piezo
+    material without youngs_modulus."""
     electrodes = [feature for feature in physics_spec.features
                   if feature.enabled and feature.type in ELECTRODE_FEATURE_NAMES]
     issues = pyroelectric_solid_issues(vctx, physics_spec, path, bool(settings_values.get('piezoelectric')))
@@ -895,7 +897,8 @@ def _piezo_issues(vctx, physics_spec, settings_values, path, triangles):
     for feature in electrodes:
         values = vctx.values(SOLID_MECHANICS.feature_type(feature.type).params, feature.params)
         grounded = grounded or values is None or values['connection'] == 'voltage'
-    if not grounded:
+    issues.extend(plane_issues(vctx, physics_spec, path, SOLID_MECHANICS.feature_type))
+    if not grounded and not grounded_by_plane(vctx, physics_spec):
         issues.append(Issue('error', path, 'piezoelectric needs at least one Electrode or Electrode (domain) with '
                                            'connection voltage (0 V = ground): otherwise the potential has no '
                                            'reference and the coupled system is singular'))
@@ -1310,19 +1313,24 @@ def _create_solid(ctx, physics_spec, values):
                            tangent_update=values['tangent_update'], formulation=values['formulation'],
                            dynamics=dynamics_settings(ctx, physics_spec, values),
                            axial_wavenumber=guided, **solver_periodic_arguments(values))
+        if values['piezoelectric']:
+            solid.set_mirror_planes(solid_mirror_planes(ctx, physics_spec))
         follow_bloch_k(ctx, solid, physics_spec, values, AXES_2D)
         return solid
-    return SolidMechanicsPhysics(ctx.domain, linear_solver=solid_linear_solver(ctx, physics_spec),
-                                 target_frequency=values['target_frequency'],
-                                 eigen_solver=ctx.solvers(physics_spec.name).get('eigen'), axial_wavenumber=guided,
-                                 guided_by_study=study in OPTOMECHANICAL_STUDIES
-                                 and backward_scattering(physics_spec), piezoelectric=values['piezoelectric'],
-                                 geometry=values['geometry'], out_of_plane=values['out_of_plane'],
-                                 axial_force=values['axial_force'], thickness=values['thickness'],
-                                 bending=values['bending'], bending_moment_x=values['bending_moment_x'],
-                                 bending_moment_y=values['bending_moment_y'],
-                                 optomechanics_study=study in OPTOMECHANICAL_STUDIES,
-                                 **solver_periodic_arguments(values))
+    solid = SolidMechanicsPhysics(ctx.domain, linear_solver=solid_linear_solver(ctx, physics_spec),
+                                  target_frequency=values['target_frequency'],
+                                  eigen_solver=ctx.solvers(physics_spec.name).get('eigen'), axial_wavenumber=guided,
+                                  guided_by_study=study in OPTOMECHANICAL_STUDIES
+                                  and backward_scattering(physics_spec), piezoelectric=values['piezoelectric'],
+                                  geometry=values['geometry'], out_of_plane=values['out_of_plane'],
+                                  axial_force=values['axial_force'], thickness=values['thickness'],
+                                  bending=values['bending'], bending_moment_x=values['bending_moment_x'],
+                                  bending_moment_y=values['bending_moment_y'],
+                                  optomechanics_study=study in OPTOMECHANICAL_STUDIES,
+                                  **solver_periodic_arguments(values))
+    if values['piezoelectric']:
+        solid.set_mirror_planes(solid_mirror_planes(ctx, physics_spec))
+    return solid
 
 
 _INT64_BYTES = 8
@@ -2661,6 +2669,7 @@ _FEATURES = (
                             'of guided modes and U_phi of an azimuthal order free), the mirror image of a body '
                             'deforming symmetrically about it, and becomes a model mirror plane (core.mirror). '
                             + SYMMETRY_HELP.format(
+                                cuts=CUTS_HELP,
                                 own_results=', the duffing_coefficients table (modal_mass, modal_stiffness, the '
                                             'quadratic / cubic coefficients and samples; x 2 per plane unfolded, '
                                             'kappa and critical_amplitude are unfolded) and the duffing_response '
