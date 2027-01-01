@@ -42,6 +42,12 @@ class SurfaceTermSolid:
         self.system.split_interfaces(facets, stiff_elements(self.domain, self._stiffness_arrays))
         self._interfaces_split()
 
+    def doubled_nodes(self, nodes) -> np.ndarray:
+        """Bool per mesh node: an interface or crack gives it several displacements (False where one ends inside the
+        solid)."""
+        split = getattr(self.system, 'interface_split', None)
+        return np.isin(nodes, () if split is None else split.origin)
+
     def _interfaces_split(self) -> None:
         """Hook: arrays sized by the full-mesh dofs follow the split."""
 
@@ -264,19 +270,28 @@ class NonlinearSurfaceTerms(SurfaceTermSolid):
                                                         viscosity=viscosity if self.stepping else 0.0,
                                                         check=self._check_cohesive_zone))
 
-    def _check_cohesive_zone(self, term) -> None:
-        """Warn (once) when the facets are too long to resolve the cohesive zone of the softer neighbour in mode I."""
-        youngs = self._elasticity.modulus[term.pairs].min(axis=1)
-        zone = term.zone_length(youngs)
-        ratio = term.rule.sizes / zone
-        worst = int(np.argmax(ratio))
-        if ratio[worst] * ZONE_ELEMENTS > 1.0:
-            model_check_of(self.domain).warn(
-                f"{self._label()}: cohesive interface '{term.name}': facets of {term.rule.sizes[worst]:.3g} m against "
-                f'a cohesive zone of about E G_I / S_n^2 = {zone[worst]:.3g} m',
-                f'the zone needs {ZONE_ELEMENTS} or more facets: a coarser mesh overestimates the peel force and '
-                'fails in jumps. Refine the interface, or lower the strength at the same toughness (a longer zone, '
-                'the same peel force)', key=(self.name, term.name, 'cohesive zone'))
+    def _check_cohesive_zone(self, term) -> bool:
+        """Warn once, and return True, when a facet that softens or is about to (in the increment just accepted) is too
+        long for the cohesive zone of the softer neighbour at its mode ratio."""
+        facets, mode = term.softening_facets()
+        if not facets.size:
+            return False
+        zone = term.law.zone_length(self._elasticity.modulus[term.pairs[facets]].min(axis=1), mode)
+        sizes = term.rule.sizes[facets]
+        worst = int(np.argmax(sizes / zone))
+        if sizes[worst] * ZONE_ELEMENTS <= zone[worst]:
+            return False
+        place = ', '.join(f'{float(value):.4g}' for value in term.rule.points[facets[worst]].mean(axis=0))
+        when = f' at t = {term.time:.4g} s' if self.stepping else ''
+        model_check_of(self.domain).warn(
+            f"{self._label()}: cohesive interface '{term.name}': the bond softens or is about to at ({place}) m{when}, "
+            f'where the mesh has facets of {sizes[worst]:.3g} m against a softening zone of about '
+            f'E G_c / strength^2 = {zone[worst]:.3g} m',
+            f'the zone needs {ZONE_ELEMENTS} or more facets, here of {zone[worst] / ZONE_ELEMENTS:.2g} m or less: a '
+            'coarser mesh overestimates the peel force and fails in jumps. Refine the interface there and along the '
+            'way the crack will take, or lower the strength at the same toughness (a longer zone, the same peel force)',
+            key=(self.name, term.name, 'cohesive zone'))
+        return True
 
     def _add_spring_damping(self, mass_data, damping_data):
         """Damping data of the dynamic steps with the damped springs (after the groups' order)."""
@@ -290,22 +305,24 @@ class NonlinearSurfaceTerms(SurfaceTermSolid):
         return damping_data
 
     def _refuse_split_contacts(self) -> None:
-        """ValueError for a rigid contact or contact pair on doubled interface dofs (its nodes name one side only)."""
+        """ValueError for a contact whose own facets lie on a split interface, and for a self-contact that meets one
+        (its chain of edges needs one node at each corner). A contact surface that an interface ends at is fine: every
+        facet takes the nodes of its own body."""
         split = self.system.interface_split
         if split is None:
             return
-        dofs = self.system.full if self.system.mesh.points.shape[1] == 3 else self.system.dofs
-        entity = dofs.entity_ids()
-        doubled = np.isin(entity, split.origin)
         for contact in self.contacts:
             if contact in self.system.surface_terms:
                 continue
-            nodes = [getattr(contact, name) for name in ('local', 'slave_local', 'master_local')
-                     if getattr(contact, name, None) is not None]
-            if any(doubled[np.asarray(local)].any() for local in nodes):
-                raise ValueError(f"{self._label()}: contact '{contact.name}' touches the end of an interface layer: "
-                                 'its nodes there have two displacements. Select edges that stay clear of the '
-                                 'interface (split the outline, or end the layer inside the body)')
+            own = getattr(contact, 'single_surface', False)
+            if not own and np.isin(getattr(contact, 'edges', ()), split.facets).any():   # 3D too; pairs take none
+                raise ValueError(f"{self._label()}: contact '{contact.name}' covers a part of an interface layer, "
+                                 'between two bodies, where nothing can touch. Select only the free surface: a face of '
+                                 'the model, or the outline of an object that stays clear of the interface')
+            if own and np.isin(self.system.dofs.entity_ids()[contact.slave_local], split.origin).any():
+                raise ValueError(f"{self._label()}: self-contact '{contact.name}' meets an interface layer: its nodes "
+                                 'there have two displacements. Select outlines that stay clear of the interface, or '
+                                 'use a contact_pair between the two parts')
 
     def _surface_state(self) -> tuple:
         if not self._solved:

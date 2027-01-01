@@ -39,6 +39,7 @@ import numpy as np
 
 from ...fem.elasticity import COMPONENTS, RING, vector_dofs
 from ...fem.fixed_pattern import scatter_add
+from ...fem.interface_layers import solid_side_dofs
 from .contact import CONTACT_METHODS, ContactCrowded, ContactSearchStale, coulomb_return, edge_basis, edge_weights
 from .contact_search import candidate_pairs, chord_normals, edge_boxes, oriented_edges
 
@@ -141,7 +142,9 @@ class MortarContactPair:
             return np.stack(columns, axis=1)
 
         slave_global, master_global = node_ids(slave_edges, slave_ends), node_ids(master_edges, master_ends)
-        self.slave_local, self.master_local = local_of_global[slave_global], local_of_global[master_global]
+        self.slave_local, self.master_local = (
+            solid_side_dofs(dofs, edges, ids, local_of_global[ids])
+            for edges, ids in ((slave_edges, slave_global), (master_edges, master_global)))
         if np.any(self.slave_local < 0) or np.any(self.master_local < 0):
             raise ValueError(f'{what}: a contact edge has a node off the solid map')
         points = full_dofs.dof_points()

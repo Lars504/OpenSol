@@ -752,6 +752,9 @@ discretisations are in the module headers and are not repeated here.
   mask final. Mesh nodes are never doubled, the copies are the last ids of the full map.
 - Collect facet dofs by `system.global_ids_of_edges` / `dofs_of_faces`, never by `full.face_dofs`, which gives every
   side: a support that ends on an interface holds its own side only. Node probes and displays show the first side.
+  Dofs collected by mesh node (contact edges) go through `interface_layers.solid_side_dofs`.
+- Only a node with copies is ambiguous (`doubled_nodes`): refuse that one, never the whole solid. The drawing tells it
+  before the build: `points_on_split`, which a new feature that selects points asks in its validate.
 - Linear solids sum `system.surface_terms` into `system.operator` (modes, buckling, responses and dynamics carry them),
   nonlinear solids run the same objects as contacts. Models without a term stay bit-identical.
 - Formulations without them (linear solids' Newton tangents, mixed u-p, piezoelectric, periodic, PML, guided) refuse

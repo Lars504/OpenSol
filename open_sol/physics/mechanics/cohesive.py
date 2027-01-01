@@ -31,6 +31,7 @@ from .interface_terms import InterfaceLayer, normal_tangential
 MIXED_LAWS = ('benzeggagh_kenane', 'power_law')
 FULL_DAMAGE = 1.0 - 1e-9        # D above which a point counts as debonded
 ZONE_ELEMENTS = 3               # facets the cohesive zone needs (Turon et al., Eng. Fract. Mech. 74 (2007) 1665)
+NEAR_STRENGTH = 0.8             # share of the onset from which a facet counts as about to soften
 _MODE_SAMPLES = 101             # mode ratios the constants are checked at
 HISTORY_COLUMNS = ('time', 'load_factor', 'force_n', 'crack_area', 'damaged_area', 'dissipated_energy', 'energy')
 
@@ -78,6 +79,12 @@ class CohesiveLaw:
         damage = np.where(softening, final * (safe - onset) / (safe * (final - onset)), damage)
         return damage, np.where(softening, final * onset / ((final - onset) * safe * safe), 0.0)
 
+    def zone_length(self, youngs_modulus, mode) -> np.ndarray:
+        """Cohesive zone length E G_c / S^2 [m] at mode ratios B, S the traction at the onset: E G_I / S_n^2 in mode I,
+        E G_II / S_t^2 in mode II (a scale: its factor lies between about 0.2 and 1)."""
+        onset, _ = self.thresholds(mode)
+        return youngs_modulus * self.toughness(mode) / (onset ** 2 * (self.k_n * (1.0 - mode) + self.k_t * mode))
+
     def dissipated(self, damage, mode) -> np.ndarray:
         """Energy per area [J/m^2] dissipated up to damage D at mode ratio B."""
         onset, final = self.thresholds(mode)
@@ -86,8 +93,8 @@ class CohesiveLaw:
 
 class CohesiveInterface(InterfaceLayer):
     """InterfaceLayer with a CohesiveLaw (module header). debonded: bool per facet or None, the initial crack (D = 1, no
-    dissipation booked); viscosity [s] (0: none; ignored where time does not advance); check(self): called once per
-    bind with the facets placed (the owner's mesh warning)."""
+    dissipation booked); viscosity [s] (0: none; ignored where time does not advance); check(self): called after every
+    accepted increment until it returns True (the owner's mesh warning)."""
 
     kind = 'cohesive interface'
     curved = True
@@ -113,9 +120,14 @@ class CohesiveInterface(InterfaceLayer):
     def _bonded_facets(self) -> np.ndarray:
         return ~self.debonded
 
-    def zone_length(self, youngs_modulus) -> np.ndarray:
-        """Cohesive zone length E G_I / S_n^2 [m] (a scale: its factor lies between about 0.2 and 1)."""
-        return np.asarray(youngs_modulus) * self.law.g_1 / self.law.strength_n ** 2
+    def softening_facets(self) -> tuple:
+        """(facets (m,), mode ratio B (m,) of the most loaded point of each) of the committed state outside the initial
+        crack that are damaged or loaded to NEAR_STRENGTH of their onset."""
+        onset, _ = self.law.thresholds(self.mode)
+        loading = np.sqrt(self.kappa_squared) / onset
+        softening = ((self.damage > 0.0) | (loading >= NEAR_STRENGTH)).any(axis=1) & ~self.debonded
+        facets = np.flatnonzero(softening)
+        return facets, self.mode[facets, np.argmax(loading[facets], axis=1)]
 
     # ---- contact protocol ----
     def bind(self, *_) -> None:
@@ -129,8 +141,6 @@ class CohesiveInterface(InterfaceLayer):
         self.time = 0.0
         self.history = []
         self.state = None
-        if self.check is not None:
-            self.check(self)
 
     def evaluate(self, displacement, t, n_vector, motion_scale=1.0) -> tuple:
         law, normals = self.law, self.rule.normals
@@ -186,6 +196,8 @@ class CohesiveInterface(InterfaceLayer):
         self.state = record
         self.history.append([record['time'], record['scale'], self._normal_force(record['traction']), *self._areas(),
                              float(np.sum(self.rule.weights * self.dissipation)), self._stored()])
+        if self.check is not None and self.check(self):
+            self.check = None
 
     # ---- results ----
     def _normal_force(self, traction) -> float:

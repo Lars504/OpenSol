@@ -12,7 +12,7 @@ from ...core.monitors import probe_result
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...fem.object_surfaces import selected_facets
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, cg_solver_issues, cudss_external, element_order,
-                                         merged_materials, validate_points_inside)
+                                         merged_materials)
 from ...model.schema import (LOAD_PATH_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              PhysicsType, SolverRole, feature_path)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
@@ -21,7 +21,7 @@ from .definition3d import _TET_LU_TIME_SCALE
 from .definition_common import (CIJ_ONLY, POINT_CONSTRAINT_FEATURE, POINT_HOLD_ADVICE, STIFFNESS_TENSOR_PROPERTIES_3D,
                                 SYMMETRY_FEATURE, background_context,
                                 material_issues, plain_value, solid_part, solid_share, solid_study, support_result,
-                                union_masks)
+                                union_masks, validate_solid_probe)
 from .definition_contact3d import CONTACT_FEATURES_3D
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
@@ -216,7 +216,7 @@ _FEATURES = with_load_path((
                 summary='Records a displacement, velocity, stress or strain at a point.',
                 description='Samples one output at the point after the stationary solve (t = 0) or every time step '
                             '(t = end of the step).',
-                apply=_apply_probe, result=_probe_result, validate=validate_points_inside,
+                apply=_apply_probe, result=_probe_result, validate=validate_solid_probe,
                 grids=(TETRAHEDRON_MESH,)),
     safety_factor_feature((TETRAHEDRON_MESH,)),
     spring_support_feature(TETRAHEDRON_MESH, _AXES),

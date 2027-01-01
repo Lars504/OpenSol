@@ -3,6 +3,7 @@ held at the mesh nodes of point objects (point_hold.py)."""
 from ...core.constants import TRIANGLE_MESH
 from ...model.schema import FeatureType, Issue, feature_path
 from .definition_common import POINT_CONSTRAINT_FEATURE
+from .definition_interface_layer import SPLIT_POINT_TEXT, points_on_split
 from .point_hold import nearest_solid_node, solid_nodes
 from .solver_common import SupportRegion
 
@@ -12,7 +13,11 @@ _POINT_TEXT = (
     'u_y at one, one component at a second; axisymmetric: u_y at one point). Such a point carries no force and changes '
     'no stress. A point that carries a real force has a displacement that depends on the mesh and grows without limit '
     'as it is refined; after a static or time-stepping solve a warning then shows its force beside the loads and the '
-    'internal forces (above 0.1 % of them). A point in an axisymmetric model off the axis is a ring. ')
+    'internal forces (above 0.1 % of them). A point in an axisymmetric model off the axis is a ring. A point on an '
+    'interface layer or crack is refused (two displacements); beside it, or where the interface ends inside the solid, '
+    'it holds as anywhere else. ')
+_SPLIT_REMEDY = ('Move the point into the body that is to be held, at least one element away from the interface, or '
+                 'hold a face or a small domain of that body')
 
 
 def point_nodes(ctx, solver, objects) -> list:
@@ -29,10 +34,13 @@ def point_nodes(ctx, solver, objects) -> list:
 
 def hold_points(ctx, solver, feature_spec, selection, hold):
     """hold(node ids) -> held dof mask, registered for its reaction and the check of its force; (region, mask)."""
-    if getattr(solver.system, 'interface_split', None) is not None:
-        raise ValueError(f"point_constraint '{feature_spec.name}': a solid with elastic layers or cracks has two nodes "
-                         'at one place; hold a face or a domain there')
-    mask = hold(point_nodes(ctx, solver, selection.objects))
+    nodes = point_nodes(ctx, solver, selection.objects)
+    doubled = solver.doubled_nodes(nodes)
+    if doubled.any():
+        names = ', '.join(f"'{name}'" for name, twice in zip(selection.objects, doubled) if twice)
+        raise ValueError(f"point_constraint '{feature_spec.name}': the mesh node of point {names} {SPLIT_POINT_TEXT}. "
+                         f'{_SPLIT_REMEDY}')
+    mask = hold(nodes)   # a node with one displacement keeps its number when the interfaces are split
     return solver.register_point_hold(SupportRegion(feature_spec.name, mask)), mask
 
 
@@ -44,11 +52,14 @@ def point_held(vctx, physics_type, feature, axes) -> list:
 
 
 def _validate(names):
-    def validate(_vctx, physics_spec, feature_spec, values):
+    def validate(vctx, physics_spec, feature_spec, values):
+        path = feature_path(physics_spec, feature_spec)
+        issues = [Issue('error', path, f"point '{name}' {SPLIT_POINT_TEXT}. {_SPLIT_REMEDY}")
+                  for name in points_on_split(vctx, physics_spec, vctx.objects(feature_spec.selection))]
         if all(values.get(name) is None for name in names):
-            return [Issue('error', feature_path(physics_spec, feature_spec),
-                          f'holds nothing: set at least one of {", ".join(names)} (0 = held in place, empty = free)')]
-        return []
+            issues.append(Issue('error', path, f'holds nothing: set at least one of {", ".join(names)} (0 = held in '
+                                               'place, empty = free)'))
+        return issues
     return validate
 
 
