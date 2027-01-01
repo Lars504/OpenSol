@@ -48,6 +48,8 @@ from .definition_magnetostatics import (A_TYPE_GEOMETRY_PARAM, BH_CURVE_PARAM, B
                                         anisotropic_saturation, apply_current_source, bh_curve_material_count,
                                         curve_material_issues, validate_magnetic_common)
 from .definition_unset import AC_UNSET_VALUES
+from .definition_windings import (harmonic_loss_scalar_names, harmonic_losses_feature, harmonic_time_estimate,
+                                  winding_feature)
 from .london import LONDON_ARRAY, SUPERCONDUCTIVITY_SETTING
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, MAGNETIC_PROPERTY_ARRAYS, OPTIONAL_MAGNETIC_AC_SCHEMA,
                         NEGATIVE_LOSS_CONSEQUENCE, OPTIONAL_MAGNETIC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY)
@@ -281,7 +283,10 @@ _SCALARS_HELP = (
     'kinetic_energy / (energy + kinetic_energy); with moving_conductor features (triangles) mechanical_power: the time '
     "average of int v . (J x B) dV over them (the field's work rate on them; eddy_loss and q_eddy hold their full "
     'sigma_dc |E + v x B|^2 / 2) and per feature <feature>_power, _loss, _force_x / _force_y / _torque_z (axisymmetric '
-    '_force_z) and _axis_torque (rotation); ' + CORE_LOSS_SCALARS_HELP
+    '_force_z) and _axis_torque (rotation); with harmonic_losses eddy_loss (stranded windings included), magnetic_loss '
+    'and the layer losses are the means over the period of all orders of the winding currents, <feature>_loss their '
+    'total with the core loss and <feature>_<coil>_loss the part of each coil; energy and the coil values stay those '
+    'of the fundamental; ' + CORE_LOSS_SCALARS_HELP
     + ' (W/m planar, W axisymmetric, unfolded).')
 _PHYSICS_DESCRIPTION = (
     '2D quasi-static time-harmonic magnetic fields (eddy currents): curl(nu curl A) + j omega sigma_dc A = J, nu = 1 / '
@@ -296,7 +301,9 @@ _PHYSICS_DESCRIPTION = (
     'factorisation (scipy required); an operator change (sigma_dc(heat_T), mu_dc) first tries GMRES preconditioned '
     'with the old factor. A time-dependent study re-solves only when a material, a source or a held value changed. '
     'Iron loss of laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the local B ellipse, '
-    'field q_core). Saturating materials (setting ac_nonlinearity): linear at mu_dc by default; effective_curve gives '
+    'field q_core). Windings of several coils: features winding, impedance_matrix (leakage, coupling, loss per '
+    'conductor) and harmonic_losses (losses of a periodic current of any shape, also as the heat of a coupled heat '
+    'transfer). Saturating materials (setting ac_nonlinearity): linear at mu_dc by default; effective_curve gives '
     'each one the effective permeability of its curve at the local peak |B| (fixed point; no harmonics); small_signal '
     '(triangles) linearises about the static field of a magnetostatics physics solved first in the same stationary '
     'study (differential permeability tensor). Fields are edge-extended into an EM PML ring. Triangle mesh: complex '
@@ -1009,8 +1016,9 @@ def _time_estimate(settings_values, mesh, context):
         # totals per field update
         motion = moving_time_items(context.physics_spec, mesh, order, is_axisymmetric(settings_values), False,
                                    count=1.0 if per_step else 1.0 + later, count_kind=kind, per_step=per_step)
+        harmonics = harmonic_time_estimate(context.physics_spec, mesh, context, dofs + rows, entries, static[0])
         return te.combine((te.TimeEstimate((update, *motion), not_estimated=skipped),
-                           linear_work(dofs + rows, entries), nonlinear))
+                           linear_work(dofs + rows, entries), nonlinear, harmonics))
     cells = float(context.window_cells())
     unknowns = cells + rows
     nnz = 5.0 * cells
@@ -1041,7 +1049,8 @@ def _time_estimate(settings_values, mesh, context):
         extra = static[0] * (min(EFFECTIVE_ITERATIONS_GUESS, int(settings_values['nonlinear_max_iterations'])) - 1)
         items.append(te.TimeItem(REBUILD_ITEM + ' (effective permeability iterations)', 'build', extra, 'guess',
                                  build_ops))
-    return te.combine((te.TimeEstimate(tuple(items)), linear, nonlinear))
+    harmonics = harmonic_time_estimate(context.physics_spec, mesh, context, unknowns, nnz, static[0])
+    return te.combine((te.TimeEstimate(tuple(items)), linear, nonlinear, harmonics))
 
 
 # Host bytes (read + written) of one triangle re-solve, counted from MagneticACFEMPhysics._solve / _publish. Per rule
@@ -1108,7 +1117,8 @@ def _scalar_outputs(settings_values, physics_spec):
         elif feature.enabled and feature.type in _SURFACE_LOSS_FEATURES:
             names.append(f'{feature.name}_loss')
     return tuple(names + core_loss_scalar_names(physics_spec)
-                 + moving_scalar_names(physics_spec, is_axisymmetric(settings_values)))
+                 + moving_scalar_names(physics_spec, is_axisymmetric(settings_values))
+                 + list(harmonic_loss_scalar_names(physics_spec)))
 
 
 # ---- type ----
@@ -1229,6 +1239,8 @@ MAGNETIC_AC_FEATURES = (
     impedance_matrix_feature(BOTH_2D_GRIDS, True),
     magnetic_force_feature(2, BOTH_2D_GRIDS, ac=True),
     moving_conductor_feature_2d(False),
+    winding_feature(BOTH_2D_GRIDS, True),
+    harmonic_losses_feature(BOTH_2D_GRIDS),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_AC_FIELD_INFOS.values())

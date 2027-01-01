@@ -91,6 +91,29 @@ def harmonic_table(times, values, period, n_harmonics, n_periods=1) -> dict:
             't_start': t_start, 't_end': t_end, 'thd': thd}
 
 
+def periodic_coefficients(positions, values, highest) -> np.ndarray:
+    """(highest + 1,) complex C_k of one period given by points (positions in periods, non-decreasing within 0..1;
+    values) joined linearly and closed from the last point to the first one period later, integrated exactly; two
+    points at one position are a jump: x ~ C_0 + Re sum_k C_k exp(j k omega t), C_k = 2 <x exp(-j k omega t)>."""
+    positions = np.asarray(positions, dtype=np.float64)
+    values = np.asarray(values, dtype=np.float64)
+    if positions.size < 1 or positions.shape != values.shape or not np.isfinite(values).all():
+        raise ValueError('a periodic curve needs as many finite values as positions')
+    if (np.diff(positions) < 0.0).any() or positions[0] < 0.0 or positions[-1] > 1.0:
+        raise ValueError('the positions of a periodic curve must not decrease and lie within one period (0 to 1)')
+    start, x0 = positions, values
+    end, x1 = np.append(positions[1:], positions[0] + 1.0), np.append(values[1:], values[0])
+    length, rise = end - start, x1 - x0
+    jump = length <= 0.0
+    slope = np.where(jump, 0.0, rise / np.where(jump, 1.0, length))
+    omegas = 2.0 * math.pi * np.arange(1, int(highest) + 1)[:, None]
+    # by parts: the jumps over j k omega, the slopes over (k omega)^2; the value steps of the sloped parts cancel
+    middle = np.exp(-0.5j * omegas * (start + end)) * np.sin(0.5 * omegas * length)
+    orders = 2.0 * ((np.exp(-1j * omegas * start) @ np.where(jump, rise, 0.0)) / (1j * omegas[:, 0])
+                    - 2j * (middle @ slope) / omegas[:, 0] ** 2)
+    return np.concatenate([[np.sum(0.5 * (x0 + x1) * length) + 0j], orders])
+
+
 def periodic_change(times, values, period) -> float:
     """max over the last period of |x(t) - x(t - period)| / max |x| over the last two periods (x linear between the
     samples; inf when they span less than two periods; 0 for a signal that is 0 throughout)."""
