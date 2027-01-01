@@ -17,39 +17,39 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/materials/: lines 499-568
 - open_sol/mesh_study/: lines 570-580
 - open_sol/method_compare/: lines 582-591
-- open_sol/model/: lines 593-765
-- open_sol/photonic_circuit/: lines 767-786
-- open_sol/photonic_link/: lines 788-802
-- open_sol/physics/: lines 804-808
-- open_sol/physics/acoustics/: lines 810-863
-- open_sol/physics/ale/: lines 865-871
-- open_sol/physics/em/: lines 873-1038
-- open_sol/physics/em/solvers/: lines 1040-1064
-- open_sol/physics/em3d/: lines 1066-1165
-- open_sol/physics/eme/: lines 1167-1188
-- open_sol/physics/fluid/: lines 1190-1221
-- open_sol/physics/heat/: lines 1223-1267
-- open_sol/physics/magnetic/: lines 1269-1441
-- open_sol/physics/mechanics/: lines 1443-1744
-- open_sol/physics/membrane/: lines 1746-1783
-- open_sol/physics/migration/: lines 1785-1793
-- open_sol/physics/moisture/: lines 1795-1803
-- open_sol/physics/nlfd/: lines 1805-1841
-- open_sol/physics/particles/: lines 1843-1851
-- open_sol/physics/pde/: lines 1853-1865
-- open_sol/physics/potential/: lines 1867-1966
-- open_sol/physics/semiconductor/: lines 1968-2043
-- open_sol/physics/species/: lines 2045-2054
-- open_sol/physics/superfluid/: lines 2056-2186
-- open_sol/plane_wave/: lines 2188-2194
-- open_sol/quantum/: lines 2196-2213
-- open_sol/quantum_well/: lines 2215-2222
-- open_sol/rcwa/: lines 2224-2233
-- open_sol/solvers/: lines 2235-2265
-- open_sol/thin_film/: lines 2267-2273
-- open_sol/times_report/: lines 2275-2283
-- open_sol/viz/: lines 2285-2304
-- open_sol/web/: lines 2306-2345
+- open_sol/model/: lines 593-766
+- open_sol/photonic_circuit/: lines 768-787
+- open_sol/photonic_link/: lines 789-803
+- open_sol/physics/: lines 805-809
+- open_sol/physics/acoustics/: lines 811-864
+- open_sol/physics/ale/: lines 866-872
+- open_sol/physics/em/: lines 874-1039
+- open_sol/physics/em/solvers/: lines 1041-1065
+- open_sol/physics/em3d/: lines 1067-1166
+- open_sol/physics/eme/: lines 1168-1189
+- open_sol/physics/fluid/: lines 1191-1222
+- open_sol/physics/heat/: lines 1224-1268
+- open_sol/physics/magnetic/: lines 1270-1442
+- open_sol/physics/mechanics/: lines 1444-1745
+- open_sol/physics/membrane/: lines 1747-1784
+- open_sol/physics/migration/: lines 1786-1794
+- open_sol/physics/moisture/: lines 1796-1804
+- open_sol/physics/nlfd/: lines 1806-1842
+- open_sol/physics/particles/: lines 1844-1852
+- open_sol/physics/pde/: lines 1854-1866
+- open_sol/physics/potential/: lines 1868-1967
+- open_sol/physics/semiconductor/: lines 1969-2044
+- open_sol/physics/species/: lines 2046-2055
+- open_sol/physics/superfluid/: lines 2057-2187
+- open_sol/plane_wave/: lines 2189-2195
+- open_sol/quantum/: lines 2197-2214
+- open_sol/quantum_well/: lines 2216-2223
+- open_sol/rcwa/: lines 2225-2234
+- open_sol/solvers/: lines 2236-2266
+- open_sol/thin_film/: lines 2268-2274
+- open_sol/times_report/: lines 2276-2284
+- open_sol/viz/: lines 2286-2305
+- open_sol/web/: lines 2307-2346
 
 ## open_sol/
 
@@ -638,6 +638,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `growing_modes.py`: What a run says about computed resonances with Q < 0 (amplitude growing in time) in a model without gain.
 - `import_contracts.py`: Import contracts of the package (the layering and lazy-import rules, as data) and their AST check, run as the api built-in selftest import_contracts
 - `interface_sampling.py`: Interface-aware field sampling (host numpy, GUI-thread safe): samples along the outline of domain objects with outward normals, and one-sided values read from the cells of one side only, extrapolated onto the outline
+- `json_text.py`: JSON text of a model as a person would write it (files of examples/, saved models, templates in describe): one entity per line, a longer one over a few filled lines.
 - `layout_cell.py`: S-parameter models of layout cells (CPU, host numpy, no files, no layout program): an in-memory model.fab_layout Layout, its ports (LayoutPort: position, outward direction, width, layer) and a process stack made into an em_fdtd_3d ...
 - `layout_import.py`: Model geometry of an imported fab Layout (io.fab_import; CPU, host numpy): every plane layer's region as polygon objects (an outer loop with holes: a difference of polygons) painted by one material per layer, z-extruded over the layer's ...
 - `layout_lines.py`: Line parameters straight from a chip layout: a vertical cut through a layout and its process stack as a 2D cross-section model, the metal in it as terminals and grounds of electric_currents_ac with a line_parameters feature
