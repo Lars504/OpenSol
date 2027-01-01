@@ -21,7 +21,6 @@ from ..core.memory_shortage import NotEnoughMemoryError, shortage_of, worst_shor
 from ..core.model_check import ModelCheck, model_check_of
 from ..core.picklable_error import PicklableError
 from ..coupling.coupling_term import TransferredPhysics, state_revisions
-from ..coupling.index_terms import own_permittivity_arrays
 from ..coupling.material_update import DynamicMaterialUpdate, FieldLawInputs, TimeDependentUpdate
 from ..materials import effective_material_data
 from ..simulation import Simulation
@@ -37,6 +36,7 @@ from .estimates import estimate_model
 from .field_laws import FIELD_MAGNITUDE, field_laws
 from .meshing import make_domain, mesh_material_types, optional_material_arrays, physics_settings
 from .mesh_transfer import make_transfer, transfer_kind, transform_side
+from .own_permittivity import own_permittivity_arrays
 from .boundary_locator import geometry_locator
 from .schema import (Issue, ResolvedSolver, conformal_boundaries_physics, effective_coupling_every, fill_defaults,
                      get_registry, interface_cells_physics, model_check_level, node_label, param_visible,

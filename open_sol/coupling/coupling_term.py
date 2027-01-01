@@ -4,7 +4,6 @@ from collections.abc import Mapping
 
 from ..core.backend import array_module_of
 from ..core.constants import DTYPE
-from ..core.domain import mesh_domain
 
 CONTRIBUTIONS = ('sum', 'index')   # E13 contributor kinds (slot_sum.SlotSum combines them)
 
@@ -73,7 +72,7 @@ class _OnTargetMaterials:
 def _on_target_materials(source, target):
     """source, or its _OnTargetMaterials where the target keeps material arrays of its own on the source's mesh."""
     own, shared = getattr(target, 'domain', None), getattr(source, 'domain', None)
-    if own is None or own is shared or mesh_domain(own) is not shared:
+    if shared is None or getattr(own, 'shared_domain', None) is not shared:   # core.domain.own_materials_domain
         return source
     return _OnTargetMaterials(source, own)
 

@@ -334,7 +334,7 @@ def _check_collocation_transpose(results):
 def _check_kerr_linearization(results):
     from .media import bulk_medium
     from .mixing import ChannelSpec, build_mixing_table, resolve_channels
-    from .sources import kerr_diagonal, polarization_density
+    from .sources import _drop_rounding_loss, kerr_diagonal, polarization_density
     from .tensors import chi3_cubic, euler_rotation, rotate_tensor
     violations = []
     rng = np.random.default_rng(13)
@@ -364,6 +364,11 @@ def _check_kerr_linearization(results):
     worst = max(errors.values()) if errors else math.inf
     if worst > _ROUND_OFF_TOLERANCE:
         violations.append(f'P_kerr != eps0 M_aa E_a: {errors}')
+    # cells: a lossless Kerr change, one of a faded field, a real loss, one below the rounding of the largest change
+    change = {2: np.array([1e-4 + 2e-20j, 1e-34 - 1e-50j, 1e-5 - 1e-12j, -1e-45j])}
+    _drop_rounding_loss(change, np)
+    if change[2].imag.tolist() != [0.0, 0.0, -1e-12, 0.0]:
+        violations.append(f'rounding losses kept or real ones dropped: {change[2].imag.tolist()}')
     return _result(violations, {'relative_errors': errors}, measured=worst, tolerance=_ROUND_OFF_TOLERANCE)
 
 

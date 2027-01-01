@@ -692,8 +692,9 @@ Masks and paint order:
   (mechanics: `follow_load`, `follow_held_values`). Followers keep host data only.
 - `follow_parameters` returns whether the value really follows this sweep.
 - Validation: a physics with a following setting that the sweep reaches has its `validate` called at every value
-  (`_followed_setting_problem`), and the run logs its warnings per value (`validate.KeptBuildChecks`): a validate must
-  be right for other parameters than the built ones. Feature values are not checked against
+  (`_followed_setting_problem`); the run does so too, with the validates of its features and the library data check,
+  and folds what they repeat with other numbers into one line (`validate.KeptBuildChecks`, `repeated_warnings`): a
+  validate must be right for other parameters than the built ones. Feature values are not checked against
   their range per value (materials are): flag only unbounded params, or check the bounds in the setter, whose
   ValueError fails that value.
 - `check` only suggests reuse_build (`reuse_suggestion`); a run never switches it on.

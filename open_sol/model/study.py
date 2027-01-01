@@ -778,13 +778,17 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
 
 def _take_values(session, values, registry, live_parameters, emit):
     """A kept build takes the parameters {name: value}: following values re-set, run records dropped, and what the
-    physics' checks say at them logged (the build was validated at its first values)."""
+    physics' checks say at them logged (the build was validated at its first values): the lines of the first values
+    again with other numbers, for _WarningLog to fold, and lines new at a later value with that value."""
     if session.kept_checks is None:
         from .validate import KeptBuildChecks
         session.kept_checks = KeptBuildChecks(session.spec, registry, live_parameters)
     session.set_parameter_values(values)
-    for text in session.kept_checks.warnings(session.parameters):
-        emit(LogEvent('warning', f"{', '.join(f'{name} = {value:g}' for name, value in values.items())}: {text}"))
+    if session.warning_log is not None:
+        session.warning_log.next_run()
+    place = ', '.join(f'{name} = {value:g}' for name, value in values.items())
+    for text, later in session.kept_checks.warnings(session.parameters):
+        emit(LogEvent('warning', f'{place}: {text}' if later else text))
     session.reset_run_records()
 
 

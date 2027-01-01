@@ -312,8 +312,9 @@ def _check_result_warnings(_results_by_name):
     log.tell_repeated()
     merged = "data of 'x2' hold at 1.06 um, used at 1.5 .. 1.6 um (said 2 times in the study)"
     found = [event for event in events if isinstance(event, LogEvent)]
-    checks.add('range_of_a_sweep', len(found) == 2 and found[1].message == merged and log.warnings[-1] == merged
-               and found[1].replaces == (found[0].message,), [event.message for event in found])
+    checks.add('range_of_a_sweep', [event.message for event in found[1:]] == [merged]
+               and found[1].replaces == (found[0].message,), [event.message for event in found])   # first one, all
+    checks.add('range_in_the_summary', [text for text in log.warnings if "'x2'" in text] == [merged], log.warnings)
     plain = {'kind': 'table', 'columns': ['a'], 'units': ['1'], 'n_rows': 1, 'rows': [[1.0]]}
     checks.add('digest', result_digest(results['film.b']) == {**plain, 'warnings': ['thin']})
     checks.add('plain_digest', result_digest(table) == result_digest({**table, 'warnings': []}) == plain)

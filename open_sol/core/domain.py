@@ -14,16 +14,16 @@ from .metric import CARTESIAN, Coordinates
 
 def own_materials_domain(domain, names):
     """The same mesh as `domain` (tensor or element: cells and caches shared) for one physics that keeps its own
-    material arrays `names` (MaterialGrid.with_own); mesh_domain gives `domain` back."""
+    material arrays `names` (MaterialGrid.with_own); `shared_domain` of the copy is `domain` (mesh_domain)."""
     own = copy.copy(domain)
     own.materials = domain.materials.with_own(names)
-    own._mesh_domain = domain
+    own.shared_domain = domain
     return own
 
 
 def mesh_domain(domain):
     """The Domain of the mesh that `domain` belongs to: itself, or the one own_materials_domain was made from."""
-    return getattr(domain, '_mesh_domain', domain)
+    return getattr(domain, 'shared_domain', domain)
 
 
 class TensorDomainBase:

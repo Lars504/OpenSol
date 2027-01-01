@@ -3447,12 +3447,12 @@ def material_array_names(spec, present_types) -> list:
 
 def _model_arrays_estimate(spec, registry, mesh, present_types, names=None, parked=frozenset()):
     """Model-level device arrays of one mesh: the present types' MaterialGrid arrays (material_array_names; without
-    `parked`, which the parking solver's estimate books), those a wave physics keeps for itself (coupling.index_terms),
+    `parked`, which the parking solver's estimate books), those a wave physics keeps for itself (own_permittivity),
     value + mask per state-dependent material property (DynamicMaterialUpdate), one transfer array per enabled coupling
     into its physics; run items: fixed-point and solution-feedback copies, the stored-cut plane fetches of 3D
     snapshots. names: the physics on the mesh (None: every physics, one mesh)."""
-    from ..coupling.index_terms import own_permittivity_arrays   # the coupling package imports this one
     from ..physics.em.index_reference import REFERENCE_INDEX_ARRAYS
+    from .own_permittivity import own_permittivity_arrays   # its coupling package imports this module
     n_cells = int(mesh.n_cells)
     allocated = material_array_names(spec, present_types)
     arrays = [name for name in allocated if name not in parked]
