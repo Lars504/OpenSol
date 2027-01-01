@@ -20,7 +20,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINE
                                          coupling_target, evaluates_to, geometry_param, held_object_conflicts,
                                          linear_host_direct_at, is_axisymmetric, linear_solver_cudss,
                                          material_follows_state, merged_materials, mirror_feature_issues,
-                                         numpy_calls, reports_model_checks, resolved_back_end,
+                                         numpy_calls, pyroelectric_params, reports_model_checks, resolved_back_end,
                                          static_permittivity_param)
 from ...model.expressions import ExpressionError, is_identifier, referenced_names
 from ...model.schema import (FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
@@ -37,6 +37,7 @@ from .carrier_models import (ARORA, BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, C
                              MASETTI, STATISTICS_CHOICES, CarrierModels)
 from ..circuit_feature import circuit_substep_item
 from ..potential.definition_unset import permittivity_unset
+from ..potential.pyroelectric import OPTIONAL_PYROELECTRIC_SCHEMA
 from .definition_circuit import (AC_FACTOR_PARAM, CIRCUIT_ROUNDS_GUESS, CIRCUIT_SETTINGS, DRIVE_PARAM,
                                  STAGE_ROUNDS_GUESS, VOLTAGE_DRIVEN, circuit_features, circuit_issues,
                                  circuit_iterations, circuit_memory_items, circuit_method_step, driven_terminals,
@@ -53,9 +54,12 @@ from .definition_hall import HALL_FEATURE_TYPE
 from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
 from .definition_light_emission import (LIGHT_FEATURE, LIGHT_PROFILE, light_memory_items, light_method_step,
                                         light_numpy_calls, light_scalar_names, photon_columns, photon_solves)
+from .definition_pyroelectric import PYROELECTRIC_POLARIZATION_FEATURE
 from .definition_quantum_well import QUANTUM_WELL_FEATURE_TYPE, QUANTUM_WELL_FEATURES, well_scalar_names
 from .definition_doping_profiles import DOPING_PROFILE, FOLLOWED as FOLLOWED_PROFILE_PARAMS, PROFILE_FEATURE
 from .definition_noise import NOISE_FEATURES
+from .definition_bulk_traps import (BULK_TRAP_FEATURE, FIELD_RELEASE_COO_PER_FACE, TRAP_NUMPY_CALLS,
+                                    bulk_trap_features, releases_by_field, trap_field_items)
 from .definition_surface_states import SURFACE_FEATURES, surface_scalar_names
 from .definition_surface_mobility import SURFACE_MOBILITY_FEATURE, SURFACE_MOBILITY_FEATURE_TYPE
 from .definition_tunneling import (LAGGED_RESOLVES_GUESS, NONLOCAL_TUNNELING_FEATURE, SCHOTTKY_FEATURE_TYPE,
@@ -68,8 +72,8 @@ from .definition_transient import (CURRENT_FEATURE, NEWTON_TRANSIENT, PROBE_FEAT
                                    transient_issues, transient_iterations, transient_memory_items,
                                    transient_method_step, validate_waveform, waveform_params)
 from .drift_diffusion import COMPONENTS
-from .renderer import (QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS,
-                       TRIGGER_FIELD_INFOS)
+from .renderer import (BULK_TRAP_FIELD_INFOS, QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS,
+                       SEMICONDUCTOR_FIELD_INFOS, TRIGGER_FIELD_INFOS)
 from .selftests import (PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, SELF_HEATING_DESCRIPTION,
                         SELF_HEATING_LABEL, SELF_HEATING_SUMMARY, self_heating_diode_spec, silicon_pn_photodiode_spec)
 from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT, LATTICE_TEMPERATURE_SLOT,
@@ -133,7 +137,8 @@ _SETTINGS = (
               'half the voltage change.'),
     Param('max_bias_step', 'float', 0.1, label='Largest bias step', unit='V', min=0.0, min_exclusive=True,
           help='Largest change of any contact or gate voltage per continuation step; about 4 V_T keeps Newton safe '
-               'for forward-biased junctions.',
+               'for forward-biased junctions. Insulators at high voltage (injection, traps): 1 V and more works and '
+               'saves steps.',
           tip='The applied voltages are raised in steps no larger than this; smaller steps are slower but safer.'),
     Param('statistics', 'choice', BOLTZMANN, label='Carrier statistics', choices=STATISTICS_CHOICES,
           choice_labels=((BOLTZMANN, 'Maxwell-Boltzmann'), (FERMI_DIRAC, 'Fermi-Dirac')),
@@ -216,10 +221,14 @@ _MATERIAL_PROPERTIES = (
                        'varies (another material, an expression of heat_T) the face currents see the band offsets +-V_T '
                        'ln(n_i ratio), split equally between the bands (with N_c, N_v: placed by them), so equilibrium '
                        'carries no current; heterojunction offsets need band_model band_edges, where the value only '
-                       'marks the semiconductor (n_i = sqrt(N_c N_v) exp(-E_g / 2 kT) replaces it). Values below 1.2e-38 '
-                       'underflow the float32 material grid (validation error).',
+                       'marks the semiconductor (n_i = sqrt(N_c N_v) exp(-E_g / 2 kT) replaces it). Insulators, polymers '
+                       'and wide-gap crystals that should carry injected or trapped charge: give a small n_i > 0 (1e-20 '
+                       'works as well as 1e6: what flows comes from contacts, doping, traps and light), or band_edges '
+                       'with their gap and any n_i > 0. Values below 1.2e-38 '
+                       'underflow the float32 material grid (validation error): use band_edges there.',
                        tip='Density of free electrons in the pure material; a value above zero makes the material a '
-                           'semiconductor.\n\nSilicon about 1e16 per cubic metre.'),
+                           'semiconductor.\n\nSilicon about 1e16 per cubic metre. For an insulator that should carry '
+                           'injected or trapped charge take a tiny value, such as 1e-20; zero carries no charge.'),
     _material_property('mobility_n', 'Electron mobility', 'm^2/(V s)', 0.0,
                        'Low-field value; the features doping_dependent_mobility (replaces it) and field_dependent_mobility '
                        '(saturates it), or an expression. Lightly doped silicon 0.135 '
@@ -230,9 +239,12 @@ _MATERIAL_PROPERTIES = (
                        tip='How easily holes drift in an electric field; silicon about 0.048.'),
     _material_property('lifetime', 'Carrier lifetime', 's', 0.0,
                        'SRH lifetime (mid-gap trap) of both carriers: sets lifetime_n and lifetime_p; unset = 1e-6 s. '
-                       'Silicon 1e-9 (heavily doped) .. 1e-3 (float zone).',
+                       'Silicon 1e-9 (heavily doped) .. 1e-3 (float zone). Recombination without charge: traps that '
+                       'hold charge are the features bulk_traps (volume) and interface_traps (surfaces); they add to it, '
+                       'so set a long lifetime where they stand for the same defects.',
                        tip='Average time before a free electron and hole recombine through defects; 1 microsecond '
-                           'when empty.', min_exclusive=True),
+                           "when empty.\n\nIt only removes carriers. For defects that also keep charge, add 'Bulk traps' "
+                           'and set a long lifetime.', min_exclusive=True),
     _material_property('lifetime_n', 'Electron lifetime', 's', 0.0,
                        'Overrides lifetime for this carrier.',
                        tip="Recombination lifetime of electrons; replaces 'Carrier lifetime'.", min_exclusive=True),
@@ -300,7 +312,7 @@ _MATERIAL_PROPERTIES = (
 ) + tuple(_material_property(name, label, '1', 0.0, text, tip=tip, min_exclusive=True)   # quantum_correction
           for name, label, text, tip in QUANTUM_MASS_PROPERTIES) + tuple(
     _material_property(name, label, unit, help_text=text, tip=tip)   # coupling solid_semiconductor_stress
-    for name, label, unit, text, tip in STRESS_PROPERTIES)
+    for name, label, unit, text, tip in STRESS_PROPERTIES) + pyroelectric_params()   # pyroelectric_polarization
 
 
 # ---- feature callbacks (worker thread, GPU) ----
@@ -431,7 +443,8 @@ _SCALAR_OUTPUTS_HELP = (
     'transition_wavelength_<feature> (m) and transparency_density_<feature> (1/m^3 of the wells). '
     'With a surface_recombination feature surface_current_<feature> (q x pairs recombining per second, A/m), with '
     'interface_traps trapped_charge_<feature> (C/m) and trap_current_<feature> (q x electrons captured per second, '
-    'A/m): the whole device, x 2 per mirror plane. With a geiger_mode feature the columns of its table, '
+    'A/m), with bulk_traps the same two (trapped_charge_<feature> also in C/m; axisymmetric and 3D: C and A): the '
+    'whole device, x 2 per mirror plane. With a geiger_mode feature the columns of its table, '
     'ionization_integral_<feature>, trigger_probability_<feature>, dark_count_rate_<feature> (1/s; planar 2D 1/(s m)), '
     'light_count_rate_<feature>, detection_probability_<feature> and, with a terminal, breakdown_voltage_<feature> '
     '(V). Example '
@@ -455,7 +468,8 @@ def _material_issues(vctx, physics_spec, path):
         if evaluates_to(properties.get('n_intrinsic'), vctx.parameters, lambda value: value < _FLOAT32_SMALLEST):
             issues.append(Issue('error', ('material', material.name),
                                 f"material '{material.name}': n_intrinsic below {_FLOAT32_SMALLEST:.3g} 1/m^3 "
-                                'underflows the float32 material grid (the cells would become insulators)'))
+                                'underflows the float32 material grid (the cells would become insulators): use '
+                                "band_model 'band_edges', which computes it from the gap, with any n_intrinsic > 0"))
         any_semiconductor = any_semiconductor or bool(material.selection)
         if not any(evaluates_to(properties.get(name), vctx.parameters, lambda value: value > 0.0)
                    for name in ('mobility_n', 'mobility_p')):
@@ -612,7 +626,7 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
 
 def _transient_lagged_issues(vctx, physics_spec, settings_values, path):
     """Error for time_stepping 'transient' in a time_dependent study with a lagged term (surface_mobility's normal
-    field, non-local band-to-band tunnelling, Schottky image-force / thermionic-field factors): the transient stages
+    field, non-local band-to-band tunnelling, Schottky thermionic-field factors): the transient stages
     call the Newton directly, so the lagged terms would stay frozen at the start state (transient.TransientIntegrator
     raises the same at its start)."""
     if not is_transient(settings_values, vctx.study_type):
@@ -620,8 +634,7 @@ def _transient_lagged_issues(vctx, physics_spec, settings_values, path):
     lagged = sorted({feature.type for feature in physics_spec.features
                      if feature.enabled and feature.type == SURFACE_MOBILITY_FEATURE_TYPE})
     if lagged_tunneling(physics_spec):
-        lagged.append('lagged tunnelling (nonlocal_band_to_band_tunneling, schottky_contact image force / tunnelling '
-                      'mass)')
+        lagged.append('lagged tunnelling (nonlocal_band_to_band_tunneling, schottky_contact tunneling_mass)')
     if not lagged:
         return []
     return [Issue('error', path, "time_stepping 'transient' does not update lagged terms per time step: "
@@ -705,7 +718,8 @@ def _coupled_entries(physics_spec, dimensions=2) -> tuple:
     impact, tunneling = 'impact_ionization' in types, 'band_to_band_tunneling' in types
     trap = TRAP_TUNNELING_FEATURE_TYPE in types
     coo = dimensions * (_COO_ENTRIES_PER_FACE + impact * _IMPACT_COO_PER_FACE + tunneling * _TUNNELING_COO_PER_FACE
-                        + trap * _TRAP_TUNNELING_COO_PER_FACE)
+                        + trap * _TRAP_TUNNELING_COO_PER_FACE
+                        + releases_by_field(physics_spec) * FIELD_RELEASE_COO_PER_FACE)
     quantum = quantum_count(physics_spec)
     coo += quantum * (dimensions * QUANTUM_COO_PER_FACE + QUANTUM_COO_PER_SITE)
     return (coo + _COO_ENTRIES_PER_SITE, _base_csr_entries(dimensions) + impact * dimensions * _IMPACT_CSR_PER_FACE
@@ -1050,12 +1064,13 @@ _DRIFT_DIFFUSION_EQUATIONS = dict(
 _GEIGER_COMPONENTS = 2   # unknowns per site of geiger_mode
 
 
-def _trigger_items(context, cells) -> list:
-    """The output fields of geiger_mode."""
+def _feature_field_items(context, cells) -> list:
+    """The output fields that features add: bulk_traps, geiger_mode."""
+    items = trap_field_items(context.physics_spec, cells)
     if not has_geiger_mode(context.physics_spec):
-        return []
-    return [(f'avalanche probability fields ({len(TRIGGER_FIELD_INFOS)} x float32)',
-             len(TRIGGER_FIELD_INFOS) * FLOAT32_BYTES * int(cells))]
+        return items
+    return items + [(f'avalanche probability fields ({len(TRIGGER_FIELD_INFOS)} x float32)',
+                     len(TRIGGER_FIELD_INFOS) * FLOAT32_BYTES * int(cells))]
 
 
 def _triangle_memory_estimate(settings_values, mesh, context):
@@ -1065,7 +1080,7 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     system, elements = _newton_system(mesh, context), int(mesh.n_elements)
     nodes = system.sites
     items = [(f'element fields ({len(SEMICONDUCTOR_FIELD_INFOS)} x float32)',
-              len(SEMICONDUCTOR_FIELD_INFOS) * FLOAT32_BYTES * elements)] + _trigger_items(context, elements)
+              len(SEMICONDUCTOR_FIELD_INFOS) * FLOAT32_BYTES * elements)] + _feature_field_items(context, elements)
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * system.coupled_coo)
     per_element = (_TRIANGLE_HOST_ARRAYS_PER_ELEMENT + system.element_field * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT
                    + _MOVING_TEMPERATURE_HOST_ARRAYS * _temperature_moves(settings_values, context))
@@ -1094,7 +1109,7 @@ def _tetrahedron_memory_estimate(settings_values, mesh, context):
     nodes = system.sites
     field_count = len(SEMICONDUCTOR_FIELD_INFOS) + len(SEMICONDUCTOR_3D_FIELD_INFOS)
     items = [(f'element fields ({field_count} x float32)', field_count * FLOAT32_BYTES * elements)]
-    items += _trigger_items(context, elements)
+    items += _feature_field_items(context, elements)
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * system.coupled_coo)
     per_element = (_TETRAHEDRON_HOST_ARRAYS_PER_ELEMENT
                    + system.element_field * 2 * _ELEMENT_FIELD_ARRAYS_PER_ELEMENT)   # 4 x 4 x 3 local derivatives
@@ -1146,7 +1161,7 @@ def _memory_estimate(settings_values, mesh, context):
     field_count = (len(SEMICONDUCTOR_FIELD_INFOS) + (len(SEMICONDUCTOR_3D_FIELD_INFOS) if dimensions == 3 else 0)
                    + (len(QUANTUM_FIELD_INFOS) if quantum else 0))
     items = [(f'fields ({field_count} x float32)', field_count * FLOAT32_BYTES * int(mesh.n_cells))]
-    items += _trigger_items(context, mesh.n_cells)
+    items += _feature_field_items(context, mesh.n_cells)
     coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
     inputs_item = ('state, inputs and face arrays (float64)',
                    (_SOLVE_HOST_ARRAYS + 8 * (dimensions - 2)
@@ -1374,7 +1389,8 @@ def _time_estimate(settings_values, mesh, context):
         _newton_part(context, _EQUILIBRIUM_NEWTON, system, 1, float(EQUILIBRIUM_NEWTON_ITERATIONS_GUESS),
                      float(EQUILIBRIUM_CHORD_STEPS_GUESS), newton_limit, False, ())]
     extra_calls = (_model_numpy_calls(settings_values) + light_numpy_calls(context.physics_spec)
-                   + quantum_numpy_calls(context.physics_spec))
+                   + quantum_numpy_calls(context.physics_spec)
+                   + TRAP_NUMPY_CALLS * bool(bulk_trap_features(context.physics_spec)))
     quantum = quantum_count(context.physics_spec)
     components = COMPONENTS + quantum
     if quantum and not continued:   # the quantum-confined equilibrium of a cold start (iteration counts: guesses)
@@ -1510,6 +1526,8 @@ _DESCRIPTION = (
     'Surfaces: interface_charge (fixed charge of an oxide), surface_recombination (velocities S_n, S_p) and '
     'interface_traps (levels with their own occupation: charge, recombination and delay in the stationary, '
     'small-signal and transient solves) on the faces to an insulator or the outer boundary. '
+    'Traps in the volume: bulk_traps (charge kept for long times, filled by carriers, emptied by heat, light or a strong '
+    'field; material lifetimes recombine without charge). '
     'Stress: the coupling solid_semiconductor_stress takes the stress of a solid_mechanics physics on the same planar '
     'triangle mesh and gives band edge shifts (deformation potentials), a direction-dependent mobility '
     '(piezoresistance) and the polarisation charge of nitrides. '
@@ -1520,8 +1538,8 @@ _DESCRIPTION = (
     'band-to-band tunnelling (Hurkx or Kane) edge-based on tensor meshes and element-based on triangles and '
     'tetrahedra, '
     'trap-assisted tunnelling (Hurkx field-enhanced SRH) on tensor meshes only, non-local band-to-band '
-    'tunnelling (WKB two-band paths along one grid axis, tensor meshes; lagged like the Schottky image force and '
-    'thermionic-field factors and the surface_mobility normal field: no frequency_response and no transient time '
+    'tunnelling (WKB two-band paths along one grid axis, tensor meshes; lagged like the Schottky '
+    'thermionic-field factor and the surface_mobility normal field: no frequency_response and no transient time '
     'stepping with them), no impurity-band transition, no hot carriers (carriers at the lattice temperature). '
     'Temperature: one uniform temperature (setting temperature); temperature_laws scales the 300 K material values to '
     'it. Self-heating: the couplings semiconductor_heat_dissipation (heat source) and heat_semiconductor_temperature '
@@ -1809,6 +1827,8 @@ def _features():
         NONLOCAL_TUNNELING_FEATURE,
         LIGHT_FEATURE,
         LIGHT_PROFILE,
+        BULK_TRAP_FEATURE,
+        PYROELECTRIC_POLARIZATION_FEATURE,
     ) + SURFACE_FEATURES + NOISE_FEATURES + QUANTUM_WELL_FEATURES + circuit_features()
 
 
@@ -1841,11 +1861,12 @@ DRIFT_DIFFUSION = PhysicsType(
     material_properties=_MATERIAL_PROPERTIES,
     unset_values=_UNSET_VALUES,
     material_schema=SEMICONDUCTOR_SCHEMA,
-    optional_material_schema={**OPTIONAL_SEMICONDUCTOR_SCHEMA, **OPTIONAL_STRESS_SCHEMA},
+    optional_material_schema={**OPTIONAL_SEMICONDUCTOR_SCHEMA, **OPTIONAL_STRESS_SCHEMA, **OPTIONAL_PYROELECTRIC_SCHEMA},
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS.values())   # E_z, J_z, Jn_z, Jp_z: 3D only
     + tuple(QUANTUM_FIELD_INFOS.values())   # Lambda_n, Lambda_p: with quantum_correction only
-    + tuple(TRIGGER_FIELD_INFOS.values()),   # with geiger_mode only
+    + tuple(TRIGGER_FIELD_INFOS.values())    # with geiger_mode only
+    + tuple(BULK_TRAP_FIELD_INFOS.values()),   # with bulk_traps only
     dimensions=(2, 3),   # 3D: DriftDiffusionSystem3D on a tensor Domain3D, TetDriftDiffusionSystem on tetrahedra
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FREQUENCY_RESPONSE_STUDY),

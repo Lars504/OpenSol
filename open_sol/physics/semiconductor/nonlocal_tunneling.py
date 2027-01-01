@@ -1,18 +1,22 @@
 """Non-local tunnelling evaluators of drift_diffusion over a tensor-mesh DriftDiffusionCore (host numpy float64): straight
 paths along a grid axis gathered from the window shape as (n_start, K) cell lines, band profiles piecewise linear per
 half cell (face potentials from the eps-weighted series weights, band offsets stepping at faces), and on them the
-non-local band-to-band tunnelling sources (NonlocalBandToBand) and the image-force / thermionic-field factors of the
-Schottky contact faces (SchottkyBarriers). Both are lagged terms of DriftDiffusionCore.solve (no Jacobian)."""
+non-local band-to-band tunnelling sources (NonlocalBandToBand) and the thermionic-field factors of the Schottky contact
+faces (SchottkyBarriers.factors). Both are lagged terms of DriftDiffusionCore.solve (no Jacobian). The image force and the
+field emission of a Schottky contact are functions of the field at its face alone: exact in Newton
+(SchottkyBarriers.field_factor)."""
 import math
 
 import numpy as np
 
-from ...core.constants import ELEMENTARY_CHARGE
+from ...core.constants import ELECTRON_MASS, ELEMENTARY_CHARGE, EPS0, HBAR
+from .bulk_traps import lowering_exponent
 from .tunneling import kappa_prefactor, transmission_factor, two_band_integrals, two_band_rate
 
 # path entries (start cells x half segments) per evaluated chunk: bounds the transient float64 arrays (~16 of them)
 PATH_CHUNK_ENTRIES = 1 << 19
 PATH_ARRAYS = 16
+_IMAGE_SMOOTH = 0.01       # image-force lowering [kT] below which sqrt(F) is smoothed (Newton needs a finite slope)
 TRUNCATION_SHARE = 1e-3   # thermionic-field integrand at the Fermi-level cut-off over its largest: warned above
 
 
@@ -166,20 +170,31 @@ class NonlocalBandToBand:
 
 
 class SchottkyBarriers:
-    """Lagged factors exp(dPhi / V_T) (1 + delta) of the Schottky contact faces (per carrier, multiplying the
-    thermionic coefficient of both flux directions: detailed balance holds; V_T = k T / q of the held cell, also with a
-    local temperature): image-force lowering dPhi = sqrt(q E /
-    (4 pi eps)) of the barrier-supporting face field E (electrons: psi rising into the semiconductor; holes falling), eps
-    = poisson_conductance face_distance / face_length; thermionic-field emission delta (tunnelling.transmission_factor)
-    through the band edge from the held cell centre along the face axis into the free semiconductor (at most
-    tunnelling_length), between the barrier top and the lowest band edge on the path or the metal Fermi level."""
+    """Factors of the Schottky contact faces per carrier, multiplying their thermionic coefficient (V_T = k T / q of the
+    held cell, also with a local temperature).
 
-    def __init__(self, core, faces, held, free, barrier, image, mass, length):
+    field_factors, exact in Newton, of the barrier-supporting face field F (electrons: psi rising into the semiconductor;
+    holes falling). Image force: exp(dPhi / V_T) on both flux directions (detailed balance holds), dPhi = sqrt(q F / (4 pi
+    eps)), at most the barrier, eps the image permittivity or that of the face. Fowler-Nordheim field emission through the
+    triangular barrier Phi, J_F = q^3 m_0 / (8 pi h m Phi) F^2 exp(-8 pi sqrt(2 m) Phi^1.5 / (3 q h F)): + J_F / J_T on the
+    flux leaving the metal alone, J_T its thermionic flux. The tunnelled carriers come out where the band has fallen by
+    Phi, beyond the first cell, so the flux back is not the one of the first cell's density; the emission in a built-in
+    field at zero bias (exp(-1e10 / F)) is the price.
+
+    factors, lagged, both directions: thermionic-field emission 1 + delta (tunnelling.transmission_factor) through the
+    band edge from the held cell centre along the face axis into the free semiconductor (at most tunnelling_length), between the barrier top
+    and the lowest band edge on the path or the metal Fermi level."""
+
+    def __init__(self, core, faces, held, free, options):
+        """options: the columns of DriftDiffusionCore.set_schottky per face, metal_flux_n / _p: the thermionic current
+        density out of the metal [A/m^2]."""
         self.faces, self.held, self.free = faces, held, free
-        self.barrier, self.image = barrier, image
+        self.barrier = options['barrier']
+        mass, length = options['tunneling_mass'], options['tunneling_length']
+        self._prepare_field(core, options)
         self.groups = []   # (face positions, axis, direction, steps, kappa prefactors)
         tunnelling = np.flatnonzero(np.isfinite(mass))
-        self.lagged = bool(np.any(image) or tunnelling.size)   # plain thermionic emission: no lagged factor
+        self.lagged = bool(tunnelling.size)
         if not tunnelling.size:
             return
         axis = core.face_axis[faces]
@@ -190,24 +205,74 @@ class SchottkyBarriers:
             prefactor = np.array([kappa_prefactor(value) for value in mass[selected]])
             self.groups.append((selected, key[0], key[1], path_steps(core, key[0], key[2]), prefactor))
 
+    def _prepare_field(self, core, options):
+        """The fixed numbers of field_factors; self.fields False: no field-dependent factor."""
+        faces, held = self.faces, self.held
+        masses = (options['field_emission_mass_n'], options['field_emission_mass_p'])
+        image = options['image_force'] > 0.0
+        self.fields = bool(np.any(image) or any(np.any(np.isfinite(mass)) for mass in masses))
+        if not self.fields:
+            return
+        tau = core.statistics.tau
+        thermal = np.full(held.size, core.vt) if tau is None else core.vt * tau[held]
+        self.distance = core.face_distance[faces]
+        permittivity = core.poisson_conductance[faces] * self.distance / core.face_length[faces]
+        permittivity = np.where(np.isfinite(options['image_permittivity']), options['image_permittivity'] * EPS0,
+                                permittivity)
+        self.image_slope = np.where(image, np.sqrt(ELEMENTARY_CHARGE / (4.0 * math.pi * permittivity)) / thermal, 0.0)
+        edge_n, edge_p = core.statistics.edge_shifts()
+        gap = -core.vt * (edge_n + edge_p)[held]
+        heights = (self.barrier, np.maximum(gap - self.barrier, 0.0))   # [eV]
+        self.caps = tuple(height / thermal for height in heights)   # largest lowering [kT]
+        self.emission = []   # per carrier (A / J_T of J_F = A F^2 exp(-B / F), 0: none; B [V/m])
+        for mass, height, flux in zip(masses, heights, (options['metal_flux_n'], options['metal_flux_p'])):
+            present = np.isfinite(mass) & (height > 0.0) & (flux > 0.0)
+            height_ev = np.where(present, height, 1.0)
+            ratio = np.where(present, mass, 1.0)
+            prefactor = ELEMENTARY_CHARGE ** 2 / (16.0 * math.pi ** 2 * HBAR * ratio * height_ev)   # [A/V^2]
+            field = (4.0 * np.sqrt(2.0 * ratio * ELECTRON_MASS * ELEMENTARY_CHARGE) * height_ev ** 1.5
+                     / (3.0 * HBAR))
+            self.emission.append((np.where(present, prefactor / np.where(present, flux, 1.0), 0.0), field))
+
+    def field_factors(self, core, carrier, u):
+        """((factor, d factor / d (u_free - u_held)) of the flux leaving the metal, the same of the flux entering it) per
+        Schottky face of `carrier` (0 electrons, 1 holes)."""
+        sign = 1.0 if carrier == 0 else -1.0
+        per_rise = sign * core.vt / self.distance
+        field = np.maximum(per_rise * (u[self.free] - u[self.held]), 0.0)
+        per_rise = np.where(field > 0.0, per_rise, 0.0)
+        lowering, slope = lowering_exponent(field, self.image_slope, _IMAGE_SMOOTH)
+        capped = lowering >= self.caps[carrier]
+        factor = np.exp(np.where(capped, self.caps[carrier], lowering))
+        slope = np.where(capped, 0.0, slope) * factor
+        entering = factor, slope * per_rise
+        prefactor, critical = self.emission[carrier]
+        emitting = (prefactor > 0.0) & (field > 2e-3 * critical)   # below: exp(-500)
+        if not np.any(emitting):
+            return entering, entering
+        safe = np.where(emitting, field, critical)
+        emission = np.where(emitting, prefactor * safe * safe * np.exp(-critical / safe), 0.0)
+        slope = slope + emission * (2.0 + critical / safe) / safe
+        return (factor + emission, slope * per_rise), entering
+
+    def unresolved(self, core, u) -> float:
+        """Distance [m] of the first free site a lowered barrier needs (its top lies at half of it) where that site is
+        closer, the largest one; 0.0: none. Closer, the site's own density limits the emission."""
+        if not self.fields:
+            return 0.0
+        field = core.vt * np.abs(u[self.free] - u[self.held]) / self.distance
+        thermal = self.barrier / self.caps[0]
+        needed = np.where(field > 0.0, self.image_slope * thermal / np.sqrt(np.maximum(field, 1e-300)), 0.0)
+        significant = self.image_slope * np.sqrt(field) > 1.0
+        return float(np.max(np.where(significant & (needed > self.distance), needed, 0.0), initial=0.0))
+
     def factors(self, core, state):
-        """((2, m) factors (electrons, holes) per Schottky face, warning texts) of scaled `state`."""
+        """((2, m) lagged factors (electrons, holes) per Schottky face, warning texts) of scaled `state`."""
         u = state[:, 0]
         vt = core.vt   # scaling voltage of u; `thermal` = k T / q of each face's metal side
         tau = core.statistics.tau
         thermal = np.full(self.held.size, vt) if tau is None else vt * tau[self.held]
-        faces = self.faces
-        factor = np.ones((2, faces.size))
-        rise = u[self.free] - u[self.held]
-        distance = core.face_distance[faces]
-        permittivity = core.poisson_conductance[faces] * distance / core.face_length[faces]
-        for carrier, sign in ((0, 1.0), (1, -1.0)):
-            field = vt * np.maximum(sign * rise, 0.0) / distance
-            lowering = np.sqrt(ELEMENTARY_CHARGE * field / (4.0 * math.pi * permittivity))
-            factor[carrier] = np.where(self.image, np.exp(lowering / thermal), 1.0)
-        warnings = []
-        if not self.groups:
-            return factor, warnings
+        factor, warnings = np.ones((2, self.faces.size)), []
         psi = u * vt
         edge_n, edge_p = core.statistics.edge_shifts()
         free_cells = core.semiconductor & ~core.contact_cells

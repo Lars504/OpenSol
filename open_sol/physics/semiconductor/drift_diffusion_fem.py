@@ -202,7 +202,7 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
             self._hall = hall if hall.active else None
         self.carrier_n = self.vt * self._face_sum_of(self._carrier_weights(self.mobility_n, 0))
         self.carrier_p = self.vt * self._face_sum_of(self._carrier_weights(self.mobility_p, 1))
-        self.bound_charge = self._polarization_charge()
+        self.bound_charge = self._polarization_charge(materials)
         # field_dependent_mobility: a node saturates when every semiconductor element at it has the feature (values:
         # their means); mu0 = c / (V_T sum of the edge weights), E = V_T |du| / edge length
         inputs = self.saturation_inputs[:, elements]
@@ -242,13 +242,16 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
             if active:
                 raise ValueError(f'{self.label()}: {name} takes one mobility, not {reason}')
 
-    def _polarization_charge(self):
-        """Bound charge [C/m] per site of the element polarisation P, sum over K of |K| P . grad phi_i (weak -div P: its
-        sum is 0, the sheet charge P . n lies on the nodes where P ends), or None without one.
-        compensated_polarization: a surface charge cancels P . n on every edge of the polar elements without a polar
-        element behind it (|K| P . grad phi_k more on both nodes of an edge opposite node k). Planar meshes."""
+    def _polarization_charge(self, materials):
+        """Bound charge [C/m; C] per site of the element polarisation P (stress + pyroelectric), sum over K of |K| P .
+        grad phi_i (weak -div P: its sum is 0, the sheet charge P . n lies on the nodes where P ends), or None without
+        one. compensated_polarization, of the stress part (planar meshes): a surface charge cancels P . n on
+        every edge of the polar elements without a polar element behind it (|K| P . grad phi_k more on both nodes of an edge opposite node k)."""
+        rising = self._pyroelectric_polarization(materials, self.gradients.shape[2])
+        thermal = None if rising is None else self._site_sum(self.lumped.sum(axis=1)[:, None] * np.einsum(
+            'mc,mkc->mk', rising[:, self.elements].T, self.gradients))
         if self.polarization is None:
-            return None
+            return thermal
         vector = self.polarization[:, self.elements].T
         area = self.lumped.sum(axis=1)
         local = area[:, None] * np.einsum('mc,mkc->mk', vector, self.gradients)
@@ -259,7 +262,7 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
             local = local.copy()
             for edge, nodes in enumerate(self._local_edge_nodes):
                 local[:, nodes] += ends[:, edge, None]
-        return self._site_sum(local)
+        return self._site_sum(local) + (0.0 if thermal is None else thermal)
 
     def element_heat(self, site_heat):
         """Heat density [W/m^3] per mesh element of heat_power's site values [W/m; W]: each site's heat spread over the
@@ -296,6 +299,12 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
             member |= (own == 1) & (np.bincount(facets.ravel(), minlength=count) == 1) & ~self._mirrored_facets(nodes)
         sites = nodes[member].ravel()
         return sites, np.full(sites.size, -1), areas[member].ravel(), np.ones(sites.size)
+
+    def _feature_volumes(self, mask, values=None):
+        """DriftDiffusionCore._feature_volumes with the lumped shares of the selected semiconductor elements."""
+        selected = np.asarray(mask, dtype=bool)[self.elements] & self.semiconductor_elements
+        shares = self.lumped if values is None else self.lumped * values[self.elements][:, None]
+        return self._site_sum(np.where(selected[:, None], shares, 0.0))
 
     def _element_facets(self):
         """(facet per (element, opposite corner), (facets, corners - 1) sites, P1 area shares): the mesh edges here."""
@@ -533,10 +542,10 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         for name in NODAL_OUTPUTS:
             nodal[name] = np.zeros(mesh.n_points)
             nodal[name][self.nodes] = site_values[name]
-        if self.geiger is not None:
-            for name, values in self.geiger.report.fields().items():
-                nodal[name] = np.zeros(mesh.n_points)
-                nodal[name][self.nodes] = values
+        more = {**({} if self.geiger is None else self.geiger.report.fields()), **self.bulk_trap_fields()}
+        for name, values in more.items():
+            nodal[name] = np.zeros(mesh.n_points)
+            nodal[name][self.nodes] = values
 
         sites, semiconductor = self.element_sites, self.semiconductor_elements
         field = -np.einsum('mk,mkc->mc', psi[sites], self.gradients)

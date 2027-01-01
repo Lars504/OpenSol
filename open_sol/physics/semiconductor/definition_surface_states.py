@@ -154,8 +154,9 @@ TRAP_FEATURE = FeatureType(
               tip='Depth over which the capture into oxide traps falls by a factor of 2.7; used with a depth above 0.'),
         _OUTER),
     summary='Surface traps that catch and release electrons and holes: they carry charge that follows the bias, '
-            'recombine carriers and answer to a signal with a delay.',
-    description=_WHERE + 'Each energy level captures electrons at N sigma_n v_th (n (1 - f) - n_1 f) and holes at '
+            "recombine carriers and answer to a signal with a delay. For traps inside a material use 'Bulk traps'.",
+    description=_WHERE + 'For traps in the volume use bulk_traps. '
+                         'Each energy level captures electrons at N sigma_n v_th (n (1 - f) - n_1 f) and holes at '
                          'N sigma_p v_th (p f - p_1 (1 - f)) per area, n_1, p_1 = n_i exp(+-E_t / kT) (with the Fermi-Dirac '
                          'degeneracy factors), so its occupation f follows from the densities next to the surface. '
                          'Steady state: both rates equal (Shockley-Read-Hall through the level). frequency_response: '

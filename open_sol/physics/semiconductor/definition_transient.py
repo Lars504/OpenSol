@@ -55,7 +55,8 @@ TRANSIENT_SETTINGS = (
           help='dt_limit of the physics: the largest internal step and the synchronisation step with the other '
                'physics and the study (fields, probes and scalars are written at its multiples; transient_probe and '
                'transient_current record every internal step). Below the shortest time to resolve where the '
-               'controller should not step over it (a pulse shorter than it is still landed on).',
+               'controller should not step over it (a pulse shorter than it is still landed on). Traps that relax over '
+               'seconds to years: about 1/20 of the duration; the steps start small and grow to it.',
           tip='Largest time step; the solver takes smaller steps where the carriers change fast.'),
     Param('time_scheme', 'choice', 'bdf2', label='Time scheme', choices=TIME_SCHEMES,
           choice_labels=(('bdf2', 'BDF2 (variable step, second order)'), ('bdf1', 'Backward Euler (first order)'),
@@ -75,7 +76,8 @@ TRANSIENT_SETTINGS = (
     Param('absolute_density', 'float', 0.0, label='Absolute density floor', unit='1/m^3', min=0.0,
           visible_if=_TRANSIENT_ONLY,
           help='Density below which errors count absolutely in the step control; 0 = 1e-6 x the largest doping '
-               '(or n_i) of the window. Raise it when minority carriers far below interest dictate tiny steps.',
+               '(or n_i, density at a Schottky contact, density of bulk_traps) of the window. '
+               'Raise it when minority carriers far below interest dictate tiny steps.',
           tip='Carrier densities below this level do not shrink the time step; 0 chooses one from the doping.'),
     Param('initial_time_step', 'float', 0.0, label='Initial time step', unit='s', min=0.0,
           visible_if=_TRANSIENT_ONLY,

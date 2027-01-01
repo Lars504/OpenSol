@@ -100,6 +100,17 @@ def _schottky_memory(values, n_selected_cells, mesh):
                                                               GAUSS_NODES))])
 
 
+def _validate_schottky(vctx, physics_spec, feature_spec, values):
+    issues = list(validate_terminal_drive(vctx, physics_spec, feature_spec, values))
+    if values['tunneling_mass'] is not None and not (values['field_emission_mass_n'] is None
+                                                     and values['field_emission_mass_p'] is None):
+        issues.append(Issue('error', feature_path(physics_spec, feature_spec),
+                            'tunneling_mass and field_emission_mass_n / _p describe tunnelling through the same '
+                            'barrier: give the first for a thin barrier of a doped semiconductor, the others for an '
+                            'insulator in a strong field'))
+    return issues
+
+
 def schottky_feature(contact_result, ac_voltage_param):
     """The schottky_contact FeatureType (the table result and AC drive parameter of ohmic_contact, from definition)."""
 
@@ -109,7 +120,9 @@ def schottky_feature(contact_result, ac_voltage_param):
         region = solver.add_schottky_contact(feature_spec.name, ctx.domain_mask(selection.entities), voltage,
                                              values['barrier_height'], values['richardson_n'], values['richardson_p'],
                                              bool(values['image_force_lowering']), values['tunneling_mass'],
-                                             values['tunneling_length'], values['ac_voltage'], waveform, circuit)
+                                             values['tunneling_length'], values['ac_voltage'], waveform, circuit,
+                                             values['optical_permittivity'], values['field_emission_mass_n'],
+                                             values['field_emission_mass_p'])
         if not circuit:
             ctx.follow_parameters(feature_spec.params, values, ('voltage',),
                                   lambda voltage: solver.set_contact_voltage(region, voltage), solver,
@@ -127,7 +140,9 @@ def schottky_feature(contact_result, ac_voltage_param):
                 ac_voltage_param,
                 Param('barrier_height', 'float', 0.6, label='Barrier height', unit='eV', min=0.0, min_exclusive=True,
                       help='Phi_B = E_c - E_F at the metal (electron barrier; the hole barrier is E_g - Phi_B, must be '
-                           "> 0 unless model_check is 'warning'): e.g. Al on n-Si ~0.7, PtSi ~0.85, Ti ~0.5.",
+                           "> 0 unless model_check is 'warning'): e.g. Al on n-Si ~0.7, PtSi ~0.85, Ti ~0.5. Insulator "
+                           'or polymer (as a material with a small n_intrinsic): metal work function - electron '
+                           'affinity, unless interface states fix it.',
                       tip='Energy step electrons must climb to leave the metal into the semiconductor.'),
                 Param('richardson_n', 'float', SILICON_RICHARDSON[0], label='Electron Richardson constant',
                       unit='A/(m^2 K^2)', min=0.0, min_exclusive=True,
@@ -139,8 +154,10 @@ def schottky_feature(contact_result, ac_voltage_param):
                       tip='Richardson constant of the holes.'),
                 Param('image_force_lowering', 'bool', False, label='Image-force lowering',
                       help='Lower each carrier barrier by dPhi = sqrt(q E / (4 pi eps)), E the field at the contact '
-                           'face where it supports that barrier (lagged, both flux directions: no current at '
-                           'equilibrium); turns a flat reverse current into a rising one.',
+                           'face where it supports that barrier (exact in Newton; both flux directions: no current at '
+                           'equilibrium); turns a flat reverse current into a rising one (Schottky emission of '
+                           'insulators). The first free cell centre must lie beyond 2 x the barrier top, sqrt(q / (4 '
+                           'pi eps E)) (8 nm at 1e7 V/m, eps 2): run warning below.',
                       tip='Lets the barrier shrink in a strong field, so the reverse current grows with voltage.'),
                 Param('tunneling_mass', 'float', None, label='Tunnelling mass', unit='1', min=0.0,
                       min_exclusive=True, optional=True,
@@ -149,7 +166,9 @@ def schottky_feature(contact_result, ac_voltage_param):
                            'transmission through the band edge from the contact along the face normal (one-band '
                            'sqrt(2 m (E_c - E)) / hbar, holes likewise in E_v), down to the lowest band edge on the path '
                            'or the metal Fermi level (Boltzmann supply only above it: no field emission from the '
-                           'Fermi sea, run warning when that cut-off matters). Silicon electrons ~0.26-0.3.',
+                           'Fermi sea, run warning when that cut-off matters). Silicon electrons ~0.26-0.3. Lagged: '
+                           'not in a transient or frequency_response. For the field emission into an insulator see '
+                           'field_emission_mass_n.',
                       tip='Effective mass for tunnelling through a thin barrier (heavily doped semiconductor); leave '
                           'empty to ignore tunnelling.'),
                 Param('tunneling_length', 'float', _DEFAULT_TUNNELING_LENGTH, label='Longest tunnelling path',
@@ -158,43 +177,64 @@ def schottky_feature(contact_result, ac_voltage_param):
                            'another contact or the window edge end the path; energies whose path does not leave '
                            'the barrier within it carry none). About the depletion width.',
                       tip='Longest distance carriers may tunnel through the barrier.'))
-        + waveform_params('voltage', 'V', 'contact voltage', VOLTAGE_DRIVEN),
+        + waveform_params('voltage', 'V', 'contact voltage', VOLTAGE_DRIVEN)
+        + (Param('optical_permittivity', 'float', None, optional=True, label='Optical permittivity', unit='1', min=1.0,
+                 visible_if=(('image_force_lowering', (True,)),),
+                 help='Relative permittivity of the image force at optical frequencies (refractive index squared); empty: '
+                      'the static eps_dc.',
+                 tip='Square of the refractive index, for carriers that cross the barrier faster than the lattice '
+                     'follows. Empty uses the static permittivity.'),
+           Param('field_emission_mass_n', 'float', None, optional=True, label='Field emission mass, electrons', unit='1',
+                 min=0.0, min_exclusive=True,
+                 help='m* / m_0 of Fowler-Nordheim emission of electrons from the metal Fermi level through the '
+                      'triangular barrier Phi_B (empty = off): J = q^3 m_0 / (8 pi h m* Phi_B) E^2 exp(-8 pi sqrt(2 m*) '
+                      'Phi_B^1.5 / (3 q h E)), E the field at the contact face, added to the thermionic current (zero '
+                      'temperature formula, Phi_B without the image force). Silicon dioxide ~0.4-0.5.',
+                 tip='Effective mass of electrons that tunnel from the metal into an insulator in a strong field. Empty: '
+                     'no field emission.'),
+           Param('field_emission_mass_p', 'float', None, optional=True, label='Field emission mass, holes', unit='1',
+                 min=0.0, min_exclusive=True,
+                 help='The same for holes over their barrier E_g - Phi_B.',
+                 tip='The same for holes that enter the valence band.')),
         result_kind='table',
         summary='Turns the selected semiconductor cells into a metal-semiconductor (Schottky) contact with a barrier: '
-                'rectifying currents by thermionic emission, optionally with barrier lowering and tunnelling.',
+                'rectifying currents by thermionic emission, optionally with barrier lowering and tunnelling. Also the '
+                'electrode that injects charge into an insulator or polymer.',
         description='Holds every selected semiconductor cell at the equilibrium of a metal with barrier Phi_B (E_c - '
                     'E_F = Phi_B: n = N_c F(-Phi_B / kT), V = -Phi_B - V_T theta_n) shifted by the voltage, the '
                     'interface at the held cell centres; on every face to a free semiconductor cell the current is '
                     'the thermionic-emission flux F = v (n_s - n_held) per carrier instead of Scharfetter-Gummel, v '
                     '= A* T^2 / (q N_c) of the held cell (holes A*_p, N_v, barrier E_g - Phi_B), n_s the free cell '
                     'density over the potential step (exact Newton Jacobian): J = A* T^2 exp(-Phi_B / kT) '
-                    '(exp(V / V_T) - 1) when the bulk resistance is small. image_force_lowering and tunneling_mass '
-                    'multiply v by exp(dPhi / V_T) (1 + delta), lagged (re-solved, Anderson-mixed, until ln factor '
-                    "changes < 1e-7); no frequency_response with them. Needs band_model 'band_edges'; tensor meshes; "
-                    'a later contact or gate takes shared cells. No Fermi-Dirac supply below the metal Fermi level '
-                    '(field emission), no spike at heterointerfaces. Result as ohmic_contact (table, current_<name> '
+                    '(exp(V / V_T) - 1) when the bulk resistance is small. image_force_lowering multiplies v by exp(dPhi '
+                    '/ V_T) and field_emission_mass_n / _p add the Fowler-Nordheim current, both functions of the field '
+                    'at the face (exact Jacobian, every study). tunneling_mass multiplies v by 1 + delta, lagged '
+                    "(re-solved, Anderson-mixed, until ln factor changes < 1e-7): no frequency_response, no time_stepping "
+                    "'transient', not with field emission. Needs band_model 'band_edges'; tensor meshes; "
+                    'a later contact or gate takes shared cells. No spike at heterointerfaces. Charge injection into '
+                    'insulators and polymers: a material with a small n_intrinsic > 0, its band_gap, N_c and N_v; a '
+                    'contact that supplies any current (Ohmic, space-charge-limited) has a low barrier (or a doped '
+                    'layer under an ohmic_contact). Result as ohmic_contact (table, current_<name> '
                     "scalar). A coupled lattice temperature (heat): Phi_B is a constant energy, the metal has the "
                     'temperature of the held cell, and each flux direction A* T^2 exp(-(E_top - E_F) / kT) the one of '
                     'the side it leaves (barrier factors: the held cell). '
-                    "time_stepping 'transient': the voltage follows its waveform (as ohmic_contact); not "
-                    "with image_force_lowering or tunneling_mass (lagged, validation error). drive 'circuit': the "
+                    "time_stepping 'transient': the voltage follows its waveform (as ohmic_contact). drive 'circuit': the "
                     'voltage comes from the external_circuit (as ohmic_contact).',
-        apply=apply, result=contact_result, validate=validate_terminal_drive, memory_estimate=_schottky_memory,
+        apply=apply, result=contact_result, validate=_validate_schottky, memory_estimate=_schottky_memory,
         grids=(TENSOR_MESH,))
 
 
 # ---- physics-level rules (definition._validate_physics, estimates) ----
 def lagged_tunneling(physics_spec) -> bool:
-    """Whether an enabled feature adds a lagged tunnelling term (non-local band-to-band; a Schottky contact with image
-    force or a tunnelling mass)."""
+    """Whether an enabled feature adds a lagged tunnelling term (non-local band-to-band; a Schottky contact with a
+    tunnelling mass)."""
     for feature in physics_spec.features:
         if not feature.enabled:
             continue
         if feature.type == NONLOCAL_TUNNELING_FEATURE_TYPE:
             return True
         params = feature.params if isinstance(feature.params, dict) else {}
-        if feature.type == SCHOTTKY_FEATURE_TYPE and (params.get('image_force_lowering')
-                                                      or params.get('tunneling_mass') is not None):
+        if feature.type == SCHOTTKY_FEATURE_TYPE and params.get('tunneling_mass') is not None:
             return True
     return False
 
@@ -211,7 +251,7 @@ def tunneling_issues(vctx, physics_spec, settings_values, path, band_edges):
     if (vctx.study_type == FREQUENCY_RESPONSE_STUDY and vctx.spec.study.solves(physics_spec.name)
             and lagged_tunneling(physics_spec)):
         issues.append(Issue('error', path, f'the {FREQUENCY_RESPONSE_STUDY} study linearises {physics_spec.name}, but '
-                                           'non-local tunnelling, image-force lowering and thermionic-field emission '
-                                           'are lagged (no derivative in the AC Jacobian): disable them for the AC '
+                                           'non-local tunnelling and the tunneling_mass of a schottky_contact are '
+                                           'lagged (no derivative in the AC Jacobian): disable them for the AC '
                                            'analysis'))
     return issues

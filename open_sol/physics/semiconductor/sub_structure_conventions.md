@@ -41,8 +41,12 @@ A term left out of one of these places gives a wrong result or a broken balance,
   definition.
 
 ## State, precision and memory
-- State, Jacobian and SG terms stay float64 on the host: the scaled carriers span 1e-150 to 1, and contact currents are
+- State, Jacobian and SG terms stay float64 on the host: the scaled carriers span 1e-280 to 1, and contact currents are
   differences of SG terms. The device holds only float32 output fields and a cuDSS factor.
+- Wide gaps: with a minority carrier below `_RELATIVE_CARRIERS` the coupled systems are solved for dn / n and dp / p
+  (`unknown_scale`, columns scaled), else the LU round-off of the potential column swamps it. Every `_linear_solve` of a
+  coupled system passes `unknown_scale`, and a kept chord factor is used with the scale it was made with.
+- n_intrinsic is a float32 material array: below 1.2e-38 only band_edges (n_i computed in float64) works.
 - `_state` is (N, 3) always, but a solve with J has `core.components` columns (3, plus the quantum potentials) and
   `core.pinned_unknowns`. Slice carriers as `[:, 1:COMPONENTS]`, never `[:, 1:]`.
 - Read material arrays through `DriftDiffusionPhysics._material_names`: the carrier-model arrays exist only when a
@@ -74,6 +78,15 @@ A term left out of one of these places gives a wrong result or a broken balance,
   its own, or a current flows at zero bias.
 - A mobility tensor (stress) or a magnetic field leaves no single mobility per element or edge: a feature that needs one
   joins `_refuse_scalar_mobility_features`.
+- The output `space_charge` is dopants and carriers; trapped charge has its own fields. `core.scale` leaves the trap
+  density out: the error control of the transient adds it, else an undoped insulator with traps takes tiny steps.
+- Field release needs the field of a site (`site_field_faces`), which only tensor meshes have. It acts on a trap that the
+  carrier leaves charged (electrons from donors, holes from acceptors); geiger_mode, noise and AC refuse it.
+- Schottky contacts: the image force and the field emission are exact functions of the field at the contact face
+  (`SchottkyBarriers.field_factors`), each thermionic direction with its own factor: the image force on both (no current in
+  equilibrium), field emission on the flux that leaves the metal alone. Only tunneling_mass is lagged.
+- Pyroelectric polarisation is a function of the lattice temperature inside `set_inputs`, so a transient ramps it with the
+  other temperature dependences: no slot of its own, which would arrive at another time.
 - The polarisation charge `bound_charge` is not free charge: a new sum of Poisson fluxes that stands for free charge
   subtracts it, as `gate_charge` does.
 - Every Poisson residual subtracts `_bound_density` (polarisation and interface charge), also that of the
@@ -82,9 +95,11 @@ A term left out of one of these places gives a wrong result or a broken balance,
   derivatives by the two sites (lo, hi) alone are incomplete.
 - `_recombination` includes `surface_recombination` only with the default weight; with a weight of your own you get the
   bulk rate.
-- Traps (`surface_states.py`): the occupation is eliminated, so J depends on the time derivative. An analysis that uses
-  J at a frequency replaces the trap blocks, as `SmallSignalAnalysis._trap_blocks` does. Take the captures of the last
-  state with `state_trap_time`, never the steady rate: electrons and holes differ while the traps fill.
+- Traps: `surface_states.Traps` is the one implementation for interfaces and the volume (`bulk_traps.py`: levels, light,
+  field release); an entry's weight is area / volume or 1. The occupation is eliminated, so J depends on the time
+  derivative. An analysis that uses J at a frequency replaces the trap blocks, as `SmallSignalAnalysis._trap_blocks`
+  does. Take the captures of the last state with `state_trap_time`, never the steady rate: electrons and holes differ
+  while the traps fill.
 - `surface_mobility` is lagged and not in Newton, because the normal field needs diagonal neighbours, which the matrix
   pattern does not have.
 - doping_profile: the dose of a profile is dose x window area at every spread, since the window is mirrored at the faces
@@ -118,7 +133,7 @@ A term left out of one of these places gives a wrong result or a broken balance,
   corrects it; a solve whose currents are read refines once.
 - Noise sources are 2 x (forward + backward event rate) of the discrete rates, never 4 q n D V: only so S = 4 k T Re Y
   holds to round-off in equilibrium. Edge weights stay signed there: abs() breaks the equality.
-- Traps and Shockley-Read-Hall recombination in the noise follow the (c, h) form of `InterfaceTraps.captures`: change
+- Traps and Shockley-Read-Hall recombination in the noise follow the (c, h) form of `surface_states.Traps.captures`: change
   both.
 
 ## Geiger mode (`geiger.py`)

@@ -16,7 +16,9 @@ _OUTER_AREA = {'cells': 12 * 2e-9, 'triangles': 10 * 2e-9, 'tetrahedra': 22 * (2
 
 
 def _add_surfaces(system, size):
-    """Fixed charge, surface recombination and an amphoteric trap band on the outer boundary, strong enough to show."""
+    """Fixed charge, surface recombination and an amphoteric trap band on the outer boundary and a Gaussian of donor
+    traps in the volume, strong enough to show."""
+    from .bulk_traps import BULK_TRAPS, GAUSSIAN
     from .surface_states import (AMPHOTERIC, FIXED_CHARGE, INTERFACE_TRAPS, SURFACE_RECOMBINATION, UNIFORM)
     everywhere = np.ones(size, dtype=bool)
     system.add_surface_feature(FIXED_CHARGE, 'charge', everywhere, True, {'density': 3e16})
@@ -25,11 +27,22 @@ def _add_surfaces(system, size):
     system.add_surface_feature(INTERFACE_TRAPS, 'traps', everywhere, True, {
         'distribution': UNIFORM, 'density': None, 'density_per_energy': 3e17, 'level': 0.0, 'lower': -0.3, 'upper': 0.4,
         'neutral_level': 0.05, 'trap_type': AMPHOTERIC, 'capture_n': 1e-14, 'capture_p': 4e-15})
+    system.add_surface_feature(BULK_TRAPS, 'bulk', everywhere, False, _bulk_values(distribution=GAUSSIAN, width=0.04))
     system._finish_inputs()
+
+
+def _bulk_values(**values) -> dict:
+    """Values of a bulk_traps feature (surface_states.SurfaceFeature): one donor level, dark, without a field effect."""
+    from .bulk_traps import INTRINSIC_LEVEL, SINGLE_LEVEL
+    from .surface_states import DONOR
+    return {'density': 3e22, 'trap_type': DONOR, 'distribution': SINGLE_LEVEL, 'level_reference': INTRINSIC_LEVEL,
+            'level': 0.1, 'width': None, 'lower': None, 'upper': None, 'capture_n': 1e-14, 'capture_p': 4e-15,
+            'filling': None, 'photon_rate_n': None, 'photon_rate_p': None, 'release_permittivity': None, **values}
 
 
 def _check_jacobian(results_by_name):
     """See the case description."""
+    from .bulk_traps import BULK_TRAPS
     from .carrier_models import BAND_EDGES, FERMI_DIRAC, CarrierModels
     from .drift_diffusion import _POISSON_LAYOUT, COMPONENTS
     fermi, errors, tolerances = CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {}, {}
@@ -47,14 +60,20 @@ def _check_jacobian(results_by_name):
         traps = system.surfaces.traps
         n, p = balance[:, 1], balance[:, 2]
         terms = system._carrier_terms(n, p)
-        _, captured, _, _, _, _ = traps.captures(system, n, p, terms, slopes=False)
+        _, captured, _, _, _, _ = traps.captures(system, balance[:, 0], n, p, terms, slopes=False)
         gross = traps.density * traps.capture_n * n[traps.sites] * system.scale
         errors[f'balance_{name}'], tolerances[f'balance_{name}'] = float(np.max(np.abs(captured) / gross)), 1e-9
         _, charge, _ = traps.equilibrium_charge(system, balance[:, 0])
-        dynamic = traps.evaluate(system, n, p, terms, slopes=False)[0]
+        dynamic = traps.evaluate(system, balance[:, 0], n, p, terms, slopes=False)[0]
         errors[f'occupation_{name}'] = float(np.max(np.abs(charge - dynamic)) / np.max(np.abs(charge)))
         tolerances[f'occupation_{name}'] = 1e-9
 
+        # out of equilibrium: light on traps, and on cells a release that the field speeds up
+        system.add_surface_feature(BULK_TRAPS, 'lit', np.ones(size, dtype=bool), False, _bulk_values(
+            photon_rate_n=np.full(size, 1e8), photon_rate_p=np.full(size, 3e7),
+            release_permittivity=5.0 if name == 'cells' else None))
+        system._finish_inputs()
+        traps = system.surfaces.traps
         state, carriers = _test_state(system), np.tile([False, True, True], system.n_cells)
         for stage in (False, True):   # steady traps; a transient stage c f + h from a half-filled history
             if stage:
@@ -153,7 +172,8 @@ SURFACE_STATES_SELFTEST_CASES = (
     SelfTestCase(
         name='semiconductor_surface_states_jacobian',
         label='Drift-diffusion: surfaces, Jacobian and detailed balance',
-        description=('Fixed charge, surface recombination and an amphoteric trap band on the outer boundary of small '
+        description=('Fixed charge, surface recombination and an amphoteric trap band on the outer boundary and '
+                     'bulk_traps (a Gaussian of donors; a level under light, on the cells with field release) in small '
                      'heterojunctions (2 x 4 cells and tetrahedra with Fermi-Dirac statistics and incomplete '
                      'ionisation, triangles with Boltzmann): coupled and Poisson Jacobians against central differences '
                      '(1e-5), steady and in a transient stage, no net capture in equilibrium and the Fermi occupation '
