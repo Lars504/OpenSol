@@ -2199,9 +2199,10 @@ _RESULTS_NOTES = (
         'kills the run: show tells). A run that fails completely (invalid model, failed '
         "build, failed study: status 'failed') then raises RunError with .errors and the closed .results; 'partial' "
         "(failed sweep values), 'timeout' and 'cancelled' return: look at Results.status and Results.warnings first. "
-        "raise_on_failure=True raises for 'partial' too, False never (with out_dir a failed run returns with status "
-        "'failed'). Without out_dir a failed build raises its own exception (ModelError with .issues), a failed study "
-        'RunError(message, traceback, warnings), whatever raise_on_failure is; the text of a RunError ends with the '
+        "raise_on_failure=True raises for 'partial' too, False never for a failed study: its Results "
+        "come back with status 'failed', summary()['message'] and what was computed until then, with and without "
+        'out_dir. An invalid model or a failed build returns its report so only with out_dir; without, it raises its '
+        'own exception (ModelError with .issues), whatever raise_on_failure is. The text of a RunError ends with the '
         'warnings before the failure. Every failure whose only reason is too little free memory (host or GPU, refused '
         'by an estimate or run out) is also an open_sol.NotEnoughMemoryError (ModelMemoryError, RunMemoryError; a '
         "Python MemoryError too) with where ('host' | 'gpu'), needed_bytes (at least), available_bytes and total_bytes "
@@ -3026,6 +3027,11 @@ def _spec_notes():
             'Peak over time: {"name": "T_peak", "expression": "heat_T", "selection": ["chip"], "operation": "max", '
             '"over_time": "max"} is the largest temperature of the chip over every time step; the log and summary.json '
             'derived_extremes give its time and place.',
+            'Change over the last cycle (period P, run of length T_end) of an average: "e1" = the solid_average with '
+            'operation last, "e0" = the same source, expression "values", operation at, at "T_end - P", then '
+            '"per_cycle" = "e1 - e0" with operation expression.',
+            'Bow (warpage) of an edge: u_y at three points of it (operation at), then "u_mid - (u_left + u_right)/2" '
+            'with operation expression; over the run in derived_series.',
             'Peak fields at sharp edges: the maximum there grows with every finer mesh. {"name": "E_hot", '
             '"expression": "em_e_abs", "selection": ["oxide"], "operation": "exceeded_level", "exceeded_size": '
             '"(10*nm)**2"} is the field that 100 nm^2 of the oxide exceed at most, which settles with the mesh.',

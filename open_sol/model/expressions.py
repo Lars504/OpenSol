@@ -13,6 +13,7 @@ import unicodedata
 import numpy as np
 
 from ..core.conduction_laws import CONDUCTION_LAWS
+from ..core.piecewise_linear import PIECEWISE_LINEAR
 from ..core.constants import C0, ELEMENTARY_CHARGE, EPS0, HBAR, K_B, MU0, N_A, PLANCK
 
 
@@ -81,13 +82,14 @@ COMPLEX_FUNCTION_NAMES = (frozenset(_COMPLEX_ARRAY_FUNCTIONS) | frozenset(_COMPL
 # real-only functions: refuse complex arguments in the complex table (numpy would order complex values
 # lexicographically in min / max, give z/|z| for sign and scipy a complex erf, cupy may not: never silently)
 _REAL_ONLY_FUNCTIONS = ('atan2', 'floor', 'ceil', 'sign', 'min', 'max', 'hypot', *_SPECIAL_FUNCTIONS,
-                        *CONDUCTION_LAWS)
+                        *CONDUCTION_LAWS, *PIECEWISE_LINEAR)
 _COMPLEX_SPELLINGS = {'j0': 'besselj(0, z)', 'j1': 'besselj(1, z)', 'y0': 'bessely(0, z)', 'y1': 'bessely(1, z)',
                       'i0': 'besseli(0, z)', 'i1': 'besseli(1, z)', 'k0': 'besselk(0, z)', 'k1': 'besselk(1, z)'}
 # elementwise only: 3D derived values reduce one z plane at a time (field_access_tensor._evaluate_planes) and 3D
 # builds evaluate per z-slab, so a non-local function (a gradient, a neighbour read) would silently break both
 FUNCTION_NAMES = (frozenset(_ARRAY_FUNCTIONS) | frozenset(_SPECIAL_FUNCTIONS) | COMPLEX_FUNCTION_NAMES
-                  | frozenset(CONDUCTION_LAWS))   # core.conduction_laws: named laws of sigma_dc
+                  | frozenset(CONDUCTION_LAWS)     # core.conduction_laws: named laws of sigma_dc
+                  | frozenset(PIECEWISE_LINEAR))   # core.piecewise_linear: tables and temperature cycles
 _VARIADIC_FUNCTIONS = frozenset({'min', 'max'})
 # (min args, max args or None) in _ARRAY_FUNCTIONS, _SPECIAL_FUNCTIONS, then the complex functions' order
 # (independent of the hash seed)
@@ -95,6 +97,7 @@ FUNCTION_ARITY = {name: (1, 1) for name in (*_ARRAY_FUNCTIONS, *_SPECIAL_FUNCTIO
 FUNCTION_ARITY.update(atan2=(2, 2), pow=(2, 2), hypot=(2, 2), where=(3, 3), min=(2, None), max=(2, None))
 FUNCTION_ARITY.update(dict.fromkeys(_COMPLEX_SPECIAL_FUNCTIONS, (2, 2)), **dict.fromkeys(_SPHERICAL_FUNCTIONS, (2, 3)))
 FUNCTION_ARITY.update(hopping_factor=(6, 6), exponential_factor=(6, 6), field_grading_factor=(4, 4))
+FUNCTION_ARITY.update(interpolate=(3, None), temperature_cycle=(7, 7))
 FUNCTION_DESCRIPTIONS = {   # function -> one-line signature and meaning (describe('expressions'))
     'sin': 'sin(x): sine of an angle x in rad (complex x too)',
     'cos': 'cos(x): cosine of an angle x in rad (complex x too)',
@@ -162,6 +165,17 @@ FUNCTION_DESCRIPTIONS = {   # function -> one-line signature and meaning (descri
     'field_grading_factor': 'field_grading_factor(E, E_switch, n, E_upper): (1 + (E/E_switch)**n) / (1 + (E/E_upper)'
                             '**n), the conductivity of a field grading material over its low-field value: constant '
                             'below the switching field, a power law above it, constant again far above E_upper',
+    'interpolate': 'interpolate(x, x1, y1, x2, y2, ...): straight lines through the points of a table, x1 < x2 < ..., '
+                   'the first and the last value beyond them; the points are numbers or parameters. With t as x a '
+                   'course in time, e.g. interpolate(t, 0, 20, 600, 150, 900, 150, 1500, 20); with T a temperature '
+                   'dependence, e.g. interpolate(T, 298, 1, 398, 0.85) as youngs_modulus_factor',
+    'temperature_cycle': 'temperature_cycle(t, start, low, high, ramp, dwell, cycles): thermal cycling test; from '
+                         'start at t = 0 to low (as fast as the ramps), then `cycles` times dwell [s] at low, ramp [s] '
+                         'to high, dwell at high, ramp to low; low afterwards. One cycle lasts 2 (ramp + dwell) and '
+                         'ends where it began; low and high swapped: the hot side first. E.g. temperature_cycle(t, 25, '
+                         '-40, 125, 900, 900, 3) in C, or in K above the stress-free state for a temperature change '
+                         'with delta_T 1. The nonlinear solids divide a step at every corner; give ramps and dwells '
+                         'their own steps with the study setting stages',
 }
 
 THREE_D_COORDINATE_NAMES = frozenset({'z'})      # 3D models only (validate rejects them in a 2D model)
@@ -613,6 +627,8 @@ def _function_table(xp, complex_values=False):
     xp_special_module = 'scipy.special' if xp is np else 'cupyx.scipy.special'
     for name, law in CONDUCTION_LAWS.items():
         table[name] = _dispatching(functools.partial(law, np), functools.partial(law, xp), xp.ndarray)
+    for name, function in PIECEWISE_LINEAR.items():
+        table[name] = _dispatching(functools.partial(function, np), functools.partial(function, xp), xp.ndarray)
     for name in _SPECIAL_FUNCTIONS:
         table[name] = _dispatching(_lazy_function('scipy.special', name), _lazy_function(xp_special_module, name),
                                    xp.ndarray)

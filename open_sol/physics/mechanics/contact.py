@@ -41,6 +41,7 @@ import numpy as np
 
 from ...fem.elasticity import RING, vector_dofs
 from ...fem.fixed_pattern import scatter_add
+from ...fem.interface_layers import solid_side_dofs
 
 CONTACT_METHODS = ('penalty', 'augmented_lagrangian')
 CONTACT_TOLERANCE = 1e-3   # default of contact_tolerance: the settings of both nonlinear solids and their constructors
@@ -54,6 +55,12 @@ _CIRCLE_SIGN = {'disc': 1.0, 'bore': -1.0}
 class ContactSearchStale(Exception):
     """A contact node moved more than half the search margin since the last candidate search, or slid too far round a
     rigid sphere (the owner cuts the increment, whose start searches again)."""
+
+
+class ContactCrowded(ValueError):
+    """A contact node has more candidates at the searched state than its row holds; the pair's candidates are then of no
+    state, so it has to be searched again. At a converged state the settings of the pair are wrong; at a predicted one
+    the prediction may be (nonlinear_solid._refresh_contacts)."""
 
 
 def edge_basis(order, points) -> tuple:
@@ -202,7 +209,7 @@ class RigidPlaneContact:
         ends = mesh.edges[self.edges].astype(np.int64)
         columns = [ends[:, 0], ends[:, 1]] + ([mesh.n_points + self.edges] if dofs.order == 2 else [])
         global_ids = np.stack(columns, axis=1)
-        local = local_of_global[global_ids]
+        local = solid_side_dofs(dofs, self.edges, global_ids, local_of_global[global_ids])
         keep = np.all(local >= 0, axis=1)
         if not keep.any():
             raise ValueError(f"contact '{self.name}': none of its edges lies on the solid (youngs_modulus > 0)")

@@ -37,8 +37,24 @@ def _shell_spec(title, size, cells, thickness, features, study, settings=None, p
 # E A (H / L)^3 at H - w = +- H / sqrt 3, and d = w + P / k turns back (snap-back) for k < E A H^2 / L^3, the largest
 # downward slope of P. The sideways stiffness 2 (E A / L^3) (b^2 + ((H - w)^2 - H^2) / 2) reaches zero before the limit
 # point when H^2 > 3 b^2: there the path crosses a branch point. Unknowns (v, w, d), E A = L^3, so lambda has that unit.
-class _TwoBar:
-    """arc_length.PathProblem of the truss (its methods; the class itself needs no base)."""
+class _DensePath:
+    """Methods of arc_length.PathProblem on plain vectors (the class itself needs no base)."""
+
+    @staticmethod
+    def measure(force):
+        return float(np.linalg.norm(force))
+
+    @staticmethod
+    def advance(state, increment):
+        return state + increment
+
+    @staticmethod
+    def difference(state, other):
+        return other - state
+
+
+class _TwoBar(_DensePath):
+    """The truss."""
     weight = np.array([1.0, 1.0, 1.0])
 
     def __init__(self, half_span, height, spring, dead=0.0):
@@ -66,13 +82,36 @@ class _TwoBar:
         tangent[1:, 1:] += self.spring * np.array([[1.0, -1.0], [-1.0, 1.0]])
         return _DenseFactor(tangent)
 
-    @staticmethod
-    def measure(force):
-        return float(np.linalg.norm(force))
 
-    @staticmethod
-    def advance(state, increment):
-        return state + increment
+class _Series(_DensePath):
+    """Parts in series under one force lambda = a_i (u^3 - 4.5 u^2 + 6 u) of the travel u of each: the part i has its
+    limit points at u = 1 (2.5 a_i) and u = 2 (2 a_i). With rising a_i the one path from the unloaded state passes them
+    part by part, 2.5 a_1, 2 a_1, 2.5 a_2, ...; nearly equal parts have closed curves of equilibria close beside it."""
+
+    def __init__(self, strengths):
+        self.strengths = np.asarray(strengths)
+        self.weight = np.full(self.strengths.size, 1.0 / self.strengths.size)
+        self.state = None
+
+    def equilibrium(self, u, load_factor):
+        self.state = u
+        internal = self.strengths * ((u - 4.5) * u + 6.0) * u
+        return load_factor - internal, np.ones_like(u), float(np.abs(internal).max())
+
+    def factorize(self):
+        return _DenseFactor(np.diag(self.strengths * ((3.0 * self.state - 9.0) * self.state + 6.0)))
+
+
+class _Ring(_DensePath):
+    """A closed curve of equilibria: the unit circle u_0^2 + u_1^2 = 1, lambda = u_1."""
+    weight = np.ones(2)
+
+    def equilibrium(self, u, load_factor):
+        self.state = u
+        return np.array([1.0 - u @ u, load_factor - u[1]]), np.array([0.0, 1.0]), 1.0
+
+    def factorize(self):
+        return _DenseFactor(np.array([[2.0 * self.state[0], 2.0 * self.state[1]], [0.0, 1.0]]))
 
 
 class _DenseFactor:
@@ -133,6 +172,20 @@ def _check_two_bar(results_by_name):
     checks.add('branch point bracketed', path.points[first - 1].load_factor < branch < path.points[first].load_factor,
                (path.points[first - 1].load_factor, branch, path.points[first].load_factor))
     checks.add('branch points reported', sum('branch' in text for text in path.warnings) == 2, len(path.warnings))
+    strengths = (1.0, 1.001, 1.002)
+    path = follow_path(_Series(strengths), np.zeros(3),
+                       PathOptions(load_max=4.0, load_min=-1.0, first_load_step=0.05, largest_load_step=0.2,
+                                   max_points=300, tolerance=1e-10))
+    found, expected = [limit.load_factor for limit in path.limits], [c * a for a in strengths for c in (2.5, 2.0)]
+    checks.add('nearly equal parts: the limit points of its own branch',
+               len(found) == 6 and np.allclose(found, expected, rtol=2.0 * LIMIT_TOLERANCE, atol=0.0), found)
+    checks.add('nearly equal parts: to the end', path.points[-1].load_factor == 4.0 and not path.warnings, path.ended)
+    path = follow_path(_Ring(), np.array([1.0, 0.0]),
+                       PathOptions(load_max=2.0, load_min=-2.0, first_load_step=0.1, largest_load_step=0.2,
+                                   max_points=200, tolerance=1e-12))
+    checks.add('closed curve: ends at its start', path.returned_to == 0 and len(path.limits) == 2, path.ended)
+    checks.add_error('closed curve: the same state', float(np.abs(path.points[-1].state - (1.0, 0.0)).max()),
+                     _CORE_TOLERANCE)
     return checks.result()
 
 
@@ -145,11 +198,18 @@ _TRUSS_AREA = 1e-4
 _TRUSS_LENGTH = math.hypot(_TRUSS_SPAN, _TRUSS_HEIGHT)
 _TRUSS_TOLERANCE = 2e-6
 _TRUSS_CONSTANT = 0.25          # share of the constant load / the limit load
+_TRUSS_STOP = {'gap': 0.22, 'stiffness': 5e5, 'smoothing_travel': 0.01}   # 'moved': behind the second flat shape
 
 
 def _truss_load(height):
     length = np.sqrt(_TRUSS_SPAN ** 2 + height ** 2)
     return 2.0 * _YOUNGS * _TRUSS_AREA * (1.0 - length / _TRUSS_LENGTH) * height / length
+
+
+def _stop_force(travel):
+    beyond, width = travel - _TRUSS_STOP['gap'], _TRUSS_STOP['smoothing_travel']
+    return _TRUSS_STOP['stiffness'] * np.where(beyond < width, np.maximum(beyond, 0.0) ** 2 / (2.0 * width),
+                                               beyond - 0.5 * width)
 
 
 _TRUSS_LIMIT = float(_truss_load(math.sqrt((_TRUSS_LENGTH * _TRUSS_SPAN ** 2) ** (2.0 / 3.0) - _TRUSS_SPAN ** 2)))
@@ -160,6 +220,7 @@ def _path_study(**settings):
 
 
 def _truss_specs():
+    """'truss': pushed by a force; 'moved': by a support that moves through the snap and on against a stop."""
     base = 0.05
     points = {'left': (0.0, base + _TRUSS_HEIGHT), 'right': (2.0 * _TRUSS_SPAN, base + _TRUSS_HEIGHT),
               'apex': (_TRUSS_SPAN, base + 2.0 * _TRUSS_HEIGHT)}
@@ -170,10 +231,9 @@ def _truss_specs():
                                                                'constant_load': True}),
                 FeatureSpec('push', 'nodal_load', ['apex'], {'F_y': -_TRUSS_LIMIT}),
                 FeatureSpec('u', 'frame_probe', ['apex'], {'component': 'u_y'}),
-                FeatureSpec('path', 'equilibrium_path', params={'stop_probe': 'structure.u', 'stop_value': 0.25})]
-    return {'space': _bent_spec(1.0, _path_study(load_factor_max=3.0, largest_load_step=0.2),
-                                FeatureSpec('path', 'equilibrium_path')),
-            'space_static': _bent_spec(_BENT_STATIC_FACTOR, StudySpec(type=STATIONARY_STUDY)), 'truss': ModelSpec(
+                FeatureSpec('path', 'equilibrium_path', params={'stop_probe': 'structure.u', 'stop_value': 0.25}),
+                FeatureSpec('cycle', 'load_cycle', params={'probe': 'structure.u'})]
+    truss = ModelSpec(
         title='Self-test: two-bar truss', domain=DomainSpec(size_x=2.0 * _TRUSS_SPAN, size_y=0.4),
         geometry=[GeometrySpec(name, 'point', {'x': x, 'y': y}) for name, (x, y) in points.items()],
         materials=[MaterialSpec('base', properties={'youngs_modulus': _YOUNGS, 'poisson_ratio': 0.0, 'rho': _RHO},
@@ -181,7 +241,16 @@ def _truss_specs():
         physics=[PhysicsSpec(_PHYSICS, 'frame', settings={'large_rotation': True, 'newton_tolerance': 1e-9},
                              features=features)],
         meshes=[MeshSpec(name='cells', kind='tensor', mode='uniform', dx=0.1)], solver_defaults=cpu_defaults(),
-        study=_path_study(load_factor_max=5.0, load_factor_min=-5.0, largest_load_step=0.25))}
+        study=_path_study(load_factor_max=5.0, load_factor_min=-5.0, largest_load_step=0.25))
+    moved = copy.deepcopy(truss)
+    moved.physics[0].features = [*features[:2], FeatureSpec('press', 'roller', ['apex'], {'displacement': -0.25}),
+                                 FeatureSpec('floor', 'stop', ['apex'], dict(_TRUSS_STOP)), features[4],
+                                 FeatureSpec('path', 'equilibrium_path')]
+    moved.study = _path_study(load_factor_max=1.0, largest_load_step=0.1)
+    return {'space': _bent_spec(1.0, _path_study(load_factor_max=3.0, largest_load_step=0.2),
+                                FeatureSpec('path', 'equilibrium_path')),
+            'space_static': _bent_spec(_BENT_STATIC_FACTOR, StudySpec(type=STATIONARY_STUDY)),
+            'truss': truss, 'moved': moved}
 
 
 # 'space', 'space_static': a shallow bent beam in space, clamped at both ends, whose apex is held sideways (free, it
@@ -239,6 +308,19 @@ def _check_truss(results_by_name):
     checks.add('stopped by the probe', "'u'" in table['ended'] and columns['u'][-1] <= -0.25, table['ended'])
     checks.add('one snapshot per point', len(results.snapshots()) == len(table['rows'])
                and 'load factor' in results.snapshots()[-1][1], results.snapshots()[-1][1])
+    cycle = results.result(_PHYSICS, 'cycle')
+    heights = np.linspace(-1.3 * _TRUSS_HEIGHT, -_TRUSS_HEIGHT, 3001)
+    after = float(np.interp(-_TRUSS_LIMIT, -_truss_load(heights), heights))
+    before = math.sqrt((_TRUSS_LENGTH * _TRUSS_SPAN ** 2) ** (2.0 / 3.0) - _TRUSS_SPAN ** 2)
+    checks.add_error('peak of the loading', abs(cycle['peak_force'] / _TRUSS_LIMIT - (1.0 - _TRUSS_CONSTANT)), 1e-4)
+    checks.add_error('travel of the jump', abs(cycle['jump_travel'] / (before - after) - 1.0), 1e-3)
+    _, moved = _columns(results_by_name['moved'])
+    stop = _stop_force(-moved['u'])
+    checks.add_error('moved support', float(np.abs(moved['press_F_y'] + _truss_load(_TRUSS_HEIGHT + moved['u'])
+                                                   + stop).max()) / _TRUSS_LIMIT, _TRUSS_TOLERANCE)
+    checks.add_error('stop', float(np.abs(moved['floor_F_along'] - stop).max()) / _TRUSS_LIMIT, _TRUSS_TOLERANCE)
+    checks.add('the stop was reached, no unstable state',
+               bool(stop[-1] > 0.0 and not np.any(moved['unstable_motions'])), moved['unstable_motions'].tolist())
     _check_bent(checks, results_by_name)
     _check_heated_only(checks, results.spec)
     return checks.result()
@@ -471,16 +553,18 @@ LOAD_PATH_CASES = (
         description=('The arc-length core alone on three unknowns: limit loads +- 2 / (3 sqrt 3) E A (H / L)^3, points '
                      f'on the closed-form curve ({_CORE_TOLERANCE:g}), snap-back behind a soft spring only, a dead '
                      'load, one unstable motion between the limit points, and a reported branch point of a narrow '
-                     'truss. error = number of failed sub-checks, tolerance 0.'),
+                     'truss; three parts in series whose strengths differ by 0.1 % snap one after the other, and a '
+                     'closed curve of equilibria ends at its start. error = number of failed sub-checks, tolerance 0.'),
         specs=no_runs, check=_check_two_bar),
     SelfTestCase(
         name='load_path_truss',
         label='Load path: snap-through of a two-bar truss (frame)',
         description=('A load_path study of a shallow two-bar truss with a constant part of the load: points, limit '
                      f'loads and support reactions against the exact curve ({_TRUSS_TOLERANCE:g}), stability, the stop '
-                     'at a probe value; a bent beam in space against the ordinary static solve before its limit '
-                     'point, with its reactions; a coupled temperature alone is nothing to raise by default. error = number of '
-                     'failed sub-checks, tolerance 0.'),
+                     'at a probe value, peak force and jump of load_cycle; the same truss moved by a support through '
+                     'its snap and against a stop; a bent beam in space against the ordinary static solve before its '
+                     'limit point, with its reactions; a coupled temperature alone is nothing to raise by default. '
+                     'error = number of failed sub-checks, tolerance 0.'),
         specs=_truss_specs, check=_check_truss),
     SelfTestCase(
         name='shell_snap_through',

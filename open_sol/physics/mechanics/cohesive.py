@@ -31,6 +31,7 @@ from .interface_terms import InterfaceLayer, normal_tangential
 MIXED_LAWS = ('benzeggagh_kenane', 'power_law')
 FULL_DAMAGE = 1.0 - 1e-9        # D above which a point counts as debonded
 ZONE_ELEMENTS = 3               # facets the cohesive zone needs (Turon et al., Eng. Fract. Mech. 74 (2007) 1665)
+NEAR_STRENGTH = 0.8             # share of the onset from which a facet counts as about to soften
 _MODE_SAMPLES = 101             # mode ratios the constants are checked at
 HISTORY_COLUMNS = ('time', 'load_factor', 'force_n', 'crack_area', 'damaged_area', 'dissipated_energy', 'energy')
 
@@ -78,6 +79,12 @@ class CohesiveLaw:
         damage = np.where(softening, final * (safe - onset) / (safe * (final - onset)), damage)
         return damage, np.where(softening, final * onset / ((final - onset) * safe * safe), 0.0)
 
+    def zone_length(self, youngs_modulus, mode) -> np.ndarray:
+        """Cohesive zone length E G_c / S^2 [m] at mode ratios B, S the traction at the onset: E G_I / S_n^2 in mode I,
+        E G_II / S_t^2 in mode II (a scale: its factor lies between about 0.2 and 1)."""
+        onset, _ = self.thresholds(mode)
+        return youngs_modulus * self.toughness(mode) / (onset ** 2 * (self.k_n * (1.0 - mode) + self.k_t * mode))
+
     def dissipated(self, damage, mode) -> np.ndarray:
         """Energy per area [J/m^2] dissipated up to damage D at mode ratio B."""
         onset, final = self.thresholds(mode)
@@ -86,8 +93,8 @@ class CohesiveLaw:
 
 class CohesiveInterface(InterfaceLayer):
     """InterfaceLayer with a CohesiveLaw (module header). debonded: bool per facet or None, the initial crack (D = 1, no
-    dissipation booked); viscosity [s] (0: none; ignored where time does not advance); check(self): called once per
-    bind with the facets placed (the owner's mesh warning)."""
+    dissipation booked); viscosity [s] (0: none; ignored where time does not advance); check(self): called after every
+    accepted increment until it returns True (the owner's mesh warning)."""
 
     kind = 'cohesive interface'
     curved = True
@@ -96,26 +103,21 @@ class CohesiveInterface(InterfaceLayer):
                'traction_n_max', 'traction_t_max', 'force_n')
 
     def __init__(self, name, facets, elements, law, debonded=None, viscosity=0.0, check=None):
-        super().__init__(name, facets, elements, ('normal', (law.k_n, law.k_t)))
+        super().__init__(name, facets, elements, ('normal', (law.k_n, law.k_t)), debonded=debonded)
         self.law = law
-        count = self.requested.size
-        debonded = np.zeros(count, dtype=bool) if debonded is None else np.asarray(debonded, dtype=bool)
-        if debonded.shape != (count,):
-            raise ValueError(f"{self.kind} '{self.name}': the initial crack needs one flag per facet")
-        self.debonded = debonded[np.argsort(np.asarray(facets, dtype=np.int64), kind='stable')]
-        if self.debonded.all():
-            raise ValueError(f"{self.kind} '{self.name}': the initial crack covers the whole interface")
         self.viscosity = float(viscosity)
         if not self.viscosity >= 0.0:
             raise ValueError(f"{self.kind} '{self.name}': viscosity must be >= 0 s")
         self.check = check
 
-    def _bonded_facets(self) -> np.ndarray:
-        return ~self.debonded
-
-    def zone_length(self, youngs_modulus) -> np.ndarray:
-        """Cohesive zone length E G_I / S_n^2 [m] (a scale: its factor lies between about 0.2 and 1)."""
-        return np.asarray(youngs_modulus) * self.law.g_1 / self.law.strength_n ** 2
+    def softening_facets(self) -> tuple:
+        """(facets (m,), mode ratio B (m,) of the most loaded point of each) of the committed state outside the initial
+        crack that are damaged or loaded to NEAR_STRENGTH of their onset."""
+        onset, _ = self.law.thresholds(self.mode)
+        loading = np.sqrt(self.kappa_squared) / onset
+        softening = ((self.damage > 0.0) | (loading >= NEAR_STRENGTH)).any(axis=1) & ~self.debonded
+        facets = np.flatnonzero(softening)
+        return facets, self.mode[facets, np.argmax(loading[facets], axis=1)]
 
     # ---- contact protocol ----
     def bind(self, *_) -> None:
@@ -129,8 +131,11 @@ class CohesiveInterface(InterfaceLayer):
         self.time = 0.0
         self.history = []
         self.state = None
-        if self.check is not None:
-            self.check(self)
+        self.front_history = []
+        if self.fronts is not None:
+            shape = (self.fronts.count,)
+            self.front_state = {**{name: np.zeros(shape) for name in ('damage', 'effective', 'mode', 'kappa_squared')},
+                                'dissipated': np.zeros((*shape, self.rule.dimension))}
 
     def evaluate(self, displacement, t, n_vector, motion_scale=1.0) -> tuple:
         law, normals = self.law, self.rule.normals
@@ -139,18 +144,9 @@ class CohesiveInterface(InterfaceLayer):
         slip = jump - opening[..., None] * normals
         opened = np.maximum(opening, 0.0)
         shear_energy = law.k_t * np.einsum('kqa,kqa->kq', slip, slip)
-        kappa_squared = law.k_n * opened * opened + shear_energy
-        loaded = kappa_squared > 0.0
-        safe = np.where(loaded, kappa_squared, 1.0)
-        mode = np.where((self.damage > 0.0) & (self.kappa_squared > 0.0), self.mode,
-                        np.minimum(shear_energy / safe, 1.0))
-        kappa = np.sqrt(kappa_squared)
-        trial, slope = law.damage(kappa, mode)
-        growing = trial > self.damage
-        damage = np.where(growing, trial, self.damage)
-        step = float(t) - self.time
-        share = step / (self.viscosity + step) if self.viscosity > 0.0 and step > 0.0 else 1.0
-        effective = self.effective + share * (damage - self.effective)
+        share = self._damage_share(t)
+        kappa_squared, loaded, safe, mode, slope, growing, damage, effective = self._respond(
+            opened, shear_energy, share, self.damage, self.effective, self.mode, self.kappa_squared)
         intact = 1.0 - effective
         smooth = law.k_n * opened[..., None] * normals + law.k_t * slip   # traction of the undamaged open layer
         traction = intact[..., None] * smooth + (law.k_n * np.minimum(opening, 0.0))[..., None] * normals
@@ -169,23 +165,76 @@ class CohesiveInterface(InterfaceLayer):
         return force, tangent, {'jump': jump, 'traction': traction, 'damage': damage, 'effective': effective,
                                 'mode': np.where(loaded, np.minimum(shear_energy / safe, 1.0), self.mode),
                                 'used_mode': mode, 'kappa_squared': kappa_squared, 'time': float(t),
-                                'scale': float(motion_scale)}
+                                'scale': float(motion_scale),
+                                'fronts': None if self.fronts is None else self.fronts.jump(displacement)}
+
+    def _damage_share(self, t) -> float:
+        """dD_v / (D - D_v) of the increment to t (module header); 1 without viscosity."""
+        step = float(t) - self.time
+        return step / (self.viscosity + step) if self.viscosity > 0.0 and step > 0.0 else 1.0
+
+    def _respond(self, opened, shear_energy, share, damage, effective, mode, before) -> tuple:
+        """The law at points with opening d_n+ and k_t |d_t|^2, from the committed D, D_v, B and kappa^2: (kappa^2, it
+        is > 0, kappa^2 or 1, B used, dD / dkappa, D grows, D, D_v)."""
+        kappa_squared = self.law.k_n * opened * opened + shear_energy
+        loaded = kappa_squared > 0.0
+        safe = np.where(loaded, kappa_squared, 1.0)
+        mode = np.where((damage > 0.0) & (before > 0.0), mode, np.minimum(shear_energy / safe, 1.0))
+        trial, slope = self.law.damage(np.sqrt(kappa_squared), mode)
+        growing = trial > damage
+        reached = np.where(growing, trial, damage)
+        return (kappa_squared, loaded, safe, mode, slope, growing, reached,
+                effective + share * (reached - effective))
+
+    def _dissipated(self, damage, effective, before, reached, reached_effective, kappa_squared, mode) -> np.ndarray:
+        """Energy per area dissipated in an increment: closed form at the mode it used; with viscosity the trapezoid of
+        1/2 kappa^2 dD_v."""
+        if self.viscosity > 0.0:
+            return 0.25 * (before + kappa_squared) * (reached_effective - effective)
+        return np.where(reached > damage, self.law.dissipated(reached, mode) - self.law.dissipated(damage, mode), 0.0)
+
+    def _accept_fronts(self, record) -> None:
+        """The same law at the crack fronts, from the accepted jump, and their rows: stored + dissipated energy."""
+        old, law = self.front_state, self.law
+        opening, slip = self.fronts.parts(record['fronts'])
+        opened, shear = np.maximum(opening, 0.0), law.k_t * slip
+        total = shear.sum(axis=1)
+        kappa_squared, loaded, safe, mode, _, _, damage, effective = self._respond(
+            opened, total, self._damage_share(record['time']), old['damage'], old['effective'], old['mode'],
+            old['kappa_squared'])
+        grown = self._dissipated(old['damage'], old['effective'], old['kappa_squared'], damage, effective,
+                                 kappa_squared, mode)
+        across = np.where(total[:, None] > 0.0, shear / np.where(total > 0.0, total, 1.0)[:, None],
+                          np.eye(1, slip.shape[1]))       # of the shear energy: across and along the front
+        dissipated = old['dissipated'] + np.column_stack([(1.0 - mode) * grown, (mode * grown)[:, None] * across])
+        self.front_state = {'damage': damage, 'effective': effective, 'kappa_squared': kappa_squared,
+                            'mode': np.where(loaded, np.minimum(total / safe, 1.0), old['mode']),
+                            'dissipated': dissipated}
+        stored = 0.5 * (1.0 - effective)[:, None] * np.column_stack([law.k_n * opened ** 2, shear])
+        energies = stored + dissipated
+        sums = energies.sum(axis=1)
+        critical = law.toughness(energies[:, 1:].sum(axis=1) / np.where(sums > 0.0, sums, 1.0))
+        self.front_history += self.fronts.rows_at(record['time'], record['scale'], energies, critical)
+
+    @property
+    def front_columns(self) -> tuple:
+        return self.fronts.columns(True)
 
     def accept(self, record) -> None:
-        """Commit damage, mode, time and the energy dissipated in the increment (closed form at the mode the increment
-        used; with viscosity the trapezoid of 1/2 kappa^2 dD_v); one history row."""
-        if self.viscosity > 0.0:
-            grown = 0.25 * (self.kappa_squared + record['kappa_squared']) * (record['effective'] - self.effective)
-        else:
-            law, mode = self.law, record['used_mode']
-            grown = np.where(record['damage'] > self.damage,
-                             law.dissipated(record['damage'], mode) - law.dissipated(self.damage, mode), 0.0)
-        self.dissipation = self.dissipation + grown
+        """Commit damage, mode, time and the energy dissipated in the increment; one history row, one per crack
+        front."""
+        if self.fronts is not None:
+            self._accept_fronts(record)   # before the time moves on
+        self.dissipation = self.dissipation + self._dissipated(
+            self.damage, self.effective, self.kappa_squared, record['damage'], record['effective'],
+            record['kappa_squared'], record['used_mode'])
         self.damage, self.effective = record['damage'], record['effective']
         self.mode, self.kappa_squared, self.time = record['mode'], record['kappa_squared'], record['time']
         self.state = record
         self.history.append([record['time'], record['scale'], self._normal_force(record['traction']), *self._areas(),
                              float(np.sum(self.rule.weights * self.dissipation)), self._stored()])
+        if self.check is not None and self.check(self):
+            self.check = None
 
     # ---- results ----
     def _normal_force(self, traction) -> float:

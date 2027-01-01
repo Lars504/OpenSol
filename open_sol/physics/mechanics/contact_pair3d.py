@@ -59,7 +59,7 @@ from ...fem.elasticity3d import COMPONENTS
 from ...fem.elements import REFERENCE_GRADIENTS, barycentric, lagrange_basis
 from ...fem.fixed_pattern import scatter_add
 from ...fem.quadrature import triangle_rule
-from .contact import CONTACT_METHODS, ContactSearchStale, RigidPlaneContact
+from .contact import CONTACT_METHODS, ContactCrowded, ContactSearchStale, RigidPlaneContact
 from .contact3d import coulomb_return_3d
 from .contact_search3d import candidate_faces, clipped_cells, face_normals, oriented_faces
 
@@ -242,9 +242,11 @@ class MortarContactPair3D:
         counts = np.bincount(row_vertex, minlength=n_vertices)
         most = int(counts.max(initial=0))
         if most > MAX_ROW_DOFS:
-            raise ValueError(f"contact pair '{self.name}': a slave vertex couples to {most} nodes of its candidate "
-                             f'master faces (at most {MAX_ROW_DOFS}); make the more finely meshed surface the slave, '
-                             f'or set a smaller search_distance (now {self.margin:.4g} m)')
+            self._stale = True
+            raise ContactCrowded(
+                f"contact pair '{self.name}': a slave vertex couples to {most} nodes of its candidate master faces (at "
+                f'most {MAX_ROW_DOFS}); make the more finely meshed surface the slave, or set a smaller '
+                f'search_distance (now {self.margin:.4g} m)')
         used = counts > 0
         widths = np.zeros(n_vertices, dtype=np.int64)
         steps = np.ceil(np.log(np.maximum(counts[used], _ROW_BASE) / _ROW_BASE) / math.log(_ROW_GROWTH) - 1e-9)

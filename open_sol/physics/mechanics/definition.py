@@ -27,7 +27,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          linear_solver_mixed, linear_solver_precision, merged_materials,
                                          moves_with_a_film, on_triangles, own_mirror_face_conflicts, point_cells,
                                          reduced_sweep_memory_items, reduced_sweep_time_items, reused_sweep,
-                                         shown_field_items, static_state_kept, superlu_sized, validate_points_inside)
+                                         shown_field_items, static_state_kept, superlu_sized)
 from ...model.definition_periodic import periodic_shift_of
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
@@ -52,6 +52,8 @@ from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_ta
 from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues, dynamics_settings,
                                  follow_time_held, follow_time_loads, initial_values_feature, scalar_outputs,
                                  steps_in_time, time_values, timed, with_dynamics_memory, with_dynamics_time)
+from .definition_out_of_plane import (AXIAL_FORCE_PARAM, BENDING_MOMENT_X_PARAM, BENDING_MOMENT_Y_PARAM, BENDING_PARAM,
+                                      symmetry_bending_text)
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHARE, POINT_CONSTRAINT_FEATURE,
                                 POINT_HOLD_ADVICE,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES,
@@ -64,7 +66,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHA
                                 SYMMETRY_FEATURE, SYMMETRY_HELP,
                                 TED_MATERIAL_PROPERTIES, VISCOELASTIC_PROPERTIES, apply_body_force,
                                 apply_temperature_change, background_context, displacement_param,
-                                duffing_features, duffing_static_solves, eigen_search_issues,
+                                duffing_features, duffing_static_solves, eigen_search_issues, validate_solid_probe,
                                 follow_bloch_k, follow_held_values, follow_load, following, free_body_allowed,
                                 frequency_probe_feature, initial_stress_materials, material_issues, materials_setting,
                                 mixed_formulation, modal_kept_count, modal_resonance_count, modal_study_issues,
@@ -103,12 +105,13 @@ from .definition_methods import (CONSISTENT_MASS_ITEM, DRIVE_COLUMNS_ITEM, FULL_
                                  response_method, static_method, unpriced, with_method)
 from .definition_frequency_response import (ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, anisotropy_issues,
                                             frequency_response_host_items, frequency_response_issues)
+from .definition_reaction_history import reaction_time_items, with_reaction_history
 from .definition_unset import solid_unset_values
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
 from .fields import (AZIMUTHAL_IMAG_FIELDS, DESIGN_FIELD_INFO, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS,
                      INPUT_ARRAYS, OUTPUT_ARRAYS, PRESSURE_FIELDS, SWELLING_SLOT)
-from .generalized_plane_strain import BENDING_CHOICES, BENDING_TERMS
+from .generalized_plane_strain import BENDING_TERMS
 from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL_LOSS_SCHEMA, OPTIONAL_PIEZO_SCHEMA,
                         OPTIONAL_PRESTRESS_SCHEMA, OPTIONAL_PYROELECTRIC_SCHEMA, OPTIONAL_STIFFNESS_SCHEMA,
                         OPTIONAL_TED_SCHEMA,
@@ -327,38 +330,6 @@ _THICKNESS_PARAM = Param(
          'optomechanical length do not change. Plane stress: the film thickness.',
     tip='Thickness of the structure perpendicular to the drawing. Leave empty to get forces per metre of depth; with '
         'a value, support forces are given in newtons for that thickness.')
-_AXIAL_FORCE_PARAM = Param(
-    'axial_force', 'float', 0.0, label='Axial force', unit='N',
-    visible_if=(('out_of_plane', (GENERALIZED_PLANE_STRAIN,)),),
-    help='Generalized plane strain: net force along +z on the drawn cross-section (integral of stress_zz over the '
-         'solid cells; a mirrored model: of the drawn part). 0 = free ends; > 0 pulls.',
-    tip='Total pulling force along the length of the structure, on the drawn cross-section. 0 means the ends are '
-        'free.')
-_BENDING_PARAM = Param(
-    'bending', 'choice', 'xy', label='Out-of-plane bending', choices=BENDING_CHOICES,
-    choice_labels=(('xy', 'Free about both axes'), ('x', 'Only varying along x'), ('y', 'Only varying along y'),
-                   ('none', 'None (uniform out-of-plane strain)')),
-    visible_if=(('out_of_plane', (GENERALIZED_PLANE_STRAIN,)),),
-    help='Generalized plane strain: free terms of eps_zz = e0 + e1 x + e2 y. xy: e1 and e2 (set by bending_moment_y / '
-         '_x); x: e1 only; y: e2 only; none: uniform e0. A mirrored model (moments and force of the drawn part) holds '
-         'the term across a mirror plane at 0: mirror on an x face: y; on a y face: x; on both: none (a symmetry face: '
-         'a validation error otherwise). Each free term adds one solve per assembly.',
-    tip='Whether the long structure may bend out of the drawing. Free bending suits a long body with free ends; with '
-        'a mirror plane, keep the strain from varying across that plane.')
-_BENDING_MOMENT_X_PARAM = Param(
-    'bending_moment_x', 'float', 0.0, label='Bending moment about x', unit='N m',
-    visible_if=(('out_of_plane', (GENERALIZED_PLANE_STRAIN,)),),
-    help='Generalized plane strain, bending xy or y: M_x = integral of y stress_zz dA over the drawn solid cells, '
-         'about the drawing origin (x = y = 0); an axial force F through (x_F, y_F) gives M_x = y_F F.',
-    tip='Moment about the x axis through the origin of the drawing applied at the ends of the long structure. 0 '
-        'means no bending load.')
-_BENDING_MOMENT_Y_PARAM = Param(
-    'bending_moment_y', 'float', 0.0, label='Bending moment about y', unit='N m',
-    visible_if=(('out_of_plane', (GENERALIZED_PLANE_STRAIN,)),),
-    help='Generalized plane strain, bending xy or x: M_y = -(integral of x stress_zz dA) over the drawn solid cells, '
-         'about the drawing origin (right-hand rule: a force F through (x_F, y_F) gives M_y = -x_F F).',
-    tip='Moment about the y axis through the origin of the drawing applied at the ends of the long structure. 0 '
-        'means no bending load.')
 
 
 def _pml_params():
@@ -714,7 +685,6 @@ def _axis_values(value, parameters, heights):
 
 _FACE_FEATURES = ('fixed', 'roller', 'displacement', 'boundary_load', 'electrode', SQUEEZE_FILM,
                   SLIDE_FILM, SPRING_FEATURE)   # act on selected outer faces
-_GPS_TERM_AXES = {1: 'x', 2: 'y'}   # generalized plane strain terms h_1 = x - x_ref, h_2 = y - y_ref (BENDING_TERMS)
 
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
@@ -727,17 +697,9 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
         return issues
     path = feature_path(physics_spec, feature_spec)
     faces = outer_faces(vctx, feature_spec, FACES)
-    if not is_axisymmetric(settings) and settings.get('out_of_plane') == GENERALIZED_PLANE_STRAIN:
-        bending = settings.get('bending', 'xy')
-        varying = [_GPS_TERM_AXES[term] for term in BENDING_TERMS.get(bending, ()) if term in _GPS_TERM_AXES]
-        across = [axis for axis in varying if axis in {face[0] for face in faces}]
-        if across:
-            keep = next((axis for axis in varying if axis not in across), 'none')
-            issues.append(Issue('error', path, f"generalized plane strain bending '{bending}' lets eps_zz vary along "
-                                               f"{' and '.join(across)}, across the symmetry plane, where the "
-                                               'unfolded body is even: set bending to '
-                                               f"'{keep}' (the moments and the axial force stay those of the drawn "
-                                               'part)'))
+    text = symmetry_bending_text(settings, faces)
+    if text:
+        issues.append(Issue('error', path, text))
     return issues
 
 
@@ -2457,7 +2419,8 @@ def _fem_time_estimate(settings_values, mesh, context):
         return te.TimeEstimate(())   # the background solid of a band sweep: solved at the first k
     items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', assemblies, assemblies_kind,
                          assembly_ops + _periodic_product_ops(settings_values, entries), per_step=per_step and follows),
-             te.TimeItem(LOAD_OUTPUTS_ITEM, 'solve', outer_solves, kind, io_ops, per_step=per_step))
+             te.TimeItem(LOAD_OUTPUTS_ITEM, 'solve', outer_solves, kind, io_ops, per_step=per_step),
+             *(() if nonlinear else reaction_time_items(context, entries, outer_solves, kind, per_step)))
     if nonlinear:   # every static solve is a Newton loop: a tangent factor per iteration
         return te.combine((te.TimeEstimate(items), newton(outer_solves, kind, per_step)))
     return te.combine((te.TimeEstimate(items), context.solver_work(
@@ -2800,7 +2763,7 @@ _FEATURES = (
                             'flush (t = 0 in a stationary study): the containing cell on a tensor mesh, the node there '
                             'on triangles (strain / stress node-averaged; on a material outline the side of larger '
                             'magnitude, with a warning).',
-                apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_BOTH_GRIDS),
+                apply=_apply_probe, result=_probe_result, validate=validate_solid_probe, grids=_BOTH_GRIDS),
     _FREQUENCY_PROBE_2D,
     replace(resonance_table_feature('nearest target_frequency first'), grids=_BOTH_GRIDS),
     LINE_SQUEEZE_FILM_FEATURE,
@@ -2841,6 +2804,7 @@ _FEATURES = (
 _FEATURES = with_constant_loads(
     _FEATURES, ('boundary_load', 'segment_load', 'body_force', 'temperature_change', ACCELERATION_LOAD,
                 CENTRIFUGAL_LOAD), supports=('displacement', 'prescribed_displacement_domain'))
+_FEATURES = with_reaction_history(_FEATURES, _support_result, _BOTH_GRIDS)
 
 _FIELD_INFOS = (*SolidRenderer.field_infos.values(), *DYNAMIC_FIELD_INFOS_2D.values(), *SAFETY_FIELD_INFOS.values(),
                 *FATIGUE_FIELD_INFOS.values(), *MODAL_FIELD_INFOS[2].values(), DESIGN_FIELD_INFO)
@@ -2936,8 +2900,8 @@ SOLID_MECHANICS = PhysicsType(
                 'design_region and adjoint_objective '
                 '(stiffest shape under a volume limit, compliant mechanisms, stress peaks). A 3D model '
                 f'(size_z set) uses {SOLID_3D_TYPE_NAME}.',
-    settings=(_GEOMETRY_PARAM, AZIMUTHAL_ORDER_PARAM, _OUT_OF_PLANE_PARAM, _THICKNESS_PARAM, _AXIAL_FORCE_PARAM,
-              _BENDING_PARAM, _BENDING_MOMENT_X_PARAM, _BENDING_MOMENT_Y_PARAM, _TARGET_FREQUENCY_PARAM,
+    settings=(_GEOMETRY_PARAM, AZIMUTHAL_ORDER_PARAM, _OUT_OF_PLANE_PARAM, _THICKNESS_PARAM, AXIAL_FORCE_PARAM,
+              BENDING_PARAM, BENDING_MOMENT_X_PARAM, BENDING_MOMENT_Y_PARAM, _TARGET_FREQUENCY_PARAM,
               STRESS_STIFFENING_PARAM, CONSTANT_INITIAL_STRESS_PARAM, CONSTANT_COUPLED_PARAM,
               *GEOMETRIC_NONLINEARITY_PARAMS, _AXIAL_WAVENUMBER_PARAM, _PIEZOELECTRIC_PARAM,
               _DISCRETIZATION_PARAM, FORMULATION_PARAM, *_pml_params(), *periodic_params_2d(), *DYNAMICS_PARAMS),

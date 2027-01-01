@@ -55,6 +55,11 @@ CONSTANT_SUPPORT_PARAM = replace(
          'there is nothing to keep. The other studies ignore the switch.',
     tip='Tick when the support is moved once and stays, while the buckling study raises the other loads. Only used '
         'by the linear buckling study.')
+FRAME_CONSTANT_SUPPORT_PARAM = replace(
+    CONSTANT_SUPPORT_PARAM,
+    help=CONSTANT_SUPPORT_PARAM.help.replace('The other studies', _PATH_HELP.replace('the load acts', 'the prescribed '
+                                             'displacement acts') + 'The other studies'),
+    tip='Tick when the support is moved once and stays, while the buckling or load path study raises the other loads.')
 CONSTANT_LAYER_PARAM = replace(
     CONSTANT_LOAD_PARAM, label='Constant film stress and voltage',
     help="linear_buckling study of a shell: the layer's film stress, voltage and bias voltage keep their values while "

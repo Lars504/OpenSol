@@ -1,12 +1,13 @@
 """Self-tests of the nonlinear_solid self_contact (self_contact.py; definition_nonlinear_solid registers them): pairs,
 force and tangent on a C-shaped body with thin arms, the direction of the pairs in a flattened ring, two blocks pressed
-together through one selection, and a slot closing in a block against its symmetric half. CPU."""
+together through one selection, a slot closing in a block against its symmetric half, and a first step whose prediction
+throws the faces across each other. CPU."""
 import math
 
 import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
-from ...model.schema import STATIONARY_STUDY, SelfTestCase
+from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, max_relative_error
 from ...model.spec import FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, RefinementSpec, StudySpec
 from .selftests_contact import (_AUGMENTED, _FD_TOLERANCE, _MU, _PATCH, _PATCH_MATERIALS, _STEEL, _SYMMETRY_TOLERANCE,
@@ -214,6 +215,36 @@ def _check_hole(results_by_name):
     return checks.result(half=half, quarter=quarter)
 
 
+# ---- nonlinear_solid_thrown_contact (builder): a block that starts at a speed on material at rest, with a stiffness
+# damping so strong that the displacement predicted for the first step throws the two faces of a slot across each other:
+# there a node has more candidate edges than the search allows. The step starts from the present displacement instead.
+def _thrown_specs():
+    width = 1.5
+    boxes = {'low': (0.0, width, 0.0, 1.0), 'web': (0.0, 0.5, 1.0, 1.25), 'up': (0.0, width, 1.25, 3.0),
+             'block': (0.0, width, 2.0, 3.0)}
+    features = [FeatureSpec('foot', 'fixed', ['y_lo']),
+                FeatureSpec('faces', 'self_contact', ['low', 'web', 'up'], {'search_distance': 1.5}),
+                FeatureSpec('start', 'initial_values', ['block'], {'v_y': -0.05})]
+    settings = {'material_model': 'neo_hookean', 'discretization': 'linear', 'time_integration': 'generalized_alpha',
+                'time_step': 0.1, 'rayleigh_beta': 100.0}
+    spec = _spec('a block thrown by damping', (width, 3.0), settings, features, [('soft', (1.0, 0.3), list(boxes))],
+                 MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.125),
+                 StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 0.1, 'n_snapshots': 2}),
+                 geometry=[GeometrySpec(name, 'rectangle', {'x0': x0, 'x1': x1, 'y0': y0, 'y1': y1})
+                           for name, (x0, x1, y0, y1) in boxes.items()])
+    spec.materials[0].properties['rho'] = 1.0
+    return {'thrown': spec}
+
+
+def _check_thrown(results_by_name):
+    checks = SubChecks()
+    results = results_by_name['thrown']
+    checks.add('completed', results.status == 'completed', results.status)
+    texts = results.summary()['warnings']
+    checks.add('the velocity jump is told', any('initial velocity jumps by 0.05' in text for text in texts), texts)
+    return checks.result()
+
+
 SELF_CONTACT_CASES = (
     SelfTestCase(
         name='nonlinear_solid_self_contact_pairs',
@@ -239,4 +270,12 @@ SELF_CONTACT_CASES = (
                      f"{_HOLE_TOLERANCES['F_n']:g}, {_HOLE_TOLERANCES['contact_length']:g} and "
                      f"{_HOLE_TOLERANCES['push']:g}. error = number of failed sub-checks (tolerance 0)."),
         specs=_hole_specs, check=_check_hole),
+    SelfTestCase(
+        name='nonlinear_solid_thrown_contact',
+        label='Nonlinear solid contact: a predicted displacement that throws the faces',
+        description=('One step of a block that starts at a speed beside material at rest, with rayleigh_beta: the '
+                     'predicted displacement has too many contact candidates, so the step starts from the present one '
+                     'and completes; the velocity jump is a warning. error = number of failed sub-checks '
+                     '(tolerance 0).'),
+        specs=_thrown_specs, check=_check_thrown),
 )

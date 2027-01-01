@@ -431,6 +431,8 @@ class PhysicsType:
     # why the time step of a run cannot change ('' : it can): the study's `stages` then take no time step of their own.
     # '' needs a solver with variable_time_step (core.solver_base) and a setting time_step
     fixed_time_step: str = ''
+    # the solver divides a step at the corners in time of its features (time_corners.feature_corners)
+    meets_corners: bool = False
     # shortest_wavelength(spec, physics_spec, settings_values, parameters, registry) -> vacuum m | None (inputs that
     # do not resolve are skipped): the auto mesh's default wavelength_min; never raises for model errors
     shortest_wavelength: Callable | None = None

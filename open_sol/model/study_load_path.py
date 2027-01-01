@@ -95,8 +95,9 @@ _PARAMS = (
           tip='How much of the load the first step applies. Smaller for a structure that softens early.'),
     Param('largest_load_step', 'float', 0.1, label='Largest load step', min=0.0, min_exclusive=True,
           help='Largest change of the load factor from one point to the next (a step that changes it by more than 1.5 '
-               'x this is repeated with half the length). Also the guard against jumping to another branch of '
-               'solutions.',
+               'x this is repeated with half the length). Steps that land on a neighbouring branch of '
+               'solutions are noticed and repeated too, unless the branches lie closer than a few hundredths of the '
+               'step and have equally many unstable motions: then take a smaller value.',
           tip='Largest load change between two points of the curve. Smaller gives a finer curve and more snapshots.'),
     Param('max_points', 'int', 60, label='Largest number of points', min=2, max=10000,
           help='Points (snapshots) after which the path ends, the unloaded state and the located limit points '
@@ -115,8 +116,9 @@ _DESCRIPTION = (
     f'Equilibrium path of every {_SOLVED_TYPES_TEXT} (StudySpec.solved_physics restricts them; the others run as '
     'stationary background physics whose couplings apply once). The static state of the constant loads comes first '
     '(loads with constant_load, film stress, bias voltages, coupled forces on a shell with constant_coupled_loads, and '
-    'the temperature); all other loads, taken at t = 0, are then '
-    'multiplied by one load factor that is found together with the displacement (cylindrical arc-length method), so '
+    'the temperature); all other loads, and prescribed displacements (frames, nonlinear solids) without constant_load, '
+    'taken at t = 0, are then multiplied by one load factor that is found together with the displacement '
+    '(cylindrical arc-length method), so '
     'the path passes limit points, where a static solve at a given load fails (snap-through), and points where the '
     'displacement turns back (snap-back). Limit points are located and added to the curve. Unstable equilibria are '
     'part of the path: every point reports its number of unstable motions (negative eigenvalues of the tangent '
@@ -125,10 +127,13 @@ _DESCRIPTION = (
     'for a bimetal disc those of switching on and off. Nonlinear solids need laws without a history (linear elastic, '
     'hyperelastic) and no contact; for these use a stationary sweep that continues from the previous value. A crossed '
     'branch point (buckling of a perfect structure) is reported as a warning; the path stays on '
-    'its branch, so give the model a small imperfection to follow the buckled one. Newton tolerance and iterations are '
-    'those of the physics. Results: one snapshot per point labelled "path point k: load factor = ..., stable"; the '
-    'equilibrium_path feature lists load factor, probes, unstable motions and support reactions and holds the limit '
-    'loads.')
+    'its branch, so give the model a small imperfection to follow the buckled one. Where the path comes back to an '
+    'earlier point of itself it ends with "the path returned to point k": a closed curve of equilibria (k = 1), or the '
+    'sign that it has passed to another branch before (nearly equal parts in series have such branches). '
+    'Newton tolerance and iterations are those of the physics. Results: one snapshot per point labelled "path point k: '
+    'load factor = ..., stable"; the equilibrium_path feature lists load factor, probes, unstable motions '
+    'and support reactions and holds the limit loads; load_cycle reads loading and unloading off the path: the jumps, '
+    'the force before and after them, the energy lost in the loop.')
 
 
 def register(registry):

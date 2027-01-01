@@ -39,7 +39,8 @@ import numpy as np
 
 from ...fem.elasticity import COMPONENTS, RING, vector_dofs
 from ...fem.fixed_pattern import scatter_add
-from .contact import CONTACT_METHODS, ContactSearchStale, coulomb_return, edge_basis, edge_weights
+from ...fem.interface_layers import solid_side_dofs
+from .contact import CONTACT_METHODS, ContactCrowded, ContactSearchStale, coulomb_return, edge_basis, edge_weights
 from .contact_search import candidate_pairs, chord_normals, edge_boxes, oriented_edges
 
 MAX_MASTERS_PER_NODE = 45        # candidate master edges of one slave node (row width W ~ 192 dofs P2, 98 P1)
@@ -141,7 +142,9 @@ class MortarContactPair:
             return np.stack(columns, axis=1)
 
         slave_global, master_global = node_ids(slave_edges, slave_ends), node_ids(master_edges, master_ends)
-        self.slave_local, self.master_local = local_of_global[slave_global], local_of_global[master_global]
+        self.slave_local, self.master_local = (
+            solid_side_dofs(dofs, edges, ids, local_of_global[ids])
+            for edges, ids in ((slave_edges, slave_global), (master_edges, master_global)))
         if np.any(self.slave_local < 0) or np.any(self.master_local < 0):
             raise ValueError(f'{what}: a contact edge has a node off the solid map')
         points = full_dofs.dof_points()
@@ -217,9 +220,10 @@ class MortarContactPair:
         node_masters = np.unique(pair_nodes * n_masters + pair_master[:, None])
         most = int(np.bincount(node_masters // n_masters, minlength=n_nodes).max())
         if most > MAX_MASTERS_PER_NODE:
-            raise ValueError(f"contact pair '{self.name}': a slave node has {most} candidate master edges (at most "
-                             f'{MAX_MASTERS_PER_NODE}); set a smaller search_distance (now {self.margin:.4g} m) or a '
-                             'coarser mesh on the master side')
+            raise ContactCrowded(
+                f"contact pair '{self.name}': a slave node has {most} candidate master edges (at most "
+                f'{MAX_MASTERS_PER_NODE}); set a smaller search_distance (now {self.margin:.4g} m) or a coarser mesh '
+                'on the master side')
         keys = (pair_nodes[:, :, None] * self.n_vector + pair_dofs[:, None, :]).ravel()    # (n_p r L,) (node, dof)
         row_keys, entry = np.unique(keys, return_inverse=True)
         row_node, row_dof = np.divmod(row_keys, self.n_vector)

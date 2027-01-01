@@ -20,9 +20,9 @@ Read the first section always, then those of the files you touch (`grep '^#'`). 
 - Status 'failed' raises RunError by default (`raise_on_failure` None; True: 'partial' too), with out_dir after
   summary.json and log.txt are written, the Results closed: the exception must hold no session. A caller that reads the
   report or the status of a failed run passes `raise_on_failure=False`: with out_dir only argument errors, an
-  unreadable model file and KeyboardInterrupt then escape. Without out_dir a failed build re-raises its own exception
-  and a failed study raises RunError whatever is passed. 'timeout' returns partial results: max_wall_time is checked at
-  study checkpoints only.
+  unreadable model file and KeyboardInterrupt then escape. Without out_dir an invalid model or a failed build re-raises
+  its own exception too; a failed study returns its Results either way, 'failed' before any value is read. 'timeout'
+  returns partial results: max_wall_time is checked at study checkpoints only.
 - The error of a failed run of a loop goes through `study.lost_run_text`: `study.distinct_errors` reads that ending to
   list each error once with the runs it stopped. The progress events print themselves (`__str__` in `study.py`).
 - A digest that fails is an {'error'} entry plus a warning, the status stays. A result the study does not solve for has

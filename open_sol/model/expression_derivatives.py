@@ -22,8 +22,8 @@ MAX_DERIVATIVE_NODES = 20_000
 DERIVATIVE_RULES = frozenset({
     'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'sinh', 'cosh', 'tanh', 'exp', 'log', 'log10', 'sqrt',
     'abs', 'min', 'max', 'where', 'floor', 'ceil', 'sign', 'pow', 'hypot', 'j0', 'j1', 'y0', 'y1', 'i0', 'i1', 'k0',
-    'k1', 'erf', 'erfc', *CONDUCTION_LAWS})
-NOT_DIFFERENTIABLE = COMPLEX_FUNCTION_NAMES
+    'k1', 'erf', 'erfc', 'interpolate', *CONDUCTION_LAWS})
+NOT_DIFFERENTIABLE = COMPLEX_FUNCTION_NAMES | {'temperature_cycle'}   # of time only
 _PIECEWISE_CONSTANT = frozenset({'floor', 'ceil', 'sign'})
 _TWO_OVER_SQRT_PI = 2.0 / math.sqrt(math.pi)
 
@@ -308,6 +308,8 @@ class _Differentiator:
             return div(add(mul(a, self.derivative(a)), mul(b, self.derivative(b))), node)
         if name in CONDUCTION_LAWS:
             return self._conduction_law(name, args, node)
+        if name == 'interpolate':
+            return mul(self._table_slope(args, node), self.derivative(args[0]))
         a = args[0]
         return mul(self._outer(name, a, node), self.derivative(a))
 
@@ -335,6 +337,20 @@ class _Differentiator:
         if by_temperature is not None:
             slope = add(slope, mul(by_temperature, self.derivative(args[1])))
         return mul(node, slope)
+
+    def _table_slope(self, args, node) -> ast.expr:
+        """Slope of interpolate(x, x1, y1, ...) at x: that of its piece, 0 beyond the ends; the table must not depend
+        on the name."""
+        x, *table = args
+        if any(self.depends(argument) for argument in table):
+            raise ExpressionError(f"cannot differentiate interpolate() with respect to '{self.name}' by its table (in "
+                                  f'{_text(node)})')
+        places, values = table[::2], table[1::2]
+        slope = constant(0.0)
+        for k in reversed(range(len(places) - 1)):
+            piece = div(sub(values[k + 1], values[k]), sub(places[k + 1], places[k]))
+            slope = call('where', _compare(x, ast.Lt(), places[k + 1]), piece, slope)
+        return call('where', _compare(x, ast.Lt(), places[0]), constant(0.0), slope)
 
     @staticmethod
     def _outer(name, a, node) -> ast.expr:

@@ -40,6 +40,7 @@ from .line_settlement import settled_displacement, static_only
 from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, material_cells
 from .materials import LOSS_ARRAYS
 from .plate_shell_dynamics import check_structure_poisson, checked_rayleigh, equilibrated_superlu
+from .reaction_history import record_reactions
 
 THEORIES = ('euler_bernoulli', 'timoshenko')
 TIME_INTEGRATIONS = ('quasi_static', 'newmark', 'generalized_alpha')
@@ -915,6 +916,7 @@ class BeamPhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, PhysicsSo
         return f't = {self._shown_time:.6g} s' if self.stepping else None
 
     def _record_probes(self, t, replace_same_time):
+        record_reactions(self, t)
         for probe, x in self.probes:
             probe.record_value(np.float32(self.value_at(x, probe.field_component)), t, replace_same_time)
 

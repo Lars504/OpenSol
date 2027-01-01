@@ -26,6 +26,7 @@ from .definition_line_settlement import (SETTLEMENT_TEXT, settlement_issues, set
                                          settlement_values)
 from .definition_line_thermal import (EXPANSION_PARAM, EXPANSION_SCHEMA, TEMPERATURE_SLOT_DOC, thermal_load_feature,
                                       validate_thermal)
+from .definition_reaction_history import with_reaction_history
 from .definition_unset import BEAM_UNSET_VALUES
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .materials import LOSS_ARRAYS, OPTIONAL_LOSS_SCHEMA
@@ -355,6 +356,7 @@ _FEATURES = (
 )
 _DRIVES = ('end_load', 'point_load', 'distributed_load')   # of a frequency response, unless constant
 _FEATURES = with_constant_loads(_FEATURES, (*_DRIVES, 'thermal_load'), supports=tuple(_SETTLEMENTS))
+_FEATURES = with_reaction_history(_FEATURES, _support_result, (TENSOR_MESH,))
 
 
 # ---- validation ----

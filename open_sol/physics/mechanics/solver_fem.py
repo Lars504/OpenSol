@@ -55,6 +55,7 @@ from .modal import ModalPencil, MultiShiftModes
 from .nonlinear_start import NonlinearStart
 from .pml2d import DEFAULT_PML_REFLECTION, check_ring, elastic_pml_ring, ring_only_dofs, ring_wave_speed
 from .plate_shell_dynamics import validated_check
+from .reaction_history import record_reactions
 from .renderer import SolidRenderer
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue, reset_fatigue
 from .modal_superposition import MODAL_FIELDS, modal_field, shown_modal_fields
@@ -2433,6 +2434,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
 
     def _record_probes(self, t, replace_same_time):
         record_fatigue(self, t)
+        record_reactions(self, t)
+        self._record_crack_fronts(t, replace_same_time)
         names = {probe.field_component for probe in self.probes}
         measured = names.intersection(STRESS_MEASURES_2D)
         self._ensure_outputs(names.union(STRESS_COMPONENTS_2D) if measured else names)

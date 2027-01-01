@@ -254,7 +254,8 @@ def result_value(result, derived, parameters, warn=_warn):
         position = _at_position(result, derived, parameters)
         if period is not None:
             return float(np.interp(position, x, y, period=period))
-        if not x[0] <= position <= x[-1]:
+        round_off = 1e-9 * (x[-1] - x[0])   # of a typed end time
+        if not x[0] - round_off <= position <= x[-1] + round_off:
             raise ValueError(f'at = {position:g} lies outside the sampled {abscissa_name} range '
                              f'[{x[0]:g}, {x[-1]:g}]')
         return float(np.interp(position, x, y))

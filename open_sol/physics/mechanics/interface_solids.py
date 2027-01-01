@@ -9,6 +9,8 @@ from ...core.backend import to_host
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.model_check import model_check_of
 from ...core.solver_base import ResultNotSolved
+from .crack_fronts import FINE_SHARE
+from .fracture import OVERLAP_LIMIT
 from .cohesive import HISTORY_COLUMNS, ZONE_ELEMENTS, CohesiveInterface
 from .interface_terms import AXES, InterfaceLayer, SpringSupport
 
@@ -42,6 +44,12 @@ class SurfaceTermSolid:
         self.system.split_interfaces(facets, stiff_elements(self.domain, self._stiffness_arrays))
         self._interfaces_split()
 
+    def doubled_nodes(self, nodes) -> np.ndarray:
+        """Bool per mesh node: an interface or crack gives it several displacements (False where one ends inside the
+        solid)."""
+        split = getattr(self.system, 'interface_split', None)
+        return np.isin(nodes, () if split is None else split.origin)
+
     def _interfaces_split(self) -> None:
         """Hook: arrays sized by the full-mesh dofs follow the split."""
 
@@ -52,10 +60,12 @@ class SurfaceTermSolid:
         """Springs per area to ground on the solid's surface facets (interface_terms.SpringSupport)."""
         return self._add_surface_term(SpringSupport(name, facets, stiffness, damping))
 
-    def add_interface_layer(self, name, facets, elements, stiffness, opening=0.0) -> InterfaceLayer:
+    def add_interface_layer(self, name, facets, elements, stiffness, opening=0.0, debonded=None,
+                            critical=None) -> InterfaceLayer:
         """Elastic layer on split facets (interface_terms.InterfaceLayer; `elements`: the side-0 element per facet)."""
         return self._add_surface_term(InterfaceLayer(name, facets, elements, stiffness, opening=opening,
-                                                     thermal=self._layer_temperature))
+                                                     thermal=self._layer_temperature, debonded=debonded,
+                                                     critical=critical))
 
     def _layer_temperature(self, t):
         return None
@@ -106,8 +116,10 @@ class SurfaceTermSolid:
 
     def surface_table(self, term, report='summary') -> dict:
         """Result 'table' of a term: 'summary' one row [feature, F_x, F_y[, F_z], ...term.columns], 'points' one row per
-        quadrature point of an interface, 'history' one per accepted increment of a cohesive interface; the summary
-        values are extras of every report. F: force on the solid (interfaces: on side 0, the selected object)."""
+        quadrature point of an interface, 'history' one per accepted increment of a cohesive interface,
+        'crack_fronts' one per accepted increment (linear solids: solved time) and front of the initial crack; the
+        summary values are extras of every report, with a crack also those of the front with the
+        largest G now. F: force on the solid (interfaces: on side 0, the selected object)."""
         displacement, velocity, temperature_change = self._surface_state()
         if isinstance(term, SpringSupport):
             found = term.result(displacement, velocity)
@@ -117,6 +129,11 @@ class SurfaceTermSolid:
         values = [self._scaled(column, value) for column, value in zip(term.columns, found['values'])]
         forces = [float(value) * self._depth() for value in found['force']]
         extras = {**dict(zip(names, forces)), **dict(zip(term.columns, values))}
+        if isinstance(term, InterfaceLayer) and term.fronts is not None:
+            extras.update(self._front_extras(term))
+            self._warn_overlap(term, displacement)
+        if report == 'crack_fronts':
+            return self._fronts_table(term, extras)
         if report == 'points':
             return self._points_table(term, displacement, temperature_change, extras)
         if report == 'history':
@@ -127,6 +144,64 @@ class SurfaceTermSolid:
         return {'kind': 'table', 'columns': ['feature', *names, *term.columns],
                 'units': ['', *(self._surface_force_unit for _ in names), *map(self._column_unit, term.columns)],
                 'rows': [[term.name, *forces, *values]], **extras}
+
+    def _fronts_table(self, term, extras) -> dict:
+        if term.fronts is None or not term.fronts.count:
+            raise ValueError(f"{self._label()}: {term.kind} '{term.name}': no crack front on this mesh: initial_crack "
+                             'must be > 0 at the middle of some interface edges or faces and not at the ones beside '
+                             'them')
+        self._check_front_mesh(term)
+        columns, units = term.front_columns
+        return {'kind': 'table', 'columns': columns, 'units': units, 'rows': [list(row) for row in term.front_history],
+                **extras}
+
+    def _check_front_mesh(self, term) -> None:
+        """Warning where the facets at a front are too long to show the peak of the layer's stress (crack_fronts.py)."""
+        materials = self.domain.materials
+        stiffness = np.zeros(self.domain.n_elements)
+        for name in set(self._stiffness_arrays[:2]) & set(materials.property_names()):
+            with np.errstate(invalid='ignore'):   # an unset c11 is NaN
+                stiffness = np.fmax(stiffness, np.asarray(to_host(getattr(materials, name))).reshape(-1))
+        fronts = term.fronts
+        needed = FINE_SHARE * stiffness[term.pairs[fronts.rows]].min(axis=1) / max(map(float, term.stiffness[1]))
+        if isinstance(term, CohesiveInterface):   # a front that softens spreads over the longer cohesive zone
+            needed = np.where(term.front_state['damage'] > 0.0, np.inf, needed)
+        worst = int(np.argmax(fronts.sizes / needed))
+        if fronts.sizes[worst] <= needed[worst]:
+            return
+        place = ', '.join(f'{float(value):.4g}' for value in fronts.points[worst])
+        model_check_of(self.domain).warn(
+            f"{self._label()}: {term.kind} '{term.name}': the mesh at the crack front ({place}) m has facets of "
+            f'{fronts.sizes[worst]:.3g} m, too long for a layer this stiff',
+            'the energy release rate comes out too small: about 10 % with facets 2.5 times as long as needed, half or '
+            f'less beyond ten times. Refine around the front to {needed[worst]:.2g} m (a '
+            'quarter of Young\'s modulus / layer stiffness), or lower the stiffness: a layer a little softer than '
+            'real changes G far less than a coarse mesh', key=(self.name, term.name, 'front mesh'))
+
+    @staticmethod
+    def _front_extras(term) -> dict:
+        """The values of the last state at the front with the largest G (front_x ..., G_I ..., G, G_to_critical)."""
+        rows = term.front_history[-term.fronts.count:] if term.fronts.count else []
+        if not rows:
+            return {}
+        names = term.front_columns[0]
+        leading = max(rows, key=lambda row: row[names.index('G')])
+        return {(f'front_{name}' if name in AXES else name): value for name, value in zip(names, leading)
+                if name not in ('time', 'load_factor')}
+
+    def _warn_overlap(self, term, displacement) -> None:
+        """Linear solids: the faces of a crack do not press on each other."""
+        if term.closes or isinstance(term, CohesiveInterface):
+            return
+        jump = term.jump(displacement)
+        opening = np.einsum('kqa,kqa->kq', jump, term.rule.normals)[term.debonded]
+        deepest = float(opening.min())
+        if deepest < -OVERLAP_LIMIT * float(np.abs(jump).max()):
+            model_check_of(self.domain).warn(
+                f"{self._label()}: {term.kind} '{term.name}': the faces of the initial crack overlap by up to "
+                f'{-deepest:.3g} m', 'this linear solid lets them pass through each other, so the energy release rate '
+                'and the stresses near the closed part are wrong: use the nonlinear_solid type, where they press on '
+                'each other', key=(self.name, term.name, 'overlap'))
 
     def _points_table(self, term, displacement, temperature_change, extras) -> dict:
         axes = AXES[:term.rule.dimension]
@@ -218,6 +293,12 @@ class LinearSurfaceTerms(SurfaceTermSolid):
         from .frequency_response import FrequencyTerm
         return (FrequencyTerm(damping, lambda omega: 1j * omega, 'damping of the spring supports', power=(1j, 1)),)
 
+    def _record_crack_fronts(self, t, replace_same_time) -> None:
+        """The fronts of every cracked layer in the state just solved (beside the probes)."""
+        for term in self.system.surface_terms:
+            if isinstance(term, InterfaceLayer) and term.fronts is not None:
+                term.record_fronts(t, replace_same_time, self.system.unknown, self._temperature_change())
+
     def _surface_rows(self) -> np.ndarray:
         """Displacement dofs the harmonic records of the terms read."""
         terms = self.system.surface_terms
@@ -264,19 +345,28 @@ class NonlinearSurfaceTerms(SurfaceTermSolid):
                                                         viscosity=viscosity if self.stepping else 0.0,
                                                         check=self._check_cohesive_zone))
 
-    def _check_cohesive_zone(self, term) -> None:
-        """Warn (once) when the facets are too long to resolve the cohesive zone of the softer neighbour in mode I."""
-        youngs = self._elasticity.modulus[term.pairs].min(axis=1)
-        zone = term.zone_length(youngs)
-        ratio = term.rule.sizes / zone
-        worst = int(np.argmax(ratio))
-        if ratio[worst] * ZONE_ELEMENTS > 1.0:
-            model_check_of(self.domain).warn(
-                f"{self._label()}: cohesive interface '{term.name}': facets of {term.rule.sizes[worst]:.3g} m against "
-                f'a cohesive zone of about E G_I / S_n^2 = {zone[worst]:.3g} m',
-                f'the zone needs {ZONE_ELEMENTS} or more facets: a coarser mesh overestimates the peel force and '
-                'fails in jumps. Refine the interface, or lower the strength at the same toughness (a longer zone, '
-                'the same peel force)', key=(self.name, term.name, 'cohesive zone'))
+    def _check_cohesive_zone(self, term) -> bool:
+        """Warn once, and return True, when a facet that softens or is about to (in the increment just accepted) is too
+        long for the cohesive zone of the softer neighbour at its mode ratio."""
+        facets, mode = term.softening_facets()
+        if not facets.size:
+            return False
+        zone = term.law.zone_length(self._elasticity.modulus[term.pairs[facets]].min(axis=1), mode)
+        sizes = term.rule.sizes[facets]
+        worst = int(np.argmax(sizes / zone))
+        if sizes[worst] * ZONE_ELEMENTS <= zone[worst]:
+            return False
+        place = ', '.join(f'{float(value):.4g}' for value in term.rule.points[facets[worst]].mean(axis=0))
+        when = f' at t = {term.time:.4g} s' if self.stepping else ''
+        model_check_of(self.domain).warn(
+            f"{self._label()}: cohesive interface '{term.name}': the bond softens or is about to at ({place}) m{when}, "
+            f'where the mesh has facets of {sizes[worst]:.3g} m against a softening zone of about '
+            f'E G_c / strength^2 = {zone[worst]:.3g} m',
+            f'the zone needs {ZONE_ELEMENTS} or more facets, here of {zone[worst] / ZONE_ELEMENTS:.2g} m or less: a '
+            'coarser mesh overestimates the peel force and fails in jumps. Refine the interface there and along the '
+            'way the crack will take, or lower the strength at the same toughness (a longer zone, the same peel force)',
+            key=(self.name, term.name, 'cohesive zone'))
+        return True
 
     def _add_spring_damping(self, mass_data, damping_data):
         """Damping data of the dynamic steps with the damped springs (after the groups' order)."""
@@ -290,22 +380,24 @@ class NonlinearSurfaceTerms(SurfaceTermSolid):
         return damping_data
 
     def _refuse_split_contacts(self) -> None:
-        """ValueError for a rigid contact or contact pair on doubled interface dofs (its nodes name one side only)."""
+        """ValueError for a contact whose own facets lie on a split interface, and for a self-contact that meets one
+        (its chain of edges needs one node at each corner). A contact surface that an interface ends at is fine: every
+        facet takes the nodes of its own body."""
         split = self.system.interface_split
         if split is None:
             return
-        dofs = self.system.full if self.system.mesh.points.shape[1] == 3 else self.system.dofs
-        entity = dofs.entity_ids()
-        doubled = np.isin(entity, split.origin)
         for contact in self.contacts:
             if contact in self.system.surface_terms:
                 continue
-            nodes = [getattr(contact, name) for name in ('local', 'slave_local', 'master_local')
-                     if getattr(contact, name, None) is not None]
-            if any(doubled[np.asarray(local)].any() for local in nodes):
-                raise ValueError(f"{self._label()}: contact '{contact.name}' touches the end of an interface layer: "
-                                 'its nodes there have two displacements. Select edges that stay clear of the '
-                                 'interface (split the outline, or end the layer inside the body)')
+            own = getattr(contact, 'single_surface', False)
+            if not own and np.isin(getattr(contact, 'edges', ()), split.facets).any():   # 3D too; pairs take none
+                raise ValueError(f"{self._label()}: contact '{contact.name}' covers a part of an interface layer, "
+                                 'between two bodies, where nothing can touch. Select only the free surface: a face of '
+                                 'the model, or the outline of an object that stays clear of the interface')
+            if own and np.isin(self.system.dofs.entity_ids()[contact.slave_local], split.origin).any():
+                raise ValueError(f"{self._label()}: self-contact '{contact.name}' meets an interface layer: its nodes "
+                                 'there have two displacements. Select outlines that stay clear of the interface, or '
+                                 'use a contact_pair between the two parts')
 
     def _surface_state(self) -> tuple:
         if not self._solved:

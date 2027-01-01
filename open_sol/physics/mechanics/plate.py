@@ -54,6 +54,7 @@ from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynami
                                    shift_invert_modes, time_callable, validated_check)
 from .plate_shell_dynamics import energies as state_energies
 from .plate_shell_response import FrequencyResponse, ShownResponse, element_loss_factors, response_field
+from .reaction_history import record_reactions
 
 COMPONENTS = 3            # w, beta_x, beta_y per node
 SUPPORT_KINDS = ('clamped', 'simply_supported', 'symmetry')
@@ -1079,6 +1080,7 @@ class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
         return float(values.mean()) if sided is None else sided
 
     def _record_probes(self, t, replace_same_time):
+        record_reactions(self, t)
         for probe, node in self.probes:
             probe.record_value(np.float32(self.value_at_node(node, probe.field_component)), t, replace_same_time)
         if self.film is not None:

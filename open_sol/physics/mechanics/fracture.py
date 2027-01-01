@@ -231,6 +231,8 @@ class Crack:
             changes = changes[normal > _SAME]
         found[_MATERIALS] = _edge_distance(mesh, changes, point)
         held = system.held[system.dofs.global_ids].any(axis=1)
+        for connector in system.connectors:   # its nodes carry forces as held ones do
+            held[connector.rows // system.components] = True
         found[_SUPPORT] = _point_distance(system.dofs.dof_points()[held], point)
         loaded = solver.loaded_edges()
         found[_LOAD] = _edge_distance(mesh, np.concatenate(loaded) if loaded else np.zeros(0, dtype=np.int64), point)
@@ -349,7 +351,7 @@ _SURFACE = 'the surface of the solid'
 _OTHER_FACES = 'a bend of the crack, another crack or an interface layer'
 _OTHER_TIP = 'another crack tip'
 _MATERIALS = 'a boundary between two materials'
-_SUPPORT = 'a support'
+_SUPPORT = 'a support or rigid connector'
 _LOAD = 'a line load'
 
 

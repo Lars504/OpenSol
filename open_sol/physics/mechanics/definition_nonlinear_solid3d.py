@@ -12,16 +12,17 @@ from ...core.monitors import probe_result
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...fem.object_surfaces import selected_facets
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, cg_solver_issues, cudss_external, element_order,
-                                         merged_materials, validate_points_inside)
+                                         merged_materials)
 from ...model.schema import (LOAD_PATH_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              PhysicsType, SolverRole, feature_path)
+from ...model.time_corners import feature_corners
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import FULL, INELASTIC
 from .definition3d import _TET_LU_TIME_SCALE
 from .definition_common import (CIJ_ONLY, POINT_CONSTRAINT_FEATURE, POINT_HOLD_ADVICE, STIFFNESS_TENSOR_PROPERTIES_3D,
                                 SYMMETRY_FEATURE, background_context,
                                 material_issues, plain_value, solid_part, solid_share, solid_study, support_result,
-                                union_masks)
+                                union_masks, validate_solid_probe)
 from .definition_contact3d import CONTACT_FEATURES_3D
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
@@ -33,6 +34,7 @@ from .definition_methods import linear_back_end
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_object_surfaces import CUT_TEXT
 from .definition_pressure_load import pressure_load_feature
+from .definition_reaction_history import with_reaction_history
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
                                          FIELD_PLACE_TEXT, SOURCE_SLOT_DOCS, _contact_features, _contact_rounds,
@@ -78,7 +80,8 @@ NONLINEAR_SOLID_3D_LINEAR_ROLE = SolverRole('spd', 'sparse_direct', precisions=(
                                             setting_choices={'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                             auto_back_ends={TETRAHEDRON_MESH: 'cudss_mixed'}, direct_components=3)
 
-_SETTINGS_3D = _SETTINGS[1:]   # nonlinear_solid's without its geometry (planar / axisymmetric) choice
+_PLANAR_SETTINGS = ('geometry', 'out_of_plane', 'axial_force', 'bending', 'bending_moment_x', 'bending_moment_y')
+_SETTINGS_3D = tuple(param for param in _SETTINGS if param.name not in _PLANAR_SETTINGS)   # of nonlinear_solid
 if _SETTINGS_3D[0].name != 'discretization':
     raise AssertionError('definition_nonlinear_solid._SETTINGS must start with geometry, discretization')
 
@@ -216,7 +219,7 @@ _FEATURES = with_load_path((
                 summary='Records a displacement, velocity, stress or strain at a point.',
                 description='Samples one output at the point after the stationary solve (t = 0) or every time step '
                             '(t = end of the step).',
-                apply=_apply_probe, result=_probe_result, validate=validate_points_inside,
+                apply=_apply_probe, result=_probe_result, validate=validate_solid_probe,
                 grids=(TETRAHEDRON_MESH,)),
     safety_factor_feature((TETRAHEDRON_MESH,)),
     spring_support_feature(TETRAHEDRON_MESH, _AXES),
@@ -227,6 +230,7 @@ _FEATURES = with_load_path((
     point_constraint_feature(TETRAHEDRON_MESH, tuple(_time_displacement(axis) for axis in _AXES),
                              _apply_point_constraint, _support_result, _SUPPORT_TEXT),
 ), TETRAHEDRON_MESH, 'N')
+_FEATURES = with_reaction_history(_FEATURES, _support_result, (TETRAHEDRON_MESH,))
 
 
 # ---- validation ----
@@ -316,7 +320,7 @@ def _create(ctx, physics_spec, values):
     background physics of StudySpec.solved_physics solves stationary)."""
     stepping = solid_study(ctx.spec, physics_spec.name) == TIME_DEPENDENT_STUDY
     model, constants, factors = law_assignment(values, ctx.parameters)
-    return NonlinearSolid3DPhysics(
+    solver = NonlinearSolid3DPhysics(
         ctx.domain, material_model=model, material_parameters=constants,
         discretization=values['discretization'], stepping=stepping, time_integration=values['time_integration'],
         time_step=values['time_step'], rho_infinity=values['rho_infinity'], rayleigh_alpha=values['rayleigh_alpha'],
@@ -327,6 +331,8 @@ def _create(ctx, physics_spec, values):
         reference_temperature=values['reference_temperature'],
         temperature_factors=factors, load_path_scales=values['load_path_scales'],
         initial_state=values['initial_state'])
+    solver.corner_times = feature_corners(physics_spec, ctx.parameters) if stepping else ()
+    return solver
 
 
 # ---- estimates ----
@@ -540,6 +546,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
     time_estimate=with_fatigue_time(_time_estimate, TETRAHEDRON_MESH, 3, nonlinear=True),
     build_time_estimate=_build_time_estimate,
     steps_in_time=_steps_in_time,
+    meets_corners=True,
     grids=(TETRAHEDRON_MESH,),
 )
 

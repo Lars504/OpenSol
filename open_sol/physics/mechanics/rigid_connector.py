@@ -305,7 +305,6 @@ def refused_by_solid(solver) -> list:
         ('geometric_nonlinearity', solver.geometric_nonlinearity), ('stress_stiffening', solver.stress_stiffening),
         ('time integration with inertia', solver.dynamic), ('periodic axes', any(solver.periodic)),
         ('an elastic PML', bool(solver.pml_faces)), ('an iterative linear solver', getattr(system, 'iterative', False)),
-        ('interface layers or cracks', system.interface_split is not None or bool(solver.cracks)),
         ('an electrostatic_transducer', solver.electrostatic_bias is not None),
         ('process steps', solver.process_steps is not None), ('squeeze films', bool(solver.squeeze_films)),
         ('waveguide ports', bool(getattr(solver, 'boundary_terms', ()))),

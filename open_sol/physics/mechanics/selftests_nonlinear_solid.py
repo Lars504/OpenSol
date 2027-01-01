@@ -58,8 +58,8 @@ def _bar_spec(title, settings, features, study, properties=None):
 # ---- nonlinear_solid_j2_cycle: J2 with yield 250 MPa, H_iso 1 GPa, H_kin 2 GPa. 'cycle' (time_dependent,
 # quasi_static, dt 0.25 s): axial strain eps(t) = eps_max min(t, 2 - t) to 0.5 % and back to -0.5 % (t = 3 s); 'tension'
 # (stationary, 4 load steps) to eps_max. The uniaxial backward-Euler return of the same strain samples is exact for
-# linear hardening: sigma, eps_p, alpha and u_r = (-nu sigma / E - eps_p / 2) r at the probe, the tension's axial
-# reaction sigma pi R^2.
+# linear hardening: sigma, eps_p, alpha and u_r = (-nu sigma / E - eps_p / 2) r at the probe, the axial reaction
+# sigma pi R^2 of the tension and (reaction_history) of every step of the cycle.
 _J2_SETTINGS = {'material_model': 'j2_plasticity', 'yield_stress': 250e6, 'isotropic_hardening': 1e9,
                 'kinematic_hardening': 2e9}
 _J2_STRAIN = 5e-3
@@ -74,6 +74,7 @@ def _j2_specs():
     cycle = _bar_spec('J2 plasticity, axisymmetric bar, tension-compression cycle',
                       {**_J2_SETTINGS, 'time_step': _J2_STEP},
                       [FeatureSpec('pull', 'displacement', ['y_hi'], {'u_x': None, 'u_y': f'{stretch!r}*min(t, 2 - t)'}),
+                       FeatureSpec('forces', 'reaction_history'),
                        *_probes(('stress_yy', 'equivalent_plastic_strain', 'u_x'))],
                       StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _J2_DURATION}))
     tension = _bar_spec('J2 plasticity, axisymmetric bar, stationary tension', {**_J2_SETTINGS, 'load_steps': 4},
@@ -120,7 +121,13 @@ def _check_j2(results_by_name):
         errors['cycle stress'] = float(np.abs(stress - expected[:, 0]).max()) / yield_stress
         errors['cycle eps_p'] = float(np.abs(equivalent - expected[:, 2]).max()) / _J2_STRAIN
         errors['cycle u_r'] = float(np.abs(radial - expected_radial).max()) / (_J2_STRAIN * _BAR_POINT[0])
-        tolerances.update({'cycle stress': _J2_TOLERANCE, 'cycle eps_p': _J2_TOLERANCE, 'cycle u_r': _J2_TOLERANCE})
+        history = results_by_name['cycle'].result(_PHYSICS, 'forces')   # the force of every step, not of the last only
+        force = np.array([row[history['columns'].index('pull_F_y')] for row in history['rows']])
+        section = math.pi * _BAR[0] ** 2
+        errors['cycle force'] = (float(np.abs(force / section - expected[:, 0]).max()) / yield_stress
+                                 if force.size == steps else math.inf)
+        tolerances.update({'cycle force': _J2_TOLERANCE, 'cycle stress': _J2_TOLERANCE,
+                           'cycle eps_p': _J2_TOLERANCE, 'cycle u_r': _J2_TOLERANCE})
     final = uniaxial_j2([_J2_STRAIN], youngs, *hardening)[-1]
     table = results_by_name['tension'].result(_PHYSICS, 'pull')
     force = float(table['F_y'])
