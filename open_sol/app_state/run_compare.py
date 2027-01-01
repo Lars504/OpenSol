@@ -393,19 +393,47 @@ def _cost_row(group, label, kind, values, tip=''):
 
 
 def _backend(summary):
+    timed = ((summary or {}).get('run_times') or {}).get('backend')
+    if timed:
+        return timed
     backends = {record.get('backend') for physics in ((summary or {}).get('solvers') or {}).values()
                 for record in (physics.get('roles') or {}).values()}
     return 'gpu' if 'gpu' in backends else 'cpu'
 
 
-def _array_peak(summary):
-    """Measured peak bytes of the device arrays: the run's pool mark or the build's, whichever is larger (gpu); the
-    build's mark on the cpu backend (the arrays live in processor memory, the study adds unmeasured)."""
-    build = (summary or {}).get('build') or {}
+def card_memory(summary) -> tuple:
+    """(arrays, direct-solver factors) bytes of a run on the graphics card, each at its peak over build and study:
+    the arrays as measured, the factors (outside the array pool) as cuDSS reports them; their sum is the peak of the
+    run, or a little above it where the two peak at different times. (None, None) where one of them is not known: no
+    memory record (processor run, failed or stopped study, no estimate), or a study that built the model several times,
+    whose record is that of its last build alone."""
+    summary = summary or {}
+    build = summary.get('build') or {}
     build_peak = _number(build.get('gpu_peak_bytes'))
-    run = _number(((summary or {}).get('run_memory') or {}).get('measured_bytes'))
-    values = [value for value in (build_peak, run) if value is not None]
-    return max(values) if values else None
+    study_peak = _number((summary.get('run_memory') or {}).get('measured_bytes'))
+    if summary.get('external_memory') is not None:
+        factors = _number(summary['external_memory'].get('measured_bytes'))
+    else:   # None with an estimate of the factors: there were none
+        factors = None if (build.get('gpu_estimate') or {}).get('gpu_external') is None else 0.0
+    passes = (summary.get('run_times') or {}).get('passes')
+    if None in (build_peak, study_peak, factors, passes) or sum(not entry['reused_build'] for entry in passes) > 1:
+        return None, None
+    return max(build_peak, study_peak), factors
+
+
+def card_peak(summary):
+    """Peak bytes a run held on the graphics card, build, study and direct-solver factors (card_memory); None: not
+    known."""
+    arrays, factors = card_memory(summary)
+    return None if arrays is None else arrays + factors
+
+
+def _array_peak(summary):
+    """Peak bytes of the arrays: card_memory on the graphics card; on the processor the build's mark (the study adds
+    unmeasured)."""
+    if _backend(summary) == 'gpu':
+        return card_memory(summary)[0]
+    return _number(((summary or {}).get('build') or {}).get('gpu_peak_bytes'))
 
 
 def cost_rows(summaries):
@@ -435,8 +463,12 @@ def cost_rows(summaries):
                           'The largest memory the fields and matrices held at one time, as measured. On the '
                           'processor only the build is measured.'))
     rows.append(_cost_row('Memory', 'Direct-solver factors (graphics card)', 'memory',
-                          [((summary.get('external_memory') or {}).get('measured_bytes')) for summary in summaries],
-                          'Memory of the factorised matrices outside the arrays, as measured.'))
+                          [card_memory(summary)[1] for summary in summaries],
+                          'Memory of the factorised matrices outside the arrays, as the solver library reports it.'))
+    rows.append(_cost_row('Memory', 'Graphics card at its peak', 'memory',
+                          [card_peak(summary) for summary in summaries],
+                          'Arrays and direct-solver factors together, of the build and the study. Not known for a '
+                          'study that built the model several times.'))
     mesh_names = list(dict.fromkeys(str(mesh.get('name')) for summary in summaries
                                     for mesh in summary.get('meshes') or [] if isinstance(mesh, dict)))
     for name in mesh_names:

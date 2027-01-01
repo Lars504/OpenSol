@@ -17,7 +17,7 @@ itself. The scripts here answer only what it cannot.
 | This version against another checkout | `compare MODEL.json --step KEY --checkout FOLDER` |
 | Every self-test and example: most to gain first, scaling, outliers | `selftest`, then `times` |
 | Estimates of time and memory against the run | `profile` once per machine, then any run (solve flow) |
-| Peak memory of the card with the cuDSS factors, several runs side by side | Compare runs in the browser |
+| Peak memory of a run on the graphics card, build, study and cuDSS factors | `compare` (per solver choice), Compare runs in the browser (any stored runs) |
 
 Small models to measure on: `open_sol/method_compare/models/`. Every run of a self-test leaves its model.json in its run
 folder. Threads: set OMP_NUM_THREADS and MKL_NUM_THREADS before the command.

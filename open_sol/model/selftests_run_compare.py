@@ -47,6 +47,14 @@ def _summary_checks(add):
     total = next(row for row in run_compare.cost_rows(summaries) if row['label'] == 'Total')
     add('cost_ratio', total['ratios'] == [run_compare.REFERENCE_TEXT, '×0.5', ''], total['ratios'])
     add('cost_fractions', total['fractions'] == [1.0, 0.5, None], total['fractions'])
+    on_card = {'build': {'gpu_peak_bytes': 30, 'gpu_estimate': {'gpu_external': 0}},
+               'run_memory': {'measured_bytes': 50}, 'external_memory': {'measured_bytes': 7},
+               'run_times': {'backend': 'gpu', 'passes': []}}
+    builds = [{'reused_build': False}] * 2
+    peaks = [run_compare.card_peak(summary) for summary in (
+        on_card, {**on_card, 'external_memory': None}, {**on_card, 'run_memory': None},
+        {**on_card, 'run_times': {'backend': 'gpu', 'passes': builds}})]
+    add('card_peak', peaks == [57.0, 50.0, None, None], peaks)
     cells = run_compare.derived_rows(summaries)[0]['cells']
     add('derived_relative', cells[1]['relative'] == '+10 %' and cells[2]['value'] == run_compare.NO_VALUE,
         [cell['relative'] for cell in cells])

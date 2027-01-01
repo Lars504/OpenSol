@@ -264,16 +264,6 @@ def fdfd_spec(cells, k_point, wavelength, n_resonances, backend, eigen_node):
         study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': n_resonances}))
 
 
-def run_device_peak(summary):
-    """Peak device bytes of a gpu run with its cuDSS factors (outside the pool): of its build or its study, whichever is
-    larger; None when neither was measured."""
-    build = (summary.get('build') or {}).get('gpu_peak_bytes')
-    study = (summary.get('run_memory') or {}).get('measured_bytes')
-    factors = (summary.get('external_memory') or {}).get('measured_bytes') or 0
-    return max((value for value in (build, None if study is None else study + factors) if value is not None),
-               default=None)
-
-
 def solve_fdfd(cells, k_points, reference, backend, eigen_node):
     """dict of omega (nk, n_bands), solve (seconds inside solve_eigenfrequencies), iterations (operator applications),
     converged and device_peak (bytes with the cuDSS factor) of one api.run per k point.
@@ -283,6 +273,7 @@ def solve_fdfd(cells, k_points, reference, backend, eigen_node):
     wanted bands rank equal there, and as it lies below their mean, w_1 is nearer to it than w_n: every level up to w_n
     comes before those above. FDFD_EXTRA_RESONANCES are for a band n + 1 that the grid error moves below band n."""
     from open_sol import api
+    from open_sol.app_state.run_compare import card_peak
     from open_sol.core.constants import C0
     from open_sol.physics.em3d.fdfd3d import FDFDPhysics3D
     n_bands = reference.shape[1]
@@ -303,7 +294,7 @@ def solve_fdfd(cells, k_points, reference, backend, eigen_node):
             try:
                 if results.status != 'completed':
                     raise RuntimeError(f'the em_fdfd_3d run ended {results.status}')
-                peaks.append(run_device_peak(results.summary()) if backend == 'gpu' else None)
+                peaks.append(card_peak(results.summary()))
             finally:
                 results.close(copy_to_host=False)
     if len(solves) != len(k_points):

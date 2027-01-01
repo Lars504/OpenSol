@@ -171,7 +171,7 @@ class Comparison:
                 'backend': solver_backend(spec), 'reference': reference,
                 'status': 'refused' if refused else 'planned', 'reason': refused,
                 'estimate': estimate_record(spec, estimates, self.settings.repeats), 'folder': '', 'seconds': None,
-                'runs': [], 'times': {}, 'memory': None, 'gpu_peak_bytes': None, 'cells': None, 'elements': None,
+                'runs': [], 'times': {}, 'memory': None, 'card_peak_bytes': None, 'cells': None, 'elements': None,
                 'solvers': None,
                 'steps': {}, 'difference': None, 'residual': None,
                 'disturbed': False, 'remark': ''})
@@ -320,6 +320,7 @@ class Comparison:
 
     def _read_result(self, case, folder, ended, limit, slow):
         """Status, times, memory of a case from the files its child left."""
+        from ..app_state.run_compare import card_peak
         result_path = folder / RESULT_FILE
         result = json.loads(result_path.read_text(encoding='utf-8')) if result_path.is_file() else {}
         summaries = []
@@ -334,9 +335,9 @@ class Comparison:
         case.update(status=status, reason=reason)
         if summaries:
             first, last = summaries[0], summaries[-1]
-            gpu_peaks = [(summary.get('build') or {}).get('gpu_peak_bytes') for summary in (last, first)]
+            card_peaks = [card_peak(summary) for summary in (last, first)] if case['backend'] == 'gpu' else []
             case.update(mesh_sizes(first), solvers=report.solver_record(first, self.box),
-                        gpu_peak_bytes=((gpu_peaks[0] or gpu_peaks[1]) if case['backend'] == 'gpu' else None),
+                        card_peak_bytes=next((value for value in card_peaks if value is not None), None),
                         steps=report.steps_of(last),
                         residual=(result['runs'][0].get('residuals') or {}).get(self.box.key))
             case['remark'] = report.unused_library(case['solvers'])

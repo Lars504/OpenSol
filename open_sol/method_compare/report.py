@@ -213,6 +213,12 @@ def peak(case):
     return (case.get('memory') or {}).get('peak_bytes')
 
 
+def card_peak(case):
+    """Peak bytes on the graphics card (app_state.run_compare.card_peak); None: a case on the processor, or not
+    known, as in an older record, whose 'gpu_peak_bytes' was the build alone."""
+    return case.get('card_peak_bytes')
+
+
 def run_memory(case):
     """Memory a run adds to the program with its libraries loaded, None where it is not known."""
     return (case.get('memory') or {}).get('run_bytes')
@@ -296,7 +302,7 @@ def _memory_sentence(record, entry, plain) -> list:
     least, fastest = (record['cases'][entry[name]] for name in ('least_memory', 'fastest'))
     if peak(fastest) is None or peak(least) > 0.9 * peak(fastest):
         return []
-    return [f"{_name(record, least, plain)} needs the least memory {_at(record, entry['size'])}: "
+    return [f"{_name(record, least, plain)} needs the least main memory {_at(record, entry['size'])}: "
             f'{format_bytes(peak(least))} instead of {format_bytes(peak(fastest))}.']
 
 
@@ -424,10 +430,12 @@ def _time_text(case, name) -> str:
 
 
 def _memory_text(case) -> str:
-    if peak(case) is None:
+    if peak(case) is None and not case['runs']:
         return ''
-    text = format_bytes(peak(case))
-    return text + (f", graphics card {format_bytes(case['gpu_peak_bytes'])}" if case['gpu_peak_bytes'] else '')
+    text = 'not known' if peak(case) is None else format_bytes(peak(case))
+    if case['backend'] != 'gpu':
+        return text
+    return text + ', graphics card ' + ('not known' if card_peak(case) is None else format_bytes(card_peak(case)))
 
 
 def plan_lines(record, planned, seconds) -> list:
@@ -564,7 +572,7 @@ def csv_text(record) -> str:
     writer = csv.writer(text, lineterminator='\n')
     writer.writerow(['case', 'method', 'backend', 'code', 'size', 'cells', 'elements', 'status', 'step', 'phase',
                      'calls',
-                     'seconds', 'cold_seconds', 'peak_memory_bytes', 'gpu_peak_bytes', 'difference', 'residual_last',
+                     'seconds', 'cold_seconds', 'peak_memory_bytes', 'card_peak_bytes', 'difference', 'residual_last',
                      'residual_largest', 'reason'])
     for case in record['cases']:
         head = [case['number'], case['row'], case['backend'], case['code'], record['sizes'][case['size']]['label'],
@@ -572,7 +580,7 @@ def csv_text(record) -> str:
         difference, residual = (case['difference'] or {}).get('largest'), case.get('residual') or {}
         writer.writerow([*head, '', 'whole run', len(case['runs']), median(case),
                          (case['times'] or {}).get('cold_total'),
-                         peak(case), case['gpu_peak_bytes'], difference, residual.get('last'),
+                         peak(case), card_peak(case), difference, residual.get('last'),
                          residual.get('largest'), one_line(case['reason'], 1000)])
         for step, phase, calls, seconds, _ in _phase_rows(case['steps']):
             writer.writerow([*head, step, phase, calls, seconds, '', '', '', '', '', '', ''])
@@ -602,6 +610,8 @@ def write_page(path, record) -> str:
              'model to its results, without starting the program.',
              'Peak memory: of the whole program, its libraries included. Its growth with the size is that of what a '
              'run adds to the loaded program.',
+             'Graphics card: the most memory of a run there, build and study, arrays and direct-solver factors. Not '
+             'known: the run failed, or it built the model several times (a sweep without reuse_build).',
              *(record['stored'] and stored_lines(record) or ())]
     plots = [CurvePlot('Methods', _page_table(record), notes=[*text, *notes])]
     boxes = _box_table(record)
@@ -623,8 +633,8 @@ def write_page(path, record) -> str:
 
 def _page_table(record) -> dict:
     columns = ['method', 'size', 'state', 'whole_run', 'first_run', 'build', 'study', 'this_step', 'speed_up',
-               'peak_memory', 'difference', 'true_residual', 'results', 'remark', 'description']
-    units = ['', '', '', 's', 's', 's', 's', 's', '1', 'MiB', '1', '1', '', '', '']
+               'peak_memory', 'graphics_card', 'difference', 'true_residual', 'results', 'remark', 'description']
+    units = ['', '', '', 's', 's', 's', 's', 's', '1', 'MiB', 'MiB', '1', '1', '', '', '']
     rows = []
     for case, shown in zip(record['cases'], table(record)):
         other = None if case['reference'] is None else median(record['cases'][case['reference']])
@@ -633,7 +643,8 @@ def _page_table(record) -> dict:
                      _number((case['times'] or {}).get('cold_total')), _number(median(case, 'build')),
                      _number(median(case, 'study')), _number(median(case, 'box')),
                      _number(other / own if own and other else None),
-                     _number(None if peak(case) is None else peak(case) / 2 ** 20), _number(difference),
+                     *(_number(None if value is None else value / 2 ** 20) for value in (peak(case), card_peak(case))),
+                     _number(difference),
                      _number((case.get('residual') or {}).get('largest')), shown['texts'][-1],
                      one_line(shown['reason']), case['text']])
     return {'kind': 'table', 'columns': columns, 'units': units, 'rows': rows}
