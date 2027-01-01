@@ -1,5 +1,5 @@
-"""Self-tests of the helium film page (viz.film_viewer) and of the page of curves and tables (viz.curve_viewer): the
-written page holds the given numbers, large data is thinned and says so, wrong settings are refused. Made-up data, no
+"""Self-tests of the helium film page (viz.film_viewer), of the page of curves and tables (viz.curve_viewer) and of the
+page of a run (viz.run_page) round one: the written page holds the given numbers, large data is thinned and says so, wrong settings are refused. Made-up data, no
 model run, no picture."""
 import base64
 import dataclasses
@@ -169,17 +169,68 @@ def _check_curves(_results):
         checks.add('unknown setting', 'colorbar' in str(exc), str(exc))
     else:
         checks.add('unknown setting', False, 'accepted')
+    _check_run_page(checks, plots, data)
     return checks.result()
+
+
+def _check_run_page(checks, plots, data):
+    """The page of a run round the curve page of plots (its data): texts escaped, parts unchanged, limits in words; and
+    which cases api.run_page shows above its size limit."""
+    from ..api.run_page import _make_cases
+    from ..viz.curve_viewer import write_curve_viewer
+    from ..viz.page_common import PageParts
+    from ..viz.run_page import MET, MISSED, Column, Dots, Number, RunPage, write_run_page
+    parts = PageParts()
+    for _ in range(2):
+        write_curve_viewer(parts, plots, title='<b>')
+    numbers = [Number(1.5, MET), Number(3.0, MISSED), Number(None)]
+    page = RunPage(title='</title><b>', description=('<p>drawn</p>', ''), errors=['<i>lost</i>'],
+                   cases=[('T = 1', 0), ('<u>', 1)], case_name='T',
+                   dots=[Dots('gap', 'um', None, 2.0, [('<hot>', number) for number in numbers])],
+                   columns=[Column('Run', text=True), Column('gap', 'um')], rows=[['<hot>', number] for number in numbers])
+    with tempfile.TemporaryDirectory() as folder:
+        text = Path(write_run_page(Path(folder) / 'run', page, parts)).read_text('utf-8')
+    checks.add('run page: no address of another site', not re.search(r'(src|href)\s*=\s*["\']?(https?:)?//', text))
+    body = text[:text.index('<script')]
+    checks.add('run page: texts escaped', '<p>drawn</p>' in body and '&lt;i&gt;lost' in body
+               and not re.search('<(b|i|u|hot)>', body))
+    stored = re.findall(r'id="(?:templates|part-\d)"[^>]*>(.*?)</script>', text, re.S)
+    template, marker = json.loads(stored[0])['curve_viewer.html']
+    checks.add('run page: one template, every part unchanged', template.count(marker) == 1 and len(stored) == 3
+               and all(json.loads(part) == data for part in stored[1:]), f'{len(stored)} scripts')
+    checks.add('run page: limits in words', body.count('limit met') == 2 and body.count('limit missed') == 2
+               and body.count('n/a') >= 2, f"{body.count('limit met')}, {body.count('limit missed')}")
+
+    def case(index):
+        def make():
+            if index == 1:
+                raise ValueError('no value')
+            parts.parts.append(('curve_viewer.html', 'x' * 100))
+        return f'case {index}', make, None
+
+    notes, told = [], []
+    parts.parts.clear()
+    shown = [index for index, _ in _make_cases('heat.T', [case(index) for index in range(7)], parts, 300, notes, told,
+                                               False)]
+    checks.add('run page: fewer cases above the limit, said so', len(shown) <= 3 and {0, 6} <= set(shown)
+               and len(parts.parts) == len(shown) and any('of 7 cases' in text for _, text in told) and len(notes) == len(
+                   told), f'{shown}, {told}')
+    notes, told = [], []
+    parts.parts.clear()
+    shown = [index for index, _ in _make_cases('heat.T', [case(index) for index in range(3)], parts, 300, notes, told,
+                                               False)]
+    checks.add('run page: a case that fails is named', shown == [0, 2] and 'case 1' in str(notes), f'{shown}, {told}')
 
 
 FILM_PAGE_SELFTEST_CASES = (
     SelfTestCase(
         name='curve_page',
-        label='Page of curves and tables: numbers, names and gaps arrive unchanged',
+        label='Page of curves and tables, page of a run: numbers, names and gaps arrive unchanged',
         description='CPU checks of viz.curve_viewer on a made-up xy and a table result (no model run, no picture): one '
                     'file without outside addresses that holds every number, NaN, inf, empty and text cell and the '
-                    'parts of complex curves; an unknown setting is refused. error = number of failed sub-checks, '
-                    'tolerance 0.',
+                    'parts of complex curves; an unknown setting is refused. viz.run_page round it: texts escaped, parts '
+                    'unchanged, limits met and missed, fewer cases above the size limit. error = number of failed '
+                    'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_curves),
     SelfTestCase(
