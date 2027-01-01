@@ -4,7 +4,6 @@
 the points of lines (line_points). Tensor-only accessors (cell_widths, physical_window, ...) do not
 exist here: physics using them are refused by PhysicsType.grids."""
 import hashlib
-import math
 
 import numpy as np
 
@@ -12,7 +11,8 @@ from ..core import host_memory
 from ..core.constants import DTYPE, TETRAHEDRON_MESH
 from ..core.material_grid import MaterialGrid
 from ..core.metric import CARTESIAN
-from .sampling3d import PointLocator3D, upper_side
+from .line_points import LINES_KEPT, sample_line
+from .sampling3d import PointLocator3D
 
 SAMPLES_PER_LONGEST_SIDE = 96   # sample lattice of the Session's 3D reads: points along the longest window side
 _MIN_SAMPLES = 8                # ... at least this many along every axis
@@ -22,8 +22,6 @@ LOCATE_CACHE_POINTS = SAMPLES_PER_LONGEST_SIDE ** 3   # located points kept per 
 CUT_CHUNK_POINTS = 1 << 16
 CUT_KEPT_BYTES = 56
 CUT_WORK_BYTES = 2800
-LINE_SAMPLES = 4000             # line_points: largest number along one line (as profiles of tensor grids)
-_LINES_KEPT = 64                # ... lines kept per domain, each at most LINE_SAMPLES x CUT_KEPT_BYTES
 _CUT_MEMORY_SHARE = 0.25        # of the available host memory: the kept planes together
 
 
@@ -41,12 +39,6 @@ def cut_plane_bytes(points) -> int:
     """Host bytes at the peak of cut planes of `points` picture points together: what stays, one field's values and
     double-precision work, one chunk's location and sampling."""
     return (CUT_KEPT_BYTES + 12) * points + CUT_WORK_BYTES * min(points, CUT_CHUNK_POINTS)
-
-
-def line_curve_bytes(lines) -> int:
-    """Host bytes of `lines` line curves at LINE_SAMPLES points: the kept points of line_points and one stored profile
-    (distance, value and three coordinates per point, float64)."""
-    return lines * LINE_SAMPLES * (CUT_KEPT_BYTES + 5 * 8)
 
 
 class TetrahedronDomain:
@@ -226,37 +218,17 @@ class TetrahedronDomain:
         return held
 
     def line_points(self, start, end) -> tuple:
-        """(distance from start [m] (n,), points (n, 3) [m]), read-only, uniform along the line start -> end: half a
-        step of the sample lattice apart, closer where the window elements it meets are smaller (at least
-        two points over the smallest extent of one along the line), at most LINE_SAMPLES. Located
-        once and kept per line, as locate() then gives them; a point that several elements
-        hold: the upper side (sampling3d.upper_side)."""
+        """(distance from start [m] (n,), points (n, 3) [m]), read-only, of line_points.sample_line: half a step of the
+        sample lattice apart, closer where the elements are smaller. Located once and kept per line, as locate() then
+        gives them."""
         key = tuple(float(value) for point in (start, end) for value in point)
         held = self._lines.pop(key, None)
         if held is None:
-            start, end = np.array(key[:3]), np.array(key[3:])
-            length = math.dist(start, end)
-            spacing, samples = min(float(centres[1] - centres[0]) for centres in self.sample_centres) / 2.0, 0
-            along = (end - start) / length
-            while True:
-                wanted = min(LINE_SAMPLES, max(2, math.ceil(length / spacing - 1e-9) + 1))
-                if wanted <= samples:
-                    break
-                samples = wanted
-                distance = np.linspace(0.0, length, samples)
-                points = start + (distance / length)[:, None] * (end - start)
-                elements, reference = self.point_locator().locate(points)
-                met = np.unique(elements[self.mesh.in_window(points) & (elements >= 0)])
-                if samples == LINE_SAMPLES or not met.size:
-                    break
-                extents = np.ptp(self.mesh.points[self.mesh.tets[met]] @ along, axis=1)
-                spacing = min(spacing, float(extents.min()) / 2.0)
-            located = upper_side(self.mesh, points, elements, reference)
-            for array in (distance, points, *located):
-                array.flags.writeable = False
-            while len(self._lines) >= _LINES_KEPT:
+            spacing = min(float(centres[1] - centres[0]) for centres in self.sample_centres) / 2.0
+            distance, points, *located = sample_line(self.mesh, self.point_locator().locate, key[:3], key[3:], spacing)
+            while len(self._lines) >= LINES_KEPT:
                 del self._cut_located[id(self._lines.pop(next(iter(self._lines)))[1])]
-            self._cut_located[id(points)] = (points, located)
+            self._cut_located[id(points)] = (points, tuple(located))
             held = distance, points
         self._lines[key] = held
         return held

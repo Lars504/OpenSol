@@ -32,8 +32,9 @@ header; its conventions often stand in the comment block right below the imports
 - `entity_majority` runs per object of every selection: keep it one bincount, no loop over entities. Never use it bare:
   `mesh.by_entity_majority` keeps what is no misread sliver. The PML shell is one gmsh volume, so a solid that ends at
   the window goes on in it by element tags alone, however few they are.
-- Only gmsh conforms to every surface. Builtin meshes snap flat faces only with sizes finer than `dx`; else an object is
-  a staircase, whose area no element size corrects. What reads areas judges `object_surfaces.share_off_drawing`.
+- Only gmsh conforms to every surface. Builtin tetrahedra put flat object faces on grid planes (closer than dx / 4: one
+  plane, and validate warns, `mesh_objects.loose_faces`); round and tilted ones are a staircase, whose area no element
+  size corrects. What reads areas judges `object_surfaces.share_off_drawing`.
 
 ## Mesher (`mesher.py`, `boundary_layers.py`)
 - The mesher is deterministic: same input, same `digest`. No self-test stores a digest, so a speed change must compare
@@ -175,9 +176,9 @@ Reading fields:
 - The module-level caches `raster_sampler` / `locator` are for scripts and self-tests, not for Session code.
 - `TetrahedronDomain.sample_centres` is read by RESULTS (summary ranges, saved cuts, run comparisons), so it never
   depends on a display setting. Finer pictures come from `cut_points` and go to `FieldData.display`.
-- A line reads the solution at `TetrahedronDomain.line_points` (Session.segment_profile / cut_line_profile), never a
-  cut. Its points on a face go to `sampling3d.upper_side`; `locate()` of any other point set keeps the element found
-  first, which changes with the rounding.
+- A line reads the solution at `line_points` of the element domain (Session.segment_profile / cut_line_profile), never
+  a cut or raster. Its points on a facet go to `line_points.upper_side`; `locate()` of any other point set keeps the
+  element found first, which changes with the rounding.
 - `located()` / `locate()` keep a READ-ONLY points array by identity, and a sampler per dof map by identity. So callers
   keep and reuse read-only point sets, copy before they write, and a renderer keeps its DofMap.
 - Point sets that never repeat (field-line stages, particle steps) take `point_locator()`: `located()` would hash each

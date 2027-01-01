@@ -33,7 +33,7 @@ from ..solvers import cudss_factor, rounding
 from ..solvers.cudss_factor import cudss_orderings_kept
 from ..solvers.host_direct import host_analyses_kept, library_notes, slow_mumps_blas
 from ..solvers.roles import resolved_precision
-from .analytic import (band_gap_texts, derived_references, field_on_tetrahedra, is_segment_3d, line_endpoints,
+from .analytic import (band_gap_texts, derived_references, field_on_elements, is_segment_3d, line_endpoints,
                        line_plane)
 from .builder import build as build_model, external_memory_record, run_memory_record
 from .meshing import element_meshes_kept
@@ -3125,6 +3125,7 @@ class _SnapshotRecorder:
                 native.append(in_plane[0] * in_plane[1] <= SNAPSHOT_PIXELS)
             self._fields.append((key, physics, component, native))
         self._segments = _segment_curves(session, available, emit)
+        self._unread_lines = set()   # names of _segments that _segment could not read
         self._told_too_fine = False
         self._last_reads = {}   # (key, cut index) | ('segment', name) -> the last FieldData / LineProfile read
         self._stored_bytes = _snapshot_bytes(session.snapshots)
@@ -3159,7 +3160,8 @@ class _SnapshotRecorder:
         for segment in pending:
             computed_segments[segment[0]] = self._segment(segment, blank_physics)
         fields, cuts = stored[0], stored[1:]
-        segments = {segment[0]: computed_segments[segment[0]] for segment in self._segments}
+        segments = {name: computed_segments[name] for name in [segment[0] for segment in self._segments]
+                    if computed_segments[name] is not None}
         session.snapshots.append(Snapshot(time=float(session.time), fields=fields, label=label, cuts=cuts,
                                           segments=segments,
                                           solutions=self._solutions(final, blank_physics, selections or {})))
@@ -3270,12 +3272,24 @@ class _SnapshotRecorder:
         return field_data
 
     def _segment(self, segment, blank_physics):
-        """LineProfile of one line curve (_segment_curves entry); NaN for a blank physics (as _field_data)."""
-        name, physics, component, start, end, sampling = segment
+        """LineProfile of one line curve (_segment_curves entry); NaN for a blank physics (as _field_data); None for an
+        interface whose side cannot be read on this line (one warning: a curve must not cost the run)."""
+        name, physics, component, start, end, sampling, side = segment
         last = self._last_reads.get(('segment', name))
         if physics in blank_physics and last is not None:
             return replace(last, values=np.full_like(last.values, np.nan))
-        profile = self._session.segment_profile(component, start, end, physics=physics, sampling=sampling)
+        if name in self._unread_lines:
+            return None
+        try:
+            profile = (self._session.cut_line_profile(component, start, end, physics=physics, side=side)
+                       if len(start) == 2 else
+                       self._session.segment_profile(component, start, end, physics=physics, sampling=sampling))
+        except ValueError as exc:
+            if not side[0]:
+                raise
+            self._unread_lines.add(name)
+            self._emit(LogEvent('warning', f"line curve '{name}': not recorded in the snapshots ({exc})"))
+            return None
         if physics in blank_physics:
             profile = replace(profile, values=np.full_like(profile.values, np.nan))
         self._last_reads[('segment', name)] = profile
@@ -3283,21 +3297,19 @@ class _SnapshotRecorder:
 
 
 def _segment_curves(session, available, emit):
-    """[(curve name, physics, component, start, end, sampling)] of the line curves a snapshot records
-    (Snapshot.segments): every 3D segment and, for fields on tetrahedra, the lines in a z cut as the segment at that
-    height, since the stored cut holds samples of the solution only. A curve whose field this study does not offer or
-    whose line does not evaluate is skipped with a warning."""
-    if session.domain.dimensions != 3:
-        return []
+    """[(curve name, physics, component, start, end, sampling, (interface, projection))] of the line curves a snapshot
+    records (Snapshot.segments): every 3D segment and, for fields on element meshes, every line (on tetrahedra as the
+    segment at the height of its z cut), since the stored field holds samples of the solution only. A curve whose field
+    this study does not offer or whose line does not evaluate is skipped with a warning."""
     segments = []
     for curve in session.spec.analytic_curves:
         physics, _, component = curve.field.partition('.')
         segment = is_segment_3d(curve.line)
-        if curve.target != 'line' or not (segment or field_on_tetrahedra(session.spec, physics)):
+        if curve.target != 'line' or not (segment or field_on_elements(session.spec, physics)):
             continue
         try:
             start, end = line_endpoints(curve.line, session.parameters)
-            if not segment:
+            if not segment and session.domain.dimensions == 3:
                 height = cut_plane(line_plane(curve, session.parameters), session.domain.size_z)[1]
                 start, end = (*start, height), (*end, height)
         except ValueError as exc:
@@ -3307,7 +3319,8 @@ def _segment_curves(session, available, emit):
             emit(LogEvent('warning', f"line curve '{curve.name}': field '{curve.field}' is not available in this "
                                      'study, so the snapshots hold no profile of it'))
             continue
-        segments.append((curve.name, physics, component, start, end, curve.sampling))
+        segments.append((curve.name, physics, component, start, end, curve.sampling,
+                         (curve.interface, curve.projection)))
     return segments
 
 

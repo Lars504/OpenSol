@@ -245,11 +245,7 @@ def interface_line_profile(spec, parameters, interface_name, field_data, start, 
     'normal' / 'tangential': field_data is the x component, partner_data the y one (partner_component), sampled alike
     and projected on that normal / its tangent. Native polar / spherical FieldData (mapped_centres) are read on their
     cells; a resampled polar image as pixels (its NaN outside the sector skipped)."""
-    selection = next((item for item in spec.selections if item.name == interface_name), None)
-    if selection is None or selection.kind != 'interface':
-        raise ValueError(f"no interface selection named {interface_name!r}")
-    if projection and projection not in INTERFACE_PROJECTIONS:
-        raise ValueError(f"projection must be '' or one of {', '.join(INTERFACE_PROJECTIONS)}, got {projection!r}")
+    check_projection(projection)
     if projection and partner_data is None:
         raise ValueError(f"projection '{projection}' needs the y component's FieldData (partner_data)")
     values = np.asarray(field_data.values, dtype=np.float64)
@@ -270,29 +266,58 @@ def interface_line_profile(spec, parameters, interface_name, field_data, start, 
     distance = np.linspace(0.0, length, n_samples)
     positions = start + (distance / length)[:, None] * (end - start)
     resolved = resolve_geometry(spec, parameters)
-    names = interface_objects(spec, selection)
-    outlines = [object_outline(name, resolved, SAMPLE_SPACING * finest, frame.inside) for name in names]
-    owners = np.concatenate([np.full(points.shape[0], index) for index, (points, _, _) in enumerate(outlines)])
-    if owners.size == 0:
-        raise ValueError(f"interface selection '{interface_name}' has no outline inside the field window")
-    outline_points = np.concatenate([points for points, _, _ in outlines])
-    outline_normals = np.concatenate([normals for _, normals, _ in outlines])
-    from scipy.spatial import cKDTree   # no (samples x outline) distance blocks: ~GBs at large outlines
-    nearest = np.asarray(cKDTree(outline_points).query(positions)[1], dtype=np.int64)
+    side, names, owners, normals = nearest_outline(spec, interface_name, resolved, positions, SAMPLE_SPACING * finest,
+                                                   frame.inside)
     samples = np.full(n_samples, np.nan)
     for index, name in enumerate(names):
-        mine = np.flatnonzero(owners[nearest] == index)
+        mine = np.flatnonzero(owners == index)
         if not mine.size:
             continue
-        side_cells = frame.side_cells(name, resolved, selection.side) & readable
-        stencil = _stencil(positions[mine], outline_normals[nearest[mine]], np.zeros(mine.size), selection.side,
-                           frame, side_cells)
+        side_cells = frame.side_cells(name, resolved, side) & readable
+        stencil = _stencil(positions[mine], normals[mine], np.zeros(mine.size), side, frame, side_cells)
         one_sided = stencil.one_sided(values[stencil.cells_x, stencil.cells_y])
         if projection:
             one_sided = stencil.projected(one_sided, stencil.one_sided(
                 partner_values[stencil.cells_x, stencil.cells_y]), projection)
         samples[mine] = one_sided
     return distance, samples, (positions[:, 0], positions[:, 1])
+
+
+def check_projection(projection):
+    """ValueError unless projection is '' or one of INTERFACE_PROJECTIONS."""
+    if projection and projection not in INTERFACE_PROJECTIONS:
+        raise ValueError(f"projection must be '' or one of {', '.join(INTERFACE_PROJECTIONS)}, got {projection!r}")
+
+
+def nearest_outline(spec, interface_name, resolved, positions, spacing, inside) -> tuple:
+    """(side 'inside' | 'outside', names of the domain objects of 'interface' selection interface_name, index of the
+    object per position, its outward unit normal (n, 2) there) at the outline sample (object_outline, at most
+    `spacing` [m] apart) nearest each position (n, 2)."""
+    selection = next((item for item in spec.selections if item.name == interface_name), None)
+    if selection is None or selection.kind != 'interface':
+        raise ValueError(f"no interface selection named {interface_name!r}")
+    names = interface_objects(spec, selection)
+    outlines = [object_outline(name, resolved, spacing, inside) for name in names]
+    owners = np.concatenate([np.full(points.shape[0], index) for index, (points, _, _) in enumerate(outlines)])
+    if owners.size == 0:
+        raise ValueError(f"interface selection '{interface_name}' has no outline inside the field window")
+    from scipy.spatial import cKDTree   # no (samples x outline) distance blocks: ~GBs at large outlines
+    nearest = np.asarray(cKDTree(np.concatenate([points for points, _, _ in outlines])).query(positions)[1],
+                         dtype=np.int64)
+    return selection.side, names, owners[nearest], np.concatenate([normals for _, normals, _ in outlines])[nearest]
+
+
+def side_points(side, normals, positions, step) -> np.ndarray:
+    """positions (n, 2) moved by step [m] into `side` of the outlines with those outward normals."""
+    return positions + _SIDE_SIGNS[side] * step * normals
+
+
+def projected_part(x_values, y_values, normals, projection) -> np.ndarray:
+    """The 'normal' or 'tangential' part of a vector of x / y components at samples with outward normals (the tangent:
+    the normal turned +90 deg)."""
+    if projection == 'normal':
+        return x_values * normals[:, 0] + y_values * normals[:, 1]
+    return y_values * normals[:, 0] - x_values * normals[:, 1]
 
 
 # ---- helpers ----

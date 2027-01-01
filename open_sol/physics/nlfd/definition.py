@@ -24,6 +24,7 @@ from ...model.expressions import is_identifier
 from ...model.geometry import bounding_box, expand_entities
 from ...model.schema import (NONLINEAR_STUDY, OPTIMIZATION_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
                              resolve_values, solver_backend)
+from ...model.shape_contact import contact_of
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end
@@ -1086,33 +1087,28 @@ def _selection_regions(vctx, selection):
     return names, boxes, 'all' in entities
 
 
-def _boxes_overlap(first, second):
-    return first[0] < second[2] and second[0] < first[2] and first[1] < second[3] and second[1] < first[3]
-
-
-def _overlap_reason(first_region, second_region):
+def _overlap_reason(vctx, first_region, second_region):
     """Why two (names, boxes, selects all) selection regions may share cells, None when they cannot."""
-    first_names, first_boxes, first_all = first_region
-    second_names, second_boxes, second_all = second_region
+    first_names, _, first_all = first_region
+    second_names, _, second_all = second_region
     shared = first_names & second_names
     if shared:
         return f"both select {', '.join(sorted(shared))}"
     if first_all or second_all:
         return "one selects 'all'"
-    if any(_boxes_overlap(a, b) for a in first_boxes for b in second_boxes):
-        return 'their bounding boxes intersect'
-    return None
+    met = contact_of(vctx, first_names, second_names)
+    return None if met is None or met.kind == 'touch' else met.text
 
 
 def _media_overlap_issues(vctx, physics_spec, path):
-    """Warning per pair of enabled media of one order that may share cells (shared object, 'all', intersecting boxes)."""
+    """Warning per pair of enabled media of one order that share cells (an object, 'all', overlapping shapes)."""
     issues = []
     for feature_type, order in _MEDIUM_ORDERS.items():
         regions = [(feature, _selection_regions(vctx, feature.selection))
                    for feature in _enabled_features(physics_spec, feature_type)]
         for index, (first, first_region) in enumerate(regions):
             for second, second_region in regions[index + 1:]:
-                reason = _overlap_reason(first_region, second_region)
+                reason = _overlap_reason(vctx, first_region, second_region)
                 if reason is not None:
                     issues.append(Issue('warning', path, f"chi{order} media '{first.name}' and '{second.name}' may "
                                                          f'overlap ({reason}): their tensors add in shared cells, '
@@ -1132,7 +1128,7 @@ def _port_kerr_issues(vctx, physics_spec, path):
             continue
         port_region = _selection_regions(vctx, feature.selection)
         for medium, region in media:
-            if _overlap_reason(port_region, region) is not None:
+            if _overlap_reason(vctx, port_region, region) is not None:
                 issues.append(Issue('warning', feature_path(physics_spec, feature),
                                     f"the line of {feature.type} '{feature.name}' may cross chi3 medium "
                                     f"'{medium.name}': its slab mode is solved without the Kerr permittivity, so at "

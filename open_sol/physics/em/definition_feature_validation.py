@@ -11,9 +11,10 @@ from ...core.mesh import has_uniform_spacing
 from ...core.mirror import MIRROR_SIGNS, plane_wave_mirror_issue
 from ...model.definition_helpers import evaluates_to, validate_points_inside, wavelength_range_issues
 from ...model.expressions import evaluate_scalar
-from ...model.geometry import bounding_box, line_orientation, preview_pixel_centers
+from ...model.geometry import ResolvedShape, line_orientation, preview_pixel_centers
 from ...model.schema import (MODEL_CHECK_ERROR, PERMITTIVITY_PROPERTY_NAMES, Issue, feature_path, model_check_level,
                              refusal_issue, resolve_values)
+from ...model.shape_contact import contact_of
 from .boundaries import PINNED_FACE_TYPES, WALL_SIGNS
 from .definition_common import (FOCUSED_BEAM_FEATURE, _effective_material, _refractive_index, _window_axes,
                                 eigen_only_feature_issues, raw_settings, resolved_solved_wavelengths)
@@ -958,7 +959,7 @@ def _focused_beam_row_messages(vctx, physics_spec, along_axis, position, span, n
     """Refusals of several media or an eps_xy / gyration_z material on a focused beam's line cells and the rows at
     `neighbours` (material preview), errors only: with model_check 'warning' the solve reports what it finds on the
     built cells (FocusedBeamPhasor / BORFocusedBeam._medium), so nothing here; warnings for a pec_domain /
-    conducting_sheet object of the physics whose bounding box reaches the band span x normal_range [m] (the run refuses
+    conducting_sheet object of the physics that reaches the band span x normal_range [m] (the run refuses
     PEC or a sheet on those cells)."""
     messages = []
     strict = model_check_level(vctx.spec) == MODEL_CHECK_ERROR
@@ -983,7 +984,9 @@ def _focused_beam_row_messages(vctx, physics_spec, along_axis, position, span, n
                                               'unrotated, unmagnetised medium', ''))
     along_index = 'xy'.index(along_axis)
     band = [None, None]
-    band[along_index], band[1 - along_index] = tuple(sorted(span)), tuple(normal_range)
+    band[along_index], band[1 - along_index] = tuple(sorted(span)), tuple(sorted(normal_range))
+    rows = ResolvedShape('(rows of the beam)', 'rectangle',
+                         {'x0': band[0][0], 'y0': band[1][0], 'x1': band[0][1], 'y1': band[1][1]})
     for feature in physics_spec.features:
         kind = _FOCUSED_BEAM_REFUSED_FEATURES.get(feature.type)
         if kind is None or not feature.enabled:
@@ -991,9 +994,7 @@ def _focused_beam_row_messages(vctx, physics_spec, along_axis, position, span, n
         for name in vctx.objects(feature.selection):
             if vctx.shapes.get(name) is None:
                 continue   # reported at that feature
-            x0, y0, x1, y1 = bounding_box(name, vctx.shapes)
-            box = ((min(x0, x1), max(x0, x1)), (min(y0, y1), max(y0, y1)))
-            if all(lo <= band_hi and band_lo <= hi for (lo, hi), (band_lo, band_hi) in zip(box, band)):
+            if contact_of(vctx, [name], [rows.name], {**vctx.shapes, rows.name: rows}) is not None:
                 messages.append(('warning', f"may put {kind} cells of '{feature.name}' (object '{name}') on its line "
                                             f'or the {NORMAL_RANGE} rows either side, which '
                                             + ('the run refuses' if strict or kind == 'PEC'

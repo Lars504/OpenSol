@@ -12,7 +12,7 @@ import numpy as np
 
 from .curved3d import p2_geometry, p2_located, p2_reference
 from .elements3d import lagrange_basis_3d, nedelec_basis_3d, reference_coordinates, tetrahedron_geometry
-from .outline_fields import WALL_TOLERANCE, holding_elements, with_own_values
+from .outline_fields import with_own_values
 
 FIRST_CANDIDATES = 8          # nearest centroids of the first k-d tree pass (most points of regular meshes)
 LOCATE_CANDIDATES = 24        # nearest centroids tried per point (sliver-rich meshes may need more)
@@ -21,42 +21,7 @@ BUCKET_ELEMENTS = 4.0         # mean elements per bucket of the box grid that th
 BUCKET_ENTRY_CAP = 16         # bucket entries per element at most (a coarser grid beyond: huge graded elements)
 PAIR_CHUNK = 1 << 21          # (point, candidate) pairs tested per vectorised chunk of the bucket pass
 CURVED_CANDIDATES = 8         # nearest curved elements tried for a point that its straight element's P2 map misses
-UPPER_DIRECTION = (1.0, 0.5698, 0.3247)   # upper_side: along no plane of a regular mesh
 CURVED_BOX_PAD = 1.5          # x the largest edge sagitta: P2 image of a curved element within its padded corner box
-
-
-def upper_side(mesh, points, elements, reference) -> tuple:
-    """(elements, reference) of located points (PointLocator3D.locate of `points` (p, 3)) with one rule where several
-    elements hold a point (a face, an edge or a node; WALL_TOLERANCE): the element a small step along UPPER_DIRECTION
-    enters, so the upper side in x, then y, then z, as a sample on a cell edge of a tensor grid reads the upper cell
-    (on the upper faces of the window: the step turned inwards). Where no element lies there (the surface of a body)
-    the one the step leaves least; equal ones: the lowest number. The found element, first of the nearest centroids,
-    would change with the rounding of the points. A point held by a curved element stays where it was found."""
-    smallest = np.full(len(elements), np.inf)
-    inside = np.flatnonzero(elements >= 0)
-    smallest[inside] = np.minimum(reference[inside].min(axis=1), 1.0 - reference[inside].sum(axis=1))
-    rows = np.flatnonzero(smallest <= WALL_TOLERANCE)
-    if not rows.size:
-        return elements, reference
-    row, element, moved = holding_elements(mesh, elements[rows], reference[rows])
-    low, high = np.array(mesh.window[:3]), np.array(mesh.window[3:])
-    at_top = points[rows] >= high - WALL_TOLERANCE * (high - low)
-    steps = np.where(at_top, -1.0, 1.0) * UPPER_DIRECTION
-    slopes = tetrahedron_geometry(mesh, element).inverse   # d(reference) / d(x) (m, 3, 3)
-    slopes = np.concatenate([-slopes.sum(axis=1, keepdims=True), slopes], axis=1)   # of the 4 barycentric coordinates
-    rates = np.einsum('mfc,mc->mf', slopes, steps[row]) / np.linalg.norm(slopes, axis=2)   # across each face
-    on_face = np.column_stack([1.0 - moved.sum(axis=1), moved]) <= WALL_TOLERANCE
-    left = np.where(on_face, np.maximum(-rates, 0.0), 0.0).sum(axis=1)   # 0: the step stays inside
-    order = np.lexsort((element, np.round(left, 9), row))
-    row, first = np.unique(row[order], return_index=True)
-    chosen = order[first]
-    if mesh.curved:
-        curved = np.zeros(len(rows), dtype=bool)
-        curved[row] = np.add.reduceat(mesh.curved_elements()[element[order]], first, dtype=np.int64) > 0
-        row, chosen = row[~curved[row]], chosen[~curved[row]]
-    elements, reference = np.array(elements), np.array(reference)
-    elements[rows[row]], reference[rows[row]] = element[chosen], moved[chosen]
-    return elements, reference
 
 
 class PointLocator3D:

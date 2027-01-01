@@ -373,7 +373,7 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
               tip='How many copies along y, counting the base object.'),
         Param(name='pitch_x', kind='float', default=1e-6, label='Pitch x', unit='m', min=0.0, min_exclusive=True,
               help='Displacement between neighbouring copies along x: copy (i, j) is the base moved by (i pitch_x, j '
-                   'pitch_y). Copies whose bounding boxes overlap get a validation warning (they merge into one '
+                   'pitch_y). Copies that overlap get a validation warning (they merge into one '
                    'region).',
               tip='Distance from one copy to the next along x.'),
         Param(name='pitch_y', kind='float', default=1e-6, label='Pitch y', unit='m', min=0.0, min_exclusive=True,
@@ -1844,52 +1844,6 @@ def _moved_values(shape, offset) -> dict:
         if values.get(end) is not None:
             values[end] = values[end] + shift[along]
     return values
-
-
-def array_overlap(name, resolved):
-    """Warning text when neighbouring copies of resolved array `name` have overlapping bounding boxes (they may merge
-    into one region), else None."""
-    values = _shape(name, resolved).values
-    base = values['inputs'][0]
-    x0, y0, x1, y1 = bounding_box(base, resolved)
-    z_lo, z_hi = z_extent(base, resolved)
-    spans = (('x', x1 - x0, values['pitch_x'], values['nx']), ('y', y1 - y0, values['pitch_y'], values['ny']),
-             ('z', z_hi - z_lo, values.get('pitch_z'), values['nz']))
-    overlaps = [f'{axis} (bounding box {width:.4g} m, pitch_{axis} {pitch:.4g} m)'
-                for axis, width, pitch, count in spans if count > 1 and width > pitch]
-    if not overlaps:
-        return None
-    return (f"copies of '{base}' overlap along {' and '.join(overlaps)}: overlapping copies merge into one region; "
-            f"raise the pitch if they should stay apart")
-
-
-def varied_overlap(name, resolved):
-    """Warning text when copies of resolved array of varying copies `name` overlap (bounding boxes, circles by their
-    distance), so that they may merge into one region, else None."""
-    copies = _shape(name, resolved).values['inputs']
-    boxes = np.array([(*bounding_box(item, resolved), *z_extent(item, resolved)) for item in copies])
-    round_ones = np.array([(shape.values['cx'], shape.values['cy'], shape.values['r'])
-                           if (shape := resolved[item]).kind == 'circle' and is_plain(shape) else (np.nan,) * 3
-                           for item in copies])
-    order = np.argsort(boxes[:, 0], kind='stable')
-    boxes, round_ones = boxes[order], round_ones[order]
-    ends = np.searchsorted(boxes[:, 0], boxes[:, 2])   # copies that begin before each one ends along x
-    slack = 1e-9 * np.max(np.abs(boxes[:, :4]))   # copies that touch
-    pairs = []
-    for one in range(len(copies)):
-        others = np.arange(one + 1, ends[one])
-        box, near = boxes[one], boxes[others]
-        meet = (near[:, 0] < box[2] - slack) & (near[:, 1] < box[3] - slack) & (near[:, 3] > box[1] + slack) \
-            & (near[:, 4] < box[5]) & (near[:, 5] > box[4])
-        apart = np.hypot(*(round_ones[others, :2] - round_ones[one, :2]).T) >= (round_ones[others, 2]
-                                                                               + round_ones[one, 2]) - slack
-        pairs += [(copies[order[one]], copies[order[other]]) for other in others[meet & ~apart].tolist()]
-    if not pairs:
-        return None
-    shown = '; '.join(f"'{one}' and '{other}'" for one, other in pairs[:3])
-    return (f"{len(pairs)} pair{'s' if len(pairs) > 1 else ''} of copies overlap (bounding boxes): {shown}"
-            f"{'; ...' if len(pairs) > 3 else ''}: overlapping copies merge into one region; raise the pitch if they "
-            'should stay apart')
 
 
 def _check_prism_3d(kind_name, values):

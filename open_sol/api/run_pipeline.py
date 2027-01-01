@@ -988,6 +988,8 @@ def _curve_errors(results, sweep, study_summary):
                 profile = results._line_profile(curve, parameters)
                 final[curve.name] = curve_error(profile.samples, line_cell_curve_values(
                     curve.expression, parameters, profile.start, profile.end, profile.centres, z=profile.height))
+                if profile.note:
+                    final[curve.name]['note'] = profile.note
             else:
                 if curve.target not in data.results:
                     raise KeyError(f'no result {curve.target!r} in this run')

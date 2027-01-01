@@ -132,9 +132,11 @@ class TetrahedraAccess(ElementAccess):
         return LineProfile(physics, component, distance, values, tuple(centres.T.copy()), start, end,
                            self.field_info(physics, component), self.view.time, renderer.time_label())
 
-    def cut_line_profile(self, physics, component, start, end, plane):
+    def cut_line_profile(self, physics, component, start, end, plane, interface='', projection='', spec=None):
         """segment_profile along the line, at exactly the position of the plane (the cuts of field() lie on the nearest
-        lattice plane)."""
+        lattice plane); no interface (2D models only)."""
+        if interface:
+            self._unsupported('the side of an interface selection along a line')
         axis, position = cut_plane(plane, self.domain.size_z)
         ends = []
         for point in (start, end):

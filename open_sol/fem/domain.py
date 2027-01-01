@@ -10,10 +10,12 @@ from ..core.material_grid import MaterialGrid
 from ..core.metric import CARTESIAN
 from .assembly import element_areas
 from .dofs import lagrange_dofs
+from .line_points import LINES_KEPT, sample_line
 from .mesher import clamp_into_window
 from .sampling import Location, LocatedPoints, locator, quadrature_samples
 
 LOCATE_CACHE_POINTS = 2 ** 21   # located points + sampler point equivalents kept per domain (~150 MB host with P2)
+LINE_STEPS = 192                # line_points: steps over the longest window side, as on tetrahedra
 
 
 def _digest(array) -> bytes:
@@ -47,6 +49,7 @@ class TriangleDomain:
         self._located = {}         # (kind, geometry order, ..., digest) -> located() / quadrature_located() result
         self._located_points = 0   # point equivalents held in _located (located sets + sampling operators)
         self._identity = {}        # (id(read-only points), geometry order) -> (points, _located key)
+        self._lines = {}           # (start, end, geometry order) -> line_points, last used last
 
     @property
     def xp(self):
@@ -122,6 +125,24 @@ class TriangleDomain:
         if isinstance(points, np.ndarray) and not points.flags.writeable and key in self._located:
             self._identity[(id(points), order)] = (points, key)   # the entry holds the array: its id stays unique
         return located
+
+    def line_points(self, start, end, geometry_order: int = 2) -> tuple:
+        """(distance from start [m] (n,), points (n, 2) [m], their Location), read-only, of line_points.sample_line: at
+        least LINE_STEPS steps over the longest window side, closer where the elements are smaller. Kept per line."""
+        order = int(geometry_order)
+        key = (*(float(value) for point in (start, end) for value in point), order)
+        held = self._lines.pop(key, None)
+        if held is None:
+            def locate(points):
+                location = locator(self.mesh, order).locate(points)
+                return location.element, location.reference
+            distance, points, *located = sample_line(self.mesh, locate, key[:2], key[2:4],
+                                                     max(self.size_x, self.size_y) / LINE_STEPS)
+            while len(self._lines) >= LINES_KEPT:
+                self._lines.pop(next(iter(self._lines)))
+            held = distance, points, Location(*located)
+        self._lines[key] = held
+        return held
 
     def quadrature_located(self, degree, elements, geometry_order: int = 2) -> tuple:
         """(QuadratureSamples (read-only), their LocatedPoints) of the elements selected by bool `elements`, remembered

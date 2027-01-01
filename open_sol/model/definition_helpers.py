@@ -20,7 +20,7 @@ from ..solvers.pcg import CG_ITERATIONS_PER_AXIS_CELL, SOLVER_DTYPE_NAMES, auto_
 from ..solvers.roles import SolverRole, resolved_precision
 from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, Expression, ExpressionError, evaluate_scalar,
                           referenced_names)
-from .geometry import (bounding_box, domain_object_rasterizer, domain_size_z, expand_entities, material_selections,
+from .geometry import (domain_object_rasterizer, domain_size_z, expand_entities, material_selections,
                        perimeter_weights, point_z, preview_pixel_centers)
 from .schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, PERMITTIVITY_PROPERTY_NAMES,
                      TIME_DEPENDENT_STUDY, Issue, Param, feature_path, known_physics, model_check_level, refusal_issue,
@@ -253,30 +253,19 @@ def _unmirrored_consequence(name) -> str:
             '(x 2) count a mirror image it does not have, and so do the sources it hands to other physics')
 
 
-def _boxes_intersect(first_box, second_box):
-    """True when two (x0, y0, x1, y1) boxes share interior area (touching edges do not count)."""
-    return (first_box[0] < second_box[2] and second_box[0] < first_box[2]
-            and first_box[1] < second_box[3] and second_box[1] < first_box[3])
-
-
 def held_object_conflicts(vctx, physics_spec, held_types, perimeter_types, path):
     """Warning per pair of enabled features, at least one of held_types, whose objects may share cells: a shared
-    object or 'all', or (two held features) intersecting bounding boxes. Held cells ignore perimeter_types."""
-    regions = []   # (feature, object names, bounding boxes, selects 'all')
+    object or 'all', or (two held features) shapes that overlap (shape_contact). Held cells ignore perimeter_types."""
+    from .shape_contact import contact_of
+    regions = []   # (feature, object names, selects 'all')
     for feature, entities in enabled_feature_entities(vctx, physics_spec, held_types | perimeter_types):
         object_names = [name for name in entities if name in vctx.shapes]
-        boxes = []
-        for name in object_names:
-            try:
-                boxes.append(bounding_box(name, vctx.shapes))
-            except (KeyError, ValueError):   # a failed sub-object (reported by the geometry checks)
-                continue
         selects_all = 'all' in entities
         if object_names or selects_all:
-            regions.append((feature, set(object_names), boxes, selects_all))
+            regions.append((feature, set(object_names), selects_all))
     issues = []
-    for index, (first, first_names, first_boxes, first_all) in enumerate(regions):
-        for second, second_names, second_boxes, second_all in regions[index + 1:]:
+    for index, (first, first_names, first_all) in enumerate(regions):
+        for second, second_names, second_all in regions[index + 1:]:
             first_held, second_held = first.type in held_types, second.type in held_types
             if not (first_held or second_held):
                 continue
@@ -285,11 +274,11 @@ def held_object_conflicts(vctx, physics_spec, held_types, perimeter_types, path)
                 reason = f"both select {', '.join(sorted(shared_names))}"
             elif first_all or second_all:
                 reason = "one selects 'all'"
-            elif first_held and second_held and any(_boxes_intersect(first_box, second_box)
-                                                    for first_box in first_boxes for second_box in second_boxes):
-                reason = 'their bounding boxes intersect'
             else:
-                continue
+                met = contact_of(vctx, first_names, second_names) if first_held and second_held else None
+                if met is None or met.kind == 'touch':
+                    continue
+                reason = met.text
             if first_held and second_held:
                 consequence = f"the later one ('{second.name}') holds the shared cells"
             else:

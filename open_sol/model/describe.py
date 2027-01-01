@@ -821,11 +821,13 @@ _SPEC_FIELD_HELP = {
                               'distinct points (the Line profile tab plots field along it). 3D models also take a 3D '
                               'segment [x0, y0, z0, x1, y1, z1] in any direction, sampled from the whole volume (see '
                               'sampling; no mirror unfolding; plane stays null). Every snapshot stores its profile, on '
-                              'tetrahedra that of every line, so saved runs show the same curve. Tetrahedra: the '
-                              "solution itself (each element's shape functions) at the sample points, half a step "
-                              'of the cut lattice apart or closer: at least two points per element along the line, at '
-                              'most 4000. A point on an element face or a material boundary reads the upper side '
-                              '(larger x, then y, then z), a point outside the window or the mesh gives NaN.',
+                              'triangles and tetrahedra that of every line, so saved runs show the same curve. '
+                              "Triangles and tetrahedra: the solution itself (each element's shape functions) at the "
+                              'sample points, 1/192 of the longest window side apart or closer: at least two points '
+                              'per element along the line, at most 4000. A point on an element edge or a material '
+                              'boundary reads the upper side (larger x, then y, then z), a point outside the window '
+                              'or the mesh gives NaN. Runs saved before triangles had this read their stored picture, '
+                              'as the title of the figure says: compute again.',
     'AnalyticCurveSpec.sampling': "Target 'line' with a 3D segment only: 'nearest' (default: the containing cell, "
                                   "curve_error at those cell centres) or 'trilinear' (between the 8 surrounding cell "
                                   'centres, constant in the outer half cells; curve_error at the sample points, so an '
@@ -833,7 +835,7 @@ _SPEC_FIELD_HELP = {
                                   'error). On tetrahedra it changes nothing (see line).',
     'AnalyticCurveSpec.field': "Target 'line' only: output field 'physics.component' (e.g. 'heat.T') sampled along the "
                                'line from the final state (or the snapshot) in the containing cells (on a cell edge: '
-                               'the upper cell); on tetrahedra at the points themselves (see line).',
+                               'the upper cell); on triangles and tetrahedra at the points themselves (see line).',
     'AnalyticCurveSpec.x_column': "'table' targets only: numeric column used as the abscissa x of the curve and the "
                                   "plot (rows sorted by it); '' = the 0-based row index. series names the plotted "
                                   'column.',
@@ -847,7 +849,7 @@ _SPEC_FIELD_HELP = {
                                   "label, whole or its text before ':' (e.g. 'mode 2', 'resonance 1', 'lambda = 1550 "
                                   "nm'), also without its mirror parity tag ('mode 2' for 'mode 2 [x_lo symmetric]'); "
                                   'it must match one snapshot; null = the final state. field must be stored (a 3D '
-                                  'segment, or tetrahedra: any field).',
+                                  'segment, or triangles and tetrahedra: any field).',
     'AnalyticCurveSpec.tolerance': 'Optional number >= 0 or null: largest accepted summary.json curve_error max '
                                    '(max |simulated - analytic| / ptp(analytic) at the simulated samples: an absolute '
                                    'temperature is judged against its rise; target sweep: relative per swept value; a '
@@ -861,7 +863,8 @@ _SPEC_FIELD_HELP = {
                                    'slot-waveguide sidewall). field is one component, or with projection the x '
                                    'component of an in-plane vector. Polar / spherical: live Results read the (r, '
                                    'angle) cells, saved ones and snapshots the image over the sector box (first order '
-                                   'at the outline).',
+                                   'at the outline). Triangles: the solution in the elements of that side at the '
+                                   'points of the line (see line), NaN at a point that lies on the other side.',
     'AnalyticCurveSpec.projection': f"With interface only: '' (field as it is) | {' | '.join(INTERFACE_PROJECTIONS)}: "
                                     'field names the x component of an in-plane vector (e.g. em.ex_re; its y partner '
                                     'em.ey_re by x -> y), both read one-sided and projected on the nearest outline '
@@ -1917,8 +1920,8 @@ _RESULTS_NOTES = (
         '(native polar / spherical cells also .../mapped_x and .../mapped_y, the float64 drawing-plane centres); '
         'without them the values are nearest-cell resampled on uniform pixels over extent; 3D models add '
         'snapshot/<index>/cut<c>/<physics>.<component>/... per stored cut and snapshot/<index>/segment/<curve '
-        'name>/distance, values, centre_x, centre_y, centre_z (float64) per 3D-segment line curve (tetrahedra: '
-        'per line curve).',
+        'name>/distance, values, centre_x, centre_y, centre_z (float64) per 3D-segment line curve (triangles, '
+        'without centre_z, and tetrahedra: per line curve).',
         "metadata: 0-d unicode JSON string (json.loads(str(npz['metadata']))) {format (open_sol.results), version "
         '(2; 1 in older files, which hold images of polar / spherical fields), fields {key: '
         '{physics, component, info {name, label, unit, signed, cmap, primary}, time, time_label, '

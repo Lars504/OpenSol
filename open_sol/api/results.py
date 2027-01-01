@@ -22,8 +22,8 @@ from ..core.wavelengths import wavelength_label
 from ..io.model_io import export_volume
 from ..io.results_io import ResultsData, arrays_hint, load_results, save_results
 from ..model.analytic import (CURVE_RESULT_KINDS, FFT_SERIES, RATIO_SERIES, band_rows, built_parameters,
-                              complete_band_gaps, derived_curve_plots,
-                              feature_curve, field_plane_height, is_segment_3d, line_curve, line_endpoints, line_plane,
+                              complete_band_gaps, derived_curve_plots, feature_curve, field_on_elements,
+                              field_plane_height, is_segment_3d, line_curve, line_endpoints, line_plane,
                               snapshot_index, split_key, sweep_derived_xy, sweep_overlay_xy, sweep_quantities,
                               sweep_richardson, sweep_table_xy, table_xy)
 from ..model.field_data import CUTS_ARE_SAMPLED, finer_picture
@@ -32,7 +32,7 @@ from ..model.parameter_study import histogram_xy, table_rows
 from ..io.run_status import read_run_status, run_status_lines
 from ..model.scene_3d import build_scene, object_cut_targets
 from ..model.schema import get_registry
-from ..model.session import (VOLUME_MAX_BYTES, analysis_data, display_data, live_snapshot_index,
+from ..model.session import (PICTURE_READ, VOLUME_MAX_BYTES, analysis_data, display_data, live_snapshot_index,
                              stored_line_profile)
 from ..model.study import LogEvent, not_solved_text, release_session, sweep_value_spec
 from ..model.study_sectors import ordered_sector_specs
@@ -101,9 +101,9 @@ class _SnapshotRecord:
 
 @dataclass
 class _CurveProfile:
-    """Field profile along a line curve: containing-cell samples (tetrahedra: the solution at the sample points) at
+    """Field profile along a line curve: containing-cell samples (element meshes: the solution at the sample points) at
     distance [m] from start, the sampled cell centres or points (x, y; a 3D segment also z), FieldInfo, height = the z
-    of a 2D line's 3D cut (None otherwise), figure title."""
+    of a 2D line's 3D cut (None otherwise), figure title, note = why it is not the solution itself ('' = it is)."""
     start: tuple
     end: tuple
     distance: np.ndarray
@@ -112,6 +112,7 @@ class _CurveProfile:
     info: object
     height: float | None
     title: str
+    note: str = ''
 
 
 class TableRows(list):
@@ -1290,24 +1291,28 @@ class Results(ResultsPages):
 
     def _line_profile(self, curve, parameters):
         """_CurveProfile of the field along a line curve: final state (its plane) or its snapshot; the figure and
-        curve_error share it. 3D segments, and every line on tetrahedra, read the solution (_solution_profile), other
-        lines the cells of the cut."""
+        curve_error share it. 3D segments, and every line on triangles and tetrahedra, read the solution
+        (_solution_profile), other lines the cells of the field. Where an element mesh's run holds no such profile the
+        stored picture is read, as note and title say."""
         start, end = line_endpoints(curve.line, parameters)
         title = f'{curve.field} along {curve.name}'
         if curve.snapshot is not None:
             stored = self._stored_snapshots()
             index = snapshot_index(curve.snapshot, [snapshot.label for snapshot in stored])
             title += f" ({stored[index].label or f't = {stored[index].time:.6g} s'})"
-        profile = None if curve.interface else self._solution_profile(
-            curve, start, end, line_plane(curve, parameters), None if curve.snapshot is None else index)
+        side = ''
+        if curve.interface:
+            side = f' ({curve.interface} side)' + (f', {curve.projection} part' if curve.projection else '')
+        profile = self._solution_profile(curve, start, end, line_plane(curve, parameters),
+                                         None if curve.snapshot is None else index)
         if profile is not None:
-            segment = len(start) == 3
+            height = profile.start[2] if len(profile.start) > len(start) else None
             return _CurveProfile(start, end, profile.distance, profile.values, profile.centres[:len(start)],
-                                 profile.info, None if segment else profile.start[2], title)
+                                 profile.info, height, title + side)
         if is_segment_3d(curve.line) or (curve.plane is not None and curve.snapshot is not None):
             where = 'the final state' if curve.snapshot is None else f'snapshot {index}'
             raise ValueError(f"{where} holds no profile of line curve '{curve.name}' (snapshots store the 3D segments, "
-                             'and on tetrahedra every line, of the line curves of the model they ran; an older run '
+                             'and on element meshes every line, of the line curves of the model they ran; an older run '
                              'may hold none)')
         keys = line_curve_field_keys(curve)   # projected: the y component too
         if curve.snapshot is None:
@@ -1327,34 +1332,35 @@ class Results(ResultsPages):
             distance, samples, (centre_x, centre_y) = interface_line_profile(
                 self.spec, parameters, curve.interface, field_data, start, end,
                 partner_data=fields[-1] if curve.projection else None, projection=curve.projection)
-            title += f' ({curve.interface} side)'
             if curve.projection:
                 info = projected_info(info, curve.projection)
-                title += f', {curve.projection} part'
         else:
             distance, samples, centre_x, centre_y = line_profile(field_data.values, field_data.extent, start, end,
                                                                  field_data.x_centers, field_data.y_centers)
-        return _CurveProfile(start, end, distance, samples, (centre_x, centre_y), info,
-                             field_plane_height(field_data), title)
+        note = PICTURE_READ if field_on_elements(self.spec, split_key(curve.field, 'physics.component')[0]) else ''
+        return _CurveProfile(start, end, distance, samples, (centre_x, centre_y), info, field_plane_height(field_data),
+                             title + side + (' (read from the picture)' if note else ''), note)
 
     def _solution_profile(self, curve, start, end, plane, index):
         """LineProfile of a line curve from the solution: of the live state, else the one stored with snapshot `index`
-        (None: the snapshot of the saved state); None where there is none (a line in a cut of a mesh whose cells the
-        cut holds, a run saved before)."""
+        (None: the snapshot of the saved state); None where there is none (a tensor mesh: the field holds the cells; a
+        run saved before profiles were stored)."""
         physics, component = split_key(curve.field, 'physics.component')
+        side, final = (curve.interface, curve.projection), index is None
         if index is None:
             self._check_solved(physics)
             if self.is_live and len(start) == 3:
                 return self.session.segment_profile(component, start, end, physics=physics, sampling=curve.sampling)
             if self.is_live:
-                return self.session.cut_line_profile(component, start, end, physics=physics, plane=plane)
+                return self.session.cut_line_profile(component, start, end, physics=physics, plane=plane, side=side,
+                                                     spec=self.spec)
         stored = self._stored_snapshots()
         if not stored:
             return None
         if index is None:
             live = live_snapshot_index(stored)
             index = len(stored) - 1 if live is None else live
-        return stored_line_profile(stored[index], curve.name, curve.field, start, end)
+        return stored_line_profile(stored[index], curve.name, curve.field, start, end, side=side, drawn_half=final)
 
     def _brightest_frequency(self, key, physics, feature, n_frequencies):
         """Index of the largest max DFT intensity of the monitor quantity (from the summary digest, else fetched per
