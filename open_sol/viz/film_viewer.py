@@ -16,7 +16,7 @@ from .film_scene import (BULK_COLOR, ENERGY_BELOW, ENERGY_COLORS, LIGHT_COLOR, M
                          THICKNESS_COLORS, VORTEX_COLORS, VORTEX_SHAPES, VORTEX_TURNS, WARMTH_COLORS, WAVE_COLORS,
                          FilmScene)
 from .mode_player import length_scale
-from .page_common import figure_rules, figure_settings, render_page, write_page
+from .page_common import figure_rules, figure_settings, write_data_page
 
 TEMPLATE_FILE = 'film_viewer.html'
 DATA_MARKER = '/*__FILM_DATA__*/null'
@@ -381,7 +381,7 @@ def _snapshots(scene, nodes, room, notes):
 
 def write_film_viewer(path, scene, title=None, subtitle='', figure=None) -> str:
     """Write the page of a FilmScene; returns the path (.html added when missing). figure: film_figure's."""
-    return write_page(path, render_page(TEMPLATE_FILE, DATA_MARKER, film_page_data(scene, title, subtitle, figure)))
+    return write_data_page(path, TEMPLATE_FILE, DATA_MARKER, film_page_data(scene, title, subtitle, figure))
 
 
 def film_viewer_from_results(results, path, key, title=None, figure=None) -> str:

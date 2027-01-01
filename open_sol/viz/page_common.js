@@ -33,6 +33,10 @@ const CMAP_CHOICES = {
   diverging: [['coolwarm', 'Cool–warm'], ['rdbu', 'Blue–red'], ['puor', 'Purple–orange'], ['icefire', 'Ice–fire (dark middle)'], ['seismic', 'Seismic (vivid)']],
 };
 
+// what is remembered per file goes by the path of the file: inside a page that shows several (viz.run_page) the address
+// is 'about:srcdoc', its base that of the file
+function pagePath() { return new URL(document.baseURI).pathname; }
+
 // ---------- camera: vector math and the orbit matrices (the orbit frame and the fit are the page's) ----------
 function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
 function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
@@ -511,7 +515,7 @@ function drawColorbar(c, { lo, hi, logScale, label, unit, stops, named = false, 
 // the colour bar, the field page's material legend and scale bar. offset = CSS px from the part's home place, remembered
 // per file like the limits; box = where it was last drawn (device px), null while it is not shown
 function movablePart(name) {
-  const storeKey = name + ':' + location.pathname, v = storedJson(storeKey);
+  const storeKey = name + ':' + pagePath(), v = storedJson(storeKey);
   return { storeKey, box: null,
     offset: Array.isArray(v) && v.length === 2 && v.every((n) => typeof n === 'number' && isFinite(n)) ? v : [0, 0] };
 }

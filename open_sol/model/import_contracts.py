@@ -316,11 +316,12 @@ CONTRACTS = (
     Contract('gui_on_top', 'gui is imported by nothing outside gui', importers=('*',), never=tree('gui'),
              skip=tree('gui')),
     Contract('api_importers', 'the api package is imported only by the package root, __main__ and mesh_study (gui, '
-             'model.selftests_mesh, _progress, _surrogate and _time inside functions)',
+             'model.selftests_film_page, _mesh, _progress, _surrogate and _time inside functions)',
              importers=('*',), never=tree('api'),
              skip=('__init__', '__main__') + tree('api', 'mesh_study'),
              allowed=(('gui.*', 'api.*', 'function'), ('web.*', 'api.*', 'function'),
                       ('method_compare.child', 'api.*', 'function'),   # the process of one case
+                      ('model.selftests_film_page', 'api.*', 'function'),
                       ('model.selftests_mesh', 'api.*', 'function'),
                       ('model.selftests_progress', 'api.*', 'function'),
                       ('model.selftests_surrogate', 'api.*', 'function'),
