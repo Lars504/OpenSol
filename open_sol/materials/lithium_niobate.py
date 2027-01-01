@@ -76,7 +76,8 @@ LITHIUM_NIOBATE_Z_CUT = Material(
                 'library eps_dc_zz). Pockels coefficients of a field along the optic axis '
                 '(electrostatics_em_pockels in 3D models, E_z): pockels_r33 = r33 (n_e, E_z of the light), '
                 'pockels_r13 = pockels_r23 = r13 (n_o), clamped (r^S); 2D models have no E_z and ignore them. Not '
-                'included: an in-plane applied field acts through r22 (opposite signs on n_xx and n_yy) and r51, which '
+                'included: an in-plane applied field acts through r22 (opposite signs on n_xx and n_yy) and r51, '
+                'which '
                 'depend on how the crystal X axis lies in the plane; a crystal entry carries them.',
     summary='Z-cut lithium niobate film at 1550 nm: refractive index 2.138 for the electric field along z (out of '
             'the plane), 2.211 in the plane, with the small absorption of the bulk crystal.\n\n'
@@ -141,7 +142,8 @@ LITHIUM_NIOBATE_X_CUT_ANNEALED = variant(
 LITHIUM_NIOBATE_X_CUT_AS_SLICED = variant(
     LITHIUM_NIOBATE_X_CUT, 'lithium_niobate_x_cut_as_sliced', 'bonded film, not annealed, absorbs 1.5 dB/m',
     description='X-cut lithium niobate film as delivered on its wafer (ion-sliced), without an anneal after the '
-                'etch: differs from lithium_niobate_x_cut only by sigma_e, the absorption of about 1.5 dB/m (0.35 1/m) '
+                'etch: differs from lithium_niobate_x_cut only by sigma_e, the absorption of about 1.5 dB/m (0.35 '
+                '1/m) '
                 f'at 1.55 um {_ABSORPTION_SOURCE}An oxygen anneal brings it down to '
                 f'lithium_niobate_x_cut_annealed.{_ABSORPTION_RANGE}',
     summary='X-cut lithium niobate film as bought, still with the damage of the film transfer: as Lithium niobate x '
@@ -161,19 +163,23 @@ LITHIUM_NIOBATE_PYROELECTRIC = -8.3e-5    # [C/(m^2 K)]
 
 _FORMULA_TEXT = (
     'n_o and n_e from the Zelmon et al. 1997 formulas of the congruent crystal (0.4-5.0 um, 21 C; within 8e-4 of '
-    'independent indices at 0.85-1.31 um; an erratum of 2026 was not opened). No table (an nk_fit entry would drop the '
+    'independent indices at 0.85-1.31 um; an erratum of 2026 was not opened). No table (an nk_fit entry would drop '
+    'the '
     'extraordinary value). At another wavelength, with a parameter lam_um in um: n_o^2 = '
-    f'{sellmeier_text(1.0, _ORDINARY_TERMS)}, n_e^2 = {sellmeier_text(1.0, _EXTRAORDINARY_TERMS)}. Crystal doped with '
+    f'{sellmeier_text(1.0, _ORDINARY_TERMS)}, n_e^2 = {sellmeier_text(1.0, _EXTRAORDINARY_TERMS)}. Crystal doped '
+    'with '
     '5 % MgO has an n_e lower by about 0.009: not in the library. ')
 _ONE_WAVELENGTH_TEXT = (
     'The values hold at one wavelength: shg_overlap of em_modes solves pump and harmonic with the same material, so '
     'its phase mismatch and poling period are wrong with any lithium niobate entry. Solve 1.55 um and 775 nm as two '
     'runs with their own entries and take the mismatch from the two n_eff. ')
 _PHOTOREFRACTIVE_TEXT = (
-    'Not included, because no solver reads them and no value was found at 775 or 1550 nm: the photovoltaic current and '
+    'Not included, because no solver reads them and no value was found at 775 or 1550 nm: the photovoltaic current '
+    'and '
     'the photoconductivity, which make a lit film charge up and shift its index. What was measured: a '
     'photoconductivity per intensity of 8.6e-19 m/(ohm W) (+- 1.4e-19) in undoped congruent bulk crystal at '
-    '514 nm (Bazzan et al., Crystals 10, 461 (2020)), and a decay with four time constants from 21 ms to 6.8 s (pump at 771 nm) and 26 ms to '
+    '514 nm (Bazzan et al., Crystals 10, 461 (2020)), and a decay with four time constants from 21 ms to 6.8 s '
+    '(pump at 771 nm) and 26 ms to '
     '28 s (1549 nm) in a 400 nm z-cut film (Jiang et al., Opt. Lett. 42, 3267 (2017)); another film took hours '
     '(arXiv:2409.12354). They change by orders of magnitude with iron content and film process: measure your own. ')
 
@@ -190,24 +196,29 @@ LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION = Material(
     electrical=dict(eps_dc=43.0, eps_dc_yy=28.0, pockels_r12=8.6e-12, pockels_r22=30.8e-12, pockels_r32=8.6e-12,
                     pyroelectric_y=LITHIUM_NIOBATE_PYROELECTRIC),
     description='Z-cut lithium niobate film at 1.55 um and room temperature in a cross-section of the film: the film '
-                'normal and the optic axis (crystal +Z) along model y. eps_yy = n_e^2 is seen by E_y (TM-like modes of '
-                'em_modes), eps_r = n_o^2 by E_x (TE-like modes) and by E_z along the guide. Axisymmetric models with '
+                'normal and the optic axis (crystal +Z) along model y. eps_yy = n_e^2 is seen by E_y (TM-like modes '
+                'of '
+                'em_modes), eps_r = n_o^2 by E_x (TE-like modes) and by E_z along the guide. Axisymmetric models '
+                'with '
                 'the axis along y read it the same way. Top views use lithium_niobate_z_cut, an x-cut film with its '
                 f'optic axis along x lithium_niobate_x_cut. {_FORMULA_TEXT}{_ONE_WAVELENGTH_TEXT}'
                 f'{_BULK_ABSORPTION_TEXT}Films absorb more until annealed (values at '
-                'lithium_niobate_x_cut_as_sliced). Thermal, elastic and clamped static data are those of lithium_niobate_z_cut turned to this axis (dndT_yy is dn_e/dT, '
+                'lithium_niobate_x_cut_as_sliced). Thermal, elastic and clamped static data are those of '
+                'lithium_niobate_z_cut turned to this axis (dndT_yy is dn_e/dT, '
                 'alpha_yy the c-axis expansion). Pockels coefficients as tensor entries of a field along y: '
                 'pockels_r22 = r33, pockels_r12 = pockels_r32 = r13, clamped, whatever the field_component of '
                 'electrostatics_em_pockels; a field along x or z acts through r22 and r51, not included. '
                 'pyroelectric_y is the coefficient of a free crystal (constant stress), negative because the '
-                'polarisation along +Z falls on heating; a rigidly held crystal has a 15 % larger primary one. From a '
+                'polarisation along +Z falls on heating; a rigidly held crystal has a 15 % larger primary one. From '
+                'a '
                 'table quoting Lang, no uncertainty given, original not opened. Read on element meshes with a '
                 'temperature change; set it to 0 where it is not wanted. For an x-cut film set pyroelectric_x to it. '
                 f'{_PHOTOREFRACTIVE_TEXT}',
     summary='Z-cut lithium niobate film at 1550 nm, drawn as the cross-section of a waveguide with the film normal '
             'along y: refractive index 2.138 for the electric field along y (vertical), 2.211 along x and along the '
             'guide, with the small absorption of the bulk crystal.\n\n'
-            'Carries the electro-optic (Pockels) coefficients for a vertical applied field and the charge that heating '
+            'Carries the electro-optic (Pockels) coefficients for a vertical applied field and the charge that '
+            'heating '
             'sets free (pyroelectric).',
     nonlinear=_nonlinear('y'),
 )
