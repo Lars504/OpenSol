@@ -150,8 +150,8 @@ def _findings(name, data, wavelengths, c_axis, rescaled):
     if optic_axis and c_axis is not None and abs(float(c_axis[_OPTIC_AXES[optic_axis]])) < _AXIS_COSINE:
         findings.append((
             'refuse', f"library material '{name}' has its optic axis along {optic_axis}, but the orientation of the "
-            'nonlinear tensor puts the crystal c axis elsewhere: set orientation (c along x: x_cut, c along z: z_cut) '
-            'or choose the material entry of that cut',
+            'nonlinear tensor puts the crystal c axis elsewhere: set orientation (c along x: x_cut, c along y: '
+            'y_cut, c along z: z_cut) or choose the material entry of that cut',
             'the linear index and the nonlinear tensor belong to different crystal orientations'))
     return findings
 

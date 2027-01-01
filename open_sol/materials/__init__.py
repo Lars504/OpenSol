@@ -15,8 +15,11 @@ from .silicon import SILICON
 from .silica import SILICA, SILICA_THERMAL_OXIDE
 from .silicon_nitride import SILICON_NITRIDE, SILICON_NITRIDE_ANNEALED, SILICON_NITRIDE_PARTIALLY_ANNEALED
 from .dispersive import DISPERSIVE_FORMULAS, SILICA_DISPERSIVE, SILICON_DISPERSIVE, SILICON_NITRIDE_DISPERSIVE
-from .lithium_niobate import (LITHIUM_NIOBATE_X_CUT, LITHIUM_NIOBATE_X_CUT_ANNEALED, LITHIUM_NIOBATE_X_CUT_AS_SLICED,
-                              LITHIUM_NIOBATE_Z_CUT)
+from .lithium_niobate import (LITHIUM_NIOBATE_EXTRAORDINARY_INDEX, LITHIUM_NIOBATE_HARMONIC_WAVELENGTH,
+                              LITHIUM_NIOBATE_ORDINARY_INDEX, LITHIUM_NIOBATE_X_CUT, LITHIUM_NIOBATE_X_CUT_775NM,
+                              LITHIUM_NIOBATE_X_CUT_ANNEALED, LITHIUM_NIOBATE_X_CUT_AS_SLICED, LITHIUM_NIOBATE_Z_CUT,
+                              LITHIUM_NIOBATE_Z_CUT_775NM, LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION,
+                              LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION_775NM)
 from .lithium_tantalate import (LITHIUM_TANTALATE_EXTRAORDINARY_INDEX, LITHIUM_TANTALATE_ORDINARY_INDEX,
                                 LITHIUM_TANTALATE_X_CUT, LITHIUM_TANTALATE_Z_CUT)
 from .air import AIR
@@ -112,7 +115,10 @@ REGISTRY = {
                         HELIUM_4,
                         # variants with the absorption of one process or product (function variant)
                         SILICON_NITRIDE_ANNEALED, SILICON_NITRIDE_PARTIALLY_ANNEALED, SILICA_THERMAL_OXIDE,
-                        PMMA_MITSUBISHI, LITHIUM_NIOBATE_X_CUT_ANNEALED, LITHIUM_NIOBATE_X_CUT_AS_SLICED)
+                        PMMA_MITSUBISHI, LITHIUM_NIOBATE_X_CUT_ANNEALED, LITHIUM_NIOBATE_X_CUT_AS_SLICED,
+                        # lithium niobate with the optic axis along y, and at the second harmonic of 1.55 um
+                        LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION, LITHIUM_NIOBATE_X_CUT_775NM,
+                        LITHIUM_NIOBATE_Z_CUT_775NM, LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION_775NM)
 }
 for _entry in REGISTRY.values():   # one level: a variant's parent is an entry and no variant itself
     if _entry.variant_of and (_entry.variant_of not in REGISTRY or REGISTRY[_entry.variant_of].variant_of):
@@ -132,6 +138,18 @@ INDEX_FORMULAS = {
     'sapphire_z_cut': (REFERENCE_WAVELENGTH, {'eps_r': SAPPHIRE_ORDINARY_INDEX,
                                               'eps_zz': SAPPHIRE_EXTRAORDINARY_INDEX}),
     'rutile_z_cut': (REFERENCE_WAVELENGTH, {'eps_r': RUTILE_ORDINARY_INDEX, 'eps_zz': RUTILE_EXTRAORDINARY_INDEX}),
+    # the plain lithium niobate entries hold rounded 1.55 um values that predate these formulas
+    'lithium_niobate_z_cut_cross_section': (REFERENCE_WAVELENGTH, {'eps_r': LITHIUM_NIOBATE_ORDINARY_INDEX,
+                                                                   'eps_yy': LITHIUM_NIOBATE_EXTRAORDINARY_INDEX}),
+    'lithium_niobate_x_cut_775nm': (LITHIUM_NIOBATE_HARMONIC_WAVELENGTH,
+                                    {'eps_r': LITHIUM_NIOBATE_ORDINARY_INDEX,
+                                     'eps_xx': LITHIUM_NIOBATE_EXTRAORDINARY_INDEX}),
+    'lithium_niobate_z_cut_775nm': (LITHIUM_NIOBATE_HARMONIC_WAVELENGTH,
+                                    {'eps_r': LITHIUM_NIOBATE_ORDINARY_INDEX,
+                                     'eps_zz': LITHIUM_NIOBATE_EXTRAORDINARY_INDEX}),
+    'lithium_niobate_z_cut_cross_section_775nm': (LITHIUM_NIOBATE_HARMONIC_WAVELENGTH,
+                                                  {'eps_r': LITHIUM_NIOBATE_ORDINARY_INDEX,
+                                                   'eps_yy': LITHIUM_NIOBATE_EXTRAORDINARY_INDEX}),
     'lithium_tantalate_z_cut': (REFERENCE_WAVELENGTH, {'eps_r': LITHIUM_TANTALATE_ORDINARY_INDEX,
                                                        'eps_zz': LITHIUM_TANTALATE_EXTRAORDINARY_INDEX}),
     'lithium_tantalate_x_cut': (REFERENCE_WAVELENGTH, {'eps_r': LITHIUM_TANTALATE_ORDINARY_INDEX,
@@ -346,6 +364,8 @@ __all__ = [
     'SOLDER_SN63PB37', 'SOLDER_AU80SN20', 'UNDERFILL_CAPILLARY', 'MOLD_COMPOUND', 'POLYIMIDE', 'BCB', 'SU8',
     'FR4_BOARD_Z', 'FR4_BOARD_Y', 'SILICON_NITRIDE_ANNEALED', 'SILICON_NITRIDE_PARTIALLY_ANNEALED',
     'SILICA_THERMAL_OXIDE', 'PMMA_MITSUBISHI', 'LITHIUM_NIOBATE_X_CUT_ANNEALED', 'LITHIUM_NIOBATE_X_CUT_AS_SLICED',
+    'LITHIUM_NIOBATE_X_CUT_775NM', 'LITHIUM_NIOBATE_Z_CUT_775NM', 'LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION',
+    'LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION_775NM',
     'REGISTRY', 'get', 'effective_material_data', 'crystal_entry', 'crystal_entries', 'TABLE_OPT_OUTS',
     'dropped_library_tables', 'library_properties', 'base_entry', 'library_order', 'variants_with',
     'table_without_absorption', 'absorption_gap_text', 'absorption_range_text', 'ABSORPTION_WAVELENGTH_TOLERANCE',

@@ -81,6 +81,14 @@ def sellmeier(constant, terms):
     return n_squared
 
 
+def sellmeier_text(constant, terms, variable='lam_um') -> str:
+    """sellmeier(constant, terms) as an expression of a model whose parameter `variable` is the wavelength in um, e.g.
+    '1.0 + 2.6734*lam_um**2/(lam_um**2 - 0.01764)'."""
+    square = f'{variable}**2'
+    return ' + '.join([f'{float(constant)!r}', *(f'{strength!r}*{square}/({square} - {resonance!r})'
+                                                for strength, resonance in terms)])
+
+
 def _modified_oscillator(oscillator, dispersion, gap, name):
     """n^2(wavelength [um]) of the modified single effective oscillator model (Afromowitz 1974) from the oscillator
     energy E0, the dispersion energy Ed and the direct gap [eV]; ValueError at or above the gap (the logarithm
