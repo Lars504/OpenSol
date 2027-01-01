@@ -114,6 +114,7 @@ class ThresholdSwitching:
         self.located = False
         self.refusal = ''            # why the moments are not located ('' : they are)
         self.delay_ticks = 0
+        self.on_moment = None        # callback() at a moment inside a tick at which switches acted: model.run_extremes
         self.retakes = 0             # steps taken again so far (work counter)
         self.started_at = math.inf   # time the run began [s]
         self._started = False
@@ -332,6 +333,8 @@ class ThresholdSwitching:
             self._judge(begin, self._values, acted)
             if whole:
                 return
+            if self.on_moment is not None:
+                self.on_moment()
 
     def _step_to_moment(self, begin, tick_end):
         """Steps from `begin` to the end of the tick, or to the first moment a switch reaches its level; returns the

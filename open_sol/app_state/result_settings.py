@@ -8,9 +8,9 @@ from ..model.analytic import (CURVE_RESULT_KINDS, CURVE_TARGETS, CURVE_VARIABLES
                               RESULT_SAMPLE_NAMES, ROW_DERIVED_OPERATIONS, curve_variables, fit_quantities,
                               is_curve_source)
 from ..model.expressions import COORDINATE_NAMES
-from ..model.schema import (GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, INTERFACE_VARIABLES,
-                            SOURCE_DERIVED_OPERATIONS, SOURCE_FREE_DERIVED_OPERATIONS, Param, known_physics,
-                            output_field_names, scalar_output_names)
+from ..model.schema import (GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, INTERFACE_VARIABLES, OVER_TIME,
+                            SOURCE_DERIVED_OPERATIONS, SOURCE_FREE_DERIVED_OPERATIONS, TIME_DEPENDENT_STUDY, Param,
+                            known_physics, output_field_names, scalar_output_names)
 from .form_text import format_number
 from .mesh_texts import several_meshes
 from .results_text import evaluation_mesh
@@ -47,7 +47,8 @@ FIELD_DERIVED_OPERATION = Param(
     'operation', 'choice', 'mean', label='Operation', choices=SOURCE_FREE_DERIVED_OPERATIONS,
     choice_labels=tuple(entry for entry in DERIVED_OPERATION_LABELS if entry[0] in SOURCE_FREE_DERIVED_OPERATIONS),
     help='Reduction over the selection; integral = sum of value x cell area; mode_volume = integral / maximum (or / '
-         'the value at the point); at = the value in the cell holding the point; expression = no reduction: one '
+         'the value at the point); at = the value in the cell holding the point; exceeded_level = the smallest level '
+         'exceeded over at most exceeded_size or exceeded_fraction; expression = no reduction: one '
          'number of parameters, scalar outputs, t and the derived values listed above',
     tip='How the expression is reduced to one number over the selection.\n\n'
         '- Mean: average over the selected area.\n'
@@ -60,13 +61,41 @@ FIELD_DERIVED_OPERATION = Param(
         '- Value at a position: the value in the cell holding the chosen point.\n'
         '- Expression of other values: no fields and no selection; the expression combines the derived values '
         'listed above, parameters and computed numbers into one number, for example the square root of one '
-        'integral divided by another.')
+        'integral divided by another.\n'
+        '- Level exceeded over a given size: the level that only the given area (or volume, or fraction) of the '
+        'selection exceeds. A maximum at a sharp edge or a point source grows with every finer mesh; this number '
+        'settles, so use it for peak fields, stresses and hot spots there.')
 GLOBAL_DERIVED_EXPRESSION = Param(
     'expression', 'expression', None, label='Expression',
     help='Expression of the derived values listed above, parameters, scalar outputs and t (no fields)',
     tip='One number computed from the derived values listed above this one, parameters, computed numbers and the '
         'final time t, for example sqrt(N_int / rho_int). Fields and positions cannot be used here: reduce a field '
         'in a derived value above this one first.')
+EXCEEDED_SIZE = Param(
+    'exceeded_size', 'float', None, label='Allowed size above', unit='m^2', optional=True, min=0.0, min_exclusive=True,
+    visible_if=(('operation', ('exceeded_level',)),),
+    help="Operation 'exceeded_level': largest area that may lie above the level [m^2; 3D and axisymmetric m^3, along "
+         'an interface m], mirror images included; exceeded_size or exceeded_fraction, one of them',
+    tip='Largest area that may lie above the level, in square metres. In a 3D or an axisymmetric model a volume in '
+        'cubic metres, along an interface a length in metres. Mirrored parts count too.\n\n'
+        'Choose the size over which the quantity matters, for example the area of a hot spot that does damage, and at '
+        'least a few mesh cells. Fill in this or the fraction below.')
+EXCEEDED_FRACTION = Param(
+    'exceeded_fraction', 'float', None, label='Allowed fraction above', unit='1', optional=True, min=0.0, max=1.0,
+    min_exclusive=True, visible_if=(('operation', ('exceeded_level',)),),
+    help="Operation 'exceeded_level': largest fraction of the selection that may lie above the level (0 .. 1)",
+    tip='Largest part of the selection that may lie above the level, as a fraction: 0.01 gives the level that 1 % of '
+        'the area (or volume) exceeds. Fill in this or the size above.')
+DERIVED_OVER_TIME = Param(
+    'over_time', 'choice', '', label='Over the run', choices=('', *OVER_TIME),
+    choice_labels=(('', 'Final state'), ('max', 'Largest over time'), ('min', 'Smallest over time')),
+    help="Time-dependent study: '' = the final state; max / min = the largest / smallest value over every time step of "
+         'the run, with its time and place in the log and in summary.json derived_extremes',
+    tip='For a time-dependent study: which moment the value belongs to.\n\n'
+        '- Final state: the value at the end of the run. Its curve over the output times is drawn in the Derived '
+        'values tab in any case.\n'
+        '- Largest or smallest over time: looked for at every time step, not only at the output times, so a short peak '
+        'between two outputs is not missed. The log tells when and where it occurred.')
 DERIVED_POINT_TIP = ('Point object where Value at a position reads the expression; for Mode volume, the point whose '
                       'value replaces the maximum (empty: the maximum).')
 CURVE_INTERFACE_TIP = ('Read the field along the line from one side of a material edge: each sample takes the side '
@@ -342,9 +371,11 @@ def derived_form(document, name) -> dict:
     earlier_names = frozenset(other.name for other in spec.derived_values[:spec.derived_values.index(derived)])
     global_value = derived.source is None and derived.operation == GLOBAL_DERIVED_OPERATION
     interface = None
+    over_time = (DERIVED_OVER_TIME,) if spec.study.type == TIME_DEPENDENT_STUDY or derived.over_time else ()
     if global_value:   # no fields, selection or point (validate _check_global_expression)
         scalar_names = scalar_output_names(spec, registry)
-        params = (GLOBAL_DERIVED_EXPRESSION, FIELD_DERIVED_OPERATION, DERIVED_REFERENCE, DERIVED_TOLERANCE)
+        params = (GLOBAL_DERIVED_EXPRESSION, FIELD_DERIVED_OPERATION, DERIVED_REFERENCE, DERIVED_TOLERANCE,
+                  *over_time)
         names = frozenset(scalar_names) | {'t'} | earlier_names
         hint = ('Computed numbers you can use: ' + ', '.join(sorted(scalar_names)) if scalar_names else '')
         if not earlier_names:
@@ -361,7 +392,8 @@ def derived_form(document, name) -> dict:
             form['point_entries'] = [('', 'None (Mode volume: the maximum)')] + [(item, item) for item in points]
         field_names = output_field_names(spec, registry)
         scalar_names = scalar_output_names(spec, registry)
-        params = (FIELD_DERIVED_EXPRESSION, FIELD_DERIVED_OPERATION, DERIVED_REFERENCE, DERIVED_TOLERANCE)
+        params = (FIELD_DERIVED_EXPRESSION, FIELD_DERIVED_OPERATION, EXCEEDED_SIZE, EXCEEDED_FRACTION,
+                  DERIVED_REFERENCE, DERIVED_TOLERANCE, *over_time)
         names = (frozenset(field_names) | frozenset(scalar_names) | COORDINATE_NAMES | earlier_names
                  | (frozenset(INTERFACE_VARIABLES) if interface else frozenset()))
         hint = 'Fields you can use in the expression: ' + ', '.join(sorted(field_names)) if field_names else ''
@@ -404,7 +436,8 @@ def derived_values(spec, name) -> dict:
     return {'expression': derived.expression, 'operation': derived.operation, 'at': derived.at,
             'reference': derived.reference, 'tolerance': derived.tolerance, 'window': derived.window,
             'wavelength': derived.wavelength, 'fit': derived.fit, 'degree': derived.degree,
-            'by': derived.by}
+            'by': derived.by, 'over_time': derived.over_time, 'exceeded_size': derived.exceeded_size,
+            'exceeded_fraction': derived.exceeded_fraction}
 
 
 def output_field_entries(registry, spec) -> list:
@@ -492,6 +525,8 @@ def derived_attribute_edit(name, attribute, value):
         value = '' if value is None else format_number(value)
     if attribute == 'window' and value is None:
         value = []
+    if attribute == 'over_time' and value is None:
+        value = ''
 
     def apply(spec):
         derived = spec.derived_value(name)
@@ -500,6 +535,8 @@ def derived_attribute_edit(name, attribute, value):
         setattr(derived, attribute, value)
         if attribute == 'operation' and value == GLOBAL_DERIVED_OPERATION and derived.source is None:
             derived.selection, derived.point = [], ''   # it reads no fields
+        if attribute == 'operation' and value != 'exceeded_level':
+            derived.exceeded_size = derived.exceeded_fraction = None
         if attribute == 'operation' and value not in FIT_QUANTITIES:
             derived.fit, derived.degree = '', 1
         elif attribute in ('operation', 'degree') and derived.fit not in fit_quantities_of(derived.operation,
@@ -526,7 +563,8 @@ def derived_source_edit(name, source):
         derived = spec.derived_value(name)
         derived.source = source
         if source is not None:
-            derived.selection, derived.point = [], ''
+            derived.selection, derived.point, derived.over_time = [], '', ''
+            derived.exceeded_size = derived.exceeded_fraction = None
             if derived.operation not in SOURCE_DERIVED_OPERATIONS:
                 derived.operation = 'mean'
             if is_curve_source(source):

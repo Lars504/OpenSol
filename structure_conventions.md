@@ -202,6 +202,12 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   `start_is_solved`, else the start of a run solves and samples t0 twice.
 - A time-stepping solver that computes its initial state does so in `solve_start(t)` (repeatable until the first step,
   which calls it itself if nobody did): the runner calls it where the snapshot at t0 or another physics reads it.
+- A time-stepping solver whose step(t, dt) works at any dt sets `variable_time_step` and `set_time_step` (stages of a
+  time-dependent run): factors of the old step are dropped or cached per dt, and a multistep history restarts where the
+  step grows too much (`time_stepping.bdf_history`). A solver that cannot says why in `time_step_refusal`, its type in
+  `PhysicsType.fixed_time_step` (shown by validate).
+- A solver that splits step(t, dt) into accepted steps of its own calls `on_accepted_step(t)` after each but the last
+  (`SubStepLoop` does), with its fields at t: the values over time (`model.run_extremes`) miss a peak between otherwise.
 - After a slot injection or `materials_changed` of an array it reads, a solver must solve again and count it:
   couplings skip transfers whose source has not moved.
 - Studies reach solvers only by the Protocols of `model/solver_hooks.py` (`isinstance`, never `hasattr`); a new hook is

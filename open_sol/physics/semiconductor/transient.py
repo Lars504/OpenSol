@@ -295,6 +295,10 @@ class TransientIntegrator:
 
     # --- stepping -------------------------------------------------------------------------------
 
+    def change_max_step(self, max_step) -> None:
+        """Another longest step from the current time on; the next one grows from the last or is cut to it."""
+        self.max_step = float(max_step) if self.drive is None else min(float(max_step), self.drive.step_limit)
+
     def advance(self, t_end) -> None:
         """Integrate to t_end (landing on it and on every breakpoint before it)."""
         core = self.core

@@ -155,6 +155,10 @@ class FormPDEPhysics(CoefficientFormPDEPhysics):
             positions = np.searchsorted(space.elements, np.flatnonzero(effective))
             if len(positions):
                 self.form_sets.append((name, positions, terms))
+        self._warn_storage_without_diffusion([
+            (k, positions, (k, -1, k, -1, 'ut') in terms.derivatives,
+             any(key[0] == key[2] == k and key[1] >= 0 and key[3] >= 0 for key in terms.derivatives))
+            for _, positions, terms in self.form_sets for k in terms.rows])
         self._jacobian_parts = {_part(key) for _, _, terms in self.form_sets for key in terms.derivatives}
         # ALE: a rate u_t_l read on a moving mesh is u_t_l - w . grad u_l, so its derivative feeds a gradient part
         self._ale_parts = {('flux_gradient' if key[1] >= 0 else 'source_gradient')

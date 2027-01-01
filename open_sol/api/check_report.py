@@ -20,6 +20,7 @@ from ..model.parameter_study import planned_runs
 from ..model.schema import (FREQUENCY_DOMAIN_STUDY, ISSUE_LEVELS, Issue, get_registry, resolve_values,
                             resolved_solvers, solver_backend)
 from ..model.time_estimate import meshing_seconds
+from ..model.time_stages import common_ticks, planned_steps
 from ..model.validate import over_on_estimated_counts, validate
 from ..solvers.roles import resolved_precision
 from .common import _apply_backend, _as_spec, _issue_record, _model_file, apply_parameters
@@ -269,8 +270,8 @@ def _study_estimate(spec, registry, parameters, meshes):
     except Exception:   # bad settings: validate reports them
         study_values = {}
     duration = study_values.get('duration')
-    n_steps = (round(duration / dt_estimate) if dt_estimate and isinstance(duration, (int, float))
-               else None)
+    n_steps = (planned_steps(study_values, dt_estimate, common_ticks(spec))
+               if dt_estimate and isinstance(duration, (int, float)) else None)
     n_wavelengths = (len(resolved_wavelengths(study_values))
                      if spec.study.type == FREQUENCY_DOMAIN_STUDY and study_values else None)
     sweep = spec.study.sweep

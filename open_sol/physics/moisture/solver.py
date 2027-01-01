@@ -58,6 +58,7 @@ class MoistureMixin:
     material_schema = MOISTURE_SCHEMA
     solves_every_step = True
     long_step = SUB_STEPS
+    variable_time_step = True
     slot_names = (TEMPERATURE_SLOT,)
     _probe_field = VAPOUR_PRESSURE
 

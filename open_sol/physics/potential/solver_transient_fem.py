@@ -169,7 +169,8 @@ from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_EN
 from ...core.model_check import STRICT, model_check_of, reported_elsewhere
 from ...core.monitors import FieldProbe
 from ...core.solver_base import SUB_STEPS, PhysicsSolver
-from ...core.sub_steps import FieldNotConverged, SubStepLoop, check_step_control, controller_at, start_controller
+from ...core.sub_steps import (FieldNotConverged, SubStepLoop, change_time_step, check_step_control, controller_at,
+                               start_controller)
 from ...core.time_stepping import (BDF_SCHEMES, StepController, bdf_coefficients, bdf_local_error,
                                    error_norm)
 from ...fem.assembly import element_gradient_integrals, pattern_sum, scatter_local
@@ -445,9 +446,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         self.dispersion_fit = dispersion_fit
         self._owns_host_solver = host_solver is None
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
-        # the time_step operators (evicted last): backward Euler and BDF2 at step ratio 1
-        self._pinned = tuple(bdf_coefficients(self.time_step, previous, self.time_scheme)[0] / self.time_step
-                             for previous in (None, self.time_step))
+        self._pin_time_step()
         self.circuit = None          # external circuit coupling (core.circuit FieldCircuit), None without one
         self.finalize_warnings = []
         self.finalize_notes = []     # the dispersion fits (finalize)
@@ -660,6 +659,17 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
                     f'{1.0 / self.dispersion_fit.low:.3g} s of the dispersion fit',
                     'the slow part of the fitted dielectric response is missing from then on: set fit_frequency_low '
                     'below 1 / (2 pi x the whole run)', key='dispersion fit band')
+
+    variable_time_step = True
+
+    def set_time_step(self, time_step) -> None:
+        change_time_step(self, time_step)
+        self._pin_time_step()
+
+    def _pin_time_step(self) -> None:
+        """The operators of time_step (evicted last): backward Euler and BDF2 at step ratio 1."""
+        self._pinned = tuple(bdf_coefficients(self.time_step, previous, self.time_scheme)[0] / self.time_step
+                             for previous in (None, self.time_step))
 
     def dt_limit(self) -> float:
         return self.time_step

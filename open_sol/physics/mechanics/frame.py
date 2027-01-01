@@ -357,6 +357,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
 
     coordinate_grids = ('cartesian',)
     long_step = ONE_LONG_STEP
+    variable_time_step = True
 
     def __init__(self, domain, theory='euler_bernoulli', rotary_inertia=True, stepping=False,
                  time_integration='newmark', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,

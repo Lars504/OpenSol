@@ -35,7 +35,8 @@ from ...core.iteration_log import IterationStream, active_log
 from ...core.mirror import touch_factor
 from ...core.model_check import model_check_of
 from ...core.solver_base import SUB_STEPS, PhysicsSolver
-from ...core.sub_steps import FieldNotConverged, SubStepLoop, check_step_control, controller_at, start_controller
+from ...core.sub_steps import (FieldNotConverged, SubStepLoop, change_time_step, check_step_control, controller_at,
+                               start_controller)
 from ...core.time_stepping import bdf_local_error, error_norm
 from ...fem.assembly import scatter_local
 from .circuit import RecycledFactor
@@ -200,9 +201,9 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
 
     def solve_start(self, t) -> None:
         """The static field of magnetized magnets; else the run starts from rest."""
+        if not self._built:   # materials changed since finalize: whether the start is out of date shows in the build
+            self._build()
         if self._start_pending:
-            if not self._built:
-                self._build()
             self._magnet_start()
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
@@ -224,6 +225,11 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
                              "at t = 0, or use magnet_start 'magnetized'")
         self._advance(t, t + float(dt))
         self._record_probes(t + float(dt))
+
+    variable_time_step = True
+
+    def set_time_step(self, time_step) -> None:
+        change_time_step(self, time_step)
 
     def dt_limit(self) -> float:
         return self.time_step

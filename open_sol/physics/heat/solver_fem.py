@@ -251,6 +251,8 @@ class FEMHeatMixin:
         self._range_error = RANGE_ERROR_SHARE
         self._axis_warned = False
 
+    variable_time_step = True
+
     def dt_limit(self) -> float:
         return self.time_step if self.time_mode == 'transient' else math.inf
 

@@ -582,6 +582,7 @@ COMPRESSIBLE_FLOW = PhysicsType(
     default_study={'type': TIME_DEPENDENT_STUDY},
     create=_create_flow,
     steps_in_time=_steps_in_time,
+    fixed_time_step='its steps follow the flow and the cells by themselves',
     validate=validate_compressible,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,

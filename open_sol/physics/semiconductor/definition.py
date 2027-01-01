@@ -1428,7 +1428,7 @@ def _time_estimate(settings_values, mesh, context):
     estimate = te.combine(parts)
     if ports and transient:   # the steps the corners of the circuit's sources add
         substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
-                                                  context.count('duration'))
+                                                  context.count('duration'), context.count('step_duration'))
         estimate = te.combine((estimate, te.TimeEstimate(() if substeps is None else (substeps,),
                                                          not_estimated=unpriced),
                                transient_dt_limit(settings_values)))

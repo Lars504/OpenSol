@@ -2048,7 +2048,7 @@ def holds_azimuthal_order(physics_type) -> bool:
 
 # field derived-value operations that weight the (r, z) rings by ring_angle r_c (the field_access reductions; 'at',
 # 'max' and 'min' read values only): ring_angle_conflict applies to these
-RING_WEIGHTED_OPERATIONS = ('mean', 'integral', 'mode_volume')
+RING_WEIGHTED_OPERATIONS = ('mean', 'integral', 'mode_volume', 'exceeded_level')
 
 
 def ring_angle_conflict(ordered_angles, reads_fields, mesh_name) -> str:

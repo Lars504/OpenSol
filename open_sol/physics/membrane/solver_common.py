@@ -307,6 +307,14 @@ class MembraneBase(PhysicsSolver):
             stepper.step(dt)
         stepper.check_finite()
 
+    variable_time_step = True
+
+    def time_step_refusal(self) -> str:
+        return ('its guide ports read the amplitude of their carrier from equal time steps' if self.time_ports else '')
+
+    def set_time_step(self, time_step) -> None:
+        self.dynamics = replace(self.dynamics, time_step=float(time_step))
+
     def dt_limit(self) -> float:
         return math.inf if self.dynamics is None else float(self.dynamics.time_step)
 

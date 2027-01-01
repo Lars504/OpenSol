@@ -1266,7 +1266,7 @@ def _time_estimate(settings_values, mesh, context):
         if turning and not nonlinear:
             amplitudes = _band_amplitudes(harmonics, context)
             first_angles = float(math.ceil(amplitudes / _TURNED_ANGLE_SOLVES))
-            duration = context.count('duration')
+            duration = context.count('step_duration')
             condensed = duration is None or angles * float(duration) / time_step > first_angles
         turned_bytes = 0.0 if nonlinear else _TURNED_BYTES_PER_ENTRY * (entries + block)
         block_ops = (te.DenseFlops(4.0 * inner * harmonics * outer, host=True),   # real product over 2 N rows
@@ -1407,7 +1407,7 @@ def _time_estimate(settings_values, mesh, context):
     estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear,
                            exterior_build_time(settings_values, mesh, context, None, order=1)))
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
-                                              context.count('duration'))
+                                              context.count('duration'), context.count('step_duration'))
     return te.combine((estimate, te.TimeEstimate((() if substeps is None else (substeps,)), not_estimated=unpriced,
                                                  dt_limit=time_step)))
 

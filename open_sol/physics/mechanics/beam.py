@@ -137,6 +137,7 @@ class BeamPhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, PhysicsSo
 
     coordinate_grids = ('cartesian',)
     long_step = ONE_LONG_STEP
+    variable_time_step = True
 
     def __init__(self, domain, theory='euler_bernoulli', area=1e-4, second_moment=1e-8, shear_correction=5.0 / 6.0,
                  stepping=False, time_integration='newmark', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0,

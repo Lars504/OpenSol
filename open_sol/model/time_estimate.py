@@ -23,6 +23,7 @@ from .schema import (FREE_MESH_KINDS, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE
                      get_registry, resolve_values, resolved_solvers, solver_backend, state_field_names)
 from .spec import outer_faces
 from .subpixel_geometry import subpixel_time_estimate
+from .time_stages import common_ticks, planned_steps, stage_rows, step_duration
 
 # a coupled fixed point (stationary study, background stage) solves the physics on or downstream of a coupling cycle
 # this many times (guess: depends on the coupling strength); the harmonic FDTD pulse runs this fraction of max_duration
@@ -85,7 +86,8 @@ NODE_REDUCE_BYTES_PER_NODE = 40.0
 @dataclass(frozen=True)
 class StudyCounts:
     """The study of the estimate: type name, resolved settings and StudyType.time_counts (duration, harmonic_points,
-    max_duration, eigenpairs, iterations, fixed_point_limit)."""
+    max_duration, eigenpairs, iterations, fixed_point_limit); with duration also step_duration, the one a recipe
+    divides by its time_step for its steps (time_stages.step_duration)."""
     type: str
     values: dict
     counts: dict = field(default_factory=dict)
@@ -347,7 +349,9 @@ def study_counts(spec, parameters, registry) -> StudyCounts:
     study_type = registry.study_type(spec.study.type)
     settings = spec.study.settings if isinstance(spec.study.settings, dict) else {}
     values = resolve_values(study_type.params, settings, parameters)
-    counts = study_type.time_counts(values) if study_type.time_counts is not None else {}
+    counts = dict(study_type.time_counts(values)) if study_type.time_counts is not None else {}
+    if 'duration' in counts:
+        counts['step_duration'] = step_duration(spec, registry, parameters, values)
     return StudyCounts(study_type.name, values, counts)
 
 
@@ -582,11 +586,16 @@ def _run_estimate(spec, parameters, registry, mesh_estimate, backend, ordering_k
             parts.append(_physics_part(spec, parameters, registry, physics_spec, mesh, memory_parts, backend, study,
                                        physics_spec.name in coupled, physics_spec.name in fixed_point, ordering_kept,
                                        plain_roles, continues_previous, live_parameters))
-    estimate = combine((_with_study_steps(parts, study), TimeEstimate(snapshot_read_items(spec, meshes, study))))
+    estimate = combine((_with_study_steps(parts, study, common_ticks(spec)),
+                        TimeEstimate(snapshot_read_items(spec, meshes, study))))
     # no recipe prices a coupling: said in every study, never counted as 0 s
     missing = tuple(f"coupling '{coupling.name}' transfers" for coupling in spec.couplings if coupling.enabled)
     if spec.study.cut_samples is not None and any(mesh.kind == TETRAHEDRON_MESH for mesh in meshes.values()):
         missing += ('pictures of the cut planes (study cut_samples)',)
+    if stage_rows(study.values):
+        missing += ('factorisations for the other step lengths of the stages',)
+    if study.type == TIME_DEPENDENT_STUDY and any(derived.over_time for derived in spec.derived_values):
+        missing += ('derived values over time (over_time), evaluated at every step',)
     return combine((estimate, TimeEstimate(not_estimated=missing, guessed_meshes=_guessed(meshes))))
 
 
@@ -957,15 +966,16 @@ def _physics_part(spec, parameters, registry, physics_spec, mesh, memory_parts, 
     return part, every
 
 
-def _with_study_steps(parts, study) -> TimeEstimate:
+def _with_study_steps(parts, study, common=1) -> TimeEstimate:
     """Per-step items of every part turned into totals: time_dependent = round(duration / dt_sync) ticks (dt_sync the
-    smallest dt_limit), a physics stepping every n ticks; frequency_domain = the harmonic FDTD pulse (a guess below
-    max_duration); other studies run no steps. A stride-n physics steps at ticks 0, n, 2n, ... (ceil(ticks / n)) and
-    runner.flush() steps every quasi-static physics once more."""
+    smallest dt_limit; with stages those of every stage, windows of `common` ticks), a physics stepping every n ticks;
+    frequency_domain = the harmonic FDTD pulse (a guess below max_duration); other studies run no steps. A stride-n
+    physics steps at ticks 0, n, 2n, ... (ceil(ticks / n)) and runner.flush() steps every quasi-static physics once
+    more."""
     finite = [part.dt_limit for part, _ in parts if math.isfinite(part.dt_limit)]
     if study.type == TIME_DEPENDENT_STUDY and finite and study.counts.get('duration'):
         dt_sync = min(finite)
-        ticks = max(int(round(study.counts['duration'] / dt_sync)), 0)
+        ticks = planned_steps(study.values, dt_sync, common)
         return combine(part.with_steps(-(-ticks // every) + (0 if math.isfinite(part.dt_limit) else 1), 'exact', every,
                                        ticks=ticks)
                        for part, every in parts)

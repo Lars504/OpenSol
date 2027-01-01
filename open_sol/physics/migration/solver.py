@@ -69,6 +69,7 @@ class MigrationMixin:
     material_schema = MIGRATION_SCHEMA
     solves_every_step = True
     long_step = ONE_LONG_STEP
+    variable_time_step = True
     slot_names = (FIELD_SLOT, TEMPERATURE_SLOT, INITIAL_STRESS_SLOT)
     _probe_field = STRESS
 

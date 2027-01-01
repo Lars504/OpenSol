@@ -480,6 +480,7 @@ def _fdtd_physics_type(polarization):
         create=partial(create_em_physics, polarization=polarization, background_targets=tuple(slot_arrays.values())),
         domain_requirements=fdtd_domain_requirements,
         steps_in_time=steps_in_time,
+        fixed_time_step='the Yee scheme steps at the limit of its cells',
         shortest_wavelength=make_source_shortest_wavelength({feature.name: feature for feature in features}),
         validate=_with_port_sweep_validation(with_bloch_validation(
             make_validate_harmonic_fdtd(make_validate_physics(slot_arrays)))),

@@ -12,7 +12,7 @@ from dataclasses import replace
 from ...core import time_estimate as te
 from ...core.constants import MU0
 from ...core.memory_estimate import FLOAT64_BYTES, INT64_BYTES
-from ...model.definition_helpers import numpy_calls, plain_number
+from ...model.definition_helpers import numpy_calls, plain_number, study_duration
 from ...model.schema import Issue, Param, feature_path
 from .definition_ac import MAGNETIC_AC_FEATURES
 from .surface_impedance_fit import DEFAULT_POLES, FIT_TOLERANCE, MAX_POLES
@@ -168,8 +168,7 @@ def surface_warnings(vctx, physics_spec, settings_values) -> list:
     parameters = vctx.parameters
     time_step = plain_number((settings_values or {}).get('time_step'), parameters)
     step_frequency = 1.0 / (2.0 * math.pi * time_step) if time_step and time_step > 0.0 else None
-    study = getattr(vctx.spec, 'study', None)
-    duration = plain_number(((getattr(study, 'settings', None) or {}).get('duration')), parameters)
+    duration = study_duration(vctx)
     for feature in _enabled_surfaces(physics_spec, SURFACE_LOSS_FEATURES):
         path = feature_path(physics_spec, feature)
         sigma = finite_feature_number(feature, 'conductivity', 5.8e7, parameters)

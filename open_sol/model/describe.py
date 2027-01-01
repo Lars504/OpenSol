@@ -207,10 +207,11 @@ _SPEC_FIELD_HELP = {
         'polar / spherical domains (links across an angle_wrap seam stay staircased); every other physics ignores it '
         '(validation info). Features thinner than 1/16 of a cell face, or that no cell centre sees, stay invisible.'),
     'ModelSpec.study': 'What to compute (StudySpec): study type, its settings, stored fields and an optional sweep.',
-    'ModelSpec.derived_values': 'Scalars evaluated at the end of the run (DerivedValueSpec), reported in '
-                                'summary.json derived (with derived_reference / derived_error when they have a '
-                                'reference); those without a source also at every output time or wavelength, as '
-                                'curves in summary.json derived_series.',
+    'ModelSpec.derived_values': 'Numbers computed from the results (DerivedValueSpec), reported in summary.json '
+                                'derived at the end of the run (with derived_reference / derived_error when they have '
+                                'a reference). Not only the final state: every one without a source is also evaluated '
+                                'at every output time or wavelength, as curves in summary.json derived_series, and '
+                                'with over_time its largest or smallest value over every time step is kept.',
     'ModelSpec.analytic_curves': 'Analytic curves (AnalyticCurveSpec) the GUI draws dashed over a simulated curve '
                                  '(a feature result, the sweep plot or a line profile); figures=True draws them '
                                  'into the feature result figures and adds figures/curve_<name>.png per line curve '
@@ -689,7 +690,11 @@ _SPEC_FIELD_HELP = {
                                   'operation but at covers the unfolded structure: a selection reaching mirror faces '
                                   'adds its images, each field with its mirror sign and x, y, z reflected (an odd '
                                   'field integrates to 0; mean = unfolded integral / unfolded measure). '
-                                  'expression: see expression. Over a source (the finite samples inside window): '
+                                  'expression: see expression. exceeded_level = the smallest level that the '
+                                  'expression exceeds over at most exceeded_size (or exceeded_fraction) of the '
+                                  'selection, to about one cell: unlike max it does not grow with the mesh at a sharp '
+                                  'edge (the lowest values: of -expression). '
+                                  'Over a source (the finite samples inside window): '
                                   'mean, max, min, integral = trapezoid over the abscissa (window edges '
                                   'interpolated), argmax = abscissa of the maximum (parabola through it and its '
                                   'neighbours), fwhm = full width at half the largest peak (linear crossings; '
@@ -756,6 +761,24 @@ _SPEC_FIELD_HELP = {
                            'timeseries, x in the x unit of an xy result, the 0-based row of a table, or followed_row: '
                            'the row of the resonance that follow_resonance of an eigenfrequency study follows); '
                            'outside the sampled range the value is NaN plus a warning.',
+    'DerivedValueSpec.over_time': "'' (default) = the value of the final state; 'max' | 'min' = the largest / smallest "
+                                  'value over the whole run of a time_dependent study, evaluated after every time step '
+                                  '(also after the shorter steps an adaptive or circuit-coupled physics takes between) '
+                                  'and not only at the output times. Any operation without a source: with operation '
+                                  'max the peak in space and time, with mean the largest mean, with expression any '
+                                  'combination. summary.json derived then holds the extreme, derived_extremes also its '
+                                  'time and, for max and min, its position; at an output time derived_series holds the '
+                                  'extreme so far, and so do the derived values that read it. Every step costs one '
+                                  'evaluation: a reduction on the device with one number read back on tensor meshes, '
+                                  'the quadrature points of the selection on triangles and tetrahedra (on the host). '
+                                  'Of a source result take operation max or min over its samples.',
+    'DerivedValueSpec.exceeded_size': "Operation 'exceeded_level': the largest part of the selection that may lie "
+                                      'above the level [m^2; 3D and axisymmetric m^3; over an interface m, '
+                                      'axisymmetric m^2], mirror images included; number or parameter expression, e.g. '
+                                      '"(10*nm)**2". Give this or exceeded_fraction. A part of fewer than 4 mesh cells '
+                                      'warns: the level then still follows the mesh.',
+    'DerivedValueSpec.exceeded_fraction': "Operation 'exceeded_level': the same as a fraction of the selection "
+                                          '(0 .. 1), e.g. 0.01 = the level that 1 % of it exceeds.',
     'DerivedValueSpec.by': "Operations 'at_max' / 'at_min' over a source: expression of the sample names (table "
                            'columns) and parameters that chooses the row, e.g. {"expression": "frequency", '
                            '"operation": "at_max", "by": "abs(g0)"} = the frequency of the vibration of largest |g0|. '
@@ -1454,8 +1477,10 @@ _RESULTS_NOTES = (
         'RAM, null when unknown), build_gpu_bytes, session_gpu_bytes} in bytes, or null: pool_used and gpu_bytes are process-wide, session_gpu_bytes is the '
         'share of this build. failed_build_memory: null, or of the last failed build {breakdown [[build stage, '
         'bytes]], total_bytes, peak_bytes, budget, failed_owner (the stage that raised), estimate}.',
-        'derived {name: value}; derived_reference {name: reference} and derived_error {name: relative error} of the '
-        'derived values with a reference; sweep null or {parameter, values, derived {name: [value per sweep value]}, '
+        'derived {name: value} at the end of the run (along it: derived_series, below; the largest or smallest over '
+        'every step: derived_extremes); derived_reference {name: reference} and derived_error '
+        '{name: relative error} of the derived values with a reference; sweep null or {parameter, values, derived '
+        '{name: [value per sweep value]}, '
         'reference {name: [reference per sweep value]} and error {name: [relative error per sweep value]} (derived '
         'values with a reference; a failed value keeps its reference), results [{"physics.feature": digest} per '
         'sweep value], failed [{index, value, message, memory_shortage} per value whose build or run failed], '
@@ -1463,7 +1488,8 @@ _RESULTS_NOTES = (
         '| null per sweep value: fixed_point.converged and nonlinear_solve converged, null for a failed value or '
         'without such an iteration], curve_error '
         '{name: [curve_error record per sweep value]} of the analytic curves on a feature result, derived_series '
-        '[derived_series record or null per sweep value], builds (model builds of the sweep: 1 with '
+        '[derived_series record or null per sweep value], derived_extremes [record or null per sweep value], '
+        'builds (model builds of the sweep: 1 with '
         'SweepSpec.reuse_build, else one per value), with SweepSpec.keep_fields also snapshot_times [[s] per '
         'value] and snapshot_labels [[text or null] per value] of the kept snapshots (results.npz sweep_snapshot); '
         'with SweepSpec.continue_previous continued true (rows in run order, values may repeat), with '
@@ -1472,7 +1498,10 @@ _RESULTS_NOTES = (
         'Time | Wavelength, x_unit, y_label, series {name: [value per point]}, series_units}: every derived value '
         'without a source evaluated on the live state at each snapshot of a time_dependent or frequency_domain run '
         '(also once the 1 GB snapshot limit stops storing fields; NaN and one warning where it fails), null below 2 '
-        'points; parity-sector runs give null.',
+        'points; parity-sector runs give null. Python: results.summary()[\'derived_series\'].',
+        'derived_extremes {name: {value, time [s], position [x, y(, z)] [m] or null}} of the derived values with '
+        'over_time in a time_dependent run: the largest or smallest value over every step, when it was, and for the '
+        'operations max and min where (in the drawn part of a mirrored model); {} without.',
         'wavelength_fixed_points (frequency_domain coupled wavelength scan only) [{wavelength, converged, '
         'iterations, relative_change, tolerance} per solved wavelength with a fixed-point loop]; fixed_point then '
         'holds converged = all of them, the largest iterations and relative_change.',
@@ -2195,6 +2224,34 @@ _RESULTS_NOTES = (
         'StudyFinished(summary dict), StudyFailed(message, traceback, out_of_memory, session_live, build_memory, '
         'run_times, memory_shortage). '
         'build_memory: the build ledger record (summary.json failed_build_memory layout) or null.',
+        'Names of Results, what each returns; a method is called with (), a property is read without: '
+        "results.summary()['derived'], results.warnings[0].",
+        '  - Properties: status (text) | warnings [text] | log [line] | is_live (bool) | spec (ModelSpec) | '
+        'out_dir (Path, None) | session (live only) | build_summary',
+        "  - summary() {the content of summary.json}: ['derived'] {name: value at the end} | ['warnings'] | "
+        "['errors'] | ['sweep']",
+        "  - summary()['derived_series'] {x [s; m], series {name: [per output time; wavelength]}}: the derived "
+        'values along the run',
+        "  - summary()['derived_extremes'] {name: {value, time, position}}: largest / smallest over every step "
+        '(over_time)',
+        "  - field_names() ['physics.field'] | field(name) FieldData of the final state | volume(name) VolumeData "
+        '(3D, live)',
+        '  - snapshots() [(time, label, keys)] of the stored times | snapshot_field(index, name) FieldData of one',
+        "  - result_names() ['physics.feature'] | result(key) dict with the arrays (a curve: ['x'], "
+        "['series'][name])",
+        '  - rows(key) [dict per row] of a table | derived_curves() [(plot, xy result, errors)] | '
+        'mode_fields(mode) of a mode',
+        '  - sparameters(physics, feature) SParameters | network(physics, feature) {frequency, s, references, ...}',
+        '  - sweep() {parameter, values, derived {name: [per value]}, derived_series, derived_extremes, ...}',
+        '  - sweep_result(key) [dict per value] | sweep_rows(key) [dict per row] | sweep_xy(key) xy | '
+        'sweep_gaps(key) [dict per gap]',
+        '  - sweep_richardson(name) fit dict | sweep_field(index, name) FieldData | sweep_value_results(index) '
+        'Results',
+        '  - sector_result(key) [dict per parity sector] | convergence(), parameter_study() report dicts | '
+        'surrogate() Surrogate',
+        '  - Files: figure(what, path) | scene_figure(path) | sweep_figure(quantity, path) | export_html(path) | '
+        'export_volume(name, path)',
+        '  - save_light(path) | save(path) | Results.load(path) Results of a saved run | close() frees the solvers',
         'Results: status, spec, out_dir, session (live only), build_summary, is_live; log is a list attribute (the '
         "lines of log.txt), warnings a list attribute too, summary() a method -> the summary.json dict; "
         'field_names(), result_names() (the results result() gives: those this study does not solve for are left out); '
@@ -2961,6 +3018,17 @@ def _spec_notes():
             '"StudySpec.adaptation allowed" = mesh refinement levels are supported.',
         ],
         'Derived values': [
+            'Values along the run, not only at its end: every derived value without a source is evaluated at every '
+            "output time of a time_dependent run (every wavelength of a frequency_domain one): summary.json "
+            "derived_series, results.summary()['derived_series']['series'][NAME] over ['x'], the plot of the Derived "
+            'values tab and figures/derived_series.png. The output times are those of output_interval / n_snapshots / '
+            'stages. The peak between two outputs: over_time.',
+            'Peak over time: {"name": "T_peak", "expression": "heat_T", "selection": ["chip"], "operation": "max", '
+            '"over_time": "max"} is the largest temperature of the chip over every time step; the log and summary.json '
+            'derived_extremes give its time and place.',
+            'Peak fields at sharp edges: the maximum there grows with every finer mesh. {"name": "E_hot", '
+            '"expression": "em_e_abs", "selection": ["oxide"], "operation": "exceeded_level", "exceeded_size": '
+            '"(10*nm)**2"} is the field that 100 nm^2 of the oxide exceed at most, which settles with the mesh.',
             'A derived value that fails for any reason, including running out of GPU memory, becomes NaN plus a '
             'warning (summary.json warnings); the run itself is not failed by it.',
             f"DerivedValueSpec.source 'physics.feature' reduces a 1D result ({', '.join(DERIVED_RESULT_KINDS)}) "

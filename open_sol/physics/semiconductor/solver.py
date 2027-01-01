@@ -186,6 +186,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
     name = 'semiconductor'
     dimensions = 2               # 3 on a Domain3D (prepare)
     long_step = SUB_STEPS        # a transient step integrates adaptively in steps of at most time_step
+    variable_time_step = True
     mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held totals join images
 
     def __init__(self, domain, temperature=300.0, linear_solver='auto', tolerance=1e-8, max_newton_iterations=50,
@@ -379,6 +380,11 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._apply_waveforms(t)
         self.time = t
         quasi_static_step(t, dt, self._dirty or self.n_solves == 0, self._solve, self._record_probes)
+
+    def set_time_step(self, time_step) -> None:
+        self.time_step = float(time_step)
+        if self.integrator is not None:
+            self.integrator.change_max_step(self.time_step)
 
     def dt_limit(self) -> float:
         """transient: time_step (the largest internal step; the adaptive steps land on it); else inf."""
@@ -1125,6 +1131,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         value) the inputs are re-read and the history restarts from the current state; then
         TransientIntegrator.advance(t_end) and the outputs."""
         system = self.system
+        self._advance_end = t_end
         if self.integrator is None or self.n_solves == 0:
             self.solve_start(t_start)
         if not self._start_recorded:
@@ -1153,6 +1160,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
         energy since the last transfer: trapezoid of the powers at its ends, the power at its end for the first step
         after a (re)start (its start is before an input jump)."""
         self._record_probes(t)
+        if self.on_accepted_step is not None and t < self._advance_end:
+            self.on_accepted_step(t)
         if not self._heat_readers:
             return
         power = self._transient_heat(*self._heat_readers[0])
