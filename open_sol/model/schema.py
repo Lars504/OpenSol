@@ -25,8 +25,8 @@ from ..solvers.roles import (BACKENDS, PRECISIONS, SOLVER_ROLES, ResolvedSolver,
                              SolverRole, SolverType, resolved_precision, solver_misfit,   # re-exported  # noqa: F401
                              unavailable_reason)   # noqa: F401 (re-exported)
 from .braced_text import PARAMETER_TEXTS, text_names, with_numbers
-from .analytic import PASSAGES
-from .expressions import (COORDINATE_NAMES, FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression, definition_texts,
+from .expressions import (COORDINATE_NAMES, FIELD_COORDINATE_NAMES, PASSAGES, TIME_NAMES, compile_expression,
+                          definition_texts,
                           evaluate_parameters, evaluate_scalar, is_identifier, is_reserved_name, reserved_name_message)
 from .switches import switch_states, switches_of
 

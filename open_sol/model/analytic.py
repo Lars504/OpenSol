@@ -7,7 +7,7 @@ import warnings
 
 import numpy as np
 
-from .expressions import (ExpressionError, compile_expression, error_message, evaluate_parameters, evaluate_scalar,
+from .expressions import (PASSAGES, ExpressionError, compile_expression, error_message, evaluate_parameters, evaluate_scalar,
                           referenced_names)
 
 DERIVED_RESULT_KINDS = ('timeseries', 'flux_spectrum', 'far_field', 'xy', 'table')   # DerivedValueSpec.source kinds
@@ -38,8 +38,6 @@ MAX_FIT_DEGREE = 10
 # shared quantities after them; 'spacing' only for degree >= 2)
 PEAK_FIT_QUANTITIES = {'multi_lorentz_fit': (('center', 'fwhm', 'amplitude', 'q'), ('offset', 'spacing', 'r_squared')),
                        'pole_fit': (('frequency', 'q', 'fwhm', 'residue_abs'), ('spacing', 'r_squared'))}
-# where a curve first reaches DerivedValueSpec.level: operations over a source, and values of over_time
-PASSAGES = ('rises_to', 'falls_to')
 ROW_DERIVED_OPERATIONS = ('at_max', 'at_min')   # read the sample where DerivedValueSpec.by is largest / smallest
 DEGREE_FIT_OPERATIONS = ('polyfit',) + tuple(PEAK_FIT_QUANTITIES)   # fit operations that read DerivedValueSpec.degree
 # complex fits: the expression names a '<name>_re' series, paired with '<name>_im' of the same result (the series
