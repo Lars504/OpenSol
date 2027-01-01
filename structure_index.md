@@ -31,25 +31,25 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/heat/: lines 1224-1268
 - open_sol/physics/magnetic/: lines 1270-1442
 - open_sol/physics/mechanics/: lines 1444-1745
-- open_sol/physics/membrane/: lines 1747-1784
-- open_sol/physics/migration/: lines 1786-1794
-- open_sol/physics/moisture/: lines 1796-1804
-- open_sol/physics/nlfd/: lines 1806-1842
-- open_sol/physics/particles/: lines 1844-1852
-- open_sol/physics/pde/: lines 1854-1866
-- open_sol/physics/potential/: lines 1868-1967
-- open_sol/physics/semiconductor/: lines 1969-2044
-- open_sol/physics/species/: lines 2046-2055
-- open_sol/physics/superfluid/: lines 2057-2187
-- open_sol/plane_wave/: lines 2189-2195
-- open_sol/quantum/: lines 2197-2214
-- open_sol/quantum_well/: lines 2216-2223
-- open_sol/rcwa/: lines 2225-2234
-- open_sol/solvers/: lines 2236-2266
-- open_sol/thin_film/: lines 2268-2274
-- open_sol/times_report/: lines 2276-2284
-- open_sol/viz/: lines 2286-2305
-- open_sol/web/: lines 2307-2346
+- open_sol/physics/membrane/: lines 1747-1785
+- open_sol/physics/migration/: lines 1787-1795
+- open_sol/physics/moisture/: lines 1797-1805
+- open_sol/physics/nlfd/: lines 1807-1843
+- open_sol/physics/particles/: lines 1845-1853
+- open_sol/physics/pde/: lines 1855-1867
+- open_sol/physics/potential/: lines 1869-1968
+- open_sol/physics/semiconductor/: lines 1970-2045
+- open_sol/physics/species/: lines 2047-2056
+- open_sol/physics/superfluid/: lines 2058-2188
+- open_sol/plane_wave/: lines 2190-2196
+- open_sol/quantum/: lines 2198-2215
+- open_sol/quantum_well/: lines 2217-2224
+- open_sol/rcwa/: lines 2226-2235
+- open_sol/solvers/: lines 2237-2267
+- open_sol/thin_film/: lines 2269-2275
+- open_sol/times_report/: lines 2277-2285
+- open_sol/viz/: lines 2287-2306
+- open_sol/web/: lines 2308-2347
 
 ## open_sol/
 
@@ -1763,6 +1763,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `port_sparameters.py`: S-parameters of the membrane ports: every guided mode of every port as one more right-hand side of the factor of a driven frequency, their outgoing amplitudes, the power normalisation and the shared core.sparameters matrix
 - `ports.py`: Membrane ports and mode projections: the port edge scan of an outer face (a whole face or a section of it), the film port on the numeric strip modes of its cut (guide_modes: per-element tension / density / loss, exact Dirichlet-to-Neumann ...
 - `renderer.py`: Membrane field infos (the w phasor as real components (time domain: w(t)) and the time-domain velocity, tension, areal density) and MembraneLineRenderer, the window-shaped (nx, 1) renderer of a 1D membrane; triangle meshes use ...
+- `resonance_rows.py`: Columns of the membrane's resonance_table beside those of fem: the force of each mode on the clamps that have a mobility and the Q of the loss into them (clamp_columns), and how localised each mode is (extent_columns).
 - `selftests.py`: Self-tests of the membrane physics against closed forms: rectangle and circular-drum modes on triangles, a rectangle split by a clamped line, the 1D strip dispersion with an axial wavenumber, the lossy string (driven response, Lorentzian ...
 - `selftests_beam_spot.py`: Self-test of the membrane beam_spot_coupling feature: a centred Gaussian spot on the fundamental drum mode of the clamped silicon nitride rectangle against the closed-form spot overlap and effective mass (m / 4 for a small spot), and the ...
 - `selftests_parity_sectors.py`: Self-tests of membrane parity sectors: a driven half rectangle, the half tunnelling guide with two incident modes of both parities, and the half plate rectangle's eigen sectors against the full models.
