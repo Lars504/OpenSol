@@ -287,6 +287,14 @@ class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
             return
         self._coupled.inject(self._label(), name, array)
 
+    def solve_start(self, t) -> None:
+        """quasi_static: the static solve of the loads at t (a fluid film starts as it is)."""
+        if self.stepping and not self.dynamic and self.film is None:
+            if self._dirty:
+                self._assemble()
+            self._static_solve(float(t))
+            self._solved = True
+
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Stationary (dt None / inf or not stepping): the static solve of the loads at t; time_dependent: one step to
         t + dt (quasi_static: the static solve at t + dt), probes and energy monitors sampled at the end."""

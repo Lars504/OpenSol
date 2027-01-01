@@ -20,7 +20,8 @@ def _create_convection(ctx, coupling_spec, values, every):
     """'sum' contributor of fluid u (u_x the nominal source field) and heat T: re-transfers when either solved."""
     return CouplingTerm(coupling_spec.source, 'u_x', coupling_spec.target, TARGET_SLOT,
                         AdvectiveHeatSource(coupling_spec.name), every=every, name=coupling_spec.name,
-                        contribution='sum', also_reads=((coupling_spec.source, 'u_y'), (coupling_spec.target, 'T')))
+                        contribution='sum', also_reads=((coupling_spec.source, 'u_y'), (coupling_spec.target, 'T')),
+                        initial_transfer=True)
 
 
 def _outer_faces(vctx, feature):

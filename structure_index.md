@@ -29,27 +29,27 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/eme/: lines 1162-1183
 - open_sol/physics/fluid/: lines 1185-1216
 - open_sol/physics/heat/: lines 1218-1262
-- open_sol/physics/magnetic/: lines 1264-1430
-- open_sol/physics/mechanics/: lines 1432-1726
-- open_sol/physics/membrane/: lines 1728-1764
-- open_sol/physics/migration/: lines 1766-1774
-- open_sol/physics/moisture/: lines 1776-1784
-- open_sol/physics/nlfd/: lines 1786-1822
-- open_sol/physics/particles/: lines 1824-1832
-- open_sol/physics/pde/: lines 1834-1846
-- open_sol/physics/potential/: lines 1848-1945
-- open_sol/physics/semiconductor/: lines 1947-2019
-- open_sol/physics/species/: lines 2021-2030
-- open_sol/physics/superfluid/: lines 2032-2162
-- open_sol/plane_wave/: lines 2164-2170
-- open_sol/quantum/: lines 2172-2189
-- open_sol/quantum_well/: lines 2191-2198
-- open_sol/rcwa/: lines 2200-2209
-- open_sol/solvers/: lines 2211-2241
-- open_sol/thin_film/: lines 2243-2249
-- open_sol/times_report/: lines 2251-2259
-- open_sol/viz/: lines 2261-2280
-- open_sol/web/: lines 2282-2321
+- open_sol/physics/magnetic/: lines 1264-1433
+- open_sol/physics/mechanics/: lines 1435-1729
+- open_sol/physics/membrane/: lines 1731-1767
+- open_sol/physics/migration/: lines 1769-1777
+- open_sol/physics/moisture/: lines 1779-1787
+- open_sol/physics/nlfd/: lines 1789-1825
+- open_sol/physics/particles/: lines 1827-1835
+- open_sol/physics/pde/: lines 1837-1849
+- open_sol/physics/potential/: lines 1851-1948
+- open_sol/physics/semiconductor/: lines 1950-2022
+- open_sol/physics/species/: lines 2024-2033
+- open_sol/physics/superfluid/: lines 2035-2165
+- open_sol/plane_wave/: lines 2167-2173
+- open_sol/quantum/: lines 2175-2192
+- open_sol/quantum_well/: lines 2194-2201
+- open_sol/rcwa/: lines 2203-2212
+- open_sol/solvers/: lines 2214-2244
+- open_sol/thin_film/: lines 2246-2252
+- open_sol/times_report/: lines 2254-2262
+- open_sol/viz/: lines 2264-2283
+- open_sol/web/: lines 2285-2324
 
 ## open_sol/
 
@@ -1307,6 +1307,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_vibration3d.py`: Model-layer definition of the 'magnetostrictive_vibration_3d' physics type (solver_vibration3d
 - `definition_waveforms.py`: Waveform Params of the time-domain magnetic types (magnetic_fields_transient, _3d): waveform_params (the shared vocabulary of every coil, conductor and face drive), waveform_issues (validation) and waveform_from_values (-> the solver-side ...
 - `definition_winding_capacitance.py`: FeatureTypes 'winding_capacitance' and 'winding_capacitance_matrix' of magnetic_fields_ac_3d: the capacitance between the turns of a coil, from its geometry and wire data, across the coil's terminals, and the capacitance matrix between the ...
+- `definition_windings.py`: FeatureTypes 'winding' (coils in series and in parallel paths, with the current they carry over one period; magnetic_fields_ac and _3d, read by impedance_matrix and harmonic_losses) and 'harmonic_losses' (the losses of those currents; ...
 - `displacement.py`: Displacement current of the magnetic A types (setting displacement_current of magnetic_fields_ac, _ac_3d, magnetic_fields_transient and _transient_3d): the setting name, the validation limits, the solvers' permittivity reads and the ...
 - `edge_exterior3d.py`: Unbounded air beyond window faces of the edge-element A formulation (magnetic_fields_ac_3d and magnetic_fields_transient_3d, feature bem_exterior): EdgeExterior3D holds the dense Laplace block of fem.bem_coupling on the scalar trace ...
 - `fields.py`: Magnetic field sets: MagneticFields2D (A, B, H, w_mag, currents), MagneticFields3D (phi_m, B, H) and the AC phasor MagneticFieldsAC2D.
@@ -1321,6 +1322,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `h_saturation.py`: Saturable (nonlinear, isotropic, anhysteretic) permeability of both H formulations (h_formulation.py, h_formulation3d.py): the magnetic term of the per-step functional over the saturating window elements, evaluated at the points of a rule ...
 - `harmonic_analysis.py`: Harmonic analysis of time-domain results (magnetic_fields_transient, _3d; plain numpy, no model imports): Fourier amplitude and phase per harmonic over whole periods of step samples (harmonic_table for recorded series), RunningHarmonics ...
 - `harmonic_balance.py`: Harmonic-balance numerics of the periodic steady state (periodic_fem.py; plain numpy, no model imports): drive spectra of the waveforms.Waveform kinds and of the external circuits' sources (core.circuit_sources.SourceSpec: SIN, PULSE, PWM ...
+- `harmonic_losses.py`: Losses of periodic winding currents in a linear magnetic model (HarmonicLosses; numpy only): the currents' Fourier orders k f drive the time-harmonic solver one by one, the time averages of different orders add up
 - `homogenization.py`: Frequency-domain homogenization of fine conductor structures for the magnetic solvers (host numpy, scipy.special inside functions; phasors exp(+j omega t), mu = mu' - j mu''): litz / stranded bundles of round strands (proximity ...
 - `hysteresis.py`: Jiles-Atherton hysteresis with B as the input (the inverse model of Lederer et al., IEEE Trans
 - `hysteresis3d.py`: Jiles-Atherton hysteresis of magnetic_fields_transient_3d (solver_transient_fem3d.py): hysteresis.JilesAtherton (model 'component') or vector_hysteresis.VectorJilesAtherton (model 'vector', the physics setting hysteresis_model) with three ...
@@ -1428,6 +1430,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vibration_system3d.py`: Monolithic magneto-elastic system of magnetostrictive_vibration_3d on affine tetrahedra: the displacement u (vector Lagrange P1 / P2) and the magnetic vector potential A (Nedelec first kind, degree 1 / 2), coupled through one ...
 - `waveforms.py`: Unit drive waveforms f(t) of the time-domain magnetic types (magnetic_fields_transient, _3d): Waveform (sine, step, sum of sines, free expression of t; a DC offset on the periodic kinds and a smooth ramped start on every kind) and ...
 - `winding_capacitance.py`: Winding capacitance of 3D coils (features winding_capacitance and winding_capacitance_matrix of magnetic_fields_ac_3d): the capacitance C = 2 W / V^2 a winding shows at its terminals, W the electric energy at the terminal voltage V, as a ...
+- `windings.py`: Windings made of several coils (numpy only): the connection of coils in series and in parallel paths, the winding impedance matrix from the coil matrix and the leakage of winding pairs, and the fields of given coil currents with their loss ...
 
 ## open_sol/physics/mechanics/
 

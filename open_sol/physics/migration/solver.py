@@ -233,6 +233,10 @@ class MigrationMixin:
                                'the coupling from the other physics')
         return value
 
+    def solve_start(self, t) -> None:
+        if self._start_dirty:
+            self._set_start_stress()
+
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Time-dependent: one step over [t, t + dt] (module header); else the steady state."""
         t = 0.0 if t is None else float(t)

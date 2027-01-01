@@ -64,6 +64,7 @@ def app_page(model, path, points=DEFAULT_GRID_POINTS, out_dir=None, progress=Non
     in grid order; default <path stem>_runs beside the page). max_wall_time limits each run; progress: callable(text) told each run's inputs before it starts. Returns {'path', 'runs': [app records of run_app], 'n_failed'}."""
     spec = _as_spec(model)
     require_app(spec)
+    progress = {False: None, True: print}[progress] if isinstance(progress, bool) else progress
     axes, grid = app_grid(spec, points)   # also refuses an invalid layout or input control before any run
     path = Path(path)
     out_dir = Path(out_dir) if out_dir is not None else path.with_name(f'{path.stem}_runs')

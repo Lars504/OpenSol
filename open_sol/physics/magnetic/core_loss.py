@@ -91,7 +91,7 @@ def _ellipse_series(power) -> list:
 
 def ellipse_factor(ratio, power) -> np.ndarray:
     """g = <|dB/dt|^p> of an elliptic B(t) over that of the alternating field of the same major axis, ratio = b / a in
-    [0, 1] of shape (n,) or (n, points), power p > 0 a scalar or per item (n,).
+    [0, 1] of shape (n,) or (n, points), power p >= 0 a scalar or per item (n,); 1 for p = 0.
 
     With a^2 cos^2 + b^2 sin^2 = |(a + b) / 2 + (a - b) / 2 exp(2 j wt)|^2 the mean is ((a + b) / 2)^p sum_n
     binom(p/2, n)^2 h^n, h = ((a - b) / (a + b))^2: a power series with fast falling coefficients (~n^-(p + 2)), so one
@@ -132,10 +132,11 @@ class CoreLossParameters:
             value = float(getattr(self, name))
             if not (math.isfinite(value) and value >= 0.0):
                 raise ValueError(f'core loss {name} must be finite and >= 0, got {value}')
-        for name in ('alpha', 'beta'):
-            value = float(getattr(self, name))
-            if not (math.isfinite(value) and value > 0.0):
-                raise ValueError(f'core loss {name} must be finite and > 0, got {value}')
+        alpha, beta = float(self.alpha), float(self.beta)
+        if not (math.isfinite(alpha) and alpha >= 0.0):
+            raise ValueError(f'core loss alpha must be finite and >= 0, got {alpha}')
+        if not (math.isfinite(beta) and beta > 0.0):
+            raise ValueError(f'core loss beta must be finite and > 0, got {beta}')
         if self.period is not None and not (math.isfinite(float(self.period)) and float(self.period) > 0.0):
             raise ValueError(f'core loss period must be finite and > 0 s, got {self.period}')
 
@@ -305,6 +306,21 @@ def _diameter_3d(widths, grid) -> np.ndarray:
     return centre + meridian + np.where(j == 0, pole, _vertex(centre, left, right))
 
 
+def waveform_densities(parameters, swing, mean_alpha, mean_square, mean_excess, duration) -> tuple:
+    """(hysteresis, classical, excess) [W/m^3] of the module's time-domain formulas per item (parameters of
+    parameter_arrays) from one period of B(t): its peak-to-peak swing dB_pp [T], the means over the period of
+    |dB/dt|^alpha, (dB/dt)^2 and |dB/dt|^1.5, and the period duration [s]. A swing of 0 has no hysteresis loss."""
+    p = parameters
+    alpha, beta = p['alpha'], p['beta']
+    steinmetz = p['k_h'] * duration ** -alpha * (0.5 * swing) ** beta
+    positive = swing > 0.0
+    igse = np.where(positive, p['k_i'] * np.where(positive, swing, 1.0) ** (beta - alpha) * mean_alpha, 0.0)
+    classical = p['bertotti'] * p['k_c'] * mean_square / (2.0 * math.pi ** 2)
+    excess = (p['bertotti'] * p['k_e'] * mean_excess
+              / ((2.0 * math.pi) ** EXCESS_POWER * mean_abs_cos_power(EXCESS_POWER)))
+    return np.where(p['steinmetz'] > 0.0, steinmetz, igse), classical, excess
+
+
 class TimeDomainCoreLoss:
     """Window accumulator of the transient types over the region items' B per accepted step (components 2: the
     in-plane B of magnetic_fields_transient; 3: the element-mean B of magnetic_fields_transient_3d): int |dB/dt|^alpha
@@ -389,15 +405,9 @@ class TimeDomainCoreLoss:
         duration = self._window_time[self._regions[mask]]
         spans = self._maximum[mask] - self._minimum[mask]
         swing = _diameter(spans) if self._grid is None else _diameter_3d(spans, self._grid)   # dB_pp [T]
-        alpha, beta = p['alpha'], p['beta']
-        steinmetz = p['k_h'] * duration ** -alpha * (0.5 * swing) ** beta
-        positive = swing > 0.0
-        safe_swing = np.where(positive, swing, 1.0)
-        igse = np.where(positive, p['k_i'] * safe_swing ** (beta - alpha) * self._sum_alpha[mask] / duration, 0.0)
-        hysteresis = np.where(p['steinmetz'] > 0.0, steinmetz, igse)
-        classical = p['bertotti'] * p['k_c'] * self._sum_square[mask] / (duration * 2.0 * math.pi ** 2)
-        excess = (p['bertotti'] * p['k_e'] * self._sum_excess[mask]
-                  / (duration * (2.0 * math.pi) ** EXCESS_POWER * mean_abs_cos_power(EXCESS_POWER)))
+        hysteresis, classical, excess = waveform_densities(
+            p, swing, self._sum_alpha[mask] / duration, self._sum_square[mask] / duration,
+            self._sum_excess[mask] / duration, duration)
         for row, values in enumerate((hysteresis, classical, excess)):
             self.densities[row, mask] = values
         regions = self._regions[mask]

@@ -68,7 +68,9 @@ MAGNETIC_HEAT_INDUCTION = CouplingType(
                 '(unsolved) elements along the outline, its skin. ' + HEAT_SOURCE_SUM_TEXT + ' Its window integral '
                 'is eddy_loss plus the integral of q_magnetic plus the <feature>_loss of those features (not in '
                 'eddy_loss; W/m planar, W axisymmetric: use the same geometry for both physics, else a validation '
-                'warning). Stranded coils carry no eddy current, and their resistive loss is not transferred. '
+                'warning). Stranded coils carry no eddy current, and their resistive loss is transferred only with the '
+                'harmonic_losses feature, whose period means over all orders then take the place of the loss of one '
+                'frequency. '
                 'Transfers after each magnetic solve, which repeats only when a material or source changed, e.g. a '
                 'sigma_dc expression of heat_T (each change may cost a host refactorisation). Stationary study: one '
                 'Picard fixed point; time-dependent: heat steps with the loss of the latest solve.',

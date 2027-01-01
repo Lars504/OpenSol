@@ -1496,6 +1496,12 @@ def _run_time_dependent(session, values, emit, control, service):
     stepping_text = f"Stepping {', '.join(_physics_text(session, name) for name in runner.physics)}"
     wall_start = run_clock()
     try:
+        control.checkpoint(service)
+        if runner.tick == 0 and runner.t < t_final - half_tick:   # the state the first snapshot shows
+            progress_emit(_time_progress(runner, t_start, t_final, tick_start, wall_start,
+                                         message='Solving the initial state'))
+            for message in runner.start(show=output_interval > 0.0):
+                emit(LogEvent('info', f'Initial state: {message}'))
         while runner.t < t_final - half_tick:
             control.checkpoint(service)   # before the due snapshot: a cancel here leaves only the final one
             if runner.t >= next_output - half_tick:

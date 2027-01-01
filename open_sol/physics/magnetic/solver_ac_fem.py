@@ -14,7 +14,7 @@ rings (per radian) as it is, ring currents close on themselves (no net current, 
 Superconductors (setting superconductivity, london.py): the real London term S A, S = 1 / (mu0 lambda^2), joins the eddy
 term of the elements with london_depth and of thin layers; their kinetic energy is counted beside the magnetic one."""
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -55,16 +55,18 @@ from .system_fem import CENTROID, MagneticFEMSystem, exterior_return_distance
 from .thin_layers import (LAYER_BACKINGS, ImpedanceBoundary, ThinGap, ThinLayer, blocks_matrix, extended_constraints,
                           gap_matrix, impedance_blocks, interface_edges, kinetic_blocks, layer_blocks, split_blocks,
                           split_sheet_dofs, surface_heat, surface_loss_and_energy, window_edge_sides)
+from .windings import LOSS_CHUNK, CoilSuperposition, DrivenFields, add_products, add_resistance, anti_hermitian_loss
 
 NODAL_FIELDS = ('A_re', 'A_im', 'A_abs', 'B_x_re', 'B_x_im', 'B_y_re', 'B_y_im', 'B_abs')   # fem_field: nodal values
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(eq=False)
 class FEMACCoilRegion:
     """Runtime object of an AC coil on triangles: host bool window elements, 'stranded' / 'solid', drive, complex value
     (current [A]; voltage V/m planar, V axisymmetric), turns, fill factor, cross-section area (r-z area) [m^2],
     mirror_factor (2 per model mirror plane it reaches: its image joins it, stranded in series, solid in parallel),
-    winding ('uniform' / 'litz', homogenization.py) and the litz strand radius [m]."""
+    winding ('uniform' / 'litz', homogenization.py) and the litz strand radius [m]. value is live: harmonic_losses sets
+    it (show_fields), nothing else may."""
     name: str
     elements: np.ndarray
     conductor: str
@@ -136,7 +138,7 @@ def _admittivity(omega, conduction, permittivity):
     return conduction if permittivity is None else conduction + 1j * omega * permittivity
 
 
-class MagneticACFEMPhysics(TriangleMagneticBase):
+class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
     """curl(nu curl A) + j omega sigma A = J at one frequency on a fem.domain.TriangleDomain (window elements; the PML
     layer ring holds the window field at the clamped position): host complex factor of the eliminated, bordered
     system, GMRES on the old factor after an operator change; per unit z length or whole rings (x 2 pi)."""
@@ -323,12 +325,20 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._refresh_nonlinear()
         if self._effective is not None:
             self._solve_effective()
+        elif self.harmonics is not None:
+            self.harmonics.run(self)   # ends on the operator and the fields of the fundamental
         else:
-            if self._host_dirty or self.system.operator_dirty:
-                self._build_host()
+            self.build_operator()
             self._solve()
         self._publish()
+        if self.harmonics is not None:
+            self.harmonics.publish(self)
         self._source_dirty = False
+
+    def build_operator(self) -> None:
+        """The host system of the present materials and frequency, when anything changed."""
+        if self._host_dirty or self.system.operator_dirty:
+            self._build_host()
 
     def _check_bias(self) -> None:
         """RuntimeError unless bind_bias ran after the bias physics' latest solve."""
@@ -463,6 +473,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         outside, planar out to return_distance, of the scattered field beside an external field), exterior_current_re /
         _im [A] with a planar BEM exterior (the net current that returns at return_distance, all image planes unfolded),
         per coil COIL_RESULT_KEYS, per thin layer / impedance boundary and per core_loss region <name>_loss [W/m, W];
+        with harmonic_losses the losses of the whole period and its own (HarmonicLosses.scalars);
         with moving conductors mechanical_power [W/m, W] (the time average of int v . (J x B) dV over them, x
         window_mirror_factor; eddy_loss holds their full int |J|^2 / (2 sigma) dV) and per region
         motion2d.region_scalars; {} before a solve."""
@@ -490,6 +501,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             values['mechanical_power'] = self.window_mirror_factor * sum(region.power for region in self.moving)
             values.update(region_scalars(self.moving, self.mirror_faces, self.domain.mesh.window,
                                          self._axisymmetric))
+        if self.harmonics is not None:   # the means over the period in place of the fundamental's
+            values.update(self.harmonics.scalars(self.coils))
         return values
 
     def work_counters(self) -> dict:
@@ -641,81 +654,245 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._host_dirty = True
         return region
 
-    def impedance_matrix(self) -> tuple:
-        """(coil names, complex Z [n, n]) by superposition on the kept factor, as MagneticACPhysics.impedance_matrix
-        (fixed dofs at 0, unit current per coil; circuit-driven coils count as current-driven, voltage-driven solid
-        conductors are refused). With a planar BEM exterior each unit current returns at return_distance: the entries of
-        coils with a net current grow with its logarithm, combinations of zero net current do not depend on it.
-        superconductivity: also sets kinetic_inductance, the symmetric (n, n) part of Im Z / omega the carriers' kinetic
-        energy holds (london.py; same units and mirror rule as Z)."""
-        if self._n_harmonic_solves == 0 or self._host_dirty or self.system.operator_dirty:
-            raise RuntimeError(f'{self._label()}: the impedance matrix needs a solve of the current model first')
-        host = self._host
-        system = self.system
-        if self._surface is not None or system.reduction is not None:
-            raise NotImplementedError(f'{self._label()}: the impedance matrix is not available beside thin layers, '
-                                      'thin gaps, impedance boundaries or periodic / sector conditions (their unknowns '
-                                      'are numbered differently from the superposition solve)')
-        coils = list(self.coils)
-        if not coils:
-            raise ValueError(f'{self._label()}: the impedance matrix needs at least one coil')
-        for coil in coils:
-            if coil.drive == 'voltage':
-                raise ValueError(f"{self._label()}: the impedance matrix drives every coil by its current; solid "
-                                 f"conductor '{coil.name}' is voltage-driven: set its drive to current")
-        ring = self._ring()
-        n_free = host.free.size
-        count = self.domain.mesh.n_elements
-        rows = {conductor.name: k for k, conductor in enumerate(host.conductors)}
-        impedance = np.empty((len(coils), len(coils)), dtype=np.complex128)
-        supercurrents = []   # per driven coil: sqrt(S dV) E / omega on the superconductors' points
-        for j, driven in enumerate(coils):
-            conductors = tuple(replace(conductor, value=complex(conductor.name == driven.name), row_offset=0.0)
-                               for conductor in host.conductors)
-            stranded = driven.conductor == 'stranded'
-            density = np.where(driven.elements, driven.turns / driven.area, 0.0) if stranded else np.zeros(count)
-            loads = block_load(system.blocks, self._point_values(density), system.dofs.n_dofs)
-            matrix, rhs = bordered_system(host.matrix_free, loads[host.free].astype(np.complex128), conductors,
-                                          self.omega)
-            solution = self._factor.solve(matrix, rhs, self._operator_revision)
-            potential = np.zeros(system.dofs.n_dofs, dtype=np.complex128)
-            potential[host.free] = solution[:n_free]
-            point_potential = quadrature_values(system.blocks, potential)
-            integrals = element_integrals(system.blocks, point_potential, count)
-            current = 1.0 if stranded else driven.mirror_factor
-            if host.london is not None:
-                supercurrents.append(self._superconductor_field(point_potential, {
-                    coil.name: complex(solution[n_free + rows[coil.name]]) for coil in coils
-                    if coil.conductor == 'solid'}) / current)
-            for i, coil in enumerate(coils):
-                if coil.conductor == 'solid':
-                    voltage = ring * complex(solution[n_free + rows[coil.name]])
-                else:
-                    linkage = coil.turns * ring * complex(integrals[coil.elements].sum()) / coil.area
-                    resistance = self._stranded_resistance(coil) if i == j else 0.0
-                    voltage = coil.mirror_factor * (resistance + 1j * self.omega * linkage)
-                impedance[i, j] = voltage / current
+    def impedance_matrix(self, fields=None) -> tuple:
+        """(coil names, complex Z [n, n]) by superposition on the kept factor, Z_ij = V_i / I_j of the unfolded coils
+        (coil_results' conventions; fields: unit_fields(), solved here when None): every other source off, fixed dofs at
+        0; circuit-driven coils count as current-driven, voltage-driven solid conductors are refused. With a planar BEM
+        exterior each unit current returns at return_distance: the entries of coils with a net current grow with its
+        logarithm, combinations of zero net current do not depend on it. superconductivity: also sets
+        kinetic_inductance, the symmetric (n, n) part of Im Z / omega the carriers' kinetic energy holds (london.py;
+        same units and mirror rule as Z)."""
+        fields = self.unit_fields() if fields is None else fields
         if self.superconductivity:
             # energy of the drawn part per unit unfolded currents, times the images that belong to coil i as in Z
-            field = np.array(supercurrents) if supercurrents else np.zeros((len(coils), 0))
-            factors = np.array([[coil.mirror_factor] for coil in coils])
-            self.kinetic_inductance = ring * factors * np.real(field @ field.conj().T)
-        return tuple(coil.name for coil in coils), impedance
+            kinetic = np.zeros((len(self.coils), len(self.coils)))
+            if self._host.london is not None:
+                supercurrents = np.array([self._superconductor_field(potential, drives)
+                                          for potential, drives in zip(fields.potential, fields.drives)])
+                kinetic += np.real(supercurrents @ supercurrents.conj().T)
+            for layer in self._layers:
+                if isinstance(layer, ThinLayer) and layer.stiffness:
+                    for part in kinetic_blocks(self.system.dofs, self._surface.split, layer, self.omega,
+                                               self._axisymmetric):
+                        local = fields.potential[:, part.local]
+                        kinetic += np.einsum('aki,kij,bkj->ab', local, part.blocks, local.conj(), optimize=True).real
+            self.kinetic_inductance = self._ring() * kinetic * np.array([[coil.mirror_factor] for coil in self.coils])
+        return tuple(coil.name for coil in self.coils), self.coil_voltages(fields).T
 
-    def _superconductor_field(self, point_potential, drives) -> np.ndarray:
+    def driven_fields(self, currents, steady=False) -> DrivenFields:
+        """DrivenFields of the unfolded coil currents (m, coils) [A] on the current operator, everything else off; one
+        back-substitution per pattern. steady: the direct-current limit (currents by resistance, no field solved)."""
+        host, system = self._host, self.system
+        currents = np.asarray(currents, dtype=np.complex128)
+        drawn = currents / np.array([coil.mirror_factor if coil.conductor == 'solid' else 1.0 for coil in self.coils])
+        index = {coil.name: position for position, coil in enumerate(self.coils)}
+        solid = [index[conductor.name] for conductor in host.conductors]
+        drives = np.zeros(currents.shape, dtype=np.complex128)
+        n_dofs = system.dofs.n_dofs if self._surface is None else self._surface.n_dofs
+        potential = np.zeros((currents.shape[0], n_dofs), dtype=np.complex128)
+        if steady:
+            drives[:, solid] = drawn[:, solid] / np.array([conductor.conductance for conductor in host.conductors])
+            return DrivenFields(currents, potential, drives, True)
+        n_unknowns = host.matrix_free.shape[0]   # the free dofs, or their periodic class roots
+        matrix, _ = bordered_system(host.matrix_free, np.zeros(n_unknowns), host.conductors, self.omega)
+        for row in range(currents.shape[0]):
+            density = np.zeros(self.domain.mesh.n_elements, dtype=np.complex128)
+            for position, coil in enumerate(self.coils):
+                if coil.conductor == 'stranded':
+                    density[coil.elements] += coil.turns * drawn[row, position] / coil.area
+            loads = block_load(self._blocks, self._point_values(density), n_dofs)
+            rhs = np.concatenate([system.restrict_free(loads[host.free]), drawn[row, solid] / (1j * self.omega)])
+            solution = self._factor.solve(matrix, rhs, self._operator_revision)
+            potential[row, host.free] = system.prolong_free(solution[:n_unknowns])
+            drives[row, solid] = solution[n_unknowns:]
+        return DrivenFields(currents, potential, drives)
+
+    def _coil_linkages(self, potential) -> np.ndarray:
+        """(m, coils) turns int A dA / area of potentials (m, n_dofs): the drawn coil's flux linkage per radian / m."""
+        count = self.domain.mesh.n_elements
+        linkages = np.empty((potential.shape[0], len(self.coils)), dtype=np.complex128)
+        for row, values in enumerate(potential):
+            integrals = element_integrals(self._blocks, quadrature_values(self._blocks, values), count)
+            linkages[row] = [coil.turns * integrals[coil.elements].sum() / coil.area for coil in self.coils]
+        return linkages
+
+    # --- loss forms of driven fields (windings.py) -------------------------------------------------
+    @property
+    def n_loss_items(self) -> int:
+        return self.domain.mesh.n_elements
+
+    def loss_item_mask(self, mask) -> np.ndarray:
+        """Host bool per element of a model mask (a material region, a selection)."""
+        return np.asarray(to_host(mask), dtype=bool).reshape(-1)
+
+    def loss_items(self) -> np.ndarray:
+        """Indices of the elements that can lose power at some frequency: eddy currents, magnetic loss, windings."""
+        host = self._host
+        lossy = (host.sigma_eddy != 0.0) | (host.nu_xx.imag != 0.0) | (host.nu_yy.imag != 0.0)
+        for coil in self.coils:
+            lossy |= coil.elements
+        return np.flatnonzero(lossy & self.system.window_elements & ~host.held)
+
+    def loss_forms(self, fields, labels, count) -> tuple:
+        """(ohmic, magnetic) Hermitian forms (count, m, m) [Ohm/m planar, Ohm axisymmetric] of the drawn elements'
+        loss, summed per label (n_elements,) (-1: left out): (1/2) I^H R I, at the current frequency or (steady) for
+        direct currents; stranded coils with their resistance, spread as path / sigma_dc."""
+        host = self._host
+        ring = self._ring()
+        patterns = fields.currents.shape[0]
+        ohmic = np.zeros((count, patterns, patterns), dtype=np.complex128)
+        magnetic = np.zeros_like(ohmic)
+        drive = np.zeros((patterns, labels.size), dtype=np.complex128)
+        for index, coil in enumerate(self.coils):
+            if coil.conductor == 'solid':
+                drive[:, coil.elements] = fields.drives[:, index, None]
+            else:
+                resistance = np.zeros(labels.size)
+                resistance[coil.elements] = self._stranded_loss_shares(coil, fields.steady)
+                add_resistance(ohmic, labels, resistance, fields.currents[:, index])
+        active = self.system.window_elements & ~host.held & (labels >= 0)
+        eddy = active & (host.sigma_eddy != 0.0)
+        cross = np.zeros(labels.size) if host.nu_xy is None else host.nu_xy.imag
+        loss = np.stack([host.nu_xx.imag, cross, cross, host.nu_yy.imag], axis=-1).reshape(-1, 2, 2)
+        lossy = active & (loss != 0.0).any(axis=(1, 2)) & (not fields.steady)
+        for block in self._blocks:
+            for start in range(0, block.elements.size, LOSS_CHUNK):
+                part = slice(start, start + LOSS_CHUNK)
+                elements = block.elements[part]
+                conducting, magnetised = np.flatnonzero(eddy[elements]), np.flatnonzero(lossy[elements])
+                weights = ring * block.weights[part]
+                local = fields.potential[:, block.element_dofs[part]] if not fields.steady else None   # (m, e, n)
+                if conducting.size:
+                    chosen = elements[conducting]
+                    field = np.repeat(drive[:, chosen].T[:, None, :], weights.shape[1], axis=1)
+                    if self._axisymmetric:
+                        field /= block.points[part][conducting, :, 0][..., None]
+                    if local is not None:
+                        field -= 1j * self.omega * np.einsum('qn,men->eqm', block.basis, local[:, conducting],
+                                                             optimize=True)
+                    add_products(ohmic, labels[chosen], field,
+                                 (host.sigma_eddy[chosen][:, None] * weights[conducting])[..., None] * field)
+                if magnetised.size:
+                    chosen = elements[magnetised]
+                    flux = np.einsum('eqcn,men->eqcm', block.operator[part][magnetised], local[:, magnetised],
+                                     optimize=True)
+                    field = self.omega * np.einsum('ecd,eqdm,eq->eqcm', loss[chosen], flux, weights[magnetised],
+                                                   optimize=True)
+                    shape = (chosen.size, -1, patterns)
+                    add_products(magnetic, labels[chosen], flux.reshape(shape), field.reshape(shape))
+        return ohmic, magnetic
+
+    def surface_loss_forms(self, fields) -> dict:
+        """{name: (m, m) loss form} of the thin layers and impedance boundaries (drawn; not in loss_forms)."""
+        if fields.steady:
+            return {}
+        forms = {}
+        for layer in self._layers:
+            if not isinstance(layer, ThinGap):
+                product = fields.potential.conj() @ (self._surface_matrices[layer.name] @ fields.potential.T)
+                forms[layer.name] = self._ring() * self.omega * anti_hermitian_loss(product)
+        return forms
+
+    def surface_heat_forms(self, fields, items) -> np.ndarray:
+        """(items, m, m) the same loss per heated element (surface_loss_density's rule), items all of them."""
+        patterns = fields.currents.shape[0]
+        forms = np.zeros((items.size, patterns, patterns), dtype=np.complex128)
+        if fields.steady:
+            return forms
+        position = np.full(self.n_loss_items, -1, dtype=np.int64)
+        position[items] = np.arange(items.size)
+        for part in self._surface_blocks:
+            local = fields.potential[:, part.local]   # (m, k, dofs)
+            product = np.einsum('aki,kij,bkj->kab', local.conj(), part.blocks, local, optimize=True)
+            half = 0.5 * self._ring() * self.omega * anti_hermitian_loss(product)
+            for side in range(2):
+                np.add.at(forms, position[part.heated[:, side]], half)
+        return forms
+
+    def surface_heat_items(self) -> np.ndarray:
+        """The elements that take the loss of the thin layers and impedance boundaries."""
+        return np.unique(np.concatenate([np.zeros(0, dtype=np.int64),
+                                         *(part.heated.ravel() for part in self._surface_blocks)]))
+
+    def lossy_layer_names(self) -> tuple:
+        return tuple(layer.name for layer in self._layers if not isinstance(layer, ThinGap))
+
+    # --- what harmonic_losses reads and writes (harmonic_losses.py) ---------------------------------
+    def _foreign_sources(self) -> bool:
+        return bool(self.system.external_field is not None or np.any(self._host.fixed_values != 0.0)
+                    or self.xp.any(self.fields.J_coupled != 0.0))
+
+    def show_fields(self, fields) -> None:
+        """Take the first pattern of `fields` (solved on the current operator) as the solution, its currents as the
+        coils'."""
+        self._carry(fields.currents[0])
+        density = np.zeros(self.n_loss_items, dtype=np.complex128)
+        for coil in self.coils:
+            if coil.conductor == 'stranded':
+                density[coil.elements] += coil.turns * coil.value / coil.area
+        for array, values in ((self.fields.J_applied_re, density.real), (self.fields.J_applied_im, density.imag)):
+            array[...] = self.xp.asarray(values, dtype=DTYPE)
+        self._potential = fields.potential[0].copy()
+        self.values = self.system.full_values(self._potential[:self.system.dofs.n_dofs])
+        self._conductor_drives = {coil.name: complex(value) for coil, value in zip(self.coils, fields.drives[0])
+                                  if coil.conductor == 'solid'}
+        self._n_harmonic_solves += 1
+
+    def _core_blocks(self):
+        """(block, rows of its elements in a core_loss region) of the curl quadrature."""
+        inside = (self._core_losses.region_of >= 0) & ~self._host.held
+        for block in self._blocks:
+            rows = np.flatnonzero(inside[block.elements])
+            if rows.size:
+                yield block, rows
+
+    def core_points(self) -> tuple:
+        """(element, weight) of the quadrature points in the core_loss regions [m^2 planar, m^3 axisymmetric]."""
+        parts = [(np.repeat(block.elements[rows], block.weights.shape[1]), self._ring() * block.weights[rows].ravel())
+                 for block, rows in self._core_blocks()]
+        return tuple(np.concatenate(values) for values in zip(*parts))
+
+    def core_point_flux(self, fields) -> np.ndarray:
+        """(m, points, 2) B phasors of the patterns at core_points (empty without a core_loss region)."""
+        patterns = fields.currents.shape[0]
+        parts = [np.einsum('eqcn,men->meqc', block.operator[rows], fields.potential[:, block.element_dofs[rows]],
+                           optimize=True).reshape(patterns, -1, 2) for block, rows in self._core_blocks()]
+        return np.concatenate([np.zeros((patterns, 0, 2), dtype=np.complex128), *parts], axis=1)
+
+    def publish_losses(self, items, ohmic, magnetic, layer_items, layers, core) -> None:
+        """Loss per element [W/m planar, W axisymmetric, drawn] (items, ohmic, magnetic; the thin layers' in their
+        heated elements; core: (hysteresis, classical, excess) over all elements, None without) as densities in
+        q_eddy, q_magnetic, surface_loss_density and q_core, the last one's regions with their totals."""
+        volume = self._ring() * np.where(self._measure > 0.0, self._measure, np.inf)
+        xp = self.xp
+
+        def write(array, chosen, power):
+            density = np.zeros(volume.size)
+            density[chosen] = power / volume[chosen]
+            array[...] = xp.asarray(density, dtype=DTYPE)
+        write(self.fields.q_eddy, items, ohmic)
+        write(self.fields.q_magnetic, items, magnetic)
+        if self._surface_density is not None:
+            write(self._surface_density, layer_items, layers)
+        if core is not None:
+            write(self.fields.q_core, slice(None), sum(core))
+            regions = self._core_losses.items
+            self._core_losses.set_totals(regions, [part[regions] for part in core], self.window_mirror_factor)
+
+    def _superconductor_field(self, potential, drives) -> np.ndarray:
         """sqrt(S dV) E / omega at the quadrature points of the superconducting elements (one vector), E = v / r - j
-        omega A of the coil voltages drives {solid coil name: v}: |.|^2 sums to int S |E|^2 dV / omega^2."""
+        omega A of the dof values and the coils' applied fields v: |.|^2 sums to int S |E|^2 dV / omega^2."""
         london = self._host.london
         drive = np.zeros(london.size, dtype=np.complex128)
-        for coil in self.coils:
-            if coil.name in drives:
-                drive[coil.elements] = drives[coil.name]
+        for coil, value in zip(self.coils, drives):
+            if coil.conductor == 'solid':
+                drive[coil.elements] = value
         parts = []
-        for block, potential, applied in zip(self.system.blocks, point_potential,
-                                             self._point_values(drive, int(self._axisymmetric))):
+        for block, values, applied in zip(self._blocks, quadrature_values(self._blocks, potential),
+                                          self._point_values(drive, int(self._axisymmetric))):
             rows = london[block.elements] > 0.0
             scale = np.sqrt(london[block.elements[rows]][:, None] * block.weights[rows]) / self.omega
-            parts.append((scale * (applied[rows] - 1j * self.omega * potential[rows])).ravel())
+            parts.append((scale * (applied[rows] - 1j * self.omega * values[rows])).ravel())
         return np.concatenate(parts)
 
     def add_core_loss(self, name, mask, parameters) -> CoreLossRegion:
@@ -937,6 +1114,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         surface = None if self._surface_density is None else np.array(_host(self._surface_density), copy=True)
         return {**super().solution_state(materials), 'values': self.values.copy(), 'nodal_flux': nodal_flux,
                 'outlines': self.outline_state(), 'surface_density': surface,
+                'harmonics': None if self.harmonics is None else self.harmonics.outcome,
                 'moving': [(region.power, region.loss, region.force.copy(), region.torque) for region in self.moving],
                 'circuit_currents': {name: device.circuit_current for name, device in self._circuit_devices.items()}}
 
@@ -956,6 +1134,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             raise ValueError(f"{self._label()}: the saved circuit-driven coils differ from this physics' coils")
         for name, current in state['circuit_currents'].items():
             self._circuit_devices[name].circuit_current = current
+        if self.harmonics is not None:
+            self.harmonics.outcome = state.get('harmonics')
         moving = state.get('moving', [])
         if len(moving) != len(self.moving):
             raise ValueError(f'{self._label()}: the saved state and this physics differ in their moving conductors')
@@ -1005,18 +1185,25 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         """Complex current of a stranded coil: prescribed, or the last circuit solve's."""
         return self._circuit_devices[coil.name].circuit_current if coil.drive == CIRCUIT_DRIVE else coil.value
 
-    def _stranded_resistance(self, coil):
+    def _stranded_resistance(self, coil, steady=False):
         """R_dc of the drawn stranded winding [Ohm/m planar, Ohm axisymmetric] from the host sigma_dc; a litz winding:
-        times its complex skin factor (homogenization.py), so complex."""
+        times its complex skin factor (homogenization.py), so complex (steady: for direct current, without it)."""
         elements = coil.elements
         sigma = self._host.sigma[elements]
         path = self._ring() * self._measure[elements]   # x-y area, or 2 pi r over the r-z area
         resistance = stranded_resistance(coil.turns, coil.fill_factor, coil.area, path, sigma)
-        if coil.winding == 'litz':
+        if coil.winding == 'litz' and not steady:
             resistance *= litz_resistance_factor(self.omega, sigma, coil.strand_radius, coil.fill_factor,
                                                  f"{self._label()}: litz coil '{coil.name}'",
                                                  model_check_of(self.domain))
         return resistance
+
+    def _stranded_loss_shares(self, coil, steady) -> np.ndarray:
+        """Re _stranded_resistance over the coil's elements (uniform current density: path / sigma_dc each)."""
+        sigma = self._host.sigma[coil.elements]
+        share = np.where(sigma != 0.0, self._measure[coil.elements] / np.where(sigma != 0.0, sigma, 1.0), 0.0)
+        total = share.sum()
+        return np.real(self._stranded_resistance(coil, steady)) * (share / total if total != 0.0 else share)
 
     def _circuit_density(self, count) -> np.ndarray:
         """(count,) complex turns I / area of the circuit-driven stranded coils (J_total; their prescribed J_applied

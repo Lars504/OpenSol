@@ -94,6 +94,18 @@ class SlotSum:
         self._refresh(physics_by_name, flush=False)
         self._inject(physics_by_name)
 
+    @property
+    def writes_index(self) -> bool:
+        """The slot holds a permittivity (a diagonal one or its off-diagonal part), not a source."""
+        return self.contribution == 'index' or self.target_input == OFF_DIAGONAL_SLOT
+
+    def apply_terms(self, physics_by_name: dict, terms):
+        """Refresh some of the contributors only, inject the combination (runner.start)."""
+        self._record_reference(physics_by_name)
+        for term in terms:
+            term.apply_now(physics_by_name)
+        self._inject(physics_by_name)
+
     def flush(self, physics_by_name: dict):
         """End-of-run transfer: every contributor's flush, then inject."""
         self._refresh(physics_by_name, flush=True)
@@ -135,7 +147,7 @@ class SlotSum:
     def _pole_omega(self, physics_by_name, omega=None):
         """omega of the undamped poles this slot's n0 counts: `omega`, else the target's current one; None without them
         or for a slot no n0 enters."""
-        if self.contribution != 'index' and self.target_input != OFF_DIAGONAL_SLOT:
+        if not self.writes_index:
             return None
         current = undamped_pole_omega(_lookup(physics_by_name, self.target, self))
         return current if current is None or omega is None else float(omega)

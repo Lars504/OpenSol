@@ -11,7 +11,8 @@ from ...core.constants import DTYPE, STEFAN_BOLTZMANN
 from ...core.fv_diffusion import BCSide, host_copies, write_host_copies
 from ...core.iteration_log import active_log
 from ...core.monitors import probe_counts, rewind_probes
-from ...fem.diffusion import EdgeCondition, FEMDiffusionPhysicsBase, coefficient_tensor, element_means
+from ...fem.diffusion import (EdgeCondition, FEMDiffusionPhysicsBase, coefficient_tensor, element_means,
+                              no_conduction_axis)
 from ...fem.indicators import CarriedFlux, diffusion_indicator
 from ...fem.renderer import FEMFieldRenderer
 from ..em.index_reference import record_reference_index
@@ -31,6 +32,7 @@ from .surface_law import SURFACE_LAW_SLOT, SurfaceLawTerm, surface_law_stream, s
 # means (d, n_elements), or from quadratic currents, whose J is linear in an element, its values at the element corners
 # (d + 1, d, n_elements); the Peltier heat flux is S T J with T of the last solve (lagged).
 THERMOELECTRIC_SLOT = 'thermoelectric_flux'
+RANGE_ERROR_SHARE = 5e-3   # of the temperature span: a transient step further out of its range is told in the run log
 PELTIER_COUPLING = 'currents_heat_peltier'   # the coupling type that fills it (coupling.definitions_thermoelectric)
 
 
@@ -64,6 +66,9 @@ class FEMHeatMixin:
         self._radiation = []
         self.radiation_iterations = 0   # steady re-linearisations solved (work counter)
         self.runtime_warnings = []      # append-only study log (an unconverged radiation loop)
+        self.runtime_notes = []         # the largest temperature error of a step that leaves the range (_check_range)
+        self._range_error = RANGE_ERROR_SHARE
+        self._axis_warned = False
         # surface-to-surface radiation (as HeatPhysics): per feature (host element bool union, eps, T_amb), the shared
         # (side, enclosure, shadowing), the built {'term', 'entities', 'handle'}
         self._s2s_sets = []
@@ -92,6 +97,7 @@ class FEMHeatMixin:
     def prepare(self, domain) -> None:
         """Register the thermal schema, record the thermo-optic reference indices, allocate the per-element state."""
         self.domain = domain
+        self.system.defined_outside = True   # where nothing conducts the temperature stands or follows its heat
         materials = domain.materials
         materials.add_properties(self.material_schema)
         record_reference_index(materials)
@@ -123,6 +129,8 @@ class FEMHeatMixin:
         """Steady solve, or (transient mode, finite dt) one implicit-Euler step over [t, t + dt] (T, `time` and probe
         samples then belong to t + dt)."""
         t = 0.0 if t is None else float(t)
+        if self.start_is_solved(t, dt):
+            return
         transient = self.time_mode == 'transient' and dt is not None and math.isfinite(dt)
         time_step = float(dt) if transient else math.inf
         if not time_step > 0.0:
@@ -139,6 +147,7 @@ class FEMHeatMixin:
         iterations = (RADIATION_MAX_ITERATIONS if ((radiating or contact_loop or law is not None) and not transient)
                       else 1)
         log = active_log() if iterations > 1 else None
+        previous = (self.system.values.min(), self.system.values.max()) if transient else None
         change = contact_change = law_change = 0.0
         for iteration in range(iterations):
             if contact_loop:
@@ -182,11 +191,47 @@ class FEMHeatMixin:
             if law is not None and not law_change <= RADIATION_TOLERANCE:
                 self.runtime_warnings.append(surface_law_unconverged(self.name, law_change))
                 law.law.settle(law.temperature())
+        if transient:
+            self._check_range(previous, t + time_step, time_step)
         self._publish()
         record_time = t + time_step if transient else t
         if transient:
             self.time = record_time
         self._record_probes(record_time)
+
+    def _check_range(self, previous, time, time_step) -> None:
+        """A note on the largest distance by which a transient step left the range of the temperatures before it and of
+        what it is driven by: elements too large for the step beside an abrupt change of the temperature."""
+        if self._thermoelectric_flux is not None:
+            return
+        values = self.system.values
+        low, high = self.system.drive_range(self._source())
+        span = values.max() - values.min()
+        below, above = min(previous[0], low) - values.min(), values.max() - max(previous[1], high)
+        error = max(below, above)
+        if not error > self._range_error * span:
+            return
+        self._range_error = error / span
+        materials = self.domain.materials
+        capacity = (np.asarray(to_host(materials.rho), dtype=np.float64)
+                    * np.asarray(to_host(materials.cp), dtype=np.float64))
+        conductivity = np.einsum('mii->m', self._tensor) / self._tensor.shape[1]
+        stores = (capacity > 0.0) & (conductivity > 0.0) & self.system.window_elements
+        text = (f'the step to t = {time:.4g} s left the range of temperatures it can have by {error:.3g} K '
+                f'({error / span:.1%} of the temperature span, {"below" if below >= above else "above"} it). ')
+        if no_conduction_axis(self._tensor[stores]).any():
+            if not self._axis_warned:
+                self._axis_warned = True
+                self.runtime_warnings.append(
+                    text + 'A material here conducts along some axes only, and the elements still exchange heat across '
+                    'them: use a tensor mesh, whose cells do not')
+            return
+        reach = math.sqrt(time_step * float((conductivity[stores] / capacity[stores]).min())) if stores.any() else 0.0
+        self.runtime_notes = [
+            text + 'An abrupt change of the temperature beside elements that are large for the time step does this; it '
+            'fades where heat spreads over the elements. In one step heat spreads over sqrt(k dt / (rho cp)) = '
+            f'{reach:.3g} m in the material that conducts it slowest: refine the elements there toward this size, or '
+            'take longer steps']
 
     def _before_mesh_motion(self) -> None:
         """A moving mesh (set_mesh_displacement): a steady solve re-assembles on the deformed elements; a transient
@@ -202,6 +247,9 @@ class FEMHeatMixin:
         """RerunSolver (reused sweep build): clear the probe series; the next run re-solves from the last field."""
         for probe, *_ in self.probes:
             probe.clear()
+        self.runtime_notes = []
+        self._range_error = RANGE_ERROR_SHARE
+        self._axis_warned = False
 
     def dt_limit(self) -> float:
         return self.time_step if self.time_mode == 'transient' else math.inf
@@ -811,8 +859,8 @@ class FEMHeatMixin:
             raise ValueError(f"heat '{self.name}': phase change needs rho > 0 and cp > 0 in every phase-change element "
                              'of a transient step: set them on the selected materials')
         # J/K and J per node (planar 2D: per m of depth; (r, z): per radian, like every assembled term)
-        capacity_full = system.row_sum_masses(density * heat, elements)
-        latent_full = system.row_sum_masses(density * phase['latent'], elements)
+        capacity_full = system.storage_masses(density * heat, elements)
+        latent_full = system.storage_masses(density * phase['latent'], elements)
         free = system.free_ids()
         positions = np.flatnonzero(capacity_full[free] > 0.0)   # the free phase nodes, in the reduced order
         source = self._source()

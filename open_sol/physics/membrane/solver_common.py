@@ -272,6 +272,10 @@ class MembraneBase(PhysicsSolver):
             self._coefficients_dirty = True
             self._compressed_materials = ()   # read off the masks at finalize, which are gone
 
+    def solve_start(self, t) -> None:
+        if self.dynamics is not None:
+            self._ensure_stepper(float(t))
+
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Time domain (dynamics set): one step of dt [s] from t (the stepper built at the first one); else nothing (the
         eigenfrequency and frequency_response studies call their hooks)."""

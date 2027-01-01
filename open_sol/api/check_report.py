@@ -32,6 +32,7 @@ def profile_machine(backend=None, quick=False, progress=print) -> dict:
     (coarser curves). progress(text) per benchmark (None: silent). Returns the profile record {key, date, quick,
     text, path}."""
     backend = backend or default_backend_name()
+    progress = {False: None, True: print}[progress] if isinstance(progress, bool) else progress
     profile = run_profile(backend, quick=quick, progress=progress)
     return dict(profile.record(), text=profile_text(profile), path=profile_path(backend))
 

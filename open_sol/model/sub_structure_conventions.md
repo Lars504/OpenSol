@@ -679,9 +679,8 @@ Masks and paint order:
   pulses itself, since `time_estimate._with_study_steps` knows no step count for this study.
 
 ### Time-dependent start
-- `_run_time_dependent` has no pass at t = 0. A coupling that must reach the initial state of its target sets
-  `CouplingTerm(initial_transfer=True)`; the first `advance` runs it, so reused builds and scripts get it too. The
-  snapshot at t0 is recorded before.
+- `_run_time_dependent` calls `runner.start(show)` before the snapshot at t0 and the first tick (rules: coupling sub
+  file, "Start of a run"). A script that only calls `advance` gets it from the first one.
 - Derived series at t0: only `session.ScalarNotReported` is quiet there. A solver without a value yet leaves the key out
   of `scalars()`; a NaN or another exception is reported as a failure.
 

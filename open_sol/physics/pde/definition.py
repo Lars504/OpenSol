@@ -80,7 +80,8 @@ _EQUATION_PARAM = Param('equation', 'int', 1, label='Equation', min=1, max=MAX_V
                         help='Equation / dependent variable this feature acts on (1 = u, 2 = v, 3 = w).',
                         tip='Which equation (and unknown) this applies to: 1 for u, 2 for v, 3 for w.')
 _COEFFICIENT_HELP = {
-    'c': 'Diffusion coefficient (isotropic): the c_ab components override its diagonal entries.',
+    'c': 'Diffusion coefficient (isotropic): the c_ab components override its diagonal entries. With d_a, c = 0 on a '
+         'part beside c > 0 lets the solution undershoot there (a warning says so): leave that part out instead.',
     'c_xx': 'Diffusion tensor xx (empty: c).', 'c_yy': 'Diffusion tensor yy (empty: c).',
     'c_zz': 'Diffusion tensor zz (empty: c; 3D only).', 'c_xy': 'Diffusion tensor xy = yx (empty: 0).',
     'c_xz': 'Diffusion tensor xz = zx (3D only).', 'c_yz': 'Diffusion tensor yz = zy (3D only).',

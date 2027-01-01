@@ -1437,6 +1437,21 @@ def check_nested_specs(spec):
             check_nested_specs(item)
 
 
+# lists of entity names: one name alone stands for the list of it
+_ENTITY_LIST_FIELDS = {SelectionSpec: 'entities', MaterialSpec: 'selection', FeatureSpec: 'selection',
+                       DerivedValueSpec: 'selection'}
+
+
+def _set_entity_list(self, name, value):
+    if isinstance(value, str) and name == _ENTITY_LIST_FIELDS[type(self)]:
+        value = [value]
+    object.__setattr__(self, name, value)
+
+
+for _cls in _ENTITY_LIST_FIELDS:               # constructors assign their fields: this covers them too
+    _cls.__setattr__ = _set_entity_list
+
+
 _LIST_OR_NONE_FIELDS = {(MaterialSpec, 'dispersion'), (AppSpec, 'layout')}
 # Fields annotated str take only text, str | None also null (while the GUI has not chosen one); bool fields (switches
 # read by truthiness downstream: "false" would leave a feature on) only JSON true / false. The annotations are real
@@ -1472,6 +1487,8 @@ def _from_plain(cls, data, where):
             else:
                 kwargs[key] = _from_plain(child_cls, value, location)
             continue
+        if isinstance(value, str) and key == _ENTITY_LIST_FIELDS.get(cls):
+            value = [value]
         default_factory = known[key].default_factory
         if default_factory in (list, dict) and not isinstance(value, default_factory):
             raise ValueError(f'{location}: expected a {default_factory.__name__}, got {type(value).__name__}')

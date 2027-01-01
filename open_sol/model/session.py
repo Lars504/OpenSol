@@ -338,8 +338,7 @@ class Session:
         root.reruns += 1
         root.snapshots.clear()   # in place: mesh views share the list
         root.live_selections.clear()
-        root.runner.t, root.runner.tick = 0.0, 0
-        root.runner.solved.clear()
+        root.runner.rewind()
         for solver in root.runner.physics.values():
             solver.reset_records()
         if root.runner.switching is not None:
