@@ -806,6 +806,10 @@ Model, mirror planes and network: module header.
   (passive_pieces.py) and the transient (`_bind_pieces`) give every passive piece a v and a row of net current 0, sheets
   and impedance walls included. A new conducting term must join both the labelling and the rows, or it is silently wrong
   off c: check its loss with the object off the window centre, not its field.
+- Planar metal beside coils without an external_field: E counts from the A = 0 edge, so a loose piece carries a net
+  current that returns there. The solvers cannot know whether that is meant: `finished_run_warnings`
+  (passive_pieces.LoosePieces, rule in its header) says it after the run. A new conducting term must join these rows
+  too. Hold a piece at net current 0 by a solid `coil` (AC) or a `solid_conductor` (transient) of current 0.
 - Transport currents and 3D superconductors: the H types.
 
 ## H formulation, shared by all H types (h_common.py, h_saturation.py, h_hysteresis.py, definition_h.py)

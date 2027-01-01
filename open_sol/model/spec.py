@@ -444,16 +444,17 @@ class DerivedValueSpec:
     source: str | None = None
     at: float | int | str | None = None            # operation 'at': abscissa value of the source result
     reference: float | int | str | None = None     # analytic value (parameters only)
-    tolerance: float | int | None = None           # selftest --examples: passes when derived_error <= tolerance
+    tolerance: float | int | None = None           # a run with derived_error > tolerance warns
     window: list = field(default_factory=list)     # source: [lo, hi] abscissa bounds of the reduction ([] = all)
     wavelength: float | int | str | None = None    # far_field source: wavelength [m] of the pattern (None = first)
     fit: str = ''                                  # fit operations: fitted quantity (polyfit 'c<k>', 'fwhm', ...)
     degree: int = 1                                # polyfit: polynomial degree; peak fits: number of lines
     point: str = ''                                # field operations 'at' / 'mode_volume': point object ('' = none)
     by: str = ''                                   # 'at_max' / 'at_min': the expression that chooses the sample
-    over_time: str = ''                            # no source: 'max' / 'min' over every step of a time_dependent run
+    over_time: str = ''                            # no source, every step of a time run: schema.OVER_TIME
     exceeded_size: float | int | str | None = None        # 'exceeded_level': allowed m^2 (3D, axisymmetric m^3)
     exceeded_fraction: float | int | str | None = None    # ... or allowed fraction of the selection
+    level: float | int | str | None = None         # 'rises_to' / 'falls_to' (operation, over_time): the value reached
 
 
 @dataclass
@@ -468,7 +469,7 @@ class AnalyticCurveSpec:
     x_column: str = ''                             # 'table' target: numeric abscissa column ('' = row index)
     plane: float | int | str | None = None         # target 'line', 3D: height z [m] (None = default cut)
     snapshot: int | str | None = None              # target 'line': snapshot index or label (None = final state)
-    tolerance: float | int | None = None           # selftest --examples: passes when curve_error max <= tolerance
+    tolerance: float | int | None = None           # a run with curve_error max > tolerance warns
     interface: str = ''                            # target 'line' (2D): 'interface' selection sampled one-sided
     sampling: str = 'nearest'                      # target 'line', 3D segment: 'nearest' cell | 'trilinear'
     projection: str = ''                           # with interface: '' (field as is) | 'normal' | 'tangential'
@@ -487,7 +488,7 @@ class DerivedCurveSpec:
     log_x: bool = False                            # the first curve of a plot sets its axes
     log_y: bool = False
     reference: float | int | str | None = None     # analytic curve of x and parameters (curve_error, dotted)
-    tolerance: float | int | None = None           # selftest --examples: passes when curve_error max <= tolerance
+    tolerance: float | int | None = None           # a run with curve_error max > tolerance warns
 
 
 @dataclass
@@ -1184,6 +1185,7 @@ class ModelSpec:
             derived.wavelength = _rename_value(derived.wavelength, rename)
             derived.exceeded_size = _rename_value(derived.exceeded_size, rename)
             derived.exceeded_fraction = _rename_value(derived.exceeded_fraction, rename)
+            derived.level = _rename_value(derived.level, rename)
         for curve in self.analytic_curves:
             curve.expression = _rename_value(curve.expression, item_rename(curve))
             curve.line = _rename_value(curve.line, rename)

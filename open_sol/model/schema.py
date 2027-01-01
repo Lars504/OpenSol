@@ -25,7 +25,8 @@ from ..solvers.roles import (BACKENDS, PRECISIONS, SOLVER_ROLES, ResolvedSolver,
                              SolverRole, SolverType, resolved_precision, solver_misfit,   # re-exported  # noqa: F401
                              unavailable_reason)   # noqa: F401 (re-exported)
 from .braced_text import PARAMETER_TEXTS, text_names, with_numbers
-from .expressions import (COORDINATE_NAMES, FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression, definition_texts,
+from .expressions import (COORDINATE_NAMES, FIELD_COORDINATE_NAMES, PASSAGES, TIME_NAMES, compile_expression,
+                          definition_texts,
                           evaluate_parameters, evaluate_scalar, is_identifier, is_reserved_name, reserved_name_message)
 from .switches import switch_states, switches_of
 
@@ -46,13 +47,14 @@ ISSUE_LEVELS = ('error', 'warning', 'info')
 FIELD_DERIVED_OPERATIONS = ('mean', 'max', 'min', 'integral', 'mode_volume', 'at', 'exceeded_level')   # source None
 SOURCE_DERIVED_OPERATIONS = ('mean', 'max', 'min', 'integral', 'last', 'at', 'argmax', 'fwhm', 'polyfit', 'exp_fit',
                              'lorentz_fit', 'fano_fit', 'two_exp_fit', 'two_wave_fit', 'richardson', 'multi_lorentz_fit',
-                             'pole_fit', 'at_max', 'at_min')   # a DerivedValueSpec.source (1D result or derived curve)
+                             'pole_fit', 'at_max', 'at_min',
+                             *PASSAGES)   # of a DerivedValueSpec.source (1D result or derived curve)
 # source None, no fields: one number from parameters, scalar outputs, t and earlier derived values (a global
 # evaluation of other results, e.g. sqrt(N_int / rho_int))
 GLOBAL_DERIVED_OPERATION = 'expression'
 SOURCE_FREE_DERIVED_OPERATIONS = FIELD_DERIVED_OPERATIONS + (GLOBAL_DERIVED_OPERATION,)   # source None
 DERIVED_OPERATIONS = SOURCE_DERIVED_OPERATIONS + ('mode_volume', GLOBAL_DERIVED_OPERATION, 'exceeded_level')
-OVER_TIME = ('max', 'min')   # DerivedValueSpec.over_time besides '' (the value of the state evaluated)
+OVER_TIME = ('max', 'min', *PASSAGES)   # DerivedValueSpec.over_time besides '' (the value of the state evaluated)
 COUPLING_ROLES = ('source', 'target')
 PERMITTIVITY_PROPERTY_NAMES = ('eps_r', 'eps_xx', 'eps_yy', 'eps_zz')   # material properties writing permittivity
 # gyration vector g of a magneto-optic (gyrotropic) material, eps_ij += j e_ijk g_k: em_fdfd_hz reads gyration_z,

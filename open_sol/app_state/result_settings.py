@@ -4,7 +4,7 @@ functions (section 'results')."""
 from dataclasses import replace
 
 from ..model.analytic import (CURVE_RESULT_KINDS, CURVE_TARGETS, CURVE_VARIABLES, DEGREE_FIT_OPERATIONS,
-                              DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FIT_QUANTITIES, MAX_FIT_DEGREE,
+                              DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FIT_QUANTITIES, MAX_FIT_DEGREE, PASSAGES,
                               RESULT_SAMPLE_NAMES, ROW_DERIVED_OPERATIONS, curve_variables, fit_quantities,
                               is_curve_source)
 from ..model.expressions import COORDINATE_NAMES
@@ -88,14 +88,23 @@ EXCEEDED_FRACTION = Param(
         'the area (or volume) exceeds. Fill in this or the size above.')
 DERIVED_OVER_TIME = Param(
     'over_time', 'choice', '', label='Over the run', choices=('', *OVER_TIME),
-    choice_labels=(('', 'Final state'), ('max', 'Largest over time'), ('min', 'Smallest over time')),
+    choice_labels=(('', 'Final state'), ('max', 'Largest over time'), ('min', 'Smallest over time'),
+                   ('rises_to', 'Time it rises to a level'), ('falls_to', 'Time it falls to a level')),
     help="Time-dependent study: '' = the final state; max / min = the largest / smallest value over every time step of "
-         'the run, with its time and place in the log and in summary.json derived_extremes',
+         'the run, with its time and place in the log and in summary.json derived_extremes; rises_to / falls_to = the '
+         'time it first reaches level',
     tip='For a time-dependent study: which moment the value belongs to.\n\n'
         '- Final state: the value at the end of the run. Its curve over the output times is drawn in the Derived '
         'values tab in any case.\n'
         '- Largest or smallest over time: looked for at every time step, not only at the output times, so a short peak '
-        'between two outputs is not missed. The log tells when and where it occurred.')
+        'between two outputs is not missed. The log tells when and where it occurred.\n'
+        '- Time it rises or falls to a level: when the value first reaches the level below, for example how long a '
+        'part takes to become too hot. No number if the run ends before.')
+DERIVED_LEVEL = Param(
+    'level', 'float', None, label='Level', optional=True,
+    help='rises_to / falls_to: the value to reach, in the unit of the expression (number or expression of parameters)',
+    tip='The value that has to be reached, in the unit of the expression. Used only when the time or position at which '
+        'a level is reached is asked for.')
 DERIVED_POINT_TIP = ('Point object where Value at a position reads the expression; for Mode volume, the point whose '
                       'value replaces the maximum (empty: the maximum).')
 CURVE_INTERFACE_TIP = ('Read the field along the line from one side of a material edge: each sample takes the side '
@@ -124,7 +133,8 @@ RESULT_DERIVED_OPERATION = Param(
     'operation', 'choice', 'mean', label='Operation', choices=SOURCE_DERIVED_OPERATIONS,
     choice_labels=tuple(entry for entry in DERIVED_OPERATION_LABELS if entry[0] in SOURCE_DERIVED_OPERATIONS),
     help='Over the samples: mean / max / min of the finite ones, integral = trapezoid over the abscissa, last sample, '
-         'the value at an abscissa, or (at_max / at_min) in the sample where another expression is largest / smallest',
+         'the value at an abscissa, or (at_max / at_min) in the sample where another expression is largest / smallest; '
+         'rises_to / falls_to = the abscissa (the time of a history) where the samples first reach level',
     tip='How the samples of the result are reduced to one number.\n\n'
         '- Mean: average of the samples.\n'
         '- Maximum: largest sample.\n'
@@ -137,6 +147,8 @@ RESULT_DERIVED_OPERATION = Param(
         "- Value where another is largest or smallest: the value in one row of a table, the one in which 'Where "
         "largest or smallest' has its largest or smallest value. For example the frequency of the mode with the "
         'highest quality factor.\n'
+        "- Where it rises or falls to a level: the position on the horizontal axis (the time, for a history) at which "
+        "the curve first reaches 'Level'.\n"
         "- Polynomial, exponential and Lorentzian fit: one fitted number, chosen under 'Fitted quantity'.\n"
         '- Several Lorentzian peaks, resonance poles (complex): several lines fitted together; the number of lines '
         "is set under 'Degree or peak count'.")
@@ -187,9 +199,10 @@ FIT_QUANTITY_LABELS = {'amplitude': 'Amplitude', 'rate': 'Rate (per unit of the 
                         'peak_value': 'Largest value of the line', 'dip': 'Position of the smallest value of the line',
                         'dip_value': 'Smallest value of the line', 'spacing': 'Mean spacing of neighbouring lines'}
 DERIVED_TOLERANCE = Param(
-    'tolerance', 'float', None, label='Self-test tolerance', unit='1', optional=True, min=0.0,
-    help='selftest --examples: passes when the relative error to the reference is <= tolerance; empty = not checked',
-    tip='Largest relative difference to the reference that the example self-test accepts.\n\n'
+    'tolerance', 'float', None, label='Tolerance of the reference', unit='1', optional=True, min=0.0,
+    help='Largest accepted relative error to the reference: a run above it warns; empty = not checked',
+    tip='Largest relative difference to the reference that you accept. A run that misses it says '
+        'so in the messages.\n\n'
         'Empty: the value is not checked. Needs a reference.')
 DERIVED_CURVE_REFERENCE = Param(
     'reference', 'expression', None, label='Reference', optional=True,
@@ -199,9 +212,10 @@ DERIVED_CURVE_REFERENCE = Param(
         'It is drawn dotted in grey beside the derived curve, and the difference between the two is reported.')
 DERIVED_CURVE_TOLERANCE = replace(
     DERIVED_TOLERANCE,
-    help='selftest --examples: passes when the curve error to the reference (max |difference| / its range) is <= '
-         'tolerance; empty = not checked',
-    tip='Largest difference to the reference curve, relative to its range, that the example self-test accepts.\n\n'
+    help='Largest accepted curve error to the reference (max |difference| / its range): a run above it warns; empty = '
+         'not checked',
+    tip='Largest difference to the reference curve, relative to its range, that you accept. A run that misses it says '
+        'so in the messages.\n\n'
         'Empty: the curve is not checked. Needs a reference.')
 CURVE_SERIES = Param('series', 'str', '', label='Series',
                       help="Simulated quantity the curve belongs to and takes its colour from: an xy series or table "
@@ -372,10 +386,11 @@ def derived_form(document, name) -> dict:
     global_value = derived.source is None and derived.operation == GLOBAL_DERIVED_OPERATION
     interface = None
     over_time = (DERIVED_OVER_TIME,) if spec.study.type == TIME_DEPENDENT_STUDY or derived.over_time else ()
+    level = (DERIVED_LEVEL,) if derived.over_time in PASSAGES or derived.level is not None else ()
     if global_value:   # no fields, selection or point (validate _check_global_expression)
         scalar_names = scalar_output_names(spec, registry)
         params = (GLOBAL_DERIVED_EXPRESSION, FIELD_DERIVED_OPERATION, DERIVED_REFERENCE, DERIVED_TOLERANCE,
-                  *over_time)
+                  *over_time, *level)
         names = frozenset(scalar_names) | {'t'} | earlier_names
         hint = ('Computed numbers you can use: ' + ', '.join(sorted(scalar_names)) if scalar_names else '')
         if not earlier_names:
@@ -393,7 +408,7 @@ def derived_form(document, name) -> dict:
         field_names = output_field_names(spec, registry)
         scalar_names = scalar_output_names(spec, registry)
         params = (FIELD_DERIVED_EXPRESSION, FIELD_DERIVED_OPERATION, EXCEEDED_SIZE, EXCEEDED_FRACTION,
-                  DERIVED_REFERENCE, DERIVED_TOLERANCE, *over_time)
+                  DERIVED_REFERENCE, DERIVED_TOLERANCE, *over_time, *level)
         names = (frozenset(field_names) | frozenset(scalar_names) | COORDINATE_NAMES | earlier_names
                  | (frozenset(INTERFACE_VARIABLES) if interface else frozenset()))
         hint = 'Fields you can use in the expression: ' + ', '.join(sorted(field_names)) if field_names else ''
@@ -416,6 +431,8 @@ def derived_form(document, name) -> dict:
                                       '(e.g. power, 1 - fraction_positive)',
                                  tip=RESULT_DERIVED_EXPRESSION_TIP)
         params = [expression_param, RESULT_DERIVED_OPERATION, DERIVED_AT, DERIVED_BY, DERIVED_WINDOW]
+        if derived.operation in PASSAGES or derived.level is not None:
+            params.append(DERIVED_LEVEL)
         if source_kind == 'far_field' or derived.wavelength is not None:   # shown elsewhere only to clear it
             params.append(DERIVED_WAVELENGTH)
         params += [fit_param(derived.operation, derived.degree), DERIVED_DEGREE, DERIVED_REFERENCE, DERIVED_TOLERANCE]
@@ -437,7 +454,7 @@ def derived_values(spec, name) -> dict:
             'reference': derived.reference, 'tolerance': derived.tolerance, 'window': derived.window,
             'wavelength': derived.wavelength, 'fit': derived.fit, 'degree': derived.degree,
             'by': derived.by, 'over_time': derived.over_time, 'exceeded_size': derived.exceeded_size,
-            'exceeded_fraction': derived.exceeded_fraction}
+            'exceeded_fraction': derived.exceeded_fraction, 'level': derived.level}
 
 
 def output_field_entries(registry, spec) -> list:
@@ -530,6 +547,8 @@ def derived_attribute_edit(name, attribute, value):
         setattr(derived, attribute, value)
         if attribute == 'operation' and value == GLOBAL_DERIVED_OPERATION and derived.source is None:
             derived.selection, derived.point = [], ''   # it reads no fields
+        if attribute in ('operation', 'over_time') and not {derived.operation, derived.over_time} & set(PASSAGES):
+            derived.level = None
         if attribute == 'operation' and value != 'exceeded_level':
             derived.exceeded_size = derived.exceeded_fraction = None
         if attribute == 'operation' and value not in FIT_QUANTITIES:
@@ -560,6 +579,7 @@ def derived_source_edit(name, source):
         if source is not None:
             derived.selection, derived.point, derived.over_time = [], '', ''
             derived.exceeded_size = derived.exceeded_fraction = None
+            derived.level = derived.level if derived.operation in PASSAGES else None
             if derived.operation not in SOURCE_DERIVED_OPERATIONS:
                 derived.operation = 'mean'
             if is_curve_source(source):
@@ -567,7 +587,7 @@ def derived_source_edit(name, source):
         else:
             if derived.operation not in SOURCE_FREE_DERIVED_OPERATIONS:
                 derived.operation = 'mean'
-            derived.at = None   # fields: 'at' reads the point object instead
+            derived.at = derived.level = None   # fields: 'at' reads the point object instead
             derived.window, derived.wavelength, derived.fit, derived.degree, derived.by = [], None, '', 1, ''
     return apply
 

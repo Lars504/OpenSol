@@ -31,7 +31,7 @@ VELOCITY_COUPLING = 'fluid_heat_fluid_velocity'   # = coupling/definitions_heat_
 _EXCLUDED_FEATURES = frozenset({'thermorefractive_noise', 'particle_noise', DESIGN_FEATURE, OBJECTIVE_FEATURE,
                                 heat.CONTACT_LAYER_FEATURE, heat.THERMOELECTRIC_JUNCTION_FEATURE,
                                 *NETWORK_FEATURES})
-_KEPT_SETTINGS = ('time_mode', 'T0', 'time_step', 'geometry')
+_KEPT_SETTINGS = ('time_mode', 'T0', 'time_step', 'geometry', 'initial_state')
 _GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)
 _COMPONENTS = ('u_x', 'u_y', 'u_z')
 
@@ -156,15 +156,18 @@ def _create(ctx, physics_spec, values):
     time_step = values['time_step'] if time_mode == 'transient' else float('inf')
     grid_kind = ctx.domain.grid_kind
     if grid_kind == TRIANGLE_MESH:
-        return FEMHeatFluidPhysics(ctx.domain, T0=values['T0'], time_mode=time_mode, time_step=time_step,
-                                   axisymmetric=is_axisymmetric(values), stabilization=values['stabilization'])
-    if grid_kind == TETRAHEDRON_MESH:
-        return FEMHeatFluidPhysics3D(ctx.domain, T0=values['T0'], time_mode=time_mode, time_step=time_step,
-                                     stabilization=values['stabilization'])
-    if is_axisymmetric(values):
+        fluid = FEMHeatFluidPhysics(ctx.domain, T0=values['T0'], time_mode=time_mode, time_step=time_step,
+                                    axisymmetric=is_axisymmetric(values), stabilization=values['stabilization'])
+    elif grid_kind == TETRAHEDRON_MESH:
+        fluid = FEMHeatFluidPhysics3D(ctx.domain, T0=values['T0'], time_mode=time_mode, time_step=time_step,
+                                      stabilization=values['stabilization'])
+    elif is_axisymmetric(values):
         raise ValueError(f"heat_fluid '{physics_spec.name}': geometry 'axisymmetric' needs a triangle mesh")
-    return HeatFluidPhysics(ctx.domain, bcs=HeatBoundaryConfig(), T0=values['T0'], time_mode=time_mode,
-                            time_step=time_step, stabilization=values['stabilization'])
+    else:
+        fluid = HeatFluidPhysics(ctx.domain, bcs=HeatBoundaryConfig(), T0=values['T0'], time_mode=time_mode,
+                                 time_step=time_step, stabilization=values['stabilization'])
+    fluid.set_initial_state(values['initial_state'])
+    return fluid
 
 
 def _steps_in_time(settings_values):
@@ -191,8 +194,11 @@ def _validate(vctx, physics_spec, settings_values):
     if time_mode == 'transient' and vctx.study_type != TIME_DEPENDENT_STUDY:
         issues.append(Issue('info', path, "time_mode 'transient' is ignored outside a time-dependent study: heat_fluid "
                                           'is solved as a steady state'))
-    if steady and not heat._has_anchor(vctx, physics_spec):
-        issues.append(Issue('error', path, 'a steady heat_fluid solve needs a temperature anchor: add a Temperature '
+    starts_steady = heat._starts_steady(vctx, physics_spec, settings_values)
+    if (steady or starts_steady) and not heat._has_anchor(vctx, physics_spec):
+        issues.append(Issue('error', path, ('initial_state static_equilibrium: this model has no steady state to start '
+                                            'from, since nothing fixes its temperature; ' if starts_steady else '')
+                                           + 'a steady heat_fluid solve needs a temperature anchor: add a Temperature '
                                            'or Convection boundary condition or a Fixed temperature (domain) (the '
                                            'convection alone does not fix the temperature level)'))
     kind = mesh_kind_of(vctx, physics_spec)

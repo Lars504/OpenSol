@@ -128,6 +128,7 @@ class CouplingTerm:
         self.every = None if every is None else int(every)
         self.name = name
         self.after_source_step = bool(after_source_step)
+        self.time_dependent = False   # True: the transform reads the runner time, so it runs at every due tick
         self.source_fields = frozenset({(source, source_field), *also_reads})
         # physics whose state_revisions trigger a transfer: the source first, then the other read physics
         self._read_physics = (source, *sorted({physics for physics, _ in also_reads} - {source}))
@@ -213,7 +214,7 @@ class CouplingTerm:
 
     def _source_changed(self, physics_by_name: dict) -> bool:
         revision = state_revisions(physics_by_name, self._read_physics)
-        return revision is None or revision != self._sent_revision
+        return self.time_dependent or revision is None or revision != self._sent_revision
 
     def _transfer(self, physics_by_name: dict, transform):
         self._sent_revision = state_revisions(physics_by_name, self._read_physics)

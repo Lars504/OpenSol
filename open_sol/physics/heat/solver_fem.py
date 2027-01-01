@@ -22,8 +22,8 @@ from .nonlinear import (STATE_TOLERANCE, ConvectionTerm, ExchangeTerm, Radiation
                         check_radiation)
 from .renderer import FEM_FIELD_INFOS
 from .solver import (ANCHOR_TEXT, CAPACITY_MATERIALS, PHASE_MAX_ITERATIONS, PHASE_MIN_STEP_SCALE, PHASE_TOLERANCE,
-                     REMEDY_TEXT, check_phase_change, check_time_settings, invert_phase_enthalpy, phase_fraction,
-                     phase_unconverged)
+                     REMEDY_TEXT, SteadyStart, check_phase_change, check_time_settings, invert_phase_enthalpy,
+                     phase_fraction, phase_unconverged)
 from .state_sites import ElementLoad, ElementSite, EntitySite
 from .surface_law import SURFACE_LAW_SLOT, SurfaceLawTerm, surface_law_stream, surface_law_unconverged
 
@@ -35,7 +35,7 @@ RANGE_ERROR_SHARE = 5e-3   # of the temperature span: a transient step further o
 PELTIER_COUPLING = 'currents_heat_peltier'   # the coupling type that fills it (coupling.definitions_thermoelectric)
 
 
-class FEMHeatMixin(StateSolveMixin):
+class FEMHeatMixin(SteadyStart, StateSolveMixin):
     """Heat physics over a FEMDiffusionPhysicsBase[3D] (FEMHeatPhysics, FEMHeatPhysics3D): T0 handling, steps, state,
     sources, radiation and per-element fields; a subclass gives _operator_materials, _coefficient_tensor(materials) and
     the boundary-entity hooks of radiation (_entity_count, _add_entity_condition, _set_entity_condition,
@@ -132,6 +132,7 @@ class FEMHeatMixin(StateSolveMixin):
         time_step = float(dt) if transient else math.inf
         if not time_step > 0.0:
             raise ValueError(f"heat '{self.name}': transient step needs dt > 0, got {dt}")
+        self._begin_step(t, transient)
         # contact layers with R(T): the temperatures of the step start (transient), iterated in the rounds (steady)
         contacts_follow = any(layer['law'] is not None for layer in self._contact_layers)
         if contacts_follow and transient:
@@ -247,12 +248,16 @@ class FEMHeatMixin(StateSolveMixin):
 
     def reset_records(self) -> None:
         """RerunSolver (reused sweep build): clear the probe series; the next run re-solves from the last field."""
-        for probe, *_ in self.probes:
-            probe.clear()
+        self._clear_probes()
+        self._start_solved = False
         self.runtime_notes = []
         self._range_error = RANGE_ERROR_SHARE
         self._axis_warned = False
         self._clear_state_records()
+
+    def _clear_probes(self) -> None:
+        for probe, *_ in self.probes:
+            probe.clear()
 
     variable_time_step = True
 

@@ -72,8 +72,15 @@ structure_conventions.md.
 - `definition_temperature_laws.py` holds the features. sigma_dc is read from `BuildContext.material_regions`, not from
   an array: declaring it a material property of heat would make every sigma(T) model of another physics a heat model
   that rebuilds its matrix. So `FeatureType.reads_material_properties` names it.
+- The steady state a transient starts from (`SteadyStart`) is step(t, inf) of the same loop. Its step comes first in
+  `step`, and it may be solved several times: what it records or warns once is cleared in `reset_records`, not in
+  `_clear_probes`.
 
 ## Radiation between surfaces and surface laws (surface_radiation.py, surface_law.py)
+- The build of an `Enclosure` holds at most two n^2 matrices beside temporaries of a fixed size (`_BLOCK_PAIRS`,
+  `_LEAF_TESTS`, `_LEAF_HITS`). `enclosure_memory` counts both, `_check_memory` refuses on the real patches before the
+  first matrix, `definition_enclosure` counts the patches before the build (tensor and builtin tetrahedra: exactly).
+  A new n^2 array or a new temporary per pair or ray changes these counts.
 - One enclosure per solver, built at finalize from every feature. A closed enclosure anchors nothing
   (`definition._has_anchor`).
 - Its patches on element meshes need a non-conducting medium, because an entity condition acts on both conducting sides.

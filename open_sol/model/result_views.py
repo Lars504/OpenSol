@@ -7,8 +7,8 @@ import math
 import numpy as np
 
 from ..core.solver_base import ResultNotSolved
-from .analytic import (DEGREE_FIT_OPERATIONS, ROW_DERIVED_OPERATIONS, derived_curve_plots, relative_error, split_key,
-                       sweep_derived_xy, sweep_overlay_xy, sweep_quantities, sweep_table_xy)
+from .analytic import (DEGREE_FIT_OPERATIONS, PASSAGES, ROW_DERIVED_OPERATIONS, derived_curve_plots, misses_tolerance,
+                       relative_error, split_key, sweep_derived_xy, sweep_overlay_xy, sweep_quantities, sweep_table_xy)
 from .expressions import ExpressionError, error_message, evaluate_scalar
 
 _REFERENCE_ERRORS = (ValueError, KeyError, ExpressionError)   # a failing reference: shown as its error text
@@ -169,12 +169,15 @@ def operation_text(derived, label=str):
         text += f' {derived.at if derived.at is not None else derived.point}'
     if derived.operation in ROW_DERIVED_OPERATIONS:
         text += f' {derived.by}'
+    if derived.operation in PASSAGES:
+        text += f' {derived.level}'
     if derived.exceeded_size is not None:
         text += f' {derived.exceeded_size}'
     if derived.exceeded_fraction is not None:
         text += f' {derived.exceeded_fraction} of the selection'
     if derived.over_time:
-        text += f' ({derived.over_time} over time)'
+        text += (f' ({derived.over_time} {derived.level})' if derived.over_time in PASSAGES else
+                 f' ({derived.over_time} over time)')
     if derived.fit:
         text += f' {derived.fit}'
     if derived.operation in DEGREE_FIT_OPERATIONS:
@@ -193,7 +196,7 @@ def derived_expression_text(derived):
 
 def derived_reference_check(derived, value, parameters):
     """(reference or None, reference error text or None, relative error (NaN unless both known), verdict 'passes' |
-    'fails' | None (the headless self-test gate against tolerance)) of a derived value; parameters: the session's,
+    'fails' | None (without a tolerance or before the value is known)) of a derived value; parameters: the session's,
     None = not evaluated (no session)."""
     if derived.reference is None or parameters is None:
         return None, None, math.nan, None
@@ -204,13 +207,13 @@ def derived_reference_check(derived, value, parameters):
     relative = relative_error(value, reference)
     verdict = None
     if math.isfinite(relative) and derived.tolerance is not None:
-        verdict = 'passes' if relative <= float(derived.tolerance) else 'fails'
+        verdict = 'fails' if misses_tolerance(relative, derived.tolerance) else 'passes'
     return reference, None, relative, verdict
 
 
 def curve_error_notes(xy, tolerances):
     """Texts of the error (max / rms of curve_error) of each curve of a derived-curve plot with a reference, judged
-    against its self-test tolerance (tolerances: {curve name: tolerance or None}, from the document)."""
+    against its tolerance (tolerances: {curve name: tolerance or None}, from the document)."""
     notes = []
     for curve_name, record in ((xy or {}).get('curve_error') or {}).items():
         if record.get('note'):
@@ -222,7 +225,7 @@ def curve_error_notes(xy, tolerances):
         text = f"{curve_name}: error to reference max {record['max']:.3g}, rms {record['rms']:.3g}"
         tolerance = tolerances.get(curve_name)
         if tolerance is not None:
-            verdict = 'passes' if record['max'] <= float(tolerance) else 'fails'
+            verdict = 'fails' if misses_tolerance(record['max'], tolerance) else 'passes'
             text += f' (tolerance {float(tolerance):.3g}: {verdict})'
         notes.append(text)
     return notes

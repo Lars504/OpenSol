@@ -1,0 +1,79 @@
+{
+  "title": "Busbar overload: how long until the limit temperature (transient from a steady state)",
+  "description": "A copper busbar carries 600 A for hours. Then the current rises to 1500 A. How long until the bar reaches 120 degC?\n\n### Model\n- Cross-section of a 30 x 10 mm bar on edge in still air of 40 degC; the current flows along z. Only the copper is drawn.\n- `load`: current along the bar, `where(t > 0, I_fault, I_rated)`. Its resistance rises with the temperature.\n- `air`: natural convection of still air at a vertical plate, length = height of the bar.\n- `glow`: heat radiation to surroundings at the air temperature, emissivity `eps_bar`.\n\n### Start\n- `initial_state` static_equilibrium: the run starts from the steady temperature of the loads at t = 0.\n- `t > 0` keeps 600 A in that state and gives 1500 A from the first time step on. With `t >= 0` the start would already be the steady state of 1500 A. For a later overload write `t >= 10`.\n\n### Check\n- The copper is isothermal to 0.05 K, so one balance describes it: rho cp w h dT/dt = I^2 rho_e(T) / (w h) - 2 (w + h) (h_air(T) (T - T_air) + eps sigma (T^4 - T_air^4)).\n- `T_rated` is its root at 600 A. `t_lumped` is the integral of dT / (dT/dt) from there to `T_limit` at 1500 A, by adaptive quadrature outside the model. Both are typed numbers: they belong to the parameters as they stand.\n- The steps of 2 s make the run 1 s late (implicit Euler, first order): half the step halves that.\n\n### Derived values tab\n| Value | Meaning | Value here | Expected agreement |\n|---|---|---|---|\n| `start_temperature` | bar at the start, steady at 600 A [degC] | 70.0 | 2e-4 |\n| `time_to_limit` | hottest point reaches `T_limit` [s] | 450 | 3e-3 |\n| `time_without_cooling` | the same without any loss to the air, closed form [s] | 307 | |\n\n### Result\n- The bar passes 120 degC after seven and a half minutes. Left alone it would end at 219 degC.\n- The losses to the air buy more than two minutes, so a short-time rating that ignores them is on the safe side.\n- The run does not stop at the limit. To switch the current off there, use a threshold switch.",
+  "version": 2,
+  "parameters": [
+    {"name": "I_rated", "expression": 600.0, "description": "current before the overload, direct or rms [A]"},
+    {"name": "I_fault", "expression": 1500.0, "description": "current of the overload [A]"},
+    {"name": "w_bar", "expression": "10*mm", "description": "thickness of the bar [m]"},
+    {"name": "h_bar", "expression": "30*mm", "description": "height of the bar on edge [m]"},
+    {"name": "eps_bar", "expression": 0.3, "description": "emissivity of tarnished copper"},
+    {"name": "T_air", "expression": 313.15, "description": "air and surroundings, 40 degC [K]"},
+    {"name": "T_limit", "expression": 120.0, "description": "temperature the bar must not pass [degC]"},
+    {"name": "T_rated", "expression": 69.968,
+     "description": "steady temperature at I_rated, root of the balance of an isothermal bar [degC]"},
+    {"name": "t_lumped", "expression": 448.9,
+     "description": "time from T_rated to T_limit, the same balance integrated [s]"},
+    {"name": "dx_mesh", "expression": "2*mm", "description": "size of the cells [m]"},
+    {"name": "dt_step", "expression": 2.0, "description": "time step [s]"},
+    {"name": "t_end", "expression": 600.0, "description": "simulated time [s]"},
+    {"name": "t_adiabatic",
+     "expression": "log((1 + 0.00393*(T_limit - 20))/(1 + 0.00393*(T_rated - 20)))*5.8e7*8890*385*(w_bar*h_bar/I_fault)**2/0.00393",
+     "description": "time to T_limit when all heat stays in the copper [s]"}
+  ],
+  "domain": {"size_x": "w_bar", "size_y": "h_bar", "size_z": null, "coordinates": "cartesian", "radius_min": 0.0,
+    "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [],
+  "selections": [{"name": "surface", "kind": "boundary", "entities": ["x_lo", "x_hi", "y_lo", "y_hi"], "side": ""}],
+  "materials": [{"name": "copper", "library": "copper", "properties": {}, "dispersion": null, "selection": ["all"]}],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"geometry": "planar", "T0": "T_air", "time_mode": "transient", "time_step": "dt_step",
+        "initial_state": "static_equilibrium"},
+      "features": [
+        {"name": "load", "type": "current_heating", "selection": ["all"],
+         "params": {"current": "where(t > 0, I_fault, I_rated)"}, "enabled": true},
+        {"name": "air", "type": "convection", "selection": ["surface"],
+         "params": {"h_from": "air_vertical_plate", "length": "h_bar", "T_ext": "T_air"}, "enabled": true},
+        {"name": "glow", "type": "radiation", "selection": ["surface"],
+         "params": {"emissivity": "eps_bar", "T_amb": "T_air"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "cells", "kind": "tensor", "mode": "uniform", "dx": "dx_mesh", "max_ratio": null, "wavelength_min": null,
+     "points_per_wavelength": null, "refinements": [], "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null,
+     "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1,
+     "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "n_snapshots": 7}, "stored_fields": ["heat.T"],
+    "sweep": null, "stored_cuts": [], "adaptation": null, "estimation": null, "solved_physics": [],
+    "parameter_study": null},
+  "derived_values": [
+    {"name": "start_temperature", "expression": "heat_T - 273.15", "selection": ["all"], "operation": "max",
+     "source": null, "at": null, "reference": "T_rated", "tolerance": 0.001, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "", "over_time": "min", "exceeded_size": null,
+     "exceeded_fraction": null, "level": null},
+    {"name": "time_to_limit", "expression": "heat_T - 273.15", "selection": ["all"], "operation": "max", "source": null,
+     "at": null, "reference": "t_lumped", "tolerance": 0.005, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "rises_to", "exceeded_size": null, "exceeded_fraction": null,
+     "level": "T_limit"},
+    {"name": "time_without_cooling", "expression": "t_adiabatic", "selection": [], "operation": "expression",
+     "source": null, "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "",
+     "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null,
+     "level": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

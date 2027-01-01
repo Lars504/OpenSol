@@ -13,10 +13,12 @@ import numpy as np
 from ...core.constants import STEFAN_BOLTZMANN
 from .nonlinear import radiated_point
 
-MAX_PATCHES = 4000          # dense view factor / radiosity matrices: three 4000^2 float64 (384 MB) at the reduction
-_ROW_BLOCK_2D = 256         # emitting patches per vectorised 2D view-factor block
-_ROW_BLOCK_3D = 16          # ... 3D (pairs x 4 Gauss points x 4 corners x 3 float64 per block)
-_RAY_CHUNK = 2048           # rays per vectorised obstruction test (x leaf boxes x d float64 per array)
+MAX_PATCHES = 4000          # dense view factor / radiosity matrices: two 4000^2 float64 (256 MB) at the reduction
+# sizes of the vectorised blocks: they bound the temporary arrays of a build, whatever the number of patches
+_BLOCK_PAIRS = {2: 2 ** 16, 3: 2 ** 14}   # patch pairs per view-factor block, by the dimensions (at least one row)
+_RAY_CHUNK = 2048           # rays per obstruction test, fewer where they meet many leaf boxes:
+_LEAF_TESTS = 2 ** 18       # ray x leaf box tests at a time
+_LEAF_HITS = 4096           # ... and of those that hit, per test of the _LEAF_SIZE blockers in each
 _LEAF_SIZE = 16             # blockers per leaf box (a one-level bounding-volume grouping along a Morton order)
 _SUBDIVISIONS = 4           # 2D: sub-segments per patch of a partly obstructed pair (16 sub-pairs)
 _RELATIVE_EPS = 1e-9        # ray parameters and facing tests, relative to the enclosure size
@@ -222,8 +224,9 @@ class Blockers:
     def blocked(self, origins, ends) -> np.ndarray:
         result = np.zeros(len(origins), dtype=bool)
         self.rays_tested += len(origins)
-        for start in range(0, len(origins), _RAY_CHUNK):
-            stop = min(start + _RAY_CHUNK, len(origins))
+        chunk = max(min(_RAY_CHUNK, _LEAF_TESTS // len(self.starts)), 1)
+        for start in range(0, len(origins), chunk):
+            stop = min(start + chunk, len(origins))
             result[start:stop] = self._blocked_chunk(origins[start:stop], ends[start:stop])
         return result
 
@@ -236,8 +239,15 @@ class Blockers:
         entry = np.minimum(first, second).max(axis=2)
         leave = np.maximum(first, second).min(axis=2)
         ray, leaf = np.nonzero((leave >= np.maximum(entry, 0.0)) & (entry <= 1.0))
-        if not ray.size:
-            return np.zeros(len(origins), dtype=bool)
+        del first, second, entry, leave
+        result = np.zeros(len(origins), dtype=bool)
+        for low in range(0, ray.size, _LEAF_HITS):
+            part = slice(low, low + _LEAF_HITS)
+            self._test_leaves(origins, direction, ray[part], leaf[part], result)
+        return result
+
+    def _test_leaves(self, origins, direction, ray, leaf, result) -> None:
+        """Set `result` of the rays that a blocker of their leaf box stops (ray i against leaf i)."""
         sizes = self.sizes[leaf]
         ray = np.repeat(ray, sizes)
         offsets = np.arange(ray.size) - np.repeat(np.cumsum(sizes) - sizes, sizes)
@@ -246,7 +256,7 @@ class Blockers:
             hit = self._segment_hits(origins[ray], direction[ray], self.primitives[primitive])
         else:
             hit = self._triangle_hits(origins[ray], direction[ray], self.primitives[primitive])
-        return np.bincount(ray[hit], minlength=len(origins)) > 0
+        result[ray[hit]] = True
 
     def _segment_hits(self, origin, direction, segments) -> np.ndarray:
         start = segments[:, 0]
@@ -315,8 +325,9 @@ def _view_factors_2d(patches, blockers, scale) -> np.ndarray:
     count = patches.count
     eps = _RELATIVE_EPS * scale
     exchange = np.zeros((count, count))
-    for row in range(0, count, _ROW_BLOCK_2D):
-        rows = np.arange(row, min(row + _ROW_BLOCK_2D, count))
+    block = max(_BLOCK_PAIRS[2] // count, 1)
+    for row in range(0, count, block):
+        rows = np.arange(row, min(row + block, count))
         i, j = np.nonzero(np.arange(count)[None, :] > rows[:, None])
         i = rows[i]
         to_j = (np.einsum('nd,nd->n', start[j] - start[i], normals[i]),
@@ -339,7 +350,8 @@ def _view_factors_2d(patches, blockers, scale) -> np.ndarray:
                 value[blocked] = _subdivided_2d(start_i[blocked], end_i[blocked], start_j[blocked], end_j[blocked],
                                                 blockers)
         exchange[i, j] = value
-    return exchange + exchange.T
+    exchange += exchange.T   # numpy copies the overlapping operand
+    return exchange
 
 
 def _subdivided_2d(start_i, end_i, start_j, end_j, blockers) -> np.ndarray:
@@ -395,8 +407,9 @@ def _view_factors_3d(patches, blockers, scale) -> np.ndarray:
     count = patches.count
     eps = _RELATIVE_EPS * scale
     exchange = np.zeros((count, count))
-    for row in range(0, count, _ROW_BLOCK_3D):
-        rows = np.arange(row, min(row + _ROW_BLOCK_3D, count))
+    block = max(_BLOCK_PAIRS[3] // count, 1)
+    for row in range(0, count, block):
+        rows = np.arange(row, min(row + block, count))
         i, j = np.nonzero(np.arange(count)[None, :] > rows[:, None])
         i = rows[i]
         separation = centroids[j] - centroids[i]
@@ -427,7 +440,8 @@ def _view_factors_3d(patches, blockers, scale) -> np.ndarray:
             clear = ~blockers.blocked(origins, targets).reshape(-1, 4)
             value *= np.einsum('mq,mq->m', weights[i], clear)
         exchange[i, j] = value
-    return exchange + exchange.T
+    exchange += exchange.T   # numpy copies the overlapping operand
+    return exchange
 
 
 # ---- the enclosure ----
@@ -444,6 +458,7 @@ class Enclosure:
                              'radiosity): coarsen the mesh near the radiating surfaces or select fewer of them')
         if not np.all((patches.emissivity >= 0.0) & (patches.emissivity <= 1.0)):
             raise ValueError(f'{label}: emissivity must lie in [0, 1]')
+        _check_memory(patches, shadowing, label)
         self.patches = patches
         vertices = patches.vertices.reshape(-1, patches.dimensions)
         scale = float(np.max(vertices.max(axis=0) - vertices.min(axis=0)))
@@ -465,9 +480,15 @@ class Enclosure:
         emissivity = patches.emissivity
         reflectivity = 1.0 - emissivity
         if np.any(reflectivity > 0.0):
+            from scipy.linalg.lapack import dgesv
             system = -reflectivity[:, None] * view
             system[np.diag_indices(count)] += 1.0
-            response = np.linalg.solve(system.T, view.T).T   # R = F (I - diag(rho) F)^-1
+            # R = F (I - diag(rho) F)^-1, in the memory of the two matrices (the transposes are in LAPACK's order)
+            _, _, response, info = dgesv(system.T, view.T, overwrite_a=True, overwrite_b=True)
+            if info:
+                raise ValueError(f'{label}: the radiosity of the enclosure is undetermined: give a surface an '
+                                 "emissivity > 0 or use enclosure 'open'")
+            response = response.T
             del system, view, exchange
         else:
             response = view
@@ -497,6 +518,50 @@ class Enclosure:
         """Heat [W/m^2] each patch gains when the others are `change` [K] warmer than `temperature`, linearised."""
         emitted = 4.0 * STEFAN_BOLTZMANN * temperature ** 3 * change
         return np.maximum(self.self_coefficient, 0.0) * emitted - self.operator @ emitted
+
+
+# ---- memory and time of a build ----
+# temporary host bytes per patch pair of a block at its largest moment. 2D: i, j, the signed distances of the ends of
+# every pair (48), clipped ends, middles, value (104), the 5 strings of a pair from end to end (160 + 5) and, for a
+# partly obstructed pair, its ends again and 5 points on either side (224), one sub-pair (88). 3D, the contour integral:
+# i, j, separation, flags (43), Gauss points, normal and corners (216), rays, the next ones and their cross products
+# (3 x 384 + 128 inside np.cross), size, angle, projection and a term (4 x 128)
+_PAIR_BYTES = {2: 629, 3: 2051}
+_RAYED_PAIR_BYTES = {2: 629, 3: 251}   # the same while the rays are tested (3D: value, 4 rays from end to end)
+_LEAF_TEST_MEMORY = {2: 56, 3: 80}     # per ray and leaf box: two entry / exit arrays and a third of d float64, entry
+# per ray and blocker: indices (24), ray and blocker (2D 64, 3D 120), the arrays of _segment_hits / _triangle_hits
+_BLOCKER_TEST_MEMORY = {2: 180, 3: 330}
+
+
+def enclosure_memory(n_patches, dimensions, shadowing, primitives_per_patch=1) -> tuple:
+    """(host bytes an Enclosure of n_patches keeps, the most it holds while it is built): one dense float64 matrix;
+    two at the symmetrisation and in the radiosity solve, or one and the block temporaries of the view factors."""
+    count = int(n_patches)
+    matrix = 8 * count * count
+    pairs = min(max(_BLOCK_PAIRS[dimensions], count), count * count // 2)
+    temporaries = pairs * _PAIR_BYTES[dimensions]
+    if shadowing:
+        leaves = max(math.ceil(primitives_per_patch * count / _LEAF_SIZE), 1)
+        rays = min(max(min(_RAY_CHUNK, _LEAF_TESTS // leaves), 1), pairs * _RAYS_PER_PAIR[dimensions])
+        tests = rays * leaves
+        temporaries = max(temporaries, pairs * _RAYED_PAIR_BYTES[dimensions] + max(
+            tests * _LEAF_TEST_MEMORY[dimensions],
+            min(tests, _LEAF_HITS) * _LEAF_SIZE * _BLOCKER_TEST_MEMORY[dimensions] + 16 * tests))
+    return matrix, matrix + max(matrix, temporaries)
+
+
+def _check_memory(patches, shadowing, label) -> None:
+    """MemoryRefusedError, before the first matrix, when the build of the enclosure does not fit the free host
+    memory."""
+    from ...core.host_memory import available_bytes
+    from ...core.memory_shortage import MemoryRefusedError, host_shortage
+    _, needed = enclosure_memory(patches.count, patches.dimensions, shadowing, patches.dimensions - 1)
+    room = available_bytes()
+    if room is not None and needed > room:
+        raise MemoryRefusedError(f'{label}: the view factors of {patches.count:,} radiating patches need '
+                                 f'~{needed / 1e9:.3g} GB of host memory, {room / 1e9:.3g} GB are available: coarsen '
+                                 'the mesh near the radiating surfaces or select fewer of them',
+                                 host_shortage(needed, room))
 
 
 # host bytes of one Enclosure build, counted from _view_factors_2d / _3d and Blockers (reads + writes, float64), by the
@@ -530,7 +595,8 @@ def enclosure_build_ops(n_patches, dimensions, side, shadowing, primitives_per_p
 
 
 def _sinkhorn(exchange, areas, label) -> np.ndarray:
-    """d_i A_i F_ij d_j with every row summing to A_i (a closed enclosure: sum_j F_ij = 1), symmetric scaling."""
+    """d_i A_i F_ij d_j with every row summing to A_i (a closed enclosure: sum_j F_ij = 1), symmetric scaling, in
+    place."""
     rows = exchange.sum(axis=1)
     if np.any(rows <= 0.0):
         raise ValueError(f'{label}: enclosure closed, but {int(np.sum(rows <= 0.0))} patch(es) see no other patch: '
@@ -541,4 +607,6 @@ def _sinkhorn(exchange, areas, label) -> np.ndarray:
         scale = np.sqrt(scale * areas / sums)
         if float(np.max(np.abs(scale * (exchange @ scale) / areas - 1.0))) <= _SINKHORN_TOLERANCE:
             break
-    return exchange * scale[:, None] * scale[None, :]
+    exchange *= scale[:, None]
+    exchange *= scale[None, :]
+    return exchange

@@ -42,7 +42,7 @@ from ...model.expressions import is_identifier
 from ...model.geometry import expand_entities
 from ...model.schema import (OPTIMIZATION_STUDY, PERMITTIVITY_PROPERTY_NAMES, STATIONARY_STUDY, THERMAL_NOISE_STUDY,
                              TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, UnsetValue,
-                             feature_path, model_check_level, refusal_issue, resolve_values)
+                             feature_path, model_check_level, refusal_issue)
 from ...model.spec import RESERVED_ENTITY_NAMES
 from ...model.switches import model_switches
 from ...model.time_stages import step_duration
@@ -55,6 +55,8 @@ from .boundaries import BCSide, HeatBoundaryConfig
 from .contact_layers import CONTACT_TOLERANCE, ContactLaw
 from .definition_contact_layers import (PHONON_RADIATION, STAIRCASE_LIMIT, apply_tensor_contact_layer,
                                         contact_conductance, contact_layer_issues, follows_temperature)
+from .definition_enclosure import (S2S_FEATURE as _S2S_FEATURE, enclosure_memory_estimate, enclosure_time_items,
+                                   selection_mask)
 from .definition_temperature_laws import (
     CONVECTION_LAW_PARAMS, CURRENT_FEATURE, CURRENT_MATERIAL_NAMES, CURRENT_PARAMS,
     MATERIAL_PROPERTIES as _CURRENT_MATERIAL_PROPERTIES, apply_convection_law, apply_current_heating,
@@ -64,11 +66,11 @@ from .definition_thermal_network import NETWORK_FEATURE_TYPES, network_memory, n
 from .materials import THERMAL_PROPERTY_ARRAYS, THERMAL_SCHEMA
 from .nonlinear import KRYLOV_STEPS, MAX_SOLVES, STATE_TOLERANCE, STEP_TOLERANCE
 from .renderer import HeatRenderer
-from .solver import PHASE_MAX_ITERATIONS, HeatPhysics
+from .solver import INITIAL_STATES, INITIAL_VALUES, PHASE_MAX_ITERATIONS, STATIC_EQUILIBRIUM, HeatPhysics
 from .solver_fem import PELTIER_COUPLING, THERMOELECTRIC_SLOT, FEMHeatPhysics
 from .solver_fem3d import FEMHeatPhysics3D
 from .surface_law import SURFACE_LAW_SLOT, surface_law_coupled
-from .surface_radiation import MAX_PATCHES as S2S_MAX_PATCHES, enclosure_build_ops
+from .surface_radiation import MAX_PATCHES as S2S_MAX_PATCHES
 from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, INCIDENT_SELECTIONS, STATISTICS,
                             WAVELENGTH_CONSEQUENCE, WEIGHTINGS, ThermalNoiseMonitor, thermal_noise_result)
 
@@ -86,7 +88,6 @@ _HELD_FEATURES = frozenset({'temperature', 'fixed_temperature_domain'})   # pin 
 _PERIMETER_FEATURES = frozenset({'heat_flux', 'convection', 'radiation'})   # act on object perimeter cells, ignored
 # where held
 _FACE_FEATURES = _BOUNDARY_FEATURES | {'radiation'}   # act on outer faces (radiation adds to the face condition)
-_S2S_FEATURE = 'surface_to_surface_radiation'
 _RADIATING_FEATURES = frozenset({'radiation', _S2S_FEATURE})   # T^4 losses: re-linearised per solve
 # a cut face left insulated cannot be told from an insulated surface: said here, no warning
 _CUT_TEXT = (f'{OUTLINE_CUT_TEXT}: a half model whose body reaches the cut needs a Symmetry feature there (of any '
@@ -140,7 +141,7 @@ _SETTINGS = (
               'materials apply.\n\nTypically 293.15 K.',
           help='Initial temperature of every cell and reference of the thermo-optic change n = n0 + dndT (T - T0). '
                'Cells that neither conduct, lose heat nor (transient, rho and cp set) store heat keep T0 (or their '
-               'initial temperature) and ignore heat sources.'),
+               'initial temperature) and ignore heat sources. A run that starts from a steady state: initial_state.'),
     Param('time_step', 'float', 1e-3, label='Time step', unit='s', min=0.0, min_exclusive=True,
           visible_if=(('time_mode', ('transient',)),),
           tip='Largest time step of transient heat. Any step is stable, but keep it well below the time heat needs to '
@@ -161,6 +162,26 @@ _SETTINGS = (
         'Point sources are rings (on the axis: a point) with their total power in watts.'),
     AZIMUTHAL_ORDER_PARAM,
     DISCRETIZATION_PARAM,
+    Param('initial_state', 'choice', INITIAL_VALUES, label='Initial state', choices=INITIAL_STATES,
+          choice_labels=((INITIAL_VALUES, 'Given temperatures'),
+                         (STATIC_EQUILIBRIUM, 'Steady state of the start loads')),
+          visible_if=(('time_mode', ('transient',)),),
+          help='Where a transient run starts. initial_values: T0 and the initial_temperature features. '
+               'static_equilibrium: the steady temperature of the same model, i.e. the one it has carried its loads '
+               'for a long time at, with every value of time t at its value at t = 0, threshold switches in their '
+               'initial state, radiation, still air, the resistance under a current, k(T), contact resistances and the '
+               'coupled quasi-static physics (Joule heat of electric currents at the resistivity of that temperature) '
+               'iterated as in a stationary study. '
+               'A load that changes at the start: where(t > 0, 1500, 600) is 600 in the start state and 1500 from the '
+               'first time step on; t >= 0 would put 1500 into the start state too (a warning says so); a later '
+               'change: where(t >= 10, 1500, 600). Needs something that fixes the temperature level, as every steady '
+               'state. Latent heat plays no part in it: the liquid fraction follows from the temperature '
+               'found. A physics that steps in time itself (waves, transient currents) has not heated anything '
+               'yet. Cells without conduction keep T0 or their initial temperature.',
+          tip='The temperature the run starts from.\n\n'
+              '- Given temperatures: the reference temperature, or what Initial temperature features set.\n'
+              '- Steady state of the start loads: the temperature the model has reached after carrying the loads of '
+              'the start for a long time, for example a rated current before an overload.'),
 )
 _BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # FeatureType.grids of the features that run on triangle meshes too
 _FEM_GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)   # ... and on tetrahedra (FEMHeatPhysics3D)
@@ -773,11 +794,20 @@ def _study_text(vctx):
         return str(vctx.study_type)
 
 
+def _starts_steady(vctx, physics_spec, settings_values=None) -> bool:
+    """True for transient heat that starts from the steady state of its start loads (setting initial_state)."""
+    values = settings_values or vctx.values(settings_params(physics_spec), physics_spec.settings) or {}
+    return (not _is_steady(vctx.study_type, values.get('time_mode'))
+            and values.get('initial_state') == STATIC_EQUILIBRIUM)
+
+
 def _validate_initial_temperature(vctx, physics_spec, feature_spec, values):
-    if _is_steady(vctx.study_type, _time_mode(vctx, physics_spec)):
+    starts_steady = _starts_steady(vctx, physics_spec)
+    if starts_steady or _is_steady(vctx.study_type, _time_mode(vctx, physics_spec)):
         return [Issue('info', feature_path(physics_spec, feature_spec),
-                      'initial temperature only drives transient heat; a steady solve uses it as the starting '
-                      'guess and as the temperature of non-conducting cells')]
+                      ('the run starts from the steady state of its start loads (initial_state static_equilibrium), '
+                       'which ' if starts_steady else 'initial temperature only drives transient heat; a steady solve ')
+                      + 'uses it as the starting guess and as the temperature of non-conducting cells')]
     return []
 
 
@@ -850,26 +880,6 @@ def _surely_conducts(properties, parameters):
     return None if number is None else number > 0.0
 
 
-def _selection_raster(shapes, entities, x_centres, y_centres, z):
-    """bool (mx, my) mask of the domain objects of `entities` on the pixel centres (3D: their cross-section at z)."""
-    from ...model.geometry import domain_object_rasterizer
-    import numpy as np
-    mask = np.zeros((x_centres.size, y_centres.size), dtype=bool)
-    if 'all' in entities:
-        mask[...] = True
-        return mask
-    object_mask = domain_object_rasterizer(shapes, x_centres, y_centres, np, z)
-    for entity in entities:
-        try:
-            window_mask = object_mask(entity)
-        except (ValueError, KeyError, TypeError):   # a failed part of a composite: reported at the geometry
-            continue
-        if window_mask is not None:
-            window, cropped = window_mask
-            mask[window] |= cropped
-    return mask
-
-
 def _s2s_preview(vctx, selections):
     """(material index raster: 2D the preview (mx, my), 3D voxels (mx, my, mz) of the layer previews; one bool raster
     per selection) on the material preview pixels, None when the preview or a selection does not resolve."""
@@ -886,7 +896,7 @@ def _s2s_preview(vctx, selections):
             return None
         image, _, extent = preview
         x_centres, y_centres = preview_pixel_centers(extent, image.shape)
-        return image, [_selection_raster(vctx.shapes, entities, x_centres, y_centres, None)
+        return image, [selection_mask(vctx.shapes, entities, x_centres, y_centres, None)
                        for entities in entity_lists]
     from ...model.geometry import domain_size_z
     try:
@@ -900,7 +910,7 @@ def _s2s_preview(vctx, selections):
         return None
     image = np.stack([preview[0] for _, preview in layers], axis=-1)
     x_centres, y_centres = preview_pixel_centers(layers[0][1][2], image.shape[:2])
-    masks = [np.stack([_selection_raster(vctx.shapes, entities, x_centres, y_centres, z) for z, _ in layers],
+    masks = [np.stack([selection_mask(vctx.shapes, entities, x_centres, y_centres, z) for z, _ in layers],
                       axis=-1) for entities in entity_lists]
     return image, masks
 
@@ -1286,19 +1296,10 @@ def _phase_change_memory(values, n_selected_cells, mesh):
         run_items=(('phase change step work', 5 * cells * FLOAT64_BYTES + 12 * selected * FLOAT64_BYTES),))
 
 
-def _surface_to_surface_memory(values, n_selected_cells, mesh):
-    """Host: the dense view factor, radiosity system and response matrices (three n x n float64 at the reduction) of
-    the selection's patch count n (_s2s_patches). Shared by every feature of the enclosure, so each one prices the
-    whole guess (conservative)."""
-    patches = min(_s2s_patches(n_selected_cells, mesh), S2S_MAX_PATCHES)
-    return MemoryEstimate.from_items(host_items=(
-        ('surface-to-surface view factors and radiosity (host)', 3 * patches * patches * FLOAT64_BYTES),))
-
-
 def _contact_facets(n_selected_cells, mesh) -> tuple:
-    """(facets guessed as the surface of a compact selection (_s2s_patches), dofs per facet trace at P2 (the default
-    discretization: 3 on an edge, 6 on a face))."""
-    return _s2s_patches(n_selected_cells, mesh), 6 if mesh.kind == TETRAHEDRON_MESH else 3
+    """(facets guessed as the surface of a compact selection (_selection_surface), dofs per facet trace at P2 (the
+    default discretization: 3 on an edge, 6 on a face))."""
+    return _selection_surface(n_selected_cells, mesh), 6 if mesh.kind == TETRAHEDRON_MESH else 3
 
 
 def _contact_layer_memory(values, n_selected_cells, mesh):
@@ -1310,7 +1311,7 @@ def _contact_layer_memory(values, n_selected_cells, mesh):
     if mesh.kind not in FREE_MESH_KINDS:
         dimensions = 3 if _on_3d_mesh(mesh) else 2
         cells = math.prod(mesh.window_axis_cells) if dimensions == 3 else window_cell_count(mesh)
-        faces = _s2s_patches(n_selected_cells, mesh)
+        faces = _selection_surface(n_selected_cells, mesh)
         factors = dimensions * int(cells) * FLOAT64_BYTES
         return MemoryEstimate.from_items(
             (('contact layer face indices', (dimensions + 1) * faces * 8),), build_extra=factors,
@@ -1340,18 +1341,17 @@ def _on_3d_mesh(mesh) -> bool:
     return mesh.kind == TETRAHEDRON_MESH or int(getattr(mesh, 'nz', 1)) > 1
 
 
-def _s2s_patches(n_selected_cells, mesh) -> int:
-    """Radiating patches of a selection, guessed as the surface of a compact one (2D: 4 sqrt(cells), 3D:
+def _selection_surface(n_selected_cells, mesh) -> int:
+    """Surface facets of a selection, guessed as those of a compact one (2D: 4 sqrt(cells), 3D:
     6 cells^(2/3))."""
     selected = max(int(n_selected_cells), 1)
     return int(math.ceil(6.0 * selected ** (2.0 / 3.0) if _on_3d_mesh(mesh) else 4.0 * math.sqrt(selected)))
 
 
 def _build_time_estimate(settings_values, mesh, context, shapes):
-    """The surface-to-surface enclosure built at finalize (view factors, obstruction rays, radiosity solve:
-    surface_radiation.enclosure_build_ops) on the patches of every such feature together; the contact layers' dof
-    split at finalize (fem.interface_layers: per layer a split of the union and a rebuilt full map, host passes over
-    the element entity table) and their jump-term assembly."""
+    """The surface-to-surface enclosure built at finalize (definition_enclosure.enclosure_time_items); the contact
+    layers' dof split at finalize (fem.interface_layers: per layer a split of the union and a rebuilt full map,
+    host passes over the element entity table) and their jump-term assembly."""
     items = []
     layers = [feature for feature in context.physics_spec.features
               if feature.enabled and feature.type == CONTACT_LAYER_FEATURE]
@@ -1364,17 +1364,7 @@ def _build_time_estimate(settings_values, mesh, context, shapes):
         items.append(TimeItem('contact layers: dof split and jump term', 'setup', 1.0, 'guess', (
             HostStream(len(layers) * table_bytes + facets * (2 * trace) ** 2 * 3 * FLOAT64_BYTES),
             PythonCalls(40 * len(layers)))))
-    features = [feature for feature in context.physics_spec.features
-                if feature.enabled and feature.type == _S2S_FEATURE]
-    if not features:
-        return TimeEstimate(tuple(items))
-    patches = sum(_s2s_patches(context.selection_cells(feature.selection, shapes), mesh) for feature in features)
-    values = resolve_values(HEAT_PHYSICS.feature_type(_S2S_FEATURE).params, features[0].params, context.parameters)
-    dimensions = 3 if _on_3d_mesh(mesh) else 2
-    ops = enclosure_build_ops(min(patches, S2S_MAX_PATCHES), dimensions, values['side'], values['shadowing'],
-                              primitives_per_patch=2 if dimensions == 3 and mesh.kind == TENSOR_MESH else 1)
-    return TimeEstimate(tuple(items) + (TimeItem('surface-to-surface view factors and radiosity', 'enclosure', 1.0,
-                                                 'guess', ops),))
+    return TimeEstimate(tuple(items + enclosure_time_items(mesh, context, shapes)))
 
 
 def _triangle_issues(vctx, settings_values, path):
@@ -1405,10 +1395,13 @@ def _validate_heat(vctx, physics_spec, settings_values):
         issues.append(Issue('info', path, f"time_mode 'transient' is ignored in a {_study_text(vctx)} study: heat "
                                           'is solved as a steady state (only a time-dependent study runs it '
                                           'transient)'))
-    if (steady and vctx.study_type != THERMAL_NOISE_STUDY and not _has_anchor(vctx, physics_spec)
+    starts_steady = _starts_steady(vctx, physics_spec, settings_values)
+    if ((steady or starts_steady) and vctx.study_type != THERMAL_NOISE_STUDY and not _has_anchor(vctx, physics_spec)
             and not azimuthal_order_of(settings_values)):   # an order m != 0 anchors by its m^2 / r^2 term
         issues.append(Issue('error', path,
-                            'a steady heat solve needs a temperature anchor: add a Temperature or Convection '
+                            ('initial_state static_equilibrium: this model has no steady state to start from, since '
+                             'nothing fixes its temperature; ' if starts_steady else '')
+                            + 'a steady heat solve needs a temperature anchor: add a Temperature or Convection '
                             'boundary condition, a Fixed temperature (domain) or an Out-of-plane convection '
                             'feature (otherwise the temperature level is undetermined)'))
     issues.extend(cg_solver_issues(vctx, physics_spec, path, all_cell_sink=_has_all_cell_sink(vctx, physics_spec)))
@@ -1454,20 +1447,24 @@ def _create_heat(ctx, physics_spec, values):
         heat = FEMHeatPhysics(ctx.domain, T0=values['T0'], order=element_order(values), time_mode=time_mode,
                               time_step=time_step, axisymmetric=is_axisymmetric(values),
                               linear_solver=solvers['linear'])
+        heat.set_initial_state(values['initial_state'])
         heat.awaits_surface_law = surface_law_coupled(ctx.spec, physics_spec.name)
         return heat
     if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # FEM 3D (fem.diffusion3d): discretization order, diagonal k
         from ..mechanics.contact_conduction import announce_contact_links
         heat = FEMHeatPhysics3D(ctx.domain, T0=values['T0'], order=element_order(values), time_mode=time_mode,
                                 time_step=time_step, linear_solver=solvers['linear'])
+        heat.set_initial_state(values['initial_state'])
         announce_contact_links(ctx.spec, physics_spec.name, heat)
         heat.awaits_surface_law = surface_law_coupled(ctx.spec, physics_spec.name)
         return heat
-    return HeatPhysics(ctx.domain, bcs=HeatBoundaryConfig(), T0=values['T0'], time_mode=time_mode,
+    heat = HeatPhysics(ctx.domain, bcs=HeatBoundaryConfig(), T0=values['T0'], time_mode=time_mode,
                        time_step=time_step,
                        axisymmetric=is_axisymmetric(values), azimuthal_order=azimuthal_order_of(values),
                        require_anchor=ctx.study_type != THERMAL_NOISE_STUDY,
                        linear_solver=solvers['linear'], shifted_solver=solvers.get('shifted'))
+    heat.set_initial_state(values['initial_state'])
+    return heat
 
 
 def _steps_in_time(settings_values):
@@ -1652,13 +1649,16 @@ def _run_memory_estimate(settings_values, mesh, context):
 
 
 def _run_time_estimate(settings_values, mesh, context):
-    """_time_estimate, and beside threshold switches the work whose number is not known before the run."""
-    estimate = _time_estimate(settings_values, mesh, context)
-    if not _switched(settings_values, context.spec):
-        return estimate
-    return combine_time((estimate, TimeEstimate(not_estimated=(
-        'switchings of the threshold switches (each takes about 2 to 4 more time steps of other lengths to find its '
-        'moment)',))))
+    """_time_estimate, and what has a number of solves that is not known before the run: a steady start, threshold
+    switches."""
+    estimate, missing = _time_estimate(settings_values, mesh, context), ()
+    if (context.time_dependent and settings_values['time_mode'] == 'transient'
+            and settings_values['initial_state'] == STATIC_EQUILIBRIUM):
+        missing += ('the steady state the run starts from (initial_state)',)
+    if _switched(settings_values, context.spec):
+        missing += ('switchings of the threshold switches (each takes about 2 to 4 more time steps of other lengths to '
+                    'find its moment)',)
+    return combine_time((estimate, TimeEstimate(not_estimated=missing))) if missing else estimate
 
 
 # what the temperature is on the mesh (completes 'The temperature is ...'), per FEM element order
@@ -1800,10 +1800,16 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
                            '(enthalpy), shortened when a round would overshoot, until the phase-change cells settle '
                            f'(at most {PHASE_MAX_ITERATIONS} rounds): every round refreshes their heat capacity and '
                            'sets the solver up again (a new factorisation with a direct solver).')
+        changed = bool(changes)
+        if settings_values.get('initial_state') == STATIC_EQUILIBRIUM:
+            changes.append('Before the first step the steady temperature of the start loads is solved, without the '
+                           'heat capacity term'
+                           + (', repeated until the temperatures and the values that follow them settle.'
+                              if refactorizes else '.'))
         repeat = (f'Step through time{count} (implicit Euler)',
                   f"'{words.sources_title}', the solve and the write-back repeat at every time step of "
                   f'{time_step:.3g} s, starting from the last temperature. '
-                  + (' '.join(changes) if changes else 'The matrix and the solver set-up are kept.'),
+                  + ' '.join(changes if changed else ['The matrix and the solver set-up are kept.', *changes]),
                   dict(equation=(rf'\left( \frac{{{capacity}}}{{\Delta t}} + \mathbf{{K}} \right) '
                                  rf'\mathbf{{T}}^{{n+1}} = \frac{{{capacity}}}{{\Delta t}} \mathbf{{T}}^{{n}} + '
                                  r'\mathbf{b}^{n}'),
@@ -2551,7 +2557,7 @@ _FEATURES = (
                             f'enclosure and shadowing shared); at most {S2S_MAX_PATCHES} patches (dense matrices). '
                             'Planar Cartesian 2D or Cartesian 3D (no axisymmetric, polar or mirror planes).',
                 apply=_apply_surface_to_surface, validate=_validate_surface_to_surface, grids=_FEM_GRIDS,
-                memory_estimate=_surface_to_surface_memory),
+                memory_estimate=enclosure_memory_estimate, memory_estimate_context=True),
     FeatureType(_SYMMETRY_FEATURE, 'Symmetry', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='Makes the selected domain edges mirror planes, so only half (or a quarter) of a structure '
                         'that is the same on both sides of them needs to be drawn.',

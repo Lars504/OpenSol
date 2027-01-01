@@ -32,7 +32,7 @@ from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenize
 from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS,
                         PERMITTIVITY_ARRAYS, SATURATION_ARRAY, check_conductivity, check_magnetic_loss)
 from .mirror_totals import tensor_touched_faces
-from .passive_pieces import passive_cells, stopped_cells
+from .passive_pieces import AC_CURE, LoosePieces, passive_cells, stopped_cells
 from .renderer import MagneticACRenderer
 from .saturation import bh_curve
 from .solver import MagneticPhysics
@@ -854,13 +854,39 @@ class MagneticACPhysics(CoilSuperposition, MagneticPhysics):
         each piece's net current is held at 0 (passive_pieces header)."""
         if self._axisymmetric or self._external_ring_held is None:
             return None, 0
+        flux, ring = self._external_ring_held
+        pieces, count = passive_cells(self._passive_metal(sigma_eddy),
+                                      stopped_cells(held, ring, flux, self.mirror_faces))
+        return (pieces, count) if count else (None, 0)
+
+    def _passive_metal(self, sigma_eddy) -> np.ndarray:
+        """Host bool window mask of the conducting cells outside the solid coils."""
         metal = sigma_eddy != 0.0
         for coil in self.coils:
             if coil.conductor == 'solid':
                 metal &= ~coil.mask_window
-        flux, ring = self._external_ring_held
-        pieces, count = passive_cells(metal, stopped_cells(held, ring, flux, self.mirror_faces))
-        return (pieces, count) if count else (None, 0)
+        return metal
+
+    def finished_run_warnings(self) -> list:
+        """The loose metal beside coils that carries a net current in the phasor solution shown now (passive_pieces
+        header); nothing in an external field."""
+        host = self._host
+        if (host is None or self._solution is None or self._axisymmetric or self._external_field_set
+                or all(getattr(self.bcs, face).kind == 'neumann' for face in FACES) and not host.held.any()):
+            return []
+        from scipy.ndimage import binary_dilation
+        stopped = binary_dilation(host.held)
+        stopped[[0, -1], :] = stopped[:, [0, -1]] = True
+        numbers, count = passive_cells(self._passive_metal(host.sigma_eddy), stopped)
+        if not count:
+            return []
+        points = np.stack(np.meshgrid(self._x_centres, self._y_centres, indexing='ij'), axis=-1).reshape(-1, 2)
+        loose = LoosePieces(numbers.ravel(), count, points, np.zeros(numbers.size, dtype=bool))
+        total, conduction = ((to_host(getattr(self.fields, f'{name}_re'))[self.system.window] + 1j * to_host(getattr(
+            self.fields, f'{name}_im'))[self.system.window]) * host.cell_area for name in ('J_total', 'J_conduction'))
+        loose.add(conduction.ravel(), [complex(total[coil.mask_window].sum()) for coil in self.coils])
+        text = loose.warning(f"magnetic_fields_ac '{self.name}'", AC_CURE)
+        return [] if text is None else [text]
 
     def _operator_with(self, nu_xx, nu_yy, held, bcs, radius, diagonal_extra):
         """HostOperator K(nu) + diag(diagonal_extra): the face conductances and stencil CSR kept while nu, the held

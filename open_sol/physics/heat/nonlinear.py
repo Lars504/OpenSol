@@ -159,7 +159,7 @@ class StateSolveMixin:
     """The Newton loop over `state_terms`. A solver has _prepare_round(time_step, transient) (assemble what is stale),
     _step_start(), _new_load(), _solve_load(load, start, guess) with load None for none and start the unknown at the
     step start (None: the present values, which are those), _last_solution(), _solve_alone(time_step, transient, start,
-    law) -> bool (True: a solve of its own, phase change or coupled surface law, was done instead),
+    law) -> bool (True: a solve of its own, phase change or coupled surface law, was done instead), starts_steady,
     _update_contacts(keep_settled, accelerate), _interface, _checked_surface_law(transient) and `radiating_places`."""
 
     radiating_places = 'cells'
@@ -313,7 +313,9 @@ class StateSolveMixin:
             check_radiating_temperature(self.name, self._read_terms()[1], self.radiating_places)
             if growth >= 1.0:
                 raise RuntimeError(self._runaway_text(time, transient))
-            where = f'the step to t = {time:.6g} s' if transient else 'the steady state'
+            where = (f'the step to t = {time:.6g} s' if transient else
+                     'the steady state the run starts from (initial_state)' if self.starts_steady else
+                     'the steady state')
             if change > ROUNDING_CHANGE:
                 raise RuntimeError(
                     f"heat '{self.name}': {where} was not found: in the last of {MAX_SOLVES} rounds the temperature "
@@ -321,7 +323,8 @@ class StateSolveMixin:
                     '(radiation, h of T, the heat of a current). '
                     + ('Shorten time_step' if transient else
                        'Start from a T0 near the expected temperature, check an h or sigma_dc expression for jumps, or '
-                       'run to the steady state in time (time_mode transient)'))
+                       + ('start from given temperatures (initial_state initial_values)' if self.starts_steady else
+                          'run to the steady state in time (time_mode transient)')))
             self.runtime_warnings.append(
                 f"heat '{self.name}': the temperature where the heat follows it still changes by {change:.3g} "
                 f'(relative) after {MAX_SOLVES} rounds, wanted {tolerance:g}: the rounding of the linear solver. Use '
@@ -335,10 +338,12 @@ class StateSolveMixin:
         names = '; '.join(term.label for term in self.state_terms if term.heats)
         return (f'{names}: thermal runaway, '
                 + (f'the temperature passes {RUNAWAY_TEMPERATURE:g} K in the step to t = {time:.6g} s' if transient else
-                   'there is no steady state')
+                   'there is no steady state' + (' to start from (initial_state)' if self.starts_steady else ''))
                 + ': the heat of the current grows faster with the temperature than the cooling, because the '
                 'resistance rises. Lower the current, enlarge the section or improve the cooling'
                 + ('; a shorter duration shows the rise' if transient else
+                   '. From given temperatures (initial_state initial_values) the run shows how fast it heats up'
+                   if self.starts_steady else
                    '. A transient run (time_mode transient) shows how fast it heats up'))
 
     # ---- hooks with a default ----

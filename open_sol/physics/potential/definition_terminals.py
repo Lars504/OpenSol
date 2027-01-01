@@ -12,7 +12,7 @@ from ...core.constants import FACES_3D, FREE_MESH_KINDS, TETRAHEDRON_MESH, TRIAN
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.model_check import model_check_of
 from ...model.definition_helpers import (EXPORT_CLASH_NOTE, apply_matrix_marker, enabled_feature_entities,
-                                         held_outline, mesh_kind_of)
+                                         held_outline, mesh_kind_of, uses_time)
 from ...model.definition_periodic import enabled_periodic, periodic_faces
 from ...model.expressions import evaluate_scalar
 from ...model.geometry import bounding_box, expand_entities, z_extent
@@ -132,6 +132,10 @@ def drive_param(kind) -> Param:
                  tip=_DRIVE_TIPS[kind])
 
 
+TIME_DRIVE_TEXT = (' May use time t (time_dependent studies: taken at the start of each step), e.g. where(t > 0, '
+                   '1500, 600).')
+
+
 def target_param(kind) -> Param:
     """The flux target of drive charge (electrostatics) / current (electric currents): follows reused sweeps."""
     total, per_length, quantity = _TARGET_UNITS[kind]
@@ -139,13 +143,13 @@ def target_param(kind) -> Param:
     into = 'free charge on the electrode' if kind == 'electrostatics' else 'current fed into the domain'
     return Param(name, 'float', 1e-12 if kind == 'electrostatics' else 1e-3, label=name.capitalize(),
                  unit=per_length, space_units=(('axisymmetric', total), ('3d', total)),
-                 follows_parameters=True, visible_if=((DRIVE_PARAM, (name,)),),
+                 follows_parameters=True, time_dependent=kind == 'currents', visible_if=((DRIVE_PARAM, (name,)),),
                  help=f'Total {into} (drive {name} only; same sign as the result {quantity}: > 0 leaves the '
                       f'electrode into the domain): planar 2D per m of depth ({per_length}), axisymmetric the whole '
                       f'ring and 3D the whole electrode ({total}), a 1D slab per m^2 ({total}/m^2); under model '
                       'mirror planes that of the unfolded electrode (x 2 per plane it touches). Follows reuse_build '
                       '(the matrix is kept: a new load, or on rectangular cells a new small solve of the electrode '
-                      'potentials).',
+                      'potentials).' + (TIME_DRIVE_TEXT if kind == 'currents' else ''),
                  tip=(f'Total {quantity} of the electrode' + (' (planar models: per metre of depth).'
                                                              if kind == 'electrostatics' else
                                                              ' fed into the model (planar models: per metre of '
@@ -153,13 +157,28 @@ def target_param(kind) -> Param:
 
 
 # ---- apply (worker thread) ----
+def drive_value(ctx, value) -> float:
+    """A drive value (number, or expression of time t / a threshold switch) at the build."""
+    return evaluate_scalar(value, {**ctx.parameters, 't': float(ctx.sim.runner.value_time)})
+
+
+def follow_drive(ctx, solver, feature_spec, values, name, setter) -> None:
+    """setter(value) on every change of the drive value `name`: along time t (follow_time), else of a reused sweep
+    build's parameter or a threshold switch (follow_parameters)."""
+    label = f"feature '{feature_spec.name}'"
+    if uses_time(values[name]):
+        ctx.follow_time(values[name], setter, solver, f'{label} {name}')
+    else:
+        ctx.follow_parameters(feature_spec.params, values, (name,), setter, solver, label)
+
+
 def apply_drive_region(ctx, solver, kind, feature_spec, values, selection, terminal):
     """A floating / charge / current-driven voltage (terminal False: outer faces + object perimeters / outline edges /
     interface faces) or terminal feature (terminal True: the selected cells / elements) as one ideal conductor
     (add_drive_region on every grid kind); its target follows a reused sweep build (set_drive_target). Returns the
     region."""
     drive = values[DRIVE_PARAM]
-    target = values[TARGET_PARAMS[kind]] if drive == TARGET_PARAMS[kind] else 0.0
+    target = drive_value(ctx, values[TARGET_PARAMS[kind]]) if drive == TARGET_PARAMS[kind] else 0.0
     name = feature_spec.name
     faces = () if terminal else tuple(selection.outer_faces)
     entities = selection.entities if terminal else selection.objects
@@ -183,9 +202,7 @@ def apply_drive_region(ctx, solver, kind, feature_spec, values, selection, termi
         region = solver.add_drive_region(HeldRegion(name, 0.0, faces, None, drive=drive, target=target), mask,
                                          **(held_outline(solver, entities) if entities else {}))
     if drive == TARGET_PARAMS[kind]:
-        ctx.follow_parameters(feature_spec.params, values, (drive,),
-                              lambda value: solver.set_drive_target(region, value), solver,
-                              f"feature '{name}'")
+        follow_drive(ctx, solver, feature_spec, values, drive, lambda value: solver.set_drive_target(region, value))
     return region
 
 
