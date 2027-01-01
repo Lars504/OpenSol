@@ -54,6 +54,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..em.wavelength_rerun import PerSolveRecords
 
 SMALL_LOSS = 1e-3   # |Im| / Re of a port / exterior medium up to which its loss only warns (the real parts are used)
 
@@ -83,10 +84,11 @@ def surface_medium(eps, inverse_mu, areas, rtol) -> tuple:
     return value, complex(1.0 / row[3]), '; '.join(problems)
 
 
-class DrivenBoundaryTerm3D(ABC):
+class DrivenBoundaryTerm3D(PerSolveRecords, ABC):
     """One boundary term of the driven Nedelec solve (module header): a port (n_excitations > 0: modes or one lumped
     excitation) or a passive term (n_excitations 0: surface impedance). `label` is the feature label (unique per
-    physics); `symmetric` False only when B^T != B (the core then factors with a general LU)."""
+    physics); `symmetric` False only when B^T != B (the core then factors with a general LU). Records per omega are
+    named in `record_names` (PerSolveRecords: dropped before a rerun of a kept build)."""
 
     label: str = ''
     symmetric: bool = True   # B_b^T == B_b (unconjugated Galerkin: ports, lumped ports and impedances are)
@@ -160,9 +162,10 @@ class DrivenBoundaryTerm3D(ABC):
         return tuple(f'{self.label}:{index + 1}' for index in range(count))
 
 
-class DrivenMonitor3D(ABC):
+class DrivenMonitor3D(PerSolveRecords, ABC):
     """A read-only output of the driven solve (module header): `label` (the feature label), record(fem, solve) with
-    the frequency's fem_driven3d.DrivenSolve3D (column solutions, S, source powers) right after the solve."""
+    the frequency's fem_driven3d.DrivenSolve3D (column solutions, S, source powers) right after the solve, and
+    `record_names` of the records it keeps per omega (PerSolveRecords: dropped before a rerun of a kept build)."""
 
     label: str = ''
     envelope_safe: bool = False   # record() reads only phase-free quantities of the columns (module header)

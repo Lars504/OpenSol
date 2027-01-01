@@ -35,13 +35,16 @@ from ..harmonic import cell_permeability, cell_permittivity, write_float32
 from ..materials import GYRATION_ARRAYS, check_pole, register_em_arrays
 from ..mode_dispersion import (RingDispersionMonitor, dispersion_lost_text, dispersion_steps,
                                modes_with_dispersion)
+from ..index_sensitivity import IndexSensitivityMonitor, grid_wall_traces
 from ..mode_fields import GridModePoints
+from ..mode_follow import ModeFollow
 from ..mode_perturbation import IndexShiftMonitor
 from ..nonlinear_overlap import ShgOverlapMonitor
 from ..renderer import ModeRenderer
 from ..resonance_budget import guided_mode_budget
 from ..roughness_loss import RoughnessLossMonitor
 from ..subpixel_smoothing import SubpixelSmoothing
+from ..wavelength_rerun import WavelengthRerun
 from ..yee_grid import cpml_grading_cell_size, grid_cell_widths
 from .fdtd_2d_base import add_pec_cells, record_dispersive_region
 
@@ -59,6 +62,7 @@ MODE_TABLE_COLUMNS = ('mode_number', 'n_eff', 'n_eff_imag', 'loss_db_per_cm', 'n
                       'effective_area', 'pml_fraction', 'delta_beta', 'beta2', 'dispersion_parameter', 'beta3',
                       'guided', 'selected')
 MODE_TABLE_UNITS = ('1', '1', '1', 'dB/cm', '1', '1', 'm^2', '1', '1/m', 's^2/m', 'ps/(nm km)', 's^3/m', '1', '')
+FOLLOW_COLUMNS = ('rank', 'followed_share')   # last in the mode table while a mode is followed (mode_follow)
 _DB_PER_NEPER = 20.0 / math.log(10.0)   # power loss in dB of a field decaying by e^-1
 # factor_kind prefixes of the eigen solver's own MUMPS / PARDISO factor (its description, e.g. 'MUMPS LDL^T')
 HOST_DIRECT_KINDS = tuple(dict.fromkeys(factor_label(name) for name in HOST_DIRECT_FACTORIZATIONS))
@@ -96,7 +100,7 @@ def shift_text(info) -> str:
     return '' if len(shifts) < 2 else f"searched from n_eff = {', '.join(f'{shift:.4g}' for shift in shifts)}, "
 
 
-class _ModeStudyMixin:
+class _ModeStudyMixin(WavelengthRerun):
     """Mode-study members of ModePhysics and FEMModePhysics: the solve_modes / solve_harmonic hooks, the post-solve
     bookkeeping (warnings, counters, selection, monitors, timings), n_eff texts, scalars and the table / dispersion /
     ring-dispersion monitors; a subclass gives _solve_once(omega) -> (modes, solve info, warnings, mode dispersions:
@@ -105,8 +109,7 @@ class _ModeStudyMixin:
     def _init_mode_study(self, wavelength, n_modes, mode_index, n_eff_guess, group_index, dispersion_step=None):
         """Mode-study settings and the empty solve record; dispersion_step = relative omega step h of the dispersion
         stencil (None = off; mode_dispersion.dispersion_steps validates it)."""
-        self.omega = 2.0 * math.pi * C0 / _positive(wavelength, 'wavelength [m]')
-        self._setting_omega = self.omega   # omega of the wavelength setting (reset_records)
+        self.omega = self.setting_omega = 2.0 * math.pi * C0 / _positive(wavelength, 'wavelength [m]')
         self.n_modes = _positive_int(n_modes, 'n_modes')
         self.mode_index = _positive_int(mode_index, 'mode_index')
         self.n_eff_guess = None if n_eff_guess is None else _positive(n_eff_guess, 'n_eff_guess')
@@ -117,6 +120,7 @@ class _ModeStudyMixin:
         self.modes = []               # modes of the last solve, descending Re beta^2
         self.mode_dispersions = []    # mode_dispersion.ModeDispersion per mode (None without the dispersion setting)
         self.guided = []              # bool per mode (guided_modes.is_guided)
+        self.mode_follow = None       # mode_follow.ModeFollow (follow_mode): keeps the number of one mode
         self._logged_messages = set()
         self._mode_points = None      # (n_solves, mode_fields reader)
         self.delta_betas = []         # beta_forward - beta_backward [rad/m] per mode (gyration_x / _y; 0 without)
@@ -132,6 +136,15 @@ class _ModeStudyMixin:
         # first step() or coupled index solves the modes once; permittivity_writes counts the later index changes
         self.solves_in_step = False
         self.permittivity_writes = 0
+
+    def set_follow_mode(self, number):
+        """Follow mode `number` of the first solve by its field: it keeps that number in every later one (0: off)."""
+        self.mode_follow = ModeFollow(_positive_int(number, 'follow_mode')) if number else None
+
+    def follow_modes_in(self, store, key, value_of):
+        """Study hook (every build of a study): the followed fields live in `store`, value_of() -> sweep value."""
+        if self.mode_follow is not None:
+            self.mode_follow.attach(store, key, value_of)
 
     def _completed(self, solve, n_modes, omega, guess, search_at, boundary_config=None):
         """`solve` with the guided modes that its first shift missed (guided_modes.complete_search; search_at(index, count)
@@ -160,10 +173,12 @@ class _ModeStudyMixin:
         return len(self.modes)
 
     def reset_records(self):
-        """RerunSolver (reused sweep build): omega back to the build's wavelength setting (a frequency_domain run left
-        its last one) and the per-wavelength records dropped (every monitor's clear(): an accumulating monitor needs
-        one); every study hook solves afresh anyway. No em_modes setting has follows_parameters."""
-        self.omega = self._setting_omega
+        """RerunSolver (reused sweep build): omega back to the wavelength setting (a frequency_domain run left its last
+        one) and the per-wavelength records dropped (every monitor's clear(): an accumulating monitor needs one); every
+        study hook solves afresh anyway, from the start vector of a new build (last modes as start vectors save nothing
+        measurable here and mix a degenerate pair in another way)."""
+        self.omega = self.setting_omega
+        self.modes, self.mode_dispersions, self.guided = [], [], []
         if self.solves_in_step:
             self.solved_omega = None   # the new run solves its modes
         self._logged_messages.clear()
@@ -229,14 +244,20 @@ class _ModeStudyMixin:
         label = wavelength_label(2.0 * math.pi * C0 / omega)
         for warning in warnings:
             self.log_once(label, warning)
+        self.solved_omega = omega
+        self.n_solves += 1
+        if self.mode_follow is not None:
+            follow, warning = self.mode_follow.recognise(modes, self.mode_points(), omega)
+            modes, dispersions = [modes[index] for index in follow.order], [dispersions[index]
+                                                                            for index in follow.order]
+            if warning is not None:
+                self.runtime_warnings.append(f'{label}: {warning}')
         self.modes = modes
         self.guided = [is_guided(mode, info['leak_index']) for mode in modes]
         self.mode_dispersions = list(dispersions)
         self.delta_betas = self._nonreciprocal_shifts(modes)
-        self.solved_omega = omega
         self.last_solve_info = info
         self.host_factor_bytes = info['factor_host_bytes']
-        self.n_solves += 1
         self.n_modes_found += len(modes)
         if self.mode_index > len(modes):
             shown = f'mode {len(modes)} is shown' if modes else 'nothing is shown'
@@ -311,6 +332,11 @@ class _ModeStudyMixin:
         """Scalar data of every mode of the last solve (mode_table_result)."""
         return self._add_monitor(ModeTableMonitor())
 
+    def add_index_sensitivity(self, mask):
+        """First-order sensitivities of every n_eff to the permittivity and the walls of the cells or elements of a
+        device or host bool mask (index_sensitivity)."""
+        return self._add_monitor(IndexSensitivityMonitor(to_host(mask)))
+
     def add_mode_dispersion(self, mode_number=1):
         """Scalar data of mode `mode_number` per solved wavelength, followed by overlap (mode_dispersion_result)."""
         return self._add_monitor(ModeDispersionMonitor(mode_number))
@@ -321,6 +347,9 @@ class _ModeStudyMixin:
         if self.dispersion_step is None:
             raise ValueError("ring_dispersion needs the em_modes setting 'dispersion'")
         return self._add_monitor(RingDispersionMonitor(mode_number, ring_radius, mu_max))
+
+    def _follow_text(self) -> str:
+        return '' if self.mode_follow is None else self.mode_follow.text()
 
     def add_index_shift(self, mode_number=1):
         """First-order index shift of mode `mode_number` by later permittivity changes
@@ -667,7 +696,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
                 f'({factor}; eigs {info["eigen_seconds"]:.3g} s, '
                 f'{info["operator_applications"]} operator applications, {info["eigenvalues_converged"]} of '
                 f'{info["eigenvalues_requested"]} eigenvalues to full accuracy, '
-                f'{shift_text(info)}{info["pml_modes_dropped"]} PML modes dropped)')
+                f'{shift_text(info)}{info["pml_modes_dropped"]} PML modes dropped){self._follow_text()}')
 
     def work_counters(self):
         """Work of every solve so far (summary 'solvers' physics counters; the eigen role's ARPACK counts, group-index
@@ -831,6 +860,10 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         return self._completed(solve, int(n_modes), omega, n_eff_guess,
                                self._search_at(omega, bend, 0.0, config), config)
 
+    def wall_traces(self, mask):
+        """mode -> index_sensitivity.WallTrace on the walls of a host bool (nx, ny) cell mask."""
+        return grid_wall_traces(self, mask)
+
     def _new_mode_points(self, omega):
         return GridModePoints(self.point_materials, omega, self.domain.cell_centers(), self.domain.physical_window(),
                               self.wrap_factors)
@@ -946,9 +979,11 @@ class ModeTableMonitor:
     def __init__(self):
         self.rows = None
         self.omega = None
+        self.follow = None   # mode_follow.ModeFollowRecord of the solve
 
     def record(self, physics):
         self.omega = physics.solved_omega
+        self.follow = None if physics.mode_follow is None else physics.mode_follow.record
         selected = physics.selected_mode
         self.rows = [[number, *_mode_scalars(mode), shift, *_dispersion_scalars(dispersion), float(guided),
                       number == selected]
@@ -1042,14 +1077,20 @@ def bend_overlap_result(monitor) -> dict:
 
 
 def mode_table_result(monitor) -> dict:
-    """'table' of a ModeTableMonitor (last solve, descending Re beta^2); extras wavelength [m], selected_mode;
-    ValueError before the first solve."""
+    """'table' of a ModeTableMonitor (last solve, descending Re beta^2; with follow_mode the followed mode at its number
+    and FOLLOW_COLUMNS last); extras wavelength [m], selected_mode, followed_mode; ValueError before the first solve."""
     if monitor.rows is None:
         raise ValueError('not solved yet: the mode table has no solve (run a mode_analysis or frequency_domain study)')
     selected = next((row[0] for row in monitor.rows if row[-1]), None)
-    return {'kind': 'table', 'columns': list(MODE_TABLE_COLUMNS), 'units': list(MODE_TABLE_UNITS),
-            'rows': [list(row) for row in monitor.rows], 'wavelength': float(2.0 * math.pi * C0 / monitor.omega),
-            'selected_mode': selected}
+    result = {'kind': 'table', 'columns': list(MODE_TABLE_COLUMNS), 'units': list(MODE_TABLE_UNITS),
+              'rows': [list(row) for row in monitor.rows], 'wavelength': float(2.0 * math.pi * C0 / monitor.omega),
+              'selected_mode': selected}
+    if monitor.follow is not None:
+        result.update(columns=[*result['columns'], *FOLLOW_COLUMNS], units=[*result['units'], '1', '1'],
+                      rows=[[*row, rank, share] for row, rank, share in
+                            zip(result['rows'], monitor.follow.ranks, monitor.follow.shares)],
+                      followed_mode=monitor.follow.number)
+    return result
 
 
 def mode_dispersion_result(monitor) -> dict:

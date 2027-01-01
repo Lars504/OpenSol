@@ -43,6 +43,7 @@ from .solvers.fdfd_sphere import (SPHERE_MATERIAL_SCHEMA_KEY, SPHERE_PERMITTIVIT
                                   sphere_optical_trap_result, sphere_plane_wave_result, sphere_probe_result,
                                   sphere_resonance_table_result)
 from .spherical_multipoles import DIPOLE_ORIENTATIONS, SPHERE_FAMILIES, SPHERE_FIELD_COMPONENTS
+from .wavelength_rerun import WAVELENGTH_RERUN_HELP, follow_wavelength_setting
 
 _TYPE_NAME = 'em_fdfd_sphere'
 _DRIVEN_STUDIES = (STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY)
@@ -105,10 +106,12 @@ _SETTINGS = (
           tip='Open: waves leave the outer end without reflection, into the material of the last cell continued to '
               'infinity. Metal or magnetic wall: a closed spherical cavity.'),
     Param('wavelength', 'float', DEFAULT_WAVELENGTH, label='Wavelength', unit='m', min=0.0, min_exclusive=True,
+          follows_parameters=True,
           help='Vacuum wavelength lambda0 of the solve in a stationary study (omega = 2 pi C0 / lambda0); an '
                'eigenfrequency study searches the resonances nearest it (the target; materials are evaluated there); '
                'a frequency_domain study solves its own wavelengths. The radial mesh needs >= 10 (better 20) cells '
-               'per lambda0 / |n| in every material and >= 2 per skin depth (validation warns).',
+               'per lambda0 / |n| in every material and >= 2 per skin depth (validation warns).'
+               + WAVELENGTH_RERUN_HELP,
           tip='Vacuum wavelength at which the field is solved, in metres.'),
     Param('multipole_order', 'int', 1, label='Multipole order', min=1, max=100000, help=_ORDER_HELP,
           tip='Angular order of the field: 1 for dipole fields, larger values for whispering-gallery modes.'),
@@ -539,6 +542,7 @@ def _create(ctx, physics_spec, settings_values):
                            inner_face=settings_values['bc_x_lo'], outer_face=settings_values['bc_x_hi'],
                            linear_solver=solvers['linear'], eigen_solver=solvers.get('eigen'))
     write_dispersive_materials(ctx, physics_spec, solver, SPHERE_PERMITTIVITY_ARRAYS)
+    follow_wavelength_setting(ctx, physics_spec, settings_values, solver)
     return solver
 
 
@@ -900,6 +904,7 @@ EM_FDFD_SPHERE = PhysicsType(
     spaces_2d=(AXISYMMETRIC,),
     space_settings=AXISYMMETRIC_SPACE_SETTINGS,
     coordinate_grids=('cartesian', 'polar'),   # 'cartesian' is required by the schema; validate refuses a slab
+    rereads_materials=True,
     backends=('gpu', 'cpu'),    # host solves either way; the state() fields live on the run backend
 )
 

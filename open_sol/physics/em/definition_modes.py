@@ -30,6 +30,7 @@ from .definition_quantum_em import cavity_drive_feature, modes_loss_budget_featu
 from .device_templates import DEVICE_TEMPLATES
 from .fibre_coupling import (FIBRE_MODES, FIBRE_POLARIZATIONS, LP11_CUTOFF_V, fibre_coupling_bytes,
                              fibre_coupling_result, gaussian_fibre, step_index_fibre)
+from .index_sensitivity import index_sensitivity_result
 from .library_nonlinear import library_d_tensor, library_issues
 from .fem_modes import (DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, FEM_LU_FILL_FACTOR, PERIODIC_TEXT,
                         estimated_transverse_unknowns, estimated_unknowns, fem_mode_bytes, sample_basis_bytes)
@@ -39,6 +40,7 @@ from .memory_estimates import (cross_section_row_entries, fem_modes_polished, mo
 from .mode_dispersion import (DEFAULT_DISPERSION_STEP, DISPERSION_STEP_CONSEQUENCE, DISPERSION_STEP_LIMITS,
                               DISPERSION_STEP_MULTIPLES, DISPERSION_STEP_SOFT_LIMITS, ring_dispersion_result)
 from .mode_methods import DETACHED_FACTORISATIONS_ITEM, FEM_MODE_ASSEMBLY_ITEM, MODE_ASSEMBLY_ITEM
+from .mode_follow import OTHER_MODE, SAME_MODE
 from .definition_mode_shift import INDEX_SHIFT, SOLVED_ONCE_STUDIES, solved_once_issues
 from .nonlinear_overlap import (RING_CRYSTALS, VOIGT_NAMES, parity_tensors, shg_overlap_result, turning_share,
                                 voigt_tensor)
@@ -55,6 +57,7 @@ from .solvers.modes_2d import (MODE_PERMITTIVITY_ARRAYS, MODE_PERMITTIVITY_SLOTS
                                bend_factor_message, bend_overlap_result, bend_reference, mode_dispersion_result,
                                mode_table_result)
 from .solvers.modes_fem import FEMModePhysics
+from .wavelength_rerun import WAVELENGTH_RERUN_HELP, follow_wavelength_setting
 
 _TYPE_NAME = 'em_modes'
 # THERMAL_NOISE_STUDY solves em_modes first: its modes give heat's mode-pair noise weightings
@@ -83,7 +86,8 @@ _WAVELENGTH_HELP = (
     'needs ~20 nm cells (or refinement) for n_eff to ~1e-2. Typical 1.31e-6 or 1.55e-6 m.')
 _SETTINGS = boundary_settings_params(_BC_HELP) + (
     Param('wavelength', 'float', DEFAULT_WAVELENGTH, label='Wavelength', unit='m', min=0.0, min_exclusive=True,
-          help=_WAVELENGTH_HELP,
+          follows_parameters=True,
+          help=_WAVELENGTH_HELP + WAVELENGTH_RERUN_HELP,
           tip='Vacuum wavelength at which the modes are computed, in metres: 1.55e-6 for 1550 nm.\n\n'
               "A 'Frequency domain' study ignores it and computes the modes at its own list of wavelengths. The mesh "
               'needs at least 10 cells per wavelength inside every material.'),
@@ -111,8 +115,8 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
     Param('mode_number', 'int', 1, label='Displayed mode', min=1,
           help='Rank (see n_modes) of the mode shown after the study: Results.field and the GUI view, state fields '
                'e_intensity / sz, selected = True in mode_table. frequency_domain shows that rank at every wavelength '
-               '(no tracking; mode_dispersion follows by overlap). > n_modes is a validation error; when fewer modes '
-               'are found the last one is shown (run-log warning).',
+               '(no tracking unless follow_mode is set; mode_dispersion follows by overlap). > n_modes is a '
+               'validation error; when fewer modes are found the last one is shown (run-log warning).',
           tip='Which mode the field view shows after the run: 1 is the most strongly guided one.\n\n'
               'Every mode is also stored as its own snapshot.'),
     Param('group_index', 'bool', False, label='Compute group index',
@@ -207,7 +211,28 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
     'Validation errors with shg_overlap (2 omega modes would need 2 k) and thermal_noise / optomechanics / '
     'quantum_noise studies (overlaps assume k = 0). Typical: pi / L (first zone edge).',
     'Phase step of the mode from one period of the cross-section to the next along {axis}, in radians per metre, '
-    'for periodic edges.\n\n0 means no phase step. pi divided by the period is the largest distinct step.')
+    'for periodic edges.\n\n0 means no phase step. pi divided by the period is the largest distinct step.') + (
+    Param('follow_mode', 'int', 0, label='Follow mode', min=0,
+          help='0: off, modes are numbered by effective index in every solve. k >= 1: mode k of the first solve is '
+               'followed by its field through a parameter sweep (wavelength, width, thickness, etch, ...) and the '
+               'wavelengths of a run, and keeps the number k in every solve, also where others cross it (TE / TM): row '
+               'k of mode_table, n_eff_<k>, mode_dispersion, shg_overlap (pump_mode k), ring_dispersion, roughness, '
+               'bend and fibre results and snapshot k belong to that one mode; the other modes keep their order. '
+               'mode_table then has two more columns: rank (place by effective index) and followed_share (share of '
+               'the followed field, |c_ab c_ba| / |c_aa c_bb| with c_ab = 1/2 int (E_a x H_b*).z dA; 1 = the same '
+               'field). A sweep compares with the nearest sweep value at which the mode was found; where the mesh '
+               f'changed the earlier field is read at its nearest points. Share below {SAME_MODE:g}: a warning (an '
+               f'avoided crossing, where two modes mix); below {OTHER_MODE:g}: the mode is lost and that value fails '
+               '(NaN in the sweep table), later ones look for the last field found. Two modes within 1e-6 of one '
+               'index, of which a solver gives any mix: their common share. A frequency_domain run that loses it '
+               'fails (mode_dispersion alone gives NaN there). Errors: k above n_modes, parity_sectors, a parameter '
+               'study.',
+          tip='Keep the number of one mode through a parameter sweep, recognised by its field, so that every table '
+              'and derived value of that number shows the same mode even where others cross it.\n\n'
+              '0: off. Otherwise the number of the mode at the first value of the sweep.\n\n'
+              'Take steps that change the field little; the log and the mode table tell how much of the field was '
+              'recognised.'),
+)
 
 # ---- material vocabulary (definition_common.em_material_params; em_modes reads eps_xx, eps_yy and eps_zz) ----
 _COMPLEX_EPS = ('Solved with the complex value at the solve wavelength: this - j sigma_e / (omega eps0) + chi(omega) '
@@ -282,7 +307,8 @@ _MODE_SCALARS = (
     'index and loss depend on the window; without cpml every propagating mode is guided)')
 _MODE_TABLE_DESCRIPTION = (
     "Modes of the last solve (frequency_domain: the last wavelength). Result 'table', one row per mode, ranked as "
-    f'n_modes: mode_number, {_MODE_SCALARS}, selected (the mode_number setting); extras wavelength [m], selected_mode. '
+    f'n_modes: mode_number, {_MODE_SCALARS}, selected (the mode_number setting), with follow_mode also rank and '
+    'followed_share; extras wavelength [m], selected_mode, followed_mode. '
     "n_eff in a sweep: scalar output <physics>_n_eff_<k>; any other column: derived value source '<physics>.<this "
     "feature>', expression = column name, operation at, at = mode_number - 1 (row index).")
 _MODE_DISPERSION_DESCRIPTION = (
@@ -669,6 +695,49 @@ def _roughness_memory_estimate(values, n_selected_cells, mesh):
                                      host_items=roughness_loss_bytes(int(mesh.n_cells)))
 
 
+_SENSITIVITY_TEXT = (
+    'How every effective index changes with the permittivity and with the walls of the selected domains, to first order '
+    "from the solved fields: one run instead of two per dimension. Result 'table' of the last solve (frequency_domain: "
+    'the last wavelength), one row per mode: mode_number, n_eff, dn_deps = d n_eff / d eps_r of the selected domains, '
+    'dn_dindex = d n_eff / d n of their material (for a temperature or a fabrication error of the index: times dn), '
+    'and per metre of shift, outward from the domains, of the walls that look toward -x, +x, -y, +y: dn_dx_lo, '
+    'dn_dx_hi, dn_dy_lo, dn_dy_hi; dn_dwidth = (dn_dx_lo + dn_dx_hi) / 2 (a width that grows on both sides), dn_dgrow '
+    '(every wall moved outward along its normal, as by an over- or under-etch). The thickness of a film: dn_dy_hi of '
+    'the film; the etch depth of a rib: - dn_dy_hi of the slab beside it (select that domain; a wall between equal '
+    'materials adds 0). Slanted walls count by their normal. extra wavelength [m]. d beta = omega eps0 int d_eps (E_t^2 '
+    '- E_z^2) dA / (2 int (E x H)_z dA); walls by E along them and the normal D (Johnson et al. 2002), real part, loss '
+    'included. Valid while the change is small: two modes close in index that the change couples, and degenerate pairs '
+    '(whose mix is arbitrary), need two runs. NaN for a mode with no power or more than 1 % of its energy in the '
+    'absorbing layer. With a mirror face the image moves too. Errors: a bend, Bloch k != 0, a wall next to a pec_domain, '
+    'a crystal turned in the cross-section on triangles. Against two runs of a 0.4 x 0.6 um '
+    'strip of index 2.2 at 1 um: triangles of 0.15 um 1 to 2 % on the walls and 1e-5 in dn_deps; grids with '
+    'solver_defaults.subpixel_smoothing 3 % at 50 nm cells, 1 % at 25 nm (without it the normal field at a wall is '
+    'first order: 6 % at 25 nm). A slanted wall of a grid is a staircase of x- and y-normal faces: use triangles.')
+
+
+def _apply_index_sensitivity(ctx, solver, feature_spec, values, selection):
+    return solver.add_index_sensitivity(ctx.domain_mask(selection.entities))
+
+
+def _sensitivity_memory_estimate(values, n_selected_cells, mesh):
+    """Host, grids: the E-point permittivities of one record; triangles hold the walls alone (nothing booked)."""
+    items = [] if mesh.kind == TRIANGLE_MESH else [
+        ('index_sensitivity permittivities of the E points (complex128)', roughness_loss_bytes(int(mesh.n_cells))[0][1])]
+    return MemoryEstimate.from_items((), host_items=items)
+
+
+def _validate_index_sensitivity(vctx, physics_spec, feature_spec, values):
+    settings = vctx.values(EM_MODES.settings, raw_settings(physics_spec))
+    if settings is None:
+        return []
+    path, issues = feature_path(physics_spec, feature_spec), []
+    if settings['bend_radius'] != 0.0:
+        issues.append(Issue('error', path, 'index_sensitivity is computed for straight guides only: set bend_radius 0'))
+    if bloch_active_axes(settings):
+        issues.append(Issue('error', path, 'index_sensitivity needs Bloch k = 0; set bloch_kx / bloch_ky to 0'))
+    return issues
+
+
 _FIBRE_TEXT = (
     "Butt coupling of every mode into a fibre facing the chip facet (edge coupler). Result 'table' of the last solve "
     '(frequency_domain: the last wavelength), one row per mode: mode_number, n_eff, coupling (power coupling '
@@ -788,7 +857,8 @@ _RING_TEXT = (
     'omega_0.')
 _RING_PARAMS = (
     Param('mode_number', 'int', 1, label='Mode number', min=1,
-          help='Rank (as mode_table) of the ring mode at each solve; must not exceed n_modes.',
+          help='Rank (as mode_table) of the ring mode at each solve (follow_mode keeps it one mode); must not exceed '
+               'n_modes.',
           tip='Which computed mode circulates in the ring: 1 is the most strongly guided one.'),
     Param('ring_radius', 'float', None, label='Ring radius', unit='m', min=0.0, min_exclusive=True, optional=True,
           help='Ring radius R [m] at which beta is quoted. Empty: |bend_radius| (validation error for a straight '
@@ -872,6 +942,13 @@ _FEATURES = (
                         'how far each ring resonance sits from an evenly spaced comb. Needs the dispersion setting.',
                 apply=_apply_ring_dispersion, result=object_result(ring_dispersion_result),
                 validate=_validate_ring_dispersion, grids=BOTH_GRIDS),
+    FeatureType('index_sensitivity', 'Index sensitivity', 'monitor', 'domain',
+                result_kind='table', description=_SENSITIVITY_TEXT,
+                summary='How much the effective index of every mode changes with the refractive index, width, '
+                        'thickness or etch of the selected domains, from one run. Use it for tolerances and tuning.',
+                apply=_apply_index_sensitivity, result=object_result(index_sensitivity_result),
+                validate=_validate_index_sensitivity, memory_estimate=_sensitivity_memory_estimate,
+                grids=BOTH_GRIDS),
     FeatureType('pec_domain', 'Perfect electric conductor', 'domain_condition', 'domain',
                 description='E_z = 0 in cells whose centre lies in the domains, E_x / E_y = 0 on faces between two '
                             'such cells (eps^-1 = 0), staircased. With solver_defaults.conformal_boundaries '
@@ -957,6 +1034,8 @@ def _create(ctx, physics_spec, settings_values):
                              dispersion_step=_dispersion_step(settings_values))
     solver.solves_in_step = ctx.study_type in SOLVED_ONCE_STUDIES
     write_dispersive_materials(ctx, physics_spec, solver, MODE_PERMITTIVITY_ARRAYS)
+    follow_wavelength_setting(ctx, physics_spec, settings_values, solver)
+    solver.set_follow_mode(settings_values['follow_mode'])
     return solver
 
 
@@ -1131,8 +1210,26 @@ def _validate_physics(vctx, physics_spec, settings_values):
     issues.extend(_bloch_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_triangle_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_gyration_issues(vctx, settings_values, path))
+    issues.extend(_follow_issues(vctx, settings_values, path))
     issues.extend(solved_once_issues(vctx, physics_spec, path))
     return issues
+
+
+def _follow_issues(vctx, settings_values, path):
+    """Errors of follow_mode: a number never computed, runs whose order says nothing about how little a field changes."""
+    number, study = settings_values['follow_mode'], vctx.spec.study
+    if not number:
+        return []
+    texts = []
+    if number > settings_values['n_modes']:
+        texts.append(f"follow_mode {number} is above n_modes ({settings_values['n_modes']}): compute more modes")
+    if isinstance(study.settings, dict) and study.settings.get('parity_sectors'):
+        texts.append('follow_mode does not go with parity_sectors: each sector has other modes. Set the mirror faces of '
+                     'one sector instead')
+    if study.parameter_study is not None:
+        texts.append('follow_mode needs a parameter sweep: the sets of a parameter study have no order in which a field '
+                     'changes little')
+    return [Issue('error', path, text) for text in texts]
 
 
 # run-time estimate: host bytes moved per stored operator entry by one cross-section assembly (scipy curl products, PML
@@ -1314,6 +1411,7 @@ EM_MODES = PhysicsType(
     solver_roles={'eigen': eigen_role(mixed_factorization=True, auto_factorizations={TENSOR_MESH: 'cudss'}),
                   'shifted': SolverRole('general', 'sparse_direct', precisions=('mixed', 'double'))},
     subpixel_smoothing=True,
+    rereads_materials=True,
     conformal_boundaries=True,   # pec_domain cut cells (cross_section_modes pec_cuts; 2D Cartesian)
     backends=('gpu', 'cpu'),   # host eigen solve, mode fields on the Domain's xp
     grids=BOTH_GRIDS,         # triangles: solvers/modes_fem

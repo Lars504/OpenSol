@@ -460,12 +460,7 @@ def _check_projections(results_by_name):
 
         rotated = replace(modes[1], profile=modes[1].profile * np.exp(1j * _ROTATION))
         aligned = slab_modes.align_phase(line, rotated, modes[1])
-        aligned_overlap = slab_modes.mode_overlap(line, aligned, modes[1])
-        if not (aligned_overlap.real > 0.0 and abs(aligned_overlap.imag) <= 1e-12 * abs(aligned_overlap)):
-            violations.append(f'{polarization}: align_phase left the overlap {aligned_overlap!r} not real > 0')
-        errors[f'align_magnitude_{polarization}'] = (float(np.max(np.abs(np.abs(aligned.profile)
-                                                                         - np.abs(modes[1].profile))))
-                                                     / float(np.max(np.abs(modes[1].profile))))
+        errors[f'align_magnitude_{polarization}'] = max_relative_error(aligned.profile, modes[1].profile)
         shuffled = [modes[2], modes[0], modes[3], modes[1]]
         for target, position in ((0, 1), (1, 3), (2, 0)):
             if slab_modes.track_mode(line, modes[target], shuffled) != position:

@@ -70,6 +70,7 @@ def _column(solve, drive, label) -> int:
 class _Objective3D(DrivenMonitor3D):
     """Shared part of the objectives: label, weight, drive column, wavelengths (None: the physics' setting) and the
     value recorded per solved omega (DrivenMonitor3D.record after every driven solve: also outside an optimization)."""
+    record_names = ('values',)
 
     quantity = ''
 

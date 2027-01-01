@@ -18,6 +18,7 @@ from .fdfd_sources import one_sided_tfsf_rhs, phase_factor
 from .mode_ports import _DIRECTIONS, PortLine, _check_mode_number, mode_table_rows
 from .results import _MODE_TABLE_COLUMNS, _MODE_TABLE_UNITS, mode_power_series
 from .slab_modes import align_phase, mode_amplitudes, track_mode
+from .wavelength_rerun import PerSolveRecords
 
 
 def _check_bloch_line(physics, port):
@@ -146,9 +147,10 @@ class ModeSourcePhasor:
         return self._table
 
 
-class HarmonicModeMonitor:
+class HarmonicModeMonitor(PerSolveRecords):
     """Slab-mode decomposition on a line per FDFD solve: amplitudes (a_positive, a_negative) of mode `mode_number`
     toward +normal / -normal from the solution on the line cells and the transverse field on their hi faces."""
+    record_names = ('_records',)
     # The first solve selects mode_number and sets the warnings; later solves (a new omega or new materials) track the
     # previous selection by overlap and align its phase, as ModeMonitor does outward from its middle frequency.
 
@@ -169,6 +171,11 @@ class HarmonicModeMonitor:
         self.mode = None
         self.solved_omega = None   # rad/s of the last solve
         self._records = {}         # omega [rad/s] -> (a_positive, a_negative, n_eff) complex
+
+    def clear(self):
+        """PerSolveRecords.clear; the next solve selects mode_number again instead of following the last mode."""
+        super().clear()
+        self.line = self.mode = self.solved_omega = None
 
     def solve(self, physics, omega):
         """Solve the modes at omega [rad/s] on the current materials (dt None, normal spacing D_c): the first solve

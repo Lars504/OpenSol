@@ -595,9 +595,11 @@ def track_slab_mode(line, omega, reference_mode, n_modes, dt=None, normal_spacin
 
 
 def align_phase(line, mode, reference_mode):
-    """Copy of mode with its profile rotated so mode_overlap(line, mode, reference_mode) is real > 0 (mode itself when
-    the overlap vanishes)."""
-    overlap = mode_overlap(line, mode, reference_mode)
+    """Copy of mode with its profile rotated so sum conj(reference) profile |rho| is real > 0 (mode itself when it
+    vanishes): a mode aligned with itself stays as it is, also the complex one of an absorbing line, which the
+    unconjugated mode_overlap would turn at every solve."""
+    _check_profiles(line, mode, reference_mode)
+    overlap = complex(np.sum(np.conj(reference_mode.profile) * mode.profile * np.abs(_bilinear_weight(line))))
     if overlap == 0:
         return mode
     return replace(mode, profile=mode.profile * (abs(overlap) / overlap))

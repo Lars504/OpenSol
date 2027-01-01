@@ -14,6 +14,7 @@ from .monitors import near_to_far_geometry, near_to_far_pattern
 from .placement import line_mirror_factor
 from .renderer import polar_component_text
 from .results import FAR_FIELD_QUANTITY, far_field_angles   # FAR_FIELD_QUANTITY: 'quantity' per polarisation
+from .wavelength_rerun import PerSolveRecords
 from .yee_grid import lower_face
 
 _COMPONENT_LABELS = {'ez': 'E_z', 'hx': 'H_x', 'hy': 'H_y', 'hz': 'H_z', 'ex': 'E_x', 'ey': 'E_y'}
@@ -36,10 +37,11 @@ def _stacked_on_host(values):
     return to_host(array_module_of(values[0]).stack(values))
 
 
-class HarmonicProbe:
+class HarmonicProbe(PerSolveRecords):
     """Complex phasor of one field component in cell (ix, iy) per solve: the out-of-plane field at the centre, ez H_x /
     H_y raw on the +y / +x face (the FDTD probe position), hz E_x / E_y averaged over the cell's two faces; polar: the
     _x / _y components are the radial / angular ones (the label says so)."""
+    record_names = ('_values',)
 
     def __init__(self, ix, iy, field_component, unit, polar=False):
         if field_component not in _COMPONENT_LABELS:
@@ -79,10 +81,11 @@ class HarmonicProbe:
         return omegas, _stacked_on_host(values).astype(np.complex128)
 
 
-class HarmonicFluxMonitor:
+class HarmonicFluxMonitor(PerSolveRecords):
     """Time-averaged Poynting power [W/m] through the hi faces of a line of cells per solve (normal 'x' = line at x-cell
     `position` spanning y; > 0 toward +x / +y), summed with the along-line cell widths [m]. `normal` is the flux
     direction, not the line direction (the `axis` of the scripting line features)."""
+    record_names = ('_power',)
 
     def __init__(self, normal, position, span, along_widths, polarization):
         if normal not in ('x', 'y'):
@@ -129,9 +132,10 @@ class HarmonicFluxMonitor:
         return omegas, _stacked_on_host(powers).astype(np.float64)
 
 
-class HarmonicNearToFar:
+class HarmonicNearToFar(PerSolveRecords):
     """Near-to-far-field box sampled like the FDTD NearToFarField (the closed centre contour of NearToFarGeometry):
     columns x0, x1 (ez E_z / H_y, hz E_y / H_z) and rows y0, y1 (E_z / H_x, E_x / H_z), all phasors of one solve."""
+    record_names = ('_face_phasors',)
 
     def __init__(self, x0, x1, y0, y1, cell_centers, polarization, mirrors=None):
         if polarization not in ('ez', 'hz'):
@@ -185,9 +189,10 @@ def harmonic_probe_result(probe) -> dict:
     return probe_phasor_result(probe, getattr(probe, 'label', _COMPONENT_LABELS[probe.field_component]))
 
 
-class CentrePhasorProbe:
+class CentrePhasorProbe(PerSolveRecords):
     """Complex centre phasor of one field component in cell (ix, iy) per driven solve, read from
     physics.centre_phasors (em_fdfd_bor, em_fdfd_conical; an order sum records its shown phi = 0 sum)."""
+    record_names = ('_values',)
 
     def __init__(self, ix, iy, field_component, unit):
         self.ix, self.iy = int(ix), int(iy)

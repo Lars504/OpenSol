@@ -227,6 +227,12 @@ class HarmonicPortSweep(_SlabPorts):
         self._checked_materials = None   # physics._material_serial whose port guides passed
         self._reported = set()       # kinds of matrix warnings already in runtime_warnings
 
+    def clear(self):
+        """Drop the matrices and the guide check for a rerun of the kept build (its port monitors are cleared with the
+        others)."""
+        self._columns, self._reported = {}, set()
+        self._assembled = self._checked_materials = None
+
     @property
     def reciprocal(self):
         return super().reciprocal and self.physics.assembly_gyration() is None

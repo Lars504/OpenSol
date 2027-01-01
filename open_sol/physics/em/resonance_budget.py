@@ -43,6 +43,7 @@ from ...core.constants import C0, EPS0, HBAR, MU0
 from .eigenfrequency import q_is_bound, q_text
 from .fdfd_monitors import _ascending_wavelength
 from .fdfd_ports import ModeSourcePhasor
+from .wavelength_rerun import PerSolveRecords
 
 LOSS_BUDGET_TOLERANCE = 1e-3     # budget_residual accepted by the 'resonance_loss_budget' conservation check
 LOSS_BUDGET_WARNING = 0.1        # budget_residual above this: run warning (the rates miss the solved decay rate)
@@ -321,11 +322,12 @@ def guided_mode_budget(mode, point_materials, number, external_kappa=0.0):
     return budget
 
 
-class StoredEnergyMonitor:
+class StoredEnergyMonitor(PerSolveRecords):
     """Time-averaged electromagnetic energy U = 1/4 sum (eps0 Re(eps) |E|^2 + mu0 Re(mu) |H|^2) dA [J/m] in selected
     cells per driven FDFD solve (em_fdfd_ez / _hz, tensor grid): the out-of-plane field at the cell centres, each
     in-plane face field (face_fields) on the face it is the hi face of, with the cell's area and material; and the
     photons per watt U / (hbar omega P_src) when exactly one ModeSourcePhasor of power P_src [W/m] drives."""
+    record_names = ('_records',)
 
     def __init__(self, physics, cells, label):
         cells = np.asarray(cells, dtype=bool)
