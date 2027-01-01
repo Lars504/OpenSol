@@ -8,48 +8,48 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 60-77
 - open_sol/app_state/: lines 79-132
 - open_sol/circuit/: lines 134-148
-- open_sol/core/: lines 150-239
-- open_sol/coupling/: lines 241-320
-- open_sol/fem/: lines 322-437
-- open_sol/gui/: lines 439-475
-- open_sol/io/: lines 477-486
-- open_sol/laser/: lines 488-495
-- open_sol/materials/: lines 497-566
-- open_sol/mesh_study/: lines 568-578
-- open_sol/method_compare/: lines 580-589
-- open_sol/model/: lines 591-759
-- open_sol/photonic_circuit/: lines 761-780
-- open_sol/photonic_link/: lines 782-796
-- open_sol/physics/: lines 798-802
-- open_sol/physics/acoustics/: lines 804-857
-- open_sol/physics/ale/: lines 859-865
-- open_sol/physics/em/: lines 867-1032
-- open_sol/physics/em/solvers/: lines 1034-1058
-- open_sol/physics/em3d/: lines 1060-1159
-- open_sol/physics/eme/: lines 1161-1182
-- open_sol/physics/fluid/: lines 1184-1215
-- open_sol/physics/heat/: lines 1217-1261
-- open_sol/physics/magnetic/: lines 1263-1429
-- open_sol/physics/mechanics/: lines 1431-1725
-- open_sol/physics/membrane/: lines 1727-1763
-- open_sol/physics/migration/: lines 1765-1773
-- open_sol/physics/moisture/: lines 1775-1783
-- open_sol/physics/nlfd/: lines 1785-1821
-- open_sol/physics/particles/: lines 1823-1831
-- open_sol/physics/pde/: lines 1833-1845
-- open_sol/physics/potential/: lines 1847-1942
-- open_sol/physics/semiconductor/: lines 1944-2016
-- open_sol/physics/species/: lines 2018-2027
-- open_sol/physics/superfluid/: lines 2029-2159
-- open_sol/plane_wave/: lines 2161-2167
-- open_sol/quantum/: lines 2169-2186
-- open_sol/quantum_well/: lines 2188-2195
-- open_sol/rcwa/: lines 2197-2206
-- open_sol/solvers/: lines 2208-2238
-- open_sol/thin_film/: lines 2240-2246
-- open_sol/times_report/: lines 2248-2256
-- open_sol/viz/: lines 2258-2277
-- open_sol/web/: lines 2279-2318
+- open_sol/core/: lines 150-240
+- open_sol/coupling/: lines 242-321
+- open_sol/fem/: lines 323-438
+- open_sol/gui/: lines 440-476
+- open_sol/io/: lines 478-487
+- open_sol/laser/: lines 489-496
+- open_sol/materials/: lines 498-567
+- open_sol/mesh_study/: lines 569-579
+- open_sol/method_compare/: lines 581-590
+- open_sol/model/: lines 592-760
+- open_sol/photonic_circuit/: lines 762-781
+- open_sol/photonic_link/: lines 783-797
+- open_sol/physics/: lines 799-803
+- open_sol/physics/acoustics/: lines 805-858
+- open_sol/physics/ale/: lines 860-866
+- open_sol/physics/em/: lines 868-1033
+- open_sol/physics/em/solvers/: lines 1035-1059
+- open_sol/physics/em3d/: lines 1061-1160
+- open_sol/physics/eme/: lines 1162-1183
+- open_sol/physics/fluid/: lines 1185-1216
+- open_sol/physics/heat/: lines 1218-1262
+- open_sol/physics/magnetic/: lines 1264-1430
+- open_sol/physics/mechanics/: lines 1432-1726
+- open_sol/physics/membrane/: lines 1728-1764
+- open_sol/physics/migration/: lines 1766-1774
+- open_sol/physics/moisture/: lines 1776-1784
+- open_sol/physics/nlfd/: lines 1786-1822
+- open_sol/physics/particles/: lines 1824-1832
+- open_sol/physics/pde/: lines 1834-1846
+- open_sol/physics/potential/: lines 1848-1945
+- open_sol/physics/semiconductor/: lines 1947-2019
+- open_sol/physics/species/: lines 2021-2030
+- open_sol/physics/superfluid/: lines 2032-2162
+- open_sol/plane_wave/: lines 2164-2170
+- open_sol/quantum/: lines 2172-2189
+- open_sol/quantum_well/: lines 2191-2198
+- open_sol/rcwa/: lines 2200-2209
+- open_sol/solvers/: lines 2211-2241
+- open_sol/thin_film/: lines 2243-2249
+- open_sol/times_report/: lines 2251-2259
+- open_sol/viz/: lines 2261-2280
+- open_sol/web/: lines 2282-2321
 
 ## open_sol/
 
@@ -163,6 +163,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `circuit_netlist.py`: SPICE-like netlist parser of the external circuits (numpy only, no MNA): elements, .model cards (validated by core.circuit_devices.make_model), .param, .subckt definitions flattened at parse time, IC= on C / L
 - `circuit_sources.py`: Independent-source waveforms of the external circuits (numpy only): SourceSpec (DC value, AC phasor and at most one transient waveform SIN / PWL / PULSE / PWM) with vectorized values and corner times (breakpoints) a stepper lands on, ...
 - `circuit_transient.py`: Standalone circuit analyses on core.circuit_mna.CircuitSystem (numpy only): operating_point (DC or at a time), ac_sweep (small-signal at the operating point, batched over frequency) and simulate_transient (adaptive implicit time stepping ...
+- `conduction_laws.py`: Conductivity laws of insulators as dimensionless factors on one measured value, 1 at the reference field and temperature: hopping_factor, exponential_factor, field_grading_factor, called by these names in material expressions ...
 - `constants.py`: Physical constants (C0, EPS0, MU0, ETA0, PLANCK, HBAR, K_B, ELEMENTARY_CHARGE, N_A, FARADAY, GAS_CONSTANT, STEFAN_BOLTZMANN, ELECTRON_MASS, PROTON_MASS, ATOMIC_MASS_UNIT), the float32 DTYPE, the domain face names FACES / FACES_3D with ...
 - `cut_cells.py`: Exact boundary geometry of the conformal options from a point-membership test inside(x, y) -> bool (segment_* / rectangle_free_areas: any dimension, inside(x, y, z) in 3D): crossing fractions along segments, free (outside) fractions of ...
 - `damped_iteration.py`: Damped fixed-point / Newton loop shared by the nonlinear DiffusionSystem loops (electrostatics Poisson-Boltzmann, magnetic B-H Picard), optionally Anderson-accelerated
@@ -1866,6 +1867,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_photovoltaic.py`: Model-layer pieces of impressed currents and light (photovoltaic.py) shared by the definitions of electric_currents and electric_currents_transient: the material properties, the slot text, the impressed_current and light_intensity ...
 - `definition_pyroelectric.py`: Model-layer pieces of the pyroelectric polarisation P = p dT (pyroelectric.py) shared by the definitions of electrostatics and electric_currents_transient: the slot texts, the temperature_change features, the material validation, the ...
 - `definition_shells.py`: The 'current_shell' feature of electric_currents, electrostatics, electric_currents_ac and electric_currents_transient on triangles and tetrahedra: a thin conducting / dielectric shell (or a stack of layers) on the selected boundaries ...
+- `definition_space_charge.py`: Model-layer pieces of the free charge (space_charge.py) shared by the definitions of electrostatics, electric_currents and electric_currents_transient: the space_charge table and the surface_charge_profile curve, their texts, validation ...
 - `definition_terminals.py`: Terminal features of electric_currents / electrostatics (model layer, no cupy; definition.py wires them in): the drive choice of the voltage / terminal features (voltage | floating | charge in electrostatics, voltage | floating | current ...
 - `definition_transient.py`: Model-layer definition of the 'electric_currents_transient' physics type (electric currents in the time domain: conduction sigma_dc plus displacement eps0 eps_dc d/dt, the potential on triangles (planar / axisymmetric) or tetrahedra; ...
 - `definition_unset.py`: Material values the electrical types read and the user should hear of when they are unset (schema.UnsetValue).
@@ -1938,6 +1940,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `solver_fem.py`: Electric currents / electrostatics on a triangle mesh: FEMPotentialPhysics, P1 / P2 Lagrange V on the window (fem.diffusion), planar or axisymmetric (r, z); the PotentialPhysics field names, slots, held regions (floating / charge / current ...
 - `solver_fem3d.py`: Electric currents / electrostatics on a tetrahedron mesh (the 3D analogue of solver_fem.py): FEMPotentialPhysics3D, P1 / P2 Lagrange V on the window elements (fem.diffusion3d), diagonal sigma_dc / eps_dc tensors; the PotentialPhysics field ...
 - `solver_transient_fem.py`: Electric currents in the time domain (conduction plus displacement) on triangle (planar / axisymmetric) or tetrahedron meshes (PotentialTransientFEMPhysics): -div(sigma grad phi) - d/dt div(eps0 eps grad phi) = q by real Lagrange P1 / P2 ...
+- `space_charge.py`: Free charge of the electric physics on element meshes, rho = div D, as a volume density per element and a charge per area on surfaces: SpaceChargeMap (the fixed sums of one dof map) and SpaceChargeHost, the shared part of ...
 - `terminal_matrix.py`: Terminal (Maxwell) matrices of the DC potential solvers: the capacitance matrix of electrostatics, the conductance matrix of electric currents, over every held region in add order (voltage regions and floating / charge / current-driven ...
 - `terminal_network.py`: Dense algebra of terminal networks (numpy only, real or complex): the principal pivot transform between a hybrid matrix and the Maxwell (short-circuit) matrix, the mutual convention, the small Schur solve of the unit potentials of ...
 

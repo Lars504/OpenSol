@@ -19,6 +19,7 @@ from ...core.solver_base import quasi_static_step
 from ...fem.diffusion import FEMDiffusionPhysicsBase, coefficient_tensor, element_means
 from ...fem.indicators import diffusion_indicator
 from ...fem.interface_layers import held_region_dofs
+from ...fem.mesh import one_sided
 from ...fem.mesher import MERGE_TOLERANCE
 from ...fem.renderer import FEMFieldRenderer
 from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, checked_coefficient,
@@ -35,15 +36,17 @@ from .photovoltaic import LIGHT_ARRAYS, LIGHT_INTENSITY_SLOT, PHOTOCONDUCTIVITY_
 from .piezoresistive import RESISTIVITY_CHANGE_SLOT, piezoresistive_tensor
 from .pyroelectric import (PYROELECTRIC_ARRAYS, TEMPERATURE_RISE_SLOT, checked_polarisation, checked_rise,
                            pyroelectric_vector)
-from .renderer import MHD_FIELD_INFOS, THREE_D_FIELD_INFOS
+from .renderer import MHD_FIELD_INFOS, SPACE_CHARGE_FIELD_INFOS, THREE_D_FIELD_INFOS
 from .shells import DCShellMixin
+from .space_charge import (ELECTRODE_KIND, INTERFACE_KIND, OPEN_KIND, SPACE_CHARGE_FIELDS, Displacement,
+                           SpaceChargeHost, SpaceChargeParts, facet_pairs)
 from .solver import (DRIVE_VOLTAGE_PREFIX, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT,
                      RENDERERS, SEEBECK_ARRAY, SEEBECK_SLOT, ElementMirrorPlanes, LazyState, _face_held_by,
                      electrolyte_scalars, held_face_bc)
 from .terminal_matrix import fem_terminal_matrix, kind_matrix
 
 
-class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, ElectrodeReactionMixin):
+class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, ElectrodeReactionMixin, SpaceChargeHost):
     """Potential physics over a FEMDiffusionPhysicsBase[3D] (FEMPotentialPhysics, FEMPotentialPhysics3D): kind, fields,
     steps, sources, held regions and their reactions, tied (floating / charge / current) electrodes; a subclass gives
     _axes, _operator_arrays (after _init_potential), _held_dofs(region), _electrode_dofs(region), the open-boundary
@@ -1183,6 +1186,7 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
 
     def restore_solution(self, state) -> None:
         """Write a solution_state back in place (no solve or assembly state changes)."""
+        self._drop_space_charge()
         write_host_into(self.system.values, state['values'])
         write_host_copies(self.fields, state['fields'])
         self._incident_total = state['incident_total']
@@ -1239,6 +1243,7 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         (mhd.MotionalCurrentsFEM3D / _FEM2D.publish)."""
         xp = self.xp
         fields = self.fields
+        self._drop_space_charge()
         electric = -gradient
         flux = np.einsum('mcd,md->mc', self._tensor, electric)
         seebeck = self._seebeck_flux   # J = sigma E - sigma S grad T; J . E = the dissipation - sigma S grad T . E
@@ -1287,6 +1292,67 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
             if joule is not None and self.infinite is not None:
                 joule = np.where(self.infinite.layer | self.infinite.outside, 0.0, joule)
             self.motional.publish(self, flux, joule, integrals['measure'])
+
+    # --- free charge (space_charge.py) ------------------------------------------
+    def _space_charge_state(self) -> Displacement:
+        """D (n_elements, d) of the last solve: the operator's flux + the pyroelectric P (electrostatics), eps0 eps_dc
+        E (electric currents: the charge of the steady state)."""
+        if self.system.n_solves == 0:
+            raise RuntimeError(f"{self.spec.label} '{self.name}': the space charge needs a solve first")
+        electric = -element_means(self.system.element_integrals())[1]
+        tensor = self._tensor if self.kind == 'electrostatics' else self._permittivity_tensor()
+        displacement = np.einsum('mcd,md->mc', tensor, electric)
+        if self._pyroelectric_polarisation is not None:
+            displacement += self._pyroelectric_polarisation
+        values = self.system.values if len(self._axes) == 3 else self.system.values[self.system.dofs.global_ids]
+        return Displacement(displacement, values, tensor)
+
+    def _space_charge_dofs(self):
+        """The Lagrange map of the last assembly (moved mesh included)."""
+        return self.system.dofs if len(self._axes) == 2 else self.system.full
+
+    def _space_charge_face(self, face) -> np.ndarray:
+        return self.system._window_side(face)
+
+    def _space_charge_key(self) -> tuple:
+        return self._space_charge_dofs(), self.system.solved_elements.tobytes(), len(self.held_regions)
+
+    def _space_charge_scale(self) -> float:
+        return self._ring_scale() * self.window_mirror_factor
+
+    def _space_charge_per_depth(self) -> bool:
+        return len(self._axes) == 2 and not self.axisymmetric
+
+    def _space_charge_parts(self, parts, names) -> SpaceChargeParts:
+        """Held bodies are parts of their own (D = 0 inside); electrodes, films, shells and the outlines with a
+        prescribed flux are surfaces."""
+        mesh, parts, names, surfaces = self.domain.mesh, parts.copy(), dict(names), []
+        elements = self.system.solved_elements & self.system.window_elements
+        for region in self.held_regions:
+            facets = [self.system._window_side(face) for face in region.faces]
+            outline = self._region_outline(region)
+            if outline is not None:
+                facets.append(outline)
+            if region.elements is not None:
+                body = np.asarray(region.elements, dtype=bool)
+                number = max(names) + 1
+                names[number] = region.name
+                parts[body] = number
+                facets.append(np.flatnonzero(one_sided(facet_pairs(mesh), body)))
+            surfaces.append((ELECTRODE_KIND, region.name, np.concatenate(facets).astype(np.int64)))
+        if self.infinite is not None:
+            off = self.infinite.layer | self.infinite.outside
+            surfaces.append((OPEN_KIND, 'infinite elements', np.flatnonzero(one_sided(facet_pairs(mesh), off))))
+            elements = elements & ~off
+        surfaces += [(OPEN_KIND, f'{face}, open space beyond', self.system._window_side(face))
+                     for face in sorted(self.bem_faces)]
+        surfaces += [(INTERFACE_KIND, f"contact layer '{layer.name}'", layer.facets) for layer in self.contact_layers]
+        surfaces += [(INTERFACE_KIND, f"shell '{shell.name}'", shell.facets) for shell in self.current_shells]
+        conditions = self.system.edge_conditions if len(self._axes) == 2 else self.system.surface_conditions
+        joined, ties = self._joined_faces()
+        return SpaceChargeParts(self._space_charge_dofs(), elements, parts, names, tuple(surfaces),
+                                tuple(np.asarray(entry[0], dtype=np.int64) for entry in conditions),
+                                self._outer_names(), joined, ties, self.axisymmetric)
 
     def _field_magnitude(self):
         """|E| of the element mean field per element (float32 run backend; a new array)."""
@@ -1367,6 +1433,8 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         and J_z with the Lorentz force fields of a motional drive."""
         infos = {name: info for name, info in RENDERERS[self.kind].field_infos.items()
                  if name not in ION_CONCENTRATION_FIELDS[self.ion_species_count:]}
+        if self.space_charge_on:
+            infos.update(SPACE_CHARGE_FIELD_INFOS)
         if self.motional is not None:
             infos.update({CURRENT_Z_FIELD: THREE_D_FIELD_INFOS['currents'][CURRENT_Z_FIELD], **MHD_FIELD_INFOS})
         return FEMFieldRenderer(self, RENDERERS[self.kind].name, infos, lambda: f'solve {self.n_solves}')
@@ -1518,6 +1586,12 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
             nodes.append(mesh.triangles[region.elements].ravel())
         return mesh.points[np.concatenate(nodes)] if nodes else np.zeros((0, 2))
 
+    def _permittivity_tensor(self) -> np.ndarray:
+        """eps0 eps_dc (n_elements, 2, 2) of the materials (electric currents: read by the space charge only)."""
+        spec, materials = KINDS['electrostatics'], self.domain.materials
+        return spec.coefficient_scale * coefficient_tensor(
+            *(getattr(materials, name) for name in spec.coefficient_arrays))
+
     def _operator_tensor(self) -> np.ndarray:
         """Coefficient tensor (sigma_dc or eps0 eps_dc; a full one with a piezoresistive change) of the materials; the
         ionic loss is set on the system."""
@@ -1545,6 +1619,9 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
             return self.element_field(getattr(self.domain.materials, component))
         if component in ION_CONCENTRATION_FIELDS[:self.ion_species_count]:
             return self.element_field(self.ion_concentration(ION_CONCENTRATION_FIELDS.index(component)))
+        if component in SPACE_CHARGE_FIELDS and self.space_charge_on:
+            return self.element_field(self.space_charge_field(component) if self.system.n_solves
+                                      else np.zeros(self.domain.mesh.n_elements))
         if self.motional is not None and component in (CURRENT_Z_FIELD, *FORCE_FIELDS):
             return self.element_field(self.motional.state()[component])
         raise KeyError(f"{spec.label} '{self.name}' has no field '{component}'")

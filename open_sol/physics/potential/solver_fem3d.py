@@ -19,9 +19,10 @@ from ...fem.renderer3d import LagrangeSampleRenderer
 from .contact_layers import contact_layer_notes, contact_layer_warnings, film_heat_density
 from .electrolyte import ION_CONCENTRATION_FIELDS
 from .mhd import FORCE_FIELDS_3D, MOTIONAL_DRIVE_SLOT, MotionalCurrentsFEM3D
-from .renderer import MHD_FIELD_INFOS_3D, THREE_D_FIELD_INFOS
-from .solver import REMEDY_TEXT, RENDERERS, STORED_ENERGY_SCALAR, LazyState, electrolyte_scalars
+from .renderer import MHD_FIELD_INFOS_3D, SPACE_CHARGE_FIELD_INFOS, THREE_D_FIELD_INFOS
+from .solver import KINDS, REMEDY_TEXT, RENDERERS, STORED_ENERGY_SCALAR, LazyState, electrolyte_scalars
 from .solver_fem import FEMPotentialMixin
+from .space_charge import SPACE_CHARGE_FIELDS
 
 # diagonal coefficient arrays (xx, yy, zz) of the operator and the z flux name per kind
 DIAGONAL_ARRAYS = {'currents': ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz'),
@@ -102,6 +103,8 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         infos = {name: info for name, info in RENDERERS[self.kind].field_infos.items()
                  if name not in ION_CONCENTRATION_FIELDS[self.ion_species_count:]}
         infos.update(THREE_D_FIELD_INFOS[self.kind])
+        if self.space_charge_on:
+            infos.update(SPACE_CHARGE_FIELD_INFOS)
         if self.motional is not None:
             infos.update(MHD_FIELD_INFOS_3D)
         return LagrangeSampleRenderer(self, RENDERERS[self.kind].name, infos, lambda: f'solve {self.n_solves}')
@@ -267,6 +270,12 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         return (np.unique(np.concatenate(parts)) if parts else empty,
                 np.unique(np.concatenate(surface)) if surface else empty)
 
+    def _permittivity_tensor(self) -> np.ndarray:
+        """Diagonal eps0 eps_dc (n_elements, 3, 3) of the materials (electric currents: read by the space charge)."""
+        materials = self.domain.materials
+        return KINDS['electrostatics'].coefficient_scale * coefficient_tensor_3d(
+            *(getattr(materials, name) for name in DIAGONAL_ARRAYS['electrostatics']))
+
     def _operator_tensor(self) -> np.ndarray:
         """Diagonal coefficient tensor (sigma_dc or eps0 eps_dc; a full one with a piezoresistive change); the ionic
         loss is set on the system."""
@@ -292,6 +301,9 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
             return self.element_field(getattr(self.domain.materials, component))
         if component in ION_CONCENTRATION_FIELDS[:self.ion_species_count]:
             return self.element_field(self.ion_concentration(ION_CONCENTRATION_FIELDS.index(component)))
+        if component in SPACE_CHARGE_FIELDS and self.space_charge_on:
+            return self.element_field(self.space_charge_field(component) if self.system.n_solves
+                                      else np.zeros(self.domain.mesh.n_elements))
         if self.motional is not None and component in FORCE_FIELDS_3D:
             return self.element_field(self.motional.force[FORCE_FIELDS_3D.index(component)])
         raise KeyError(f"{spec.label} '{self.name}' has no field '{component}'")
