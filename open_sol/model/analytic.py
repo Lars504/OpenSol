@@ -109,6 +109,12 @@ def relative_error(value, reference):
     return difference / abs(reference) if reference != 0.0 else difference
 
 
+def misses_tolerance(error, tolerance) -> bool:
+    """The one test of an error against the tolerance of a reference: of a derived value its relative_error, of a curve
+    the max of its curve_error. An error without a value misses; without a tolerance (None) nothing does."""
+    return tolerance is not None and not float(error) <= float(tolerance)
+
+
 def derived_references(derived_specs, parameters, values):
     """({name: reference}, {name: relative error}, [failure messages]) of the derived values with a reference; NaN
     for a failing reference or a missing value."""

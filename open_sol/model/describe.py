@@ -795,8 +795,9 @@ _SPEC_FIELD_HELP = {
                                   '|value - reference| / |reference| (|value - reference| for a zero reference); '
                                   'the GUI shows both beside the value and dashes it over the sweep plot.',
     'DerivedValueSpec.tolerance': 'Optional number >= 0 or null: largest accepted derived_error (relative, absolute '
-                                  'for a zero reference; a sweep: at every value). Used only by selftest --examples, '
-                                  'which fails the example above it; null = reported, never failed.',
+                                  'for a zero reference; a sweep or parameter study: at every value). A run that '
+                                  'misses it, or has no value to compare, warns (log, summary.json warnings); '
+                                  'selftest --examples fails the example. null = the error is reported, never judged.',
     'AnalyticCurveSpec.name': 'Identifier, unique among analytic curves.',
     'AnalyticCurveSpec.target': "Simulated curve to draw over: 'physics.feature' of an enabled feature with a "
                                 f"{', '.join(CURVE_RESULT_KINDS)} result, 'sweep' (the Sweep tab: versus the swept "
@@ -853,9 +854,9 @@ _SPEC_FIELD_HELP = {
     'AnalyticCurveSpec.tolerance': 'Optional number >= 0 or null: largest accepted summary.json curve_error max '
                                    '(max |simulated - analytic| / ptp(analytic) at the simulated samples: an absolute '
                                    'temperature is judged against its rise; target sweep: relative per swept value; a '
-                                   'feature target in a sweep: at every value). Used only by selftest --examples, '
-                                   'which fails the example above it or when the curve cannot be compared; null = '
-                                   'reported, never failed.',
+                                   'feature target in a sweep: at every value). A run that misses it, or whose curve '
+                                   'cannot be compared, warns (log, summary.json warnings); selftest --examples fails '
+                                   'the example. null = the error is reported, never judged.',
     'AnalyticCurveSpec.interface': "Target 'line' in 2D models only: name of an 'interface' selection; '' = the "
                                    'containing cells. Each line sample (two per finest cell) then reads the side '
                                    'along the outward normal of the nearest outline sample and extrapolates onto '
@@ -895,8 +896,9 @@ _SPEC_FIELD_HELP = {
                                   'ptp(reference) on the curve abscissa (as AnalyticCurveSpec.tolerance) and '
                                   'y_reference.',
     'DerivedCurveSpec.tolerance': 'Optional number >= 0 or null: largest accepted curve_error max against the '
-                                  'reference. Used only by selftest --examples, which fails the example above it or '
-                                  'when the curve fails; null = reported, never failed.',
+                                  'reference. A run that misses it, or whose curve fails, warns (log, summary.json '
+                                  'warnings); selftest --examples fails the example. null = the error is reported, '
+                                  'never judged.',
     'AppSpec.title': "Window / page title; '' = the model title.",
     'AppSpec.description': 'Free text shown above the inputs.',
     'AppSpec.inputs': 'AppInputSpecs: the parameters the app user sets, at most one per parameter. A run replaces '
@@ -3082,7 +3084,7 @@ def _spec_notes():
         'App layout': list(LAYOUT_HELP),
         'Analytic curves': [
             'ModelSpec.analytic_curves never change the run: they are drawn over the results and compared with them '
-            '(summary.json curve_error; with a tolerance, selftest --examples fails the model above it). The GUI '
+            '(summary.json curve_error; with a tolerance, a run that misses it warns). The GUI '
             'evaluates them with numpy on its own thread over the '
             'parameters of the last built session (a sweep: its last value) on 501 points spanning the sampled '
             'range (timeseries: the own sample times when there are 501 to 20000, else 501 or 20000 points, so a '

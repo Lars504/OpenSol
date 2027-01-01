@@ -444,7 +444,7 @@ class DerivedValueSpec:
     source: str | None = None
     at: float | int | str | None = None            # operation 'at': abscissa value of the source result
     reference: float | int | str | None = None     # analytic value (parameters only)
-    tolerance: float | int | None = None           # selftest --examples: passes when derived_error <= tolerance
+    tolerance: float | int | None = None           # a run with derived_error > tolerance warns
     window: list = field(default_factory=list)     # source: [lo, hi] abscissa bounds of the reduction ([] = all)
     wavelength: float | int | str | None = None    # far_field source: wavelength [m] of the pattern (None = first)
     fit: str = ''                                  # fit operations: fitted quantity (polyfit 'c<k>', 'fwhm', ...)
@@ -468,7 +468,7 @@ class AnalyticCurveSpec:
     x_column: str = ''                             # 'table' target: numeric abscissa column ('' = row index)
     plane: float | int | str | None = None         # target 'line', 3D: height z [m] (None = default cut)
     snapshot: int | str | None = None              # target 'line': snapshot index or label (None = final state)
-    tolerance: float | int | None = None           # selftest --examples: passes when curve_error max <= tolerance
+    tolerance: float | int | None = None           # a run with curve_error max > tolerance warns
     interface: str = ''                            # target 'line' (2D): 'interface' selection sampled one-sided
     sampling: str = 'nearest'                      # target 'line', 3D segment: 'nearest' cell | 'trilinear'
     projection: str = ''                           # with interface: '' (field as is) | 'normal' | 'tangential'
@@ -487,7 +487,7 @@ class DerivedCurveSpec:
     log_x: bool = False                            # the first curve of a plot sets its axes
     log_y: bool = False
     reference: float | int | str | None = None     # analytic curve of x and parameters (curve_error, dotted)
-    tolerance: float | int | None = None           # selftest --examples: passes when curve_error max <= tolerance
+    tolerance: float | int | None = None           # a run with curve_error max > tolerance warns
 
 
 @dataclass
