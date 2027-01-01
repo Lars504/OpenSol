@@ -6,6 +6,7 @@ features (outline parameters: core.shape_map) of em_fdfd_ez / em_fdfd_hz / em_fd
 sum of their adjoint_objective terms by scipy L-BFGS-B on the adjoint gradient, or under a volume limit by MMA
 (volume_limit); with a minimum width / gap a constrained phase (core.mma, core.length_scale) follows, then the check and
 clean-up of the finished design."""
+import hashlib
 import math
 import time
 
@@ -42,8 +43,8 @@ _SCENARIO_NAMES = {1.0: 'eroded', -1.0: 'dilated', 0.0: 'nominal'}
 # retune: every scenario solved at the wavelength of its own peak (physics.em.resonance_tuning)
 RETUNE_CHOICES = ('none', 'resonance')
 OBJECTIVE_SCALES = ('linear', 'log')
+_AT_RANGE_END = 0.1           # linewidths from an end of retune_range within which a finished peak is reported
 _RETUNED_PHYSICS = ('em_fdfd_ez', 'em_fdfd_hz', 'em_fdfd_nonlinear')   # ResonanceTunedSolver, ArtificialLossSolver
-_RETUNE_SOLVE_FACTOR = 3   # run-time estimate: a tuned scenario (about 5 driven solves and the adjoint) per plain one
 # minimum width / gap phase: MMA after the last L-BFGS-B stage (which takes bounds only), at the final beta
 _LENGTH_MOVE = 0.1            # largest density change per iteration (sharp projection: small steps)
 _LENGTH_FEASIBLE = 0.05       # constraint value counted as satisfied (g <= 0 wanted; 1 = one more tolerated ridge)
@@ -83,6 +84,10 @@ def robust_combination(robust, objectives, gradients, sharpness=0.0):
     objective = lowest - math.log(float(weights.mean())) / sharpness
     weights /= weights.sum()
     return objective, np.tensordot(weights, np.asarray(gradients), axes=1)
+
+
+def _design_key(densities) -> bytes:
+    return hashlib.blake2b(np.asarray(densities, dtype=np.float64).tobytes(), digest_size=16).digest()
 
 
 class _DesignProblem:
@@ -148,7 +153,9 @@ class _DesignProblem:
         self.log_scale = objective_scale == 'log'   # evaluate() then gives ln J (robust: combines the ln J_s)
         self.log_start = 0.0                        # ln J of the initial design (L-BFGS-B sees ln(J / J0))
         self.windows, self.peaks = {}, {}           # {physics: omega window}, {(scenario name, physics): peak}
-        self.peak_warnings = set()
+        self.design_peaks = {}        # {hash of the densities: the peaks found for them}
+        self.accepted = None          # (densities, peaks) of the last iterate: line-search trials start from it
+        self.tuning_notes = set()     # (scenario name, physics, subject) said once
         if retune_range > 0.0:
             for name, solver in solvers.items():
                 if not isinstance(solver, ResonanceTunedSolver):
@@ -192,6 +199,8 @@ class _DesignProblem:
         self.control.checkpoint(self.service)
         self._progress(f'Iteration {self.iteration + 1}: solving evaluation {self.n_evaluations + 1}')
         objectives, gradients = [], []
+        if self.windows:
+            self.peaks = dict(self._peaks_to_follow(densities))
         try:
             for sign in self.shift_signs:   # the nominal threshold last: the solvers end on the nominal design
                 for index, region in enumerate(self.regions):
@@ -219,6 +228,8 @@ class _DesignProblem:
                                else self._combined(objectives, gradients))
         self.n_evaluations += 1
         self.last = (np.array(densities, dtype=np.float64), objective, gradient)
+        if self.windows:
+            self.design_peaks[_design_key(densities)] = dict(self.peaks)
         self.snapshot_current = False
         self.solver_warnings.check()
         self._progress(f'Iteration {self.iteration + 1}, evaluation {self.n_evaluations}: J = '
@@ -264,6 +275,7 @@ class _DesignProblem:
         if self.last is None:
             self.emit(LogEvent('warning', 'cancelled before the present design was solved: no solve belongs to it'))
             return
+        self.peaks = self.design_peaks.get(_design_key(self.last[0]), self.peaks)
         parts = [self.last[0][part] for _, part in self.region_slices()]
         if all(np.array_equal(region.density, part) for region, part in zip(self.regions, parts)):
             return
@@ -287,25 +299,39 @@ class _DesignProblem:
             for region, sensitivity in zip(self.regions, sensitivities):
                 region.eta_sensitivity = sensitivity
 
+    def _peaks_to_follow(self, densities) -> dict:
+        """The peaks this design's search starts from: its own when it was solved before, else those of the nearer of
+        the last iterate and the last design solved. A trial that lost its peak far out in a line search so does not
+        keep the shorter trials on another one."""
+        own = self.design_peaks.get(_design_key(densities))
+        if own is not None or self.last is None or self.accepted is None:
+            return self.peaks if own is None else own
+        far = [float(np.linalg.norm(densities - start)) for start in (self.accepted[0], self.last[0])]
+        return self.accepted[1] if far[0] <= far[1] else self.peaks
+
     def _solve_at_peak(self, name, solver, scenario):
         """Solve a physics at the peak of its J near its wavelength, from that of this scenario's design before."""
-        peak = solver.solve_at_resonance(self.windows[name], self.peaks.get((scenario, name)))
-        self.peaks[scenario, name] = peak
-        if not peak.converged and (scenario, name) not in self.peak_warnings:
-            self.peak_warnings.add((scenario, name))
-            self.emit(LogEvent('warning', f"'{name}', {scenario} design, {peak.wavelength:.9g} m (evaluation "
-                                          f'{self.n_evaluations + 1}): the search for the peak of J did not settle, so '
-                                          'the gradient at the best wavelength found is not quite that of the peak; '
-                                          'said once per scenario'))
+        key = scenario, name
+        peak = self.peaks[key] = solver.solve_at_resonance(self.windows[name], self.peaks.get(key))
+        place = f"'{name}', {scenario} design, evaluation {self.n_evaluations + 1}: "
+        choice, problem = peak.choice(), peak.warning()
+        if choice and (peak.jumped_from is not None or (*key, 'choice') not in self.tuning_notes):
+            self.tuning_notes.add((*key, 'choice'))
+            self.emit(LogEvent('info', place + choice))
+        if problem and (*key, 'problem') not in self.tuning_notes:
+            self.tuning_notes.add((*key, 'problem'))
+            self.emit(LogEvent('warning', f'{place}{problem}; said once per scenario'))
 
-    def warn_edges(self):
-        """Name the scenarios of the last evaluation that were tuned to the edge of their window."""
+    def warn_untuned(self):
+        """Name the scenarios of the last evaluation that were not solved at a peak of J or at one the range stops."""
         for (scenario, name), peak in self.peaks.items():
-            if peak.at_edge:
-                self.emit(LogEvent('warning', f"'{name}', {scenario} design: J still rises at the edge of retune_range "
-                                              f'({peak.wavelength:.9g} m), so it is tuned to that edge, not to a '
-                                              'resonance (raise retune_range, or start from a design that resonates '
-                                              'inside it)'))
+            if peak.warning():
+                self.emit(LogEvent('warning', f"'{name}', finished {scenario} design: {peak.warning()} (raise "
+                                              'retune_range, or start from a design that resonates inside it)'))
+            elif min(abs(peak.omega - end) for end in self.windows[name][::2]) < _AT_RANGE_END * peak.linewidth:
+                self.emit(LogEvent('warning', f"'{name}', finished {scenario} design: its peak lies at the end of "
+                                              f'retune_range ({1e9 * peak.wavelength:.7g} nm), which keeps the '
+                                              'optimization from moving it on: raise retune_range'))
 
     def _solve_written_design(self, scenario):
         """(J, [dJ/d eps per design cell of each region]) of the densities the regions wrote: every physics solved
@@ -389,6 +415,8 @@ class _DesignProblem:
         """History point of every region and one snapshot labelled 'iteration k: J = ...' (+ ' W/m' unless em_eme);
         detail goes into the log line."""
         objective = self.reported(objective)
+        if self.windows:
+            self.accepted = self.last[0], dict(self.peaks)
         for region in self.regions:
             region.record(self.iteration, objective)
         iteration_record(self.iteration_stream, self.iteration, objective)
@@ -681,7 +709,7 @@ def _run_optimization(session, values, emit, control, service):
                                           f'{problem.unit_text}')
     live.update(final=True)
     _remove_artificial_loss(solvers, q_limit)   # still in after a cancel only
-    problem.warn_edges()
+    problem.warn_untuned()
     _log_solve_summaries(solvers, emit, ' (last evaluation)')
     length_summary = {} if lengths is None else {'length_scale': lengths.summary}
     length_summary.update(problem.tuning_summary())
@@ -980,19 +1008,23 @@ _OPTIMIZATION_PARAMS = (
                'and only the peak height matters. Wrong for a device that must work at one fixed wavelength, with '
                'others on the same laser, or for two resonances that must coincide at a given wavelength: keep none, '
                'which makes robust runs lower Q until every scenario covers that wavelength. The gradient is the '
-               'plain one at the peak (dJ/d omega = 0 there). First a Krylov model of the field over the range finds '
-               'the strongest resonance, then about 3 to 6 solves per scenario and evaluation follow the peak; Bloch '
-               'wave vectors, n2 reference wavelengths and material values quoted at a wavelength stay. Summary '
-               'optimization: scenario_wavelengths and scenario_linewidths [m] per physics.',
+               'plain one at the peak (dJ/d omega = 0 there). Of several peaks the first design takes the one of the '
+               'highest J in the range (the log lists them), found by a model of J over the range from 10 to 24 solves '
+               'and verified by lower J solved on both sides; later designs follow that peak, about 5 to 15 solves per '
+               'scenario and evaluation. When it is gone the highest one is taken and the log says that J jumps. '
+               'Without a peak above J at the wavelength of the model the better end of the range is used, with a '
+               'warning: the gradient is then that at this fixed wavelength. The highest peak may be a very narrow '
+               'line: q_limit keeps those out. Bloch wave vectors, n2 reference wavelengths and material values quoted '
+               'at a wavelength stay. Summary optimization: scenario_wavelengths and scenario_linewidths [m] per '
+               'physics.',
           tip='Fixed solves every version of the design at the wavelength of the model. Tuned lets each version use '
               'its own resonance, which is right if you can tune the laser to the finished device. Without it, small '
               'fabrication errors move a sharp resonance away and the optimiser can only make it broader.'),
     Param('retune_range', 'float', 1e-8, label='Tuning range', unit='m', min=0.0, min_exclusive=True,
           visible_if=(('retune', ('resonance',)),),
           help='The peak is looked for within the wavelength of the model -+ this. Take the tuning range of the laser, '
-               'above the shift the robust edge move causes and below the distance to the next resonance (of several '
-               'the one with the strongest field in the design is followed). A peak outside: the edge is used, with a '
-               'warning.',
+               'above the shift the robust edge move causes. A wide range holds several peaks: the first design takes '
+               'the highest (see retune).',
           tip='How far the wavelength may move to either side of the one in the model.'),
     Param('objective_scale', 'choice', 'linear', label='Scale of the objective', choices=OBJECTIVE_SCALES,
           choice_labels=(('linear', 'Linear'), ('log', 'Logarithmic')),
@@ -1091,15 +1123,15 @@ def _time_counts(values):
     (the initial design + maxfun per stage; each a forward and an adjoint solve, line-search trials included) and the
     scenarios (designs solved) per evaluation: 3 in a robust run. A minimum width / gap adds its iterations and the
     solves of the best and the cleaned design; a volume limit takes one evaluation per iteration (MMA) and
-    the return to the best one per stage. max_duration: the longest simulated time of a pulse (em_fdtd_3d)."""
+    the return to the best one per stage. The solves that tune a design (retune) are counted by the physics
+    (em.resonance_tuning.driven_solves). max_duration: the longest simulated time of a pulse (em_fdtd_3d)."""
     iterations, stages = int(values['max_iterations']), int(values['continuation_stages'])
     limited = values['minimum_width'] > 0.0 or values['minimum_gap'] > 0.0
     extra = int(values['length_scale_iterations']) + 2 if limited else 0
     per_stage = iterations + 2 if values['volume_limit'] > 0.0 else _EVALUATIONS_PER_ITERATION * iterations
     return {'iterations': iterations * stages + extra,
             'evaluations': 1 + stages * per_stage + extra,
-            'scenarios': len(_ROBUST_SHIFT_SIGNS[values['robust']]) * (
-                _RETUNE_SOLVE_FACTOR if values['retune'] != 'none' else 1),
+            'scenarios': len(_ROBUST_SHIFT_SIGNS[values['robust']]),
             'max_duration': float(values['max_duration'])}
 
 

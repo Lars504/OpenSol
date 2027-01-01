@@ -463,7 +463,10 @@ Maps, filters, widenings and polish: its header.
   eps without it; a new reader of `system.cell_eps` decides which one it needs.
 - `resonance_tuning` solves at trial omega: a monitor class keeps its values per omega under a name that
   `fdfd_monitors.forget_record` knows, else the trials stay in its results. A factor may belong to another omega while
-  `_recycle_any_omega` is set; call `factorise_current` before counting on an exact one.
+  `_recycle_any_omega` is set.
+- The peak of a tuned solve is a maximum of the solved J, never of the model that led there, and is met far tighter than
+  the linewidth suggests (`PEAK_TOLERANCE`): the gradient error grows with the shift of the peak per design change.
+- The survey's model of J is a quadratic form in the fields: a new objective works in it through its `adjoint_terms`.
 - `eps_sensitivity()` is cached until the next `_solve` starts and is zero while a resonance is shown. `solve_adjoint`
   refuses a system reassembled since the last driven solve.
 - Cell gradients stay float64: L-BFGS-B takes differences of them.

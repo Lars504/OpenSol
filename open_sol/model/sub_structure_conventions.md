@@ -765,6 +765,9 @@ Masks and paint order:
   `problem.reported`, and the optimisers take `scale` / `log_start`.
 - retune: the gradient is right only at the peak (or a window edge) of the J of that physics, scenario by scenario, so
   nothing may be added to J that depends on the wavelength after `solve_at_resonance`. material_cost does not.
+- J of a retuned design depends on which peak it follows: an evaluation starts from `_peaks_to_follow`, so that trials
+  of one line search stay on one peak. A tuned design takes many driven solves and one adjoint solve: run-time recipes
+  ask `em.memory_estimates.tuned_solves`.
 - q_limit changes the solver (`set_loss_tangent`), which outlives the run: every exit takes it out again.
 - `material_cost` (DesignRegion.cost_terms) enters J and its gradient in the study, never in a physics'
   `eps_sensitivity`.

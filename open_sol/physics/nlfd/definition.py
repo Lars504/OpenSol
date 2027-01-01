@@ -14,9 +14,8 @@ from difflib import SequenceMatcher
 from ...core import time_estimate as te
 from ...core.constants import C0, ETA0, FACES
 from ...core.design_density import OBJECTIVE_FEATURE_TYPES
-from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES,
-                                     FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, SOLVER_ITEM_PREFIX, MemoryEstimate,
-                                     combine)
+from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
+                                     SOLVER_ITEM_PREFIX, MemoryEstimate, combine)
 from ...core.mirror import MIRROR_SIGNS
 from ...core.solve_method import HeldObject
 from ...model.definition_helpers import (DIRECT_LINEAR_ROLE, optimization_evaluations, resolved_back_end,
@@ -38,7 +37,7 @@ from ..em.definition_feature_validation import bloch_period_line_issues, conduct
 from ..em.library_nonlinear import (MATERIAL_CHOICE, check_library_data, validated_library_values, with_library_chi2,
                                     with_library_chi3, with_library_raman)
 from ..em.materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
-from ..em.memory_estimates import ASSEMBLY_PHASE, designs_mixture, fdfd_memory_estimate, retune_items
+from ..em.memory_estimates import ASSEMBLY_PHASE, designs_mixture, fdfd_memory_estimate, retune_items, tuned_solves
 from ..em.placement import PERMITTIVITY_SLOTS
 from .adjoint import ADJOINT_MAX_PRODUCTS
 from .continuation import SWEEP_BUFFERS
@@ -1479,7 +1478,10 @@ def _time_estimate(settings_values, mesh, context):
     recycles = resolved_back_end(context.solvers) in (None, 'auto', 'scipy_splu') + HOST_DIRECT_BACK_ENDS
 
     optimization = context.study.type == OPTIMIZATION_STUDY
-    outer = optimization_evaluations(context) if optimization else context.static_solves()
+    designs = outer = optimization_evaluations(context) if optimization else context.static_solves()
+    if optimization:
+        driven, most = tuned_solves(context, designs[0], designs[2])
+        outer = driven, designs[1], most
     kind = 'guess' if pump_depleted or outer[1] == 'guess' else outer[1]
     single = outer[0] == 1.0 and outer[1] == 'exact'   # the cascade counters hold the last nonlinear solve only
     physics_counter = ('solvers', context.name, 'counters')
@@ -1548,19 +1550,31 @@ def _time_estimate(settings_values, mesh, context):
         gradient_ops = (te.elementwise(n_cells, 8, 3, COMPLEX128_BYTES, launches=12), te.PythonCalls(40))
         if follows_design(physics_spec):   # adjoint.add_factor_gradients: every term's density once more (per channel)
             gradient_ops += tuple(_term_ops(term, n_cells / n_channels) for term in applied)
-        items.append(te.TimeItem(ADJOINT_GRADIENTS_ITEM, 'gradient', outer[0] * n_channels, outer[1], gradient_ops))
+        items.append(te.TimeItem(ADJOINT_GRADIENTS_ITEM, 'gradient', designs[0] * n_channels, designs[1], gradient_ops))
         sweeps_per_gradient = ADJOINT_PRODUCTS_GUESS + 2.0 if pump_depleted else 1.0
-        adjoint_solves = outer[0] * n_channels * sweeps_per_gradient
+        adjoint_solves = designs[0] * n_channels * sweeps_per_gradient
         if pump_depleted:
-            items.append(te.TimeItem(DEPLETED_ADJOINT_ITEM, 'sweep', outer[0] * sweeps_per_gradient, 'guess',
-                                     tuple(density) + krylov_double, limit=outer[0] * (ADJOINT_MAX_PRODUCTS + 2.0),
+            items.append(te.TimeItem(DEPLETED_ADJOINT_ITEM, 'sweep', designs[0] * sweeps_per_gradient, 'guess',
+                                     tuple(density) + krylov_double, limit=designs[0] * (ADJOINT_MAX_PRODUCTS + 2.0),
                                      counter=physics_counter + ('adjoint_sweeps',)))
     elif _has_objective(physics_spec):
         not_estimated = ('adjoint sensitivity (computed when eps_sensitivity is read)',)
     refactorized = 0.0 if recycles else recycled_count   # Kerr re-solves on a factor GMRES cannot recycle
+    factorizations, solves = outer[0] * n_channels + refactorized, (channel_solves - recycled_count + refactorized
+                                                                     + adjoint_solves)
+    if optimization and recycles and not pump_depleted:   # later designs and wavelengths: GMRES on the first factors
+        iterations = 0.5 * RECYCLE_MAX_ITERATIONS
+        kept_ops = (te.HostSolve(n_cells, 2, True),
+                    te.HostStream(nnz * (COMPLEX128_BYTES + 4) + 2.0 * 0.5 * iterations * COMPLEX128_BYTES * n_cells),
+                    te.PythonCalls(10))
+        items.append(te.TimeItem(
+            RECYCLED_ITERATIONS_ITEM, 'iteration', (solves - n_channels) * iterations, 'guess', kept_ops,
+            limit=None if channel_limit is None else ((channel_limit + designs[2] * n_channels - n_channels)
+                                                      * RECYCLE_MAX_ITERATIONS),
+            counter=role_counter + ('gmres_iterations',)))
+        factorizations = solves = float(n_channels)
     linear = context.solver_work('linear', unknowns=n_cells, nnz=nnz, value_bytes=COMPLEX128_BYTES,
-                                 solves=channel_solves - recycled_count + refactorized + adjoint_solves,
-                                 solves_kind=kind, factorizations=outer[0] * n_channels + refactorized,
+                                 solves=solves, solves_kind=kind, factorizations=factorizations,
                                  factorizations_kind=outer[1] if not refactorized else 'guess')
     return te.combine((te.TimeEstimate(tuple(items), not_estimated), linear))
 
@@ -1668,17 +1682,13 @@ def _memory_estimate(settings_values, mesh, context):
     else:   # undepleted: the float64 total, its float32 cast and one hz channel's collocated centre fields
         absorbed_items = [('absorbed power', 'absorbed-power temporaries (float64 + float32 + hz centre fields)',
                            (FLOAT64_BYTES + FLOAT32_BYTES + (2 * COMPLEX128_BYTES if n_hz_sources else 0)) * n_cells)]
-    tag = SOLVER_ITEM_PREFIX.format(role='linear')   # one channel's search at a time: the largest system
-    search_items = retune_items(
-        context, n_cells, (5 * COMPLEX128_CSR_ENTRY_BYTES + INT32_BYTES) * n_cells,
-        max(sum(size for label, size in part.run_items if not label.startswith((_CHANNEL_SOLUTION_ITEM, tag)))
-            for part in raw_parts))
-    run_items = [store_item, *source_items, areas_item, *iteration_items, *adjoint_run]
-    transient_items = [density_item, *adjoint_transient, *absorbed_items, *search_items]
+    search_items = retune_items(context, mesh, n_cells)
+    run_items = [store_item, *source_items, areas_item, *iteration_items, *adjoint_run, *search_items]
+    transient_items = [density_item, *adjoint_transient, *absorbed_items]
     estimate = combine(parts + [MemoryEstimate.from_items(items, run_items=run_items, transient_items=transient_items)])
     # the solve method's labels per step (the channels' FDFD items by what they hold: _channel_step_labels)
     labels = _channel_step_labels(raw_parts, parts)
-    labels['solve'] += [store_item[0]] + [HeldObject(label, until='solve') for _, label, _ in search_items]
+    labels['solve'] += [store_item[0]] + [HeldObject(label, until='solve') for label, _ in search_items]
     labels.update(
         sources=[label for label, _ in source_items] + [HeldObject(density_item[1], until='sources')],
         iterate=[HeldObject(label, until='iterate') for label, _ in iteration_items],

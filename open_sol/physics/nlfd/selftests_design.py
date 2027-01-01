@@ -151,15 +151,16 @@ def _check_case(case, seed, checks):
         regions = solver.design_regions
         arrays = tuple(sorted({name for region in regions for name in region.array_names}))
         parts = np.cumsum([0] + [region.n_variables for region in regions])
-        converged = []
+        converged, peaks = [], [None]
 
         def solve(densities):
             for region, start, stop in zip(regions, parts[:-1], parts[1:]):
                 region.set_density(densities[start:stop])
             solver.materials_changed(arrays)
             if case == _TUNED_CASE:   # dJ/d omega = 0 there: the plain gradient is that of the peak value
-                peak = solver.solve_at_resonance(solver.retune_window(_TUNED_RANGE))
-                converged.append(peak.converged and not peak.at_edge)
+                peak = solver.solve_at_resonance(solver.retune_window(_TUNED_RANGE), peaks[-1])   # follows the first
+                converged.append(peak.converged and not peak.at_edge and peak.jumped_from is None)
+                peaks.append(peak)
             else:
                 solver.solve_design()
             converged.append(solver.cascade.converged)

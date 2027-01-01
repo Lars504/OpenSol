@@ -130,17 +130,18 @@ class DesignLoop:
         """Solve every channel for the present design; returns the vacuum wavelength [m] of the input. wavelength: of
         the input (default: that of the model; generated channels follow it). retune_range > 0: at the peak of the sum
         of all objectives within -+ retune_range [m] of the wavelength of the model, as the optimization study with
-        retune 'resonance'. gradient() is then that of the peak value; the one of a single channel leaves out how the
-        peak moves, so own combinations of channels belong to solves at a fixed wavelength."""
+        retune 'resonance': the highest peak for the first design, later the same one (a RuntimeWarning when J has to
+        jump to another peak, or when there is none and an end of the range is used). gradient() is then that of the
+        peak value; the one of a single channel leaves out how the peak moves, so own combinations of channels belong
+        to solves at a fixed wavelength."""
         if retune_range:
             if wavelength is not None:
                 raise ValueError('give wavelength or retune_range, not both')
             self._peak = self._solver.solve_at_resonance(self._solver.retune_window(retune_range, self._nominal),
                                                          self._peak)
-            if not self._peak.converged or self._peak.at_edge:
-                warnings.warn(f'DesignLoop.solve: {self._peak.wavelength:.9g} m is '
-                              + ('the edge of retune_range, not a resonance' if self._peak.at_edge
-                                 else 'not quite the peak (the search did not settle)'), RuntimeWarning, stacklevel=2)
+            problem = self._peak.warning() or (self._peak.choice() if self._peak.jumped_from is not None else '')
+            if problem:
+                warnings.warn(f'DesignLoop.solve: {problem}', RuntimeWarning, stacklevel=2)
         else:
             omega = self._nominal
             if wavelength is not None:

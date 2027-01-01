@@ -52,7 +52,7 @@ from .mode_methods import (CONICAL_ASSEMBLY_ITEM, FEM_CONICAL_ASSEMBLY_ITEM, FEM
 from .monitors import box_dft_batch_bytes
 from .placement import PERMITTIVITY_ARRAYS
 from .port_sweep import sweeps_all_ports
-from .resonance_tuning import KRYLOV_VECTORS
+from .resonance_tuning import SURVEY_SOLVES, driven_solves
 from .solve_methods_fdfd import (FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM, BOR_ASSEMBLY_ITEM,
                                  BOR_FOCUSED_BEAM_ITEM, BOR_PORT_MODES_ITEM, NO_FORMULATION, curl_curl_formulation,
                                  driven_direct_method, factorised_when, helmholtz_formulation, resonance_teaching,
@@ -106,7 +106,6 @@ REFACTOR_PHASE = CUDSS_REFACTOR_PHASE        # refactorize on the planned patter
 FDTD_FIELDS_ITEM, FDTD_COEFFICIENTS_ITEM, FDTD_BLOCH_ITEM = 'fields', 'update coefficients', 'Bloch imaginary field set'
 FDTD_CPML_ITEM = 'CPML psi slabs'
 FDTD_NUMBA_STREAMED_ITEMS = (FDTD_FIELDS_ITEM, FDTD_COEFFICIENTS_ITEM, FDTD_CPML_ITEM, FDTD_BLOCH_ITEM)
-RETUNE_PHASE = 'resonance search'           # resonance_tuning.strongest_resonance beside the kept factor
 _REDUCED_PHASE = 'reduced solve'          # one reduced try of a reduced wavelength sweep: A V, Q, R
 ADJOINT_PHASE = 'adjoint solve'             # one eps_sensitivity: transposed-solve temporaries and the gradients
 FOCUSED_BEAM_RHS_PHASE = 'focused beam right-hand side'   # one TFSF rhs of a focused beam (FocusedBeamPhasor)
@@ -1153,11 +1152,10 @@ def fdfd_memory_estimate(polarization):
                          + (' before the solution and factor exist' if single_solve else ''),
                          phase_before_items(assembly_bytes, later_bytes if single_solve else 0))
         transient_items.append(assembly_item)
-        search_items = (retune_items(context, n_cells, operator_copy * entries // (5 * n_cells),
-                                      sum(size for _, size in system_items + off_diagonal_run))
+        search_items = (retune_items(context, mesh, n_cells)
                         if context.physics_spec.type == f'em_fdfd_{polarization}' else [])   # nlfd books its own
-        transient_items += search_items
-        solve_labels = solve_labels + [HeldObject(label, until='solve') for _, label, _ in search_items]
+        run_items += search_items   # held over the trial solves
+        solve_labels = solve_labels + [HeldObject(label, until='solve') for label, _ in search_items]
         reduced_labels = []
         if reduced is not None:   # solvers.reduced_basis: kept columns, and per tried wavelength A V, Q, R, vectors
             basis_item = ('reduced wavelength sweep basis (complex128 columns)', reduced['basis'])
@@ -1288,18 +1286,34 @@ def fdfd_eigen_search_flags(settings_values, context, polarization, unknowns) ->
     return own_cudss, ldlt, bool(rayleigh or host_mixed)
 
 
-def retune_items(context, n_cells, operator_bytes, system_bytes) -> list:
-    """Transient items of a first resonance search (resonance_tuning.strongest_resonance) of an optimization with retune
-    'resonance': the system at a second omega beside the first while it is assembled, then dA / d omega, the Krylov
-    vectors and one masked copy."""
-    if (context.spec.study.type != OPTIMIZATION_STUDY or not has_adjoint_objective(context)
-            or _study_values(context).get('retune', 'none') == 'none'):
+def tuned_wavelengths(context) -> bool:
+    """Whether an optimization solves this physics at the peak of its J (retune 'resonance')."""
+    return (context.spec.study.type == OPTIMIZATION_STUDY and has_adjoint_objective(context)
+            and _study_values(context).get('retune', 'none') != 'none')
+
+
+def tuned_solves(context, designs, limit) -> tuple:
+    """(driven solves, at most) of the optimization designs (count, at most): one each, tuned ones
+    resonance_tuning.driven_solves (no useful bound: None)."""
+    if not tuned_wavelengths(context):
+        return designs, limit
+    return driven_solves(designs, float(context.count('scenarios', 1))), None
+
+
+def retune_items(context, mesh, n_cells) -> list:
+    """(label, bytes) a survey of the wavelength range holds over its trial solves (resonance_tuning._Survey): the
+    random sums' buckets and signs, and per solve what every objective reads with its derivatives (a line: its
+    cells and faces; an intensity objective: at most two face sets of every cell)."""
+    if not tuned_wavelengths(context):
         return []
-    vectors = KRYLOV_VECTORS + 2   # the basis, the vector being orthogonalised and its update
-    return [(ASSEMBLY_PHASE, 'resonance search: system at a second wavelength', system_bytes),
-            (RETUNE_PHASE, 'resonance search: dA / d omega (sparse complex128, two while scaled)', 2 * operator_bytes),
-            (RETUNE_PHASE, f'resonance search: Krylov vectors ({vectors} x complex128)',
-             vectors * COMPLEX128_BYTES * n_cells)]
+    line_type, _ = OBJECTIVE_FEATURE_TYPES
+    values = sum(2 * (max(int(mesh.nx), int(mesh.ny)) if feature.type == line_type else n_cells)
+                 for feature in context.physics_spec.features
+                 if feature.enabled and feature.type in OBJECTIVE_FEATURE_TYPES)
+    return [('resonance survey: random sums of the field (int64 + float64)',
+             2 * FLOAT64_BYTES * n_cells),
+            (f'resonance survey: fields of the objectives (at most, 2 x complex128, {SURVEY_SOLVES} solves)',
+             2 * COMPLEX128_BYTES * SURVEY_SOLVES * values)]
 
 
 def has_adjoint_objective(context) -> bool:

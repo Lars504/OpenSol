@@ -24,8 +24,7 @@ from ..em.harmonic import cell_permittivity
 from ..em.placement import PERMITTIVITY_ARRAYS, PERMITTIVITY_SLOTS, sheet_line
 from ..em.adjoint import is_objective, objectives_unit
 from ...core.design_density import paint_regions
-from ..em.resonance_tuning import (design_cells, has_objective, objective_value, omega_window, solve_at_peak,
-                                   strongest_resonance)
+from ..em.resonance_tuning import has_objective, objective_value, omega_window, solve_at_peak
 from ..em.solvers.fdfd_2d import FDFDPhysics
 from ..em.yee_grid import grid_cell_widths
 from .absorption import absorbed_power_density, carrier_density, raman_exchange
@@ -608,8 +607,8 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         self._dirty = True
 
     def solve_at_resonance(self, window, previous=None):
-        """Solve where J peaks as the input omega moves within the window -> em.resonance_tuning.ResonancePeak
-        (previous: that of the design before); the monitors keep this solve only."""
+        """Solve at a peak of J as the input omega moves within the window -> em.resonance_tuning.ResonancePeak
+        (previous: that of the design before, followed; None: the highest); the monitors keep this solve only."""
         if not any(has_objective(physics) for physics in self.channel_physics):
             raise ValueError("retune 'resonance' needs an objective with a weight on this physics")
         tried, harmonics = set(self._tuned_omegas), [channel.coefficients[0] for channel in self.channels]
@@ -620,23 +619,10 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
                 self.set_input_omega(omega)
             self.solve_design()
             return sum(objective_value(physics) for physics in self.channel_physics)
-
-        def search():
-            """The strongest peak of the input channel, with the linewidth of a narrower resonance of a generated
-            channel under it."""
-            cells, found = design_cells(self), {}
-            for harmonic, physics in zip(harmonics, self.channel_physics):
-                if harmonic > 0 and float(self.xp.abs(physics.solution).max()) > 0.0:
-                    scaled = tuple(harmonic * omega for omega in window)
-                    omega, width = strongest_resonance(physics, scaled, cells)
-                    found.setdefault(harmonic, []).append((omega / harmonic, width / harmonic))
-            omega, width = min(found[1], key=lambda entry: entry[1])
-            return omega, min([width, *(other for entries in found.values() for centre, other in entries
-                                        if abs(centre - omega) <= width)])
         for physics in self.channel_physics:
             physics._recycle_any_omega = True
         try:
-            peak = solve_at_peak(evaluate, search, window, previous)
+            peak = solve_at_peak(evaluate, self.channel_physics, window, previous)
         finally:
             present = self.channels[harmonics.index(1)].omega
             for harmonic, physics in zip(harmonics, self.channel_physics):

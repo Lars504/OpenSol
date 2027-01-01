@@ -54,8 +54,7 @@ from ..nonlinear_coupling import ISOTROPY_TOLERANCE, ModeField, ModeWindow, wind
 from ..resonance_budget import StoredEnergyMonitor, interior_window_rows, pencil_budget, port_budget, port_power
 from ..resonance_mode_shape import scalar_grid_shape
 from ..resonance_shifts import MultiShiftResonances
-from ..resonance_tuning import (ResonancePeak, design_cells, has_objective, objective_value, omega_window,
-                                solve_at_peak, strongest_resonance)
+from ..resonance_tuning import ResonancePeak, has_objective, objective_value, omega_window, solve_at_peak
 from ..sheet_conductivity import ConductingSheet, SheetConductivity
 from ..sources import bloch_line_phase
 from ..subpixel_smoothing import SubpixelSmoothing
@@ -1170,12 +1169,6 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
         except CudssAccuracyError as error:   # a refreshed factor's deferred check missed at this, its first solve
             return self._fall_back_solve(error, flat_rhs, transpose)
 
-    def factorise_current(self):
-        """Hold a factor of the present operator itself (many back-substitutions follow: resonance_tuning)."""
-        if self._line_block is None and not self._factorization_current:
-            self._factorization = None
-            self._factorize_operator()
-
     def _prepare_driven_factor(self):
         """Before a driven solve builds its rhs: factorise system.operator when no factor of it or of an earlier
         operator at this omega (GMRES-recycled by _solve_linear) is kept; line_block: the system's block factor."""
@@ -2106,8 +2099,9 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
         return omega_window(2.0 * math.pi * C0 / self._nominal_omega, half_range)
 
     def solve_at_resonance(self, window, previous=None):
-        """Solve where the objectives' J peaks within the omega window -> ResonancePeak (previous: that of the design
-        before); the monitors keep this solve only. Without a weighted objective: the nominal omega."""
+        """Solve at a peak of the objectives' J within the omega window -> ResonancePeak (previous: that of the design
+        before, followed; None: the highest); the monitors keep this solve only. Without a weighted objective: the
+        nominal omega."""
         if not has_objective(self):
             self.solve_harmonic(window[1])
             return ResonancePeak(window[1], window[-1] - window[0], 1)
@@ -2119,8 +2113,7 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
             return objective_value(self)
         self._recycle_any_omega = True   # a factor at a nearby omega preconditions as one of a nearby design does
         try:
-            peak = solve_at_peak(evaluate, lambda: strongest_resonance(self, window, design_cells(self)), window,
-                                 previous)
+            peak = solve_at_peak(evaluate, [self], window, previous)
         finally:
             self._recycle_any_omega = False
             self.forget_solves(tried - {self.omega})

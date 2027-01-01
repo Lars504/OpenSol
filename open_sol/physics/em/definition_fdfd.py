@@ -78,7 +78,7 @@ from .definition_quantum_em import cavity_drive_feature, parametric_source_featu
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
 from .memory_estimates import (FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRAYS, fdfd_eigen_search_flags,
                                fdfd_general_lu, fdfd_memory_estimate, focused_beam_memory_estimate,
-                               has_adjoint_objective, pec_memory_estimate, search_single_basis)
+                               has_adjoint_objective, pec_memory_estimate, search_single_basis, tuned_solves)
 from .placement import PERMITTIVITY_SLOTS
 from .renderer import FDFDRendererEz, FDFDRendererHz
 from .solve_methods_fdfd import FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM, RECYCLED_ITERATIONS_ITEM
@@ -1162,9 +1162,10 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
                                     factorizations=1.0, eigenpairs=eigenpairs, single_basis=single_basis,
                                     symmetric=symmetric))))))
         return with_band_sweeps(context, resonance_solve, unknowns=unknowns, nnz=nnz, symmetric=symmetric)
-    per_step, rhs = re_solves_per_step(context), float(max(sources, 1))
+    per_step, rhs, adjoints = re_solves_per_step(context), float(max(sources, 1)), 0.0
     if context.study.type == OPTIMIZATION_STUDY:
-        (points, kind, limit), rhs = optimization_evaluations(context), 2.0 * rhs   # + the adjoint solve
+        adjoints, kind, adjoint_limit = optimization_evaluations(context)   # one per design, after its driven solves
+        points, limit = tuned_solves(context, adjoints, adjoint_limit)
     else:
         points, kind, limit = _driven_points(context)
     assembly = te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', points, kind, assembly_ops, limit=limit,
@@ -1172,22 +1173,22 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
     # the line_block block holds the runtime's block axis (the periodic one, else the cheaper)
     block_axis = fdfd_block_axis(int(mesh.nx), int(mesh.ny), settings_values['bc_x_lo'] == 'periodic',
                                  settings_values['bc_y_lo'] == 'periodic', refuse=False)
-    factorizations, solves, recycled = points, points * rhs, ()
+    factorizations, solves, recycled = points, (points + adjoints) * rhs, ()
     # designs and time steps change the operator at one omega: fdfd_2d._solve_linear keeps the first host factor and
     # solves by GMRES on it
     linear = (context.solvers or {}).get('linear')
     if ((per_step or context.study.type == OPTIMIZATION_STUDY)
             and (linear is None or linear.solver_type.name == 'sparse_direct')
             and resolved_back_end(context.solvers) in (None, 'auto', 'scipy_splu') + HOST_DIRECT_BACK_ENDS):
-        re_solves = rhs if per_step else (points - 1.0) * rhs
-        most = rhs if per_step else None if limit is None else (limit - 1.0) * rhs
+        re_solves = rhs if per_step else solves - rhs
+        most = rhs if per_step else None if limit is None else (limit + adjoint_limit - 1.0) * rhs
         recycled = (_recycled_iterations_item(context, unknowns, nnz, re_solves, most, per_step),)
         factorizations, solves, per_step = 1.0, rhs, False
     if (context.study.type == OPTIMIZATION_STUDY and resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
             and fdfd_general_lu(settings_values, context, polarization) and has_adjoint_objective(context)):
         # fdfd_2d._transposed_solve: cuDSS has no LU^T solve, so each evaluation's adjoint refactorises the transpose
         # (the one LU refactorised in place, or a second LU with eps_xy) beside the forward factorisation
-        factorizations = 2.0 * points
+        factorizations = points + adjoints
     # brillouin_scattering scan positions: one more solve each on the kept factor (solve_moved_beam), once after the
     # background stage (never per step or per point)
     scan_solves = 0.0 if context.time_dependent else float(brillouin_scan_solves(context.spec, context.name))

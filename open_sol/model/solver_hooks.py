@@ -488,8 +488,9 @@ def check_study_hooks(physics_name, solver, study_type):
 class ResonanceTunedSolver(Protocol):
     """A driven harmonic solver whose laser may follow the design (optimization retune 'resonance'; em_fdfd_ez / _hz /
     _nonlinear): retune_window(half_range [m], omega) -> the omega window about its wavelength setting, or omega;
-    solve_at_resonance(window, previous) solves where its J peaks in it and returns a peak with omega, wavelength,
-    linewidth [rad/s], solves, at_edge and converged (previous: the peak of the design before)."""
+    solve_at_resonance(window, previous) solves at a peak of its J in it (previous: that of the design before, followed;
+    None: the highest) and returns it: omega, wavelength, linewidth [rad/s], jumped_from (None when followed) and the
+    log texts warning() ('' at a verified peak) and choice() (the peaks seen, '' when followed)."""
     def retune_window(self, half_range, omega=None): ...
     def solve_at_resonance(self, window, previous=None): ...
 
