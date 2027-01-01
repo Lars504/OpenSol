@@ -1,0 +1,108 @@
+{
+  "title": "Modes of a lithium niobate ring: free spectral range, dispersion and frequency doubling",
+  "description": "The bent ridge of a ring resonator, solved in cross-section: the spacing of its resonances, how that spacing changes from line to line (`D2`), and the rate `g` at which two photons of a resonance become one of twice the frequency.\n\n### Model\n- Cross-section of the ring (`em_modes`, bent guide): x points away from the centre of the ring, y up, the light runs along the circle. Index and azimuthal order refer to `radius`, the middle of the ridge.\n- The film is z-cut lithium niobate, its optic axis pointing up, so the ring has the same index all the way round.\n- A bend is solved on rectangular cells; averaging at the interfaces (`subpixel_smoothing`) takes care of the sloped walls.\n- `dispersion` solves the mode at five neighbouring frequencies; `ring_dispersion` turns that into the resonances of the ring.\n- `second_harmonic` (`shg_overlap`) solves the modes at 775 nm and overlaps them with the square of the ring mode. Its nonlinear coefficients are typed in: only d33 and d31, which a turn about the optic axis leaves alone. The small d22 of the crystal changes sign around the ring and is left out.\n\n### Curves & tables tab\n- `modes.ring_dispersion`: `d_int`, how far each resonance lies from an evenly spaced comb. It bends down here (normal dispersion); a comb needs it to bend up.\n- `modes.second_harmonic`: the modes at 775 nm with their overlap and `ring_coupling`.\n\n### Derived values tab\n- `azimuthal_order`: wavelengths around the ring. It is not rounded: the nearest whole numbers resonate.\n- `free_spectral_range_ghz` = c / (2 pi R n_g): 337 GHz. `d2_mhz` = D2 / 2 pi: -4.0 MHz per line.\n- `coupling_g_mhz` = g / 2 pi with the harmonic mode of the largest overlap, for a ring whose orders match: 0.48 MHz. They do not match here; a ring poled with `poled_periods` domain periods, rounded, closes the gap and has 2 / pi of this g.\n\n### How far to trust it\n- No closed form. Cells three quarters as large change the free spectral range by 6e-5, D2 by 0.4 % and g by 0.2 %. At a `radius` of 5 mm the index is that of the straight guide on triangles within 5e-4.\n- The nonlinear coefficients were measured at 1064 nm; at 1550 nm they are smaller (the same source gives 19.5 instead of 25.2 pm/V for d33 at 1313 nm), and g goes with them.\n\n### Notes\n- `ring_mode` picks another mode by its rank. One whose `te_fraction` in the mode table is near 0 has its field pointing up and uses the large d33.\n- Loss by the bend shows up in the loss column of `mode_table` for radii below about 20 um.\n- The coupler to the bus guide is not in a cross-section. What absorbed light does to this ring: example `multiphysics/ring_resonator_heating`.\n- About 8 s.",
+  "version": 2,
+  "parameters": [
+    {"name": "wavelength", "expression": "1550*nm", "description": "vacuum wavelength of the light [m]"},
+    {"name": "radius", "expression": "60*um", "description": "radius of the ring, to the middle of the ridge [m]"},
+    {"name": "film_thickness", "expression": "600*nm", "description": "thickness of the film before etching [m]"},
+    {"name": "etch_depth", "expression": "400*nm",
+     "description": "etch depth [m]; the rest of the film stays beside the ridge"},
+    {"name": "top_width", "expression": "1.5*um", "description": "width of the ridge at its top [m]"},
+    {"name": "sidewall_angle", "expression": 70.0,
+     "description": "angle between side wall and chip plane [deg]; 90 = vertical"},
+    {"name": "ring_mode", "expression": 1,
+     "description": "rank of the ring mode in the mode table; 1 = largest effective index"},
+    {"name": "margin", "expression": "1.2*um",
+     "description": "silica between the ridge or film and the absorbing layers [m]"},
+    {"name": "d33_crystal", "expression": -2.52e-11,
+     "description": "nonlinear coefficient d33 of congruent lithium niobate at 1064 nm [m/V] (Shoji et al., J. Opt. Soc. Am. B 14, 2268 (1997))"},
+    {"name": "d31_crystal", "expression": -4.6e-12,
+     "description": "nonlinear coefficient d31 [m/V], same source; d15 is taken equal to it"},
+    {"name": "foot_width", "expression": "top_width + 2*etch_depth/tan(sidewall_angle*pi/180)",
+     "description": "width of the ridge at its foot [m] (1.79 um)"},
+    {"name": "x_ring", "expression": "margin + foot_width/2", "description": "middle of the ridge in the drawing [m]"},
+    {"name": "y_slab", "expression": "margin + film_thickness - etch_depth",
+     "description": "height of the etched surface [m]"},
+    {"name": "y_film", "expression": "margin + film_thickness", "description": "height of the top of the ridge [m]"}
+  ],
+  "domain": {"size_x": "2*x_ring", "size_y": "y_film + margin", "size_z": null, "coordinates": "cartesian",
+    "radius_min": 0.0, "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [
+    {"name": "cladding", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": "margin", "x1": "2*x_ring", "y1": "y_film + margin"}},
+    {"name": "film", "kind": "polygon",
+     "params": {
+       "points": [[0.0, "margin"], ["2*x_ring", "margin"], ["2*x_ring", "y_slab"], ["x_ring + foot_width/2", "y_slab"],
+         ["x_ring + top_width/2", "y_film"], ["x_ring - top_width/2", "y_film"], ["x_ring - foot_width/2", "y_slab"],
+         [0.0, "y_slab"]]}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "substrate", "library": "silica_dispersive", "properties": {}, "dispersion": null, "selection": ["all"]},
+    {"name": "cladding", "library": "silica_dispersive", "properties": {}, "dispersion": null,
+     "selection": ["cladding"]},
+    {"name": "film", "library": "lithium_niobate_z_cut_cross_section_dispersive", "properties": {}, "dispersion": null,
+     "selection": ["film"]}
+  ],
+  "physics": [
+    {
+      "name": "modes",
+      "type": "em_modes",
+      "settings": {"wavelength": "wavelength", "n_modes": "ring_mode", "mode_number": "ring_mode", "dispersion": true,
+        "bend_radius": "radius", "pml_cells": 10, "pml_kappa_max": 1.0},
+      "features": [
+        {"name": "mode_table", "type": "mode_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "ring_dispersion", "type": "ring_dispersion", "selection": [], "params": {"mode_number": "ring_mode"},
+         "enabled": true},
+        {"name": "second_harmonic", "type": "shg_overlap", "selection": ["film"],
+         "params": {"pump_mode": "ring_mode", "d16": "d31_crystal", "d21": "d31_crystal", "d22": "d33_crystal",
+           "d23": "d31_crystal", "d34": "d31_crystal"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "mesh", "kind": "tensor", "mode": "auto", "dx": null, "max_ratio": null, "wavelength_min": null,
+     "points_per_wavelength": 15, "refinements": [], "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null,
+     "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1,
+     "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": true, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "mode_analysis", "settings": {}, "stored_fields": [], "sweep": null, "stored_cuts": [],
+    "adaptation": null, "estimation": null, "solved_physics": [], "parameter_study": null},
+  "derived_values": [
+    {"name": "n_eff", "expression": "n_eff", "selection": [], "operation": "at", "source": "modes.mode_table",
+     "at": "ring_mode - 1", "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "",
+     "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "azimuthal_order", "expression": "azimuthal_order", "selection": [], "operation": "max",
+     "source": "modes.ring_dispersion", "at": null, "reference": null, "tolerance": null, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null},
+    {"name": "free_spectral_range_ghz", "expression": "fsr*1e-9", "selection": [], "operation": "max",
+     "source": "modes.ring_dispersion", "at": null, "reference": null, "tolerance": null, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null},
+    {"name": "d2_mhz", "expression": "d2*1e-6", "selection": [], "operation": "max", "source": "modes.ring_dispersion",
+     "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "poled_periods", "expression": "abs(delta_beta)*radius", "selection": [], "operation": "max",
+     "source": "modes.second_harmonic", "at": null, "reference": null, "tolerance": null, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null},
+    {"name": "coupling_g_mhz", "expression": "ring_coupling/(2*pi)*1e-6", "selection": [], "operation": "max",
+     "source": "modes.second_harmonic", "at": null, "reference": null, "tolerance": null, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

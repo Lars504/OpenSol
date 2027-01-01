@@ -1,0 +1,75 @@
+{
+  "title": "Hexagonal phononic crystal, band diagram (eigenfrequency, Bloch wave vector)",
+  "description": "Which sound waves travel in a silicon sheet full of holes: their frequencies over the wave vector (band diagram), from one cell of the lattice.\n\n### Model\n- One primitive cell of a hexagonal lattice (spacing `a`) of holes (radius `r_hole`) in silicon, plane strain: the smallest piece that repeats.\n- The cell is drawn as a rectangle a x sqrt(3) / 2 a. Its left and right sides are joined, and its bottom and top sides too, but shifted by a / 2 (`periodic_shift`): that makes the lattice hexagonal without a doubled cell, whose bands would be folded.\n- From cell to cell a wave changes only by a phase, set by the wave vector (`bloch_kx`, `bloch_ky`): Bloch's theorem.\n- The swept parameter `k_path` leads the wave vector around the corners of the smallest triangle that holds all directions: Gamma (0, long waves), M (1, middle of an edge of the Brillouin zone), K (2, its corner) and back to Gamma (3).\n- Quadratic triangles of a / 10; 6 bands per wave vector.\n\n### What to look at\n- Bands 1 and 2 start at zero frequency at Gamma: sound, slower than in solid silicon because the holes soften it. At Gamma itself they are the two free shifts of the whole sheet, which the table leaves out (it lists bands 3 to 8 there).\n- At K bands 2 and 3 meet, and bands 5 and 6: the threefold symmetry of the lattice at this point forces them into pairs. Close to such a point the bands form cones (a Dirac point, as for the electrons of graphene).\n- Bands 3 and 4 meet too, at `k_path` = 2.27: on the line from K to Gamma the two waves differ in symmetry, so they cross instead of avoiding each other. The value was found with a fine sweep. Leave it out of the list and the diagram seems to show a forbidden band at 3.3 to 3.4 GHz that does not exist: a path needs small steps before one can trust a narrow gap.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `f_2`, `f_3`, `f_4` | frequencies of bands 2 to 4 [Hz]; 0 for band 2 at Gamma | no reference |\n| `split_K` | f_3 / f_2 - 1 at K, exactly 0 by symmetry (elsewhere 0 is written) | 7e-5 (tolerance 1e-3): the mesh does not have the symmetry |\n\n### Sweep tab\nResult `solid.bands`, frequency over `k_path`: the band diagram; its lines follow the column band. `f_3` and `f_4` show the crossing alone.\n\n### Field tab\nThe Snapshot slider steps through the modes of the last wave vector (Gamma): every cell moves alike there.\n\n### Notes\nRun time about 5 s on the cpu. A larger hole flattens the bands (`r_hole` must stay below a / 2); `periodic_shift` = 0 with a square cell gives the square lattice.",
+  "version": 2,
+  "parameters": [
+    {"name": "a", "expression": "1*um",
+     "description": "lattice spacing: distance between the centres of neighbouring holes [m]"},
+    {"name": "r_hole", "expression": "0.4*a", "description": "radius of the holes [m]"},
+    {"name": "k_path", "expression": 2.0,
+     "description": "place of the wave vector: 0 Gamma, 1 M, 2 K, 3 Gamma again, straight in between; swept"},
+    {"name": "k_M", "expression": "2*pi/(sqrt(3)*a)", "description": "length of the wave vector at M, along y [rad/m]"},
+    {"name": "k_MK", "expression": "2*pi/(3*a)", "description": "distance from M to K, along x [rad/m]"}
+  ],
+  "domain": {"size_x": "a", "size_y": "0.5*sqrt(3)*a", "size_z": null, "coordinates": "cartesian", "radius_min": 0.0,
+    "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [{"name": "hole", "kind": "circle", "params": {"cx": "0.5*a", "cy": "0.25*sqrt(3)*a", "r": "r_hole"}}],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": null,
+     "properties": {"youngs_modulus": 169000000000.0, "poisson_ratio": 0.28, "rho": 2329.0,
+       "mechanical_loss_factor": 0.0},
+     "dispersion": null, "selection": ["all"]},
+    {"name": "hole_void", "library": null, "properties": {"youngs_modulus": 0.0}, "dispersion": null,
+     "selection": ["hole"]}
+  ],
+  "physics": [
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {"discretization": "quadratic", "periodic_x": true, "periodic_y": true, "periodic_shift": "0.5*a",
+        "bloch_kx": "k_MK*max(0, min(k_path - 1, 3 - k_path))", "bloch_ky": "k_M*min(k_path, 1, 3 - k_path)",
+        "target_frequency": "1*GHz"},
+      "features": [{"name": "bands", "type": "resonance_table", "selection": [], "params": {}, "enabled": true}],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "a/10", "max_ratio": null,
+     "wavelength_min": null, "points_per_wavelength": null, "refinements": [], "outer_dx": null, "outer_ratio": null,
+     "axes": [], "h_min": null, "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0,
+     "geometry_order": 1, "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 6},
+    "stored_fields": ["solid.u_abs", "solid.u_x", "solid.u_y"],
+    "sweep": {"parameter": "k_path", "values": [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.27, 2.5, 2.75, 3.0],
+      "keep_fields": true, "spacing": "list", "lower": null, "upper": null, "count": 5, "reuse_build": true,
+      "continue_previous": false, "peak_value": "", "peak_kind": "max", "peak_shape": "line", "peak_tolerance": 0.01,
+      "peak_runs": 20},
+    "stored_cuts": [], "adaptation": null, "estimation": null, "solved_physics": [], "parameter_study": null},
+  "derived_values": [
+    {"name": "f_2", "expression": "where(band == 2, frequency, 0)", "selection": [], "operation": "max",
+     "source": "solid.bands", "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "f_3", "expression": "where(band == 3, frequency, 0)", "selection": [], "operation": "max",
+     "source": "solid.bands", "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "f_4", "expression": "where(band == 4, frequency, 0)", "selection": [], "operation": "max",
+     "source": "solid.bands", "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "split_K", "expression": "where(abs(k_path - 2) < 1e-9, f_3/max(f_2, 1) - 1, 0)", "selection": [],
+     "operation": "expression", "source": null, "at": null, "reference": 0.0, "tolerance": 0.001, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

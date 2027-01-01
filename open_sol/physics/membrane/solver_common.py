@@ -31,7 +31,7 @@ from ...fem.resonance_search import solve_resonances_at_targets, solve_resonance
 from ...fem.reduced_outputs import field_policy, wants_fields
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .bending_loss import (FINE_MESH, LAYER_CONSEQUENCE, LAYER_REFUSE, LAYER_WARN, LOW_TENSION, LOW_TENSION_SHARE,
-                           SLACK_LOSS_REFUSE, layer_text)
+                           SHIFT_WARN, SLACK_LOSS_REFUSE, layer_text)
 from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BENDING_LOSS_ARRAY, BETA_ARRAY, COEFFICIENT_ARRAYS, COUPLED_PRESSURE_SLOT,
                         COUPLED_TENSION_SLOTS, DENSITY_ARRAY, FILM_BENDING_ARRAY, LOSS_ARRAY, MEMBRANE_SCHEMA, POISSON_ARRAY, SHEET_MODULUS_ARRAY,
                         STRETCHING_LOSS_ARRAY, TENSION_ARRAYS, WIDTH_ARRAY)
@@ -108,6 +108,7 @@ class MembraneCoefficients:
     film_bending: np.ndarray
     tension_field: object = None   # tension_field.TensionField where the tension varies inside a material, else None
     at_rest: bool = False   # that field is the stress of a solid alone: in equilibrium, free edges without a force
+    typed: bool = False     # a material sets a part of the tension
 
     @property
     def viscous(self) -> bool:
@@ -168,6 +169,11 @@ class MembraneCoefficients:
         return float(np.sqrt(np.max(squared[usable])))
 
 
+def _rise(gains):
+    """Relative rise of a frequency whose omega^2 rises by `gains`."""
+    return np.sqrt(1.0 + np.maximum(gains, 0.0)) - 1.0
+
+
 def tension_tensor(xx, yy, xy) -> np.ndarray:
     """(n, 2, 2) symmetric tension tensor [N/m] of its components (n,)."""
     tensor = np.empty((len(xx), 2, 2))
@@ -206,6 +212,8 @@ class MembraneBase(PhysicsSolver):
         self.prepare(domain)
 
     long_step = ONE_LONG_STEP   # implicit generalised-alpha / Newmark, a factor per step size
+    film_elasticity = {}        # material name -> (E [Pa], nu, thickness [m] or None, its source), see film_rigidity
+    film_thickness = None       # [m] of the solid whose stress is the tension (coupling solid_membrane_tension)
     material_masks = ()         # (material name, mask per element) of the build, for refusals that name a material
     _compressed_materials = ()  # names of the materials set to a compressive tension (buckling_cause)
     damping_check = None        # ModelCheck of a negative loss_factor / Rayleigh damping (None: the domain's)
@@ -275,6 +283,7 @@ class MembraneBase(PhysicsSolver):
         """Read the coefficients once: a negative or non-finite areal density, a model of holes only, or stretching film
         that joins film without a sheet Young modulus fails here."""
         self._read_coefficients()
+        self._material_numbers()
         self._check_stretching()
         self._compressed_materials = self._materials_of(self._compressed_elements()[0])
         self.material_masks = ()   # element masks of the build: not kept for the run
@@ -495,8 +504,9 @@ class MembraneBase(PhysicsSolver):
                                                   tension['tension_xy'], loss, density, hole, bool(np.any(loss != 0.0)),
                                                   bending, poisson, alpha, beta, bending_loss, film_bending,
                                                   self._tension_field(np.stack(material_tension, axis=1),
-                                                                      np.stack(coupled_tension, axis=1), hole))
-        if self._coefficients.tension_field is not None and not np.any(material_tension):
+                                                                      np.stack(coupled_tension, axis=1), hole),
+                                                  typed=bool(np.any(material_tension)))
+        if self._coefficients.tension_field is not None and not self._coefficients.typed:
             self._coefficients = replace(self._coefficients, at_rest=True)
         self._coefficients_dirty = False
         self._coefficients_applied = False
@@ -628,6 +638,9 @@ class MembraneBase(PhysicsSolver):
     def _check_periodic_tension(self, coefficients) -> None:
         """Bloch cells: warn when the tension of a material does not continue across a periodic pair of sides."""
 
+    def _check_pulled_sides(self, system, coefficients) -> None:
+        """Triangles: warn when a tension typed in the materials pulls across free edges of the film."""
+
     def _check_fine_film_mesh(self, coefficients) -> None:
         """Warn where the film's elements are so small against sqrt(D / T) that the loss form is no small part of the
         stiffness at the scale of the mesh: the solved film then avoids the bending it should show."""
@@ -701,6 +714,7 @@ class MembraneBase(PhysicsSolver):
             self._check_unresolved_tension(coefficients)
             self._check_fine_film_mesh(coefficients)
             self._check_periodic_tension(coefficients)
+            self._check_pulled_sides(self.system, coefficients)
             self._apply_coefficients(self.system, coefficients)
             self._coefficients_applied = True
         self.system.ensure_assembled()   # here, not lazily inside the first solve: the build timer holds it
@@ -808,8 +822,7 @@ class MembraneBase(PhysicsSolver):
                                                    eigen_solver=self.eigen_solver, label=RESONANCE_LABEL, damped=True,
                                                    buckling_cause=self.buckling_cause, **self._region_filters())
         self.selected_resonance = None
-        self._judge_low_tension(self.eigen_solve)
-        self._judge_bending(self.eigen_solve)
+        self._judge_resonances(self.eigen_solve)
         return self.eigen_solve
 
     def solve_eigenfrequencies_targets(self, n_resonances, target_frequencies):
@@ -840,8 +853,7 @@ class MembraneBase(PhysicsSolver):
             if count_below is not None:   # the kept inertia factor (InertiaCounter)
                 count_below.release()
         self.selected_resonance = None
-        self._judge_low_tension(self.eigen_solve)
-        self._judge_bending(self.eigen_solve)
+        self._judge_resonances(self.eigen_solve)
         return self.eigen_solve
 
     def _shift_solver(self, system):
@@ -1445,9 +1457,9 @@ class MembraneBase(PhysicsSolver):
         """Free x free bending terms across the seams of a Bloch cell of plates, None without them."""
         return None
 
-    def _film_loss_form(self, system, coefficients, loss, layers=True):
+    def _film_loss_form(self, system, coefficients, loss, layers=True, stored=False):
         """System-numbering CSR of the film's bending loss form (bending_loss.py) with another loss factor per element;
-        layers False: the curvature inside alone."""
+        layers False: the curvature inside alone; stored: the energy the bending adds (loss 1)."""
         raise NotImplementedError
 
     @staticmethod
@@ -1460,6 +1472,100 @@ class MembraneBase(PhysicsSolver):
         scale = np.real(np.asarray(system._physical_values(np.ones(self._n_full(), dtype=np.complex128))))
         ids = system.global_ids[system.pencil.free]
         return np.asarray(field, dtype=np.complex128)[ids] / scale[ids]
+
+    def _judge_resonances(self, solve) -> None:
+        """Everything a film without bending may get wrong in the resonances of a solve, and the loss of a plate."""
+        self._judge_low_tension(solve)
+        self._judge_bending(solve)
+        self._judge_frequencies(solve)
+
+    def film_rigidity(self, coefficients) -> tuple:
+        """(D [N m], nu per element, where D comes from) of a film solved without bending, as far as its materials say it:
+        film_bending_stiffness, else E h^3 / (12 (1 - nu^2)) (film_elasticity; 0: unknown); None when no element has one."""
+        if coefficients.film_bending.any():
+            return coefficients.film_bending, coefficients.poisson, FILM_BENDING_ARRAY
+        rigidity, poisson, sources = np.zeros(self._n_elements()), np.zeros(self._n_elements()), []
+        if self.film_elasticity:
+            numbers = self._material_numbers()
+            for number, name in enumerate(self._material_names, start=1):
+                modulus, ratio, thickness, source = self.film_elasticity.get(name, (0.0, 0.0, None, ''))
+                if self.film_thickness is not None:
+                    thickness, source = self.film_thickness, 'the thickness of the solid'
+                film = (numbers == number) & ~coefficients.hole
+                if thickness is None or not modulus or not film.any():
+                    continue
+                rigidity[film], poisson[film] = modulus * thickness ** 3 / (12.0 * (1.0 - ratio ** 2)), ratio
+                sources.append(f"E h^3 / (12 (1 - nu^2)) with h = {thickness:.3g} m, {source}")
+        if not rigidity.any():
+            return None
+        return rigidity if self._widths is None else rigidity * self._widths, poisson, sources[0]
+
+    def _judge_frequencies(self, solve) -> None:
+        """Warn (once per solve, for the worst resonance) when the bending that a film without it leaves out would raise a
+        frequency by more than SHIFT_WARN: first order, from the modes (bending_loss.py, stored)."""
+        if self.bending or self.order != 2 or not solve.resonances:
+            return
+        coefficients = self._read_coefficients()
+        known = self.film_rigidity(coefficients)
+        if known is None:
+            return
+        rigidity, poisson, source = known
+        system, window = self.system, self._stretch_window()
+        stiff = replace(coefficients, film_bending=rigidity, poisson=poisson,
+                        bending_loss=(rigidity > 0.0).astype(np.float64))
+        form = self._free_block(system, self._film_loss_form(system, stiff, stiff.bending_loss, stored=True))
+        total = system.pencil.part('stiffness') if window.all() else self._region_operators(system, window)[0]
+        vectors = [self._free_vector(system, resonance.field) for resonance in solve.resonances]
+        omegas = [float(np.real(resonance.omega)) for resonance in solve.resonances]
+        gains = np.array([float(np.real(np.vdot(vector, form @ vector)))
+                          / max(float(np.real(np.vdot(vector, total @ vector))), 1e-300) for vector in vectors])
+        above = np.flatnonzero(_rise(gains) > SHIFT_WARN)
+        slack = [i for i in above
+                 if self._slack_bending(system, stiff, omegas[i], vectors[i], form) > LOW_TENSION_SHARE]
+        above = np.setdiff1d(above, slack)
+        if above.size:
+            gains[above] *= 1.0 - self._false_bending(system, stiff, form, [(omegas[i], vectors[i]) for i in above])
+            above = above[_rise(gains[above]) > SHIFT_WARN]
+        if not above.size and not slack:
+            return
+        found = []
+        if above.size:
+            worst = above[np.argmax(gains[above])]
+            count = '' if above.size == 1 else f' ({above.size} of {len(gains)} by more than {100.0 * SHIFT_WARN:g} %)'
+            found.append(f'most that of {omegas[worst] / (2.0 * math.pi):.6g} Hz, '
+                         f'by about {100.0 * _rise(gains[worst]):.2g} %{count}')
+        if slack:
+            lowest = min(omegas[i] for i in slack) / (2.0 * math.pi)
+            found.append(f'{len(slack)} of {len(gains)}, from {lowest:.6g} Hz on, by an amount that only '
+                         'the plate tells (they bend where the film is slack or nearly so)')
+        film = (rigidity > 0.0) & window
+        highest = coefficients.tension_xx + coefficients.tension_yy - coefficients.lowest_tension()
+        layer = math.sqrt(float(np.min(rigidity[film] / np.maximum(highest[film], 1e-300))))
+        plate = rigidity if self._widths is None else rigidity / np.where(film, self._widths, 1.0)
+        instead = f' in place of {FILM_BENDING_ARRAY}' if coefficients.film_bending.any() else ''
+        model_check_of(self.domain).warn(
+            f'{self._label()}: the film is solved without its bending, which would raise the frequencies: '
+            + '; '.join(found),
+            f'the table holds the lower frequencies. To solve the bending set {BENDING_ARRAY}{instead}, here '
+            f'{plate[film].max():.3g} N m ({source}), with the first elements at clamped edges at most '
+            f'{2.0 * layer:.2g} m high',
+            key=(self.name, 'bending shift', self._reruns))
+
+    def _slack_bending(self, system, coefficients, omega, vector, form) -> float:
+        """Share of the bending energy `form` of a mode in film that its bending holds more than its tension (T^2 < D rho_s
+        omega^2, slack film included): there the mode changes its shape, and no first order holds."""
+        lowest = self._slack_tension(coefficients)
+        slack = (coefficients.film_bending > 0.0) & (
+            (lowest <= 0.0) | (lowest ** 2 < coefficients.film_bending * coefficients.density * omega ** 2))
+        if not slack.any():
+            return 0.0
+        part = self._film_loss_form(system, coefficients, slack.astype(np.float64), layers=False)
+        part = self._free_block(system, part)
+        return float(np.real(np.vdot(vector, part @ vector))) / float(np.real(np.vdot(vector, form @ vector)))
+
+    def _false_bending(self, system, coefficients, form, states) -> np.ndarray:
+        """Per state (omega, free-dof values) the share of the bending energy `form` that the mesh makes (bending_check)."""
+        return np.zeros(len(states))
 
     def _judge_low_tension(self, solve, omega=None) -> None:
         """Warn (once) when much of a film's bending loss lies where the tension is too low for the film without bending:

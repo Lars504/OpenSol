@@ -1,0 +1,96 @@
+{
+  "title": "Silicon ring waveguide that breathes: optomechanical coupling (optical modes and vibrations)",
+  "description": "Light makes a silicon strip breathe, and the breathing shifts the light: the vibrations of a ring waveguide and the coupling rate g0 of each.\n\n### Model\n- Cross-section of a free silicon strip, `w_strip` x `h_strip`, in air, bent into a ring of radius `R_ring`. Only the upper right quarter is drawn.\n- `modes`: the light at 1550 nm with its electric field across the strip (quasi-TE). The mirror planes `x_lo` (antisymmetric) and `y_lo` (symmetric) select it; its group index turns a shift of the wave number into a shift of the frequency.\n- `solid`: the vibrations of the cross-section, the same all along the ring. The rollers `mirrors` keep the two mirror planes.\n- The ring enters only by its length 2 pi `R_ring`, which sets the moving mass. The bend itself is left out: it changes the light little while the radius is much larger than the strip.\n- 5 nm cells in the strip, up to 40 nm outside.\n\n### What couples light and vibration\n- Moving boundary: the side walls move, and the light sees a wider strip.\n- Photoelastic effect: the strained silicon has another refractive index.\n- g0 / 2 pi is the shift of the light frequency when the strip moves by its quantum zero-point motion. Both parts have the same sign here and add up.\n\n### Reference\n- The strip breathes across its width like a thin bar whose two sides are free: half a wavelength of sound fits into the width, f = sqrt(E / (rho (1 - nu^2))) / (2 `w_strip`). This holds for a strip much thinner than wide.\n- Van Laer et al., Nature Photonics 9, 199 (2015), measured such a strip (450 x 230 nm, on a thin post): 9.2 GHz, quality factor 306, Brillouin gain 3218 1/(W m). The gain is how fast light amplifies a second colour that lies one vibration frequency lower.\n\n### Derived values tab\nAll belong to the vibration with the largest coupling.\n\n| Value | Meaning | Expected |\n|---|---|---|\n| `f_breathing` | its frequency against the thin bar [Hz] | 9.49 GHz, 1 % below (tolerance 2 %) |\n| `g0_total` | coupling rate g0 / 2 pi [Hz] | -210 kHz |\n| `g0_boundary`, `g0_strain` | parts of the moving boundary and of the strain [Hz] | -60 and -150 kHz |\n| `m_eff` | moving mass of the whole ring, at the point that moves most [kg] | 6.9 pg |\n| `gain` | Brillouin gain at the quality factor `Q_m` [1/(W m)] | 3900, near the measured 3200 |\n\n### Curves & tables tab\n`solid.g0` lists every vibration of this symmetry: the breathing one couples far more than the others.\n\n### Notes\n- Run time about 4 s on the cpu. Cells a quarter as large change every number by less than 0.2 %.\n- g0 falls as 1 / sqrt(`R_ring`), the gain does not depend on the radius.\n- Silicon is taken as an isotropic solid (library silicon); a real strip is stiffer along some directions of the crystal. The sign of g0 depends only on which way the motion is counted.",
+  "version": 2,
+  "parameters": [
+    {"name": "w_strip", "expression": "450*nm",
+     "description": "width of the silicon strip [m]; its right half is drawn"},
+    {"name": "h_strip", "expression": "220*nm", "description": "height of the strip [m]; its upper half is drawn"},
+    {"name": "R_ring", "expression": "10*um",
+     "description": "radius of the ring [m]; enters only by the length 2 pi R_ring"},
+    {"name": "lambda0", "expression": "1550*nm", "description": "vacuum wavelength of the light [m]"},
+    {"name": "Q_m", "expression": 300.0,
+     "description": "quality factor of the vibrations, as measured on such strips; only for the gain"},
+    {"name": "c_strip", "expression": "sqrt(165e9/(2329*(1 - 0.22**2)))",
+     "description": "speed of sound across a thin strip [m/s] (E, rho, nu of library silicon); only for the reference"}
+  ],
+  "domain": {"size_x": "1*um", "size_y": "0.8*um", "size_z": null, "coordinates": "cartesian", "radius_min": 0.0,
+    "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [
+    {"name": "core", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "0.5*w_strip", "y1": "0.5*h_strip"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": "air", "properties": {}, "dispersion": null, "selection": ["all"]},
+    {"name": "silicon", "library": "silicon", "properties": {"sigma_e": 0.0}, "dispersion": null, "selection": ["core"]}
+  ],
+  "physics": [
+    {
+      "name": "modes",
+      "type": "em_modes",
+      "settings": {"wavelength": "lambda0", "n_modes": 1, "group_index": true, "bc_x_lo": "antisymmetric",
+        "bc_y_lo": "symmetric", "bc_x_hi": "cpml", "bc_y_hi": "cpml"},
+      "features": [{"name": "mode_table", "type": "mode_table", "selection": [], "params": {}, "enabled": true}],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    },
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {},
+      "features": [
+        {"name": "mirrors", "type": "roller", "selection": ["x_lo", "y_lo"], "params": {}, "enabled": true},
+        {"name": "g0", "type": "optomechanical_coupling", "selection": [],
+         "params": {"optical_physics": "modes", "optical_mode": 1, "length": "2*pi*R_ring",
+           "mechanical_quality_factor": "Q_m"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "mesh", "kind": "tensor", "mode": "nonuniform", "dx": "40*nm", "max_ratio": null, "wavelength_min": null,
+     "points_per_wavelength": null,
+     "refinements": [
+       {"object": "core", "dx": "5*nm", "margin": "30*nm", "dx_x": null, "dx_y": null, "dx_z": null, "automatic": false,
+        "where": "inside"}
+     ],
+     "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null, "curvature_factor": 0.3, "mesher": "builtin",
+     "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1, "pml_layers": null, "mirror_x": false,
+     "mirror_y": false, "size_points": [], "face_sizes": [], "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "optomechanics", "settings": {"n_mechanical_modes": 4},
+    "stored_fields": ["modes.e_abs", "solid.u_abs", "solid.u_x", "solid.u_y", "solid.om_integrand"], "sweep": null,
+    "stored_cuts": [], "adaptation": null, "estimation": null, "solved_physics": [], "parameter_study": null},
+  "derived_values": [
+    {"name": "f_breathing", "expression": "frequency", "selection": [], "operation": "at_max", "source": "solid.g0",
+     "at": null, "reference": "c_strip/(2*w_strip)", "tolerance": 0.02, "window": [], "wavelength": null, "fit": "",
+     "degree": 1, "point": "", "by": "abs(g0)", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "g0_total", "expression": "g0", "selection": [], "operation": "at_max", "source": "solid.g0", "at": null,
+     "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1, "point": "",
+     "by": "abs(g0)", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "g0_boundary", "expression": "g0_moving_boundary", "selection": [], "operation": "at_max",
+     "source": "solid.g0", "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "abs(g0)", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null},
+    {"name": "g0_strain", "expression": "g0_photoelastic", "selection": [], "operation": "at_max", "source": "solid.g0",
+     "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "abs(g0)", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "m_eff", "expression": "effective_mass", "selection": [], "operation": "at_max", "source": "solid.g0",
+     "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "abs(g0)", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "gain", "expression": "brillouin_gain", "selection": [], "operation": "at_max", "source": "solid.g0",
+     "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "abs(g0)", "over_time": "", "exceeded_size": null, "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

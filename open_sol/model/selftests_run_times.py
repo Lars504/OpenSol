@@ -12,7 +12,7 @@ from .selftest_helpers import SubChecks, no_runs
 _BUILD_DIODE = (   # (step, phase, seconds) of a build
     ('model', 'validation + mesh / memory estimates', 0.0049), ('model', 'memory check + run-time estimate', 0.0026),
     ('mesh:mesh', 'domain', 0.0005), ('materials:mesh', 'materials', 0.0028),
-    ('physics:semiconductor', "physics 'semiconductor'", 0.0031), ('physics:heat', "physics 'heat' finalize", 0.0043),
+    ('physics:diode', "physics 'diode'", 0.0031), ('physics:heat', "physics 'heat' finalize", 0.0043),
     ('couplings', "coupling 'dissipation'", 0.0002), ('couplings', 'runner prepare', 0.0002))
 _BUILD_JOULE = (
     ('model', 'loading program parts', 0.1539), ('model', 'validation + mesh / memory estimates', 0.0077),
@@ -104,8 +104,8 @@ def example_runs() -> dict:
     joule_study = (('solver:heat:linear', 'solve', 0.1239, 27), ('work:heat', 'step', 0.0154, 27),
                    ('couplings', 'thermo_optic', 0.0165, 27), ('couplings', 'joule', 0.0044, 26))
     factorise = ('solver:heat:linear', 'factorise', 0.1471)
-    diode = (('work:semiconductor', 'step', 0.2271, 5), ('solver:semiconductor:linear', 'factorise', 0.6176, 59),
-             ('solver:semiconductor:linear', 'solve', 0.1165, 90), ('solver:heat:linear', 'solve', 0.0021, 5),
+    diode = (('work:diode', 'step', 0.2271, 5), ('solver:diode:linear', 'factorise', 0.6176, 59),
+             ('solver:diode:linear', 'solve', 0.1165, 90), ('solver:heat:linear', 'solve', 0.0021, 5),
              ('work:heat', 'step', 0.0006, 5), ('couplings', 'dissipation', 0.0120, 5),
              ('couplings', 'temperature', 0.0003, 5))
     stepping = (('work:em', 'step', 6.8582, 12848), *joule_study)
