@@ -34,22 +34,22 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/membrane/: lines 1747-1785
 - open_sol/physics/migration/: lines 1787-1795
 - open_sol/physics/moisture/: lines 1797-1805
-- open_sol/physics/nlfd/: lines 1807-1842
-- open_sol/physics/particles/: lines 1844-1852
-- open_sol/physics/pde/: lines 1854-1866
-- open_sol/physics/potential/: lines 1868-1967
-- open_sol/physics/semiconductor/: lines 1969-2044
-- open_sol/physics/species/: lines 2046-2055
-- open_sol/physics/superfluid/: lines 2057-2187
-- open_sol/plane_wave/: lines 2189-2195
-- open_sol/quantum/: lines 2197-2214
-- open_sol/quantum_well/: lines 2216-2223
-- open_sol/rcwa/: lines 2225-2234
-- open_sol/solvers/: lines 2236-2266
-- open_sol/thin_film/: lines 2268-2274
-- open_sol/times_report/: lines 2276-2284
-- open_sol/viz/: lines 2286-2306
-- open_sol/web/: lines 2308-2347
+- open_sol/physics/nlfd/: lines 1807-1843
+- open_sol/physics/particles/: lines 1845-1853
+- open_sol/physics/pde/: lines 1855-1867
+- open_sol/physics/potential/: lines 1869-1968
+- open_sol/physics/semiconductor/: lines 1970-2045
+- open_sol/physics/species/: lines 2047-2056
+- open_sol/physics/superfluid/: lines 2058-2188
+- open_sol/plane_wave/: lines 2190-2196
+- open_sol/quantum/: lines 2198-2215
+- open_sol/quantum_well/: lines 2217-2224
+- open_sol/rcwa/: lines 2226-2235
+- open_sol/solvers/: lines 2237-2267
+- open_sol/thin_film/: lines 2269-2275
+- open_sol/times_report/: lines 2277-2285
+- open_sol/viz/: lines 2287-2307
+- open_sol/web/: lines 2309-2348
 
 ## open_sol/
 
@@ -1818,6 +1818,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_goals.py`: What to combine for nonlinear optics: the goal table of second-harmonic generation and of the heating of a ring by its own light (describe goals).
 - `definition_raman.py`: Raman response of the chi3_medium feature of em_fdfd_nonlinear: its params, the split of the given chi(3) into an instantaneous and a delayed part, and its validation (imported by definition.py; the physics is in raman.py).
 - `definition_sheets.py`: Model features of the NLFD-chi nonlinear sheets: surface_chi2 (isotropic-surface chi_s(2) on the interface of a domain selection) and sheet_nonlinearity (2D-material chi_s(2) / sigma(3) on an axis-aligned line), their validation, memory ...
+- `depletion.py`: What the undepleted solve leaves out: the power that the conversion takes from each channel, as a share of the power that the sources of the channel send in, and the warning that says so (shared with the undepleted harmonics of em3d).
 - `design.py`: Design variables of the nonlinear media (optimization study): chi(2) / chi(3) media whose strength follows the density of the design regions on their cells, and poling regions whose density is the domain sign of chi(2) media.
 - `iteration.py`: Solve schedules of the NLFD-chi channels: the undepleted rank-ordered cascade, the pump-depleted block Gauss-Seidel fixed point with under-relaxation, Anderson acceleration and source continuation, and the pump-depleted Newton-Krylov solve ...
 - `media.py`: Device bulk media of the NLFD-chi solver: one chi(n) tensor in model axes on the bounding box of its selection, times a per-cell factor (chi(2) poling sign +1 / -1; chi(3) n0^2 of the n2 / beta conversion or 1; 0 outside), plus the ...
