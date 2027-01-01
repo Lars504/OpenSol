@@ -70,8 +70,8 @@ CHARGE_FEATURE = FeatureType(
             'voltage and bends the bands at the surface.',
     description=_WHERE + 'A sheet charge q x density in the Poisson equation, independent of the bias; it shifts the '
                          'flat-band voltage of a gate by -q density / C_ox. Tensor meshes: on the cell faces (exact), '
-                         'triangles and tetrahedra: on the nodes of the interface. The output space_charge leaves it '
-                         'out.',
+                         'triangles and tetrahedra: on the nodes of the interface. The output space_charge, a '
+                         'charge per volume, leaves this charge per area out.',
     apply=_apply(FIXED_CHARGE, ('density',), ('density',)), grids=_GRIDS)
 
 RECOMBINATION_FEATURE = FeatureType(
@@ -167,8 +167,9 @@ TRAP_FEATURE = FeatureType(
                          'interface, an error of order q N h / 2 eps: keep that cell thin) or at the interface nodes, '
                          'also for traps with a depth. A '
                          'uniform band is summed over levels at most 1.5 kT apart. Not with quantum_correction. Scalar '
-                         'outputs trapped_charge_<feature> and trap_current_<feature> (q x electrons captured per '
-                         'second).',
+                         'outputs trapped_charge_<feature> (the only place of this charge: it is per area, so the '
+                         'fields space_charge and trapped_charge leave it out) and trap_current_<feature> (q x '
+                         'electrons captured per second).',
     apply=_apply(INTERFACE_TRAPS, _TRAP_NAMES, ('density', 'density_per_energy')), validate=_validate_traps,
     grids=_GRIDS)
 

@@ -2260,6 +2260,9 @@ class DriftDiffusionCore:
         row_norm = np.where(row_norm > 0.0, row_norm, 1.0)
         data /= row_norm[pattern.slot_rows]   # a take: np.repeat by per-row counts was ~2x slower
         rhs = rhs / row_norm
+        # the resonance warning of a frequency_response (solvers.rounding) judges the driven solves, no Newton step: far
+        # from the solution carriers change by many orders of magnitude, |x| / |b| ~ 1e19 without a resonance
+        driven_residual = self.linear_solver.superlu_residual
         try:
             try:
                 solution, factor = self._factor_solve(pattern, data, rhs, components)
@@ -2273,6 +2276,7 @@ class DriftDiffusionCore:
         except RuntimeError as exc:   # SuperLU 'Factor is exactly singular', Cudss- / HostDirectSingularError
             raise ValueError(f'{self.label()}: linear solve of the Newton step failed '
                              f'({type(exc).__name__}: {exc})') from exc
+        self.linear_solver.superlu_residual = driven_residual
         back_end = self.linear_solver.back_end
         self.host_factor_bytes = None if back_end in CUDSS_BACK_ENDS else factor.host_bytes
         if unknown_scale is not None:
@@ -2794,8 +2798,10 @@ class DriftDiffusionSystem(DriftDiffusionCore):
             outputs.update({name: sites[name] for name in QUANTUM_FIELDS})
         if self.geiger is not None:
             outputs.update(self.geiger.report.fields())
-        outputs.update(self.bulk_trap_fields())
-        outputs.update({'net_doping': self.doping, 'space_charge': ELEMENTARY_CHARGE * sites['charge_density'],
+        trapped = self.bulk_trap_fields()
+        outputs.update(trapped)
+        outputs.update({'net_doping': self.doping,
+                        'space_charge': ELEMENTARY_CHARGE * sites['charge_density'] + trapped.get('trapped_charge', 0.0),
                         'recombination': np.where(free, recombination, 0.0)})
         outputs = {name: values.reshape(shape) for name, values in outputs.items()}
         for axis, field_part, electron_part, hole_part in zip('xyz', self._face_average(field),

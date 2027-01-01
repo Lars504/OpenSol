@@ -456,20 +456,28 @@ class SurfaceStates:
                 totals[feature.name] = (float(charge[index]), float(captures[index]))
         return totals
 
+    def bulk_charges(self, core, occupation) -> list:
+        """[(feature, its entries, charge [C/m^3] per site)] of every bulk_traps feature, per volume of its selected
+        semiconductor (element meshes: a node on the edge of the selection holds the share of Traps.weight)."""
+        traps, charges = self.traps, []
+        for index, feature in enumerate(self.features):
+            if feature.kind == BULK_TRAPS:
+                own = np.flatnonzero(traps.owner == index)
+                filled = occupation[own]
+                charge = ELEMENTARY_CHARGE * traps.density[own] * np.where(traps.donor[own], 1.0 - filled, -filled)
+                charges.append((feature, own, np.bincount(traps.sites[own], charge, core.n_cells)))
+        return charges
+
     def bulk_fields(self, core, occupation) -> dict:
         """{field: per site} of the bulk traps for the occupation per entry (bulk_traps.trap_field_names): the trapped
         charge [C/m^3] in the selected semiconductor and, of each of the first bulk_traps features, its own charge and
         the filled share of its traps (0 elsewhere)."""
         fields, parts = {}, []
         traps = self.traps
-        for index, feature in enumerate(self.features):
-            if feature.kind != BULK_TRAPS:
-                continue
-            own = np.flatnonzero(traps.owner == index)
-            sites, density, filled = traps.sites[own], traps.density[own], occupation[own]
-            charge = ELEMENTARY_CHARGE * density * np.where(traps.donor[own], 1.0 - filled, -filled)
+        for _, own, charge in self.bulk_charges(core, occupation):
+            sites, density = traps.sites[own], traps.density[own]
             total = np.bincount(sites, density, core.n_cells)
-            parts.append((np.bincount(sites, charge, core.n_cells), np.bincount(sites, density * filled, core.n_cells)
+            parts.append((charge, np.bincount(sites, density * occupation[own], core.n_cells)
                           / np.where(total > 0.0, total, 1.0)))
         fields['trapped_charge'] = sum(charge for charge, _ in parts)
         for number, (charge, filled) in enumerate(parts[:SHOWN_FEATURES], start=1):

@@ -579,9 +579,14 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         # element R = lumped-weighted mean of the node rates: its integral is the sum the continuity rows use
         recombination = np.where(semiconductor, (lumped * rate[sites]).sum(axis=1) / lumped.sum(axis=1), 0.0)
         # space charge: the element's own doping + the node means of P - N and of the ionisation deficit (N_D+ - N_A-)
-        # - (N_D - N_A) (0 with full ionisation)
+        # - (N_D - N_A) (0 with full ionisation), by the lumped shares: its integral is the charge of the Poisson rows
         node_charge = site_values['charge_density'] - self.doping
-        element_density = np.where(semiconductor, node_charge[sites].mean(axis=1), 0.0)
+        share = lumped / lumped.sum(axis=1)[:, None]
+        element_density = np.where(semiconductor, (share * node_charge[sites]).sum(axis=1), 0.0)
+        if self.bulk_trap_features:   # the traps of a feature in its own elements alone
+            for feature, _, charge in self.surfaces.bulk_charges(self, self.trap_occupation):
+                element_density += np.where(semiconductor & feature.mask[self.elements],
+                                            (share * charge[sites]).sum(axis=1) / ELEMENTARY_CHARGE, 0.0)
         doping = np.where(semiconductor, self.element_doping[0, self.elements] - self.element_doping[1, self.elements],
                           0.0)
         local = {'net_doping': doping, 'space_charge': ELEMENTARY_CHARGE * (element_density + doping),

@@ -78,7 +78,9 @@ A term left out of one of these places gives a wrong result or a broken balance,
   its own, or a current flows at zero bias.
 - A mobility tensor (stress) or a magnetic field leaves no single mobility per element or edge: a feature that needs one
   joins `_refuse_scalar_mobility_features`.
-- The output `space_charge` is dopants and carriers; trapped charge has its own fields. `core.scale` leaves the trap
+- The output `space_charge` is the whole free charge of the volume (carriers, dopants, bulk traps; not the polarisation),
+  as in the electric types: a new volume charge joins it in `outputs` of both core classes. Interface charge and
+  interface traps are charge per area and stay out (scalar `trapped_charge_<feature>`). `core.scale` leaves the trap
   density out: the error control of the transient adds it, else an undoped insulator with traps takes tiny steps.
 - Field release needs the field of a site (`site_field_faces`), which only tensor meshes have. It acts on a trap that the
   carrier leaves charged (electrons from donors, holes from acceptors); geiger_mode, noise and AC refuse it.

@@ -301,8 +301,8 @@ BULK_TRAP_FEATURE = FeatureType(
       'step control, so the steps grow over the slow relaxation (raise time_step, the largest step, for it). '
       'frequency_response: the occupation follows with its delay. Several features add up. Insulators: give the '
       'material a small n_intrinsic (> 0) to make it a wide-gap semiconductor; cells with n_intrinsic 0 hold no traps. '
-      'Contact cells hold none either. Output fields trapped_charge (C/m^3, all features; the output space_charge '
-      'leaves it out), trapped_charge_<k>, trap_filling_<k> of the k-th feature (the first 4); scalars '
+      'Contact cells hold none either. Output fields trapped_charge (C/m^3, all features; a part of the output '
+      'space_charge), trapped_charge_<k>, trap_filling_<k> of the k-th feature (the first 4); scalars '
       'trapped_charge_<feature> (C/m; C axisymmetric or 3D) and trap_current_<feature> (q x electrons captured per '
       'second). Not with quantum_correction.',
     apply=_apply, validate=_validate, memory_estimate=_memory, memory_estimate_context=True, grids=_GRIDS)
