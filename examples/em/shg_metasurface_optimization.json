@@ -1,0 +1,91 @@
+{
+  "title": "Inverse-designed layer for second harmonic in a thin film (1550 to 775 nm, nonlinear FDFD)",
+  "description": "Lets the optimiser shape a patterned layer on a thin lithium niobate film so that as much 1550 nm light as possible turns into its second harmonic at 775 nm.\n\n### Model\n- One period (`em_fdfd_nonlinear`, E_z out of the plane), repeated without end along y; the light runs along x. Air, the patterned layer (0.8 um), the film (0.3 um, optic axis along z, d33 = 25 pm/V), silica.\n- The period of 0.5 um is shorter than the harmonic wavelength in silica (0.53 um), so both colours leave only straight on and straight back.\n- `pump` (`line_source`) sends in the light from the left; channel `sh` is the second harmonic. The pump is taken as unchanged by the conversion (undepleted).\n- `design` (`design_region`): every cell of the layer has a density between 0 (air) and 1 (silicon nitride, permittivity 4), one half at the start. The filter removes details below `filter_r`, the projection makes the cells all or nothing.\n- `bar`, a nitride bar on the film, is not designed. It gives the layer a first structure along y: in a layer without any, every row of cells gets the same gradient, and rounding alone would decide where a pattern starts.\n- Objective `sh_flux`: power at 775 nm that leaves into the silica, per metre along z. The gradient runs back through both colours: one more solve for each, however many cells there are.\n- `robust` worst: each step also solves a slightly thinner and a slightly thicker pattern and improves the worst of the three.\n\n### What to look at\n- Result of `design`: objective and grayness over the iterations, 3 stages with a growing sharpness of the projection.\n- Field `nl.design_density` over the iterations.\n\n### Derived values tab\n- `P_sh`: harmonic power of the final layer, twice that of the layer as it starts.\n- Reference `P_limit`: the best a layer can do without a resonance of its own. The pump in the film follows from the pump that gets through, so the layer should let all of it pass, and it should send the harmonic that starts backwards forwards again, in step: one standing wave of each colour in a film with a perfect mirror for the harmonic in front. The integral over the film gives 8.55e-4 W/m. The design reaches it; on this mesh it ends 3 % above, with cells half as large 0.5 %.\n\n### Why robust\nWithout it (`robust` none) the optimiser sooner or later finds a guided wave of the harmonic in the layer and climbs onto it: many times the power at 1550.0 nm, and less than the plain result 1 nm beside it. No sample would hit that.\n\n### Notes\n- The script `shg_custom_design_loop.py` starts from this file and writes the optimisation loop itself: second harmonic per hot spot in the film.\n- The permittivities are the same at both colours; the film is far thinner than the coherence length, so their dispersion hardly matters. `void_material` and `solid_material` of `design` take the materials of the library with their dispersion.\n- `sigma_e` of film and silica is the absorption measured in bulk at 1550 nm (at most 0.053 and 4.6e-5 per metre, arXiv:1707.02028 and arXiv:2111.00105).\n- Ridges instead of a free shape, with the spectrum of a resonance: example `second_harmonic_metasurface`.\n- About 6 s.",
+  "version": 2,
+  "parameters": [
+    {"name": "wavelength", "expression": "1550*nm", "description": "vacuum wavelength of the pump [m]"},
+    {"name": "A_p", "expression": 10000000.0,
+     "description": "amplitude of the pump wave [V/m]; the harmonic power grows as its fourth power"},
+    {"name": "d33", "expression": 2.5e-11, "description": "nonlinear coefficient d33 of the film [m/V]"},
+    {"name": "eps_low", "expression": 1.0, "description": "relative permittivity of an empty design cell (air)"},
+    {"name": "eps_high", "expression": 4.0,
+     "description": "relative permittivity of a full design cell (silicon nitride)"},
+    {"name": "filter_r", "expression": "60*nm",
+     "description": "radius of the density filter [m]: about the smallest detail of the design"},
+    {"name": "dx_cell", "expression": "25*nm", "description": "cell size [m]; the layers are whole numbers of cells"},
+    {"name": "P_limit", "expression": "8.55e-4*(A_p/1e7)**4*(d33/25e-12)**2",
+     "description": "harmonic power of an ideal layer without resonance [W/m], for this wavelength, film and period (description)"}
+  ],
+  "domain": {"size_x": "5*um", "size_y": "0.5*um", "size_z": null, "coordinates": "cartesian", "radius_min": 0.0,
+    "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [
+    {"name": "design", "kind": "rectangle", "params": {"x0": 1.5e-06, "y0": 0.0, "x1": 2.3e-06, "y1": 2.5e-07}},
+    {"name": "design_before_bar", "kind": "rectangle",
+     "params": {"x0": 1.5e-06, "y0": 2.5e-07, "x1": 2.2e-06, "y1": 5e-07}},
+    {"name": "bar", "kind": "rectangle", "params": {"x0": 2.2e-06, "y0": 2.5e-07, "x1": 2.3e-06, "y1": 5e-07}},
+    {"name": "film", "kind": "rectangle", "params": {"x0": 2.3e-06, "y0": 0.0, "x1": 2.6e-06, "y1": 5e-07}},
+    {"name": "substrate", "kind": "rectangle", "params": {"x0": 2.6e-06, "y0": 0.0, "x1": 5e-06, "y1": 5e-07}},
+    {"name": "source_line", "kind": "line", "params": {"x0": 5.1e-07, "y0": 0.0, "x1": 5.1e-07, "y1": 5e-07}},
+    {"name": "objective_line", "kind": "line", "params": {"x0": 4.01e-06, "y0": 0.0, "x1": 4.01e-06, "y1": 5e-07}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "nitride", "library": null, "properties": {"eps_r": "eps_high", "sigma_e": 0.0}, "dispersion": null,
+     "selection": ["bar"]},
+    {"name": "lithium_niobate_e", "library": null, "properties": {"eps_r": 4.58, "sigma_e": 0.000301},
+     "dispersion": null, "selection": ["film"]},
+    {"name": "silica", "library": null, "properties": {"eps_r": 2.1, "sigma_e": 1.77e-07}, "dispersion": null,
+     "selection": ["substrate"]}
+  ],
+  "physics": [
+    {
+      "name": "nl",
+      "type": "em_fdfd_nonlinear",
+      "settings": {"bc_y_lo": "periodic", "bc_y_hi": "periodic"},
+      "features": [
+        {"name": "p", "type": "harmonic_channel", "selection": [],
+         "params": {"definition": "wavelength", "wavelength": "wavelength", "polarization": "ez"}, "enabled": true},
+        {"name": "sh", "type": "harmonic_channel", "selection": [],
+         "params": {"definition": "combination", "combination": "2 p", "polarization": "ez"}, "enabled": true},
+        {"name": "ln_chi2", "type": "chi2_medium", "selection": ["film"],
+         "params": {"crystal_class": "3m", "d33": "d33", "orientation": "z_cut"}, "enabled": true},
+        {"name": "pump", "type": "line_source", "selection": ["source_line"],
+         "params": {"channel": "p", "amplitude": "A_p", "phase": 0.0}, "enabled": true},
+        {"name": "sh_flux", "type": "adjoint_objective", "selection": ["objective_line"],
+         "params": {"channel": "sh", "quantity": "flux", "weight": 1.0}, "enabled": true},
+        {"name": "design", "type": "design_region", "selection": ["design", "design_before_bar"],
+         "params": {"eps_min": "eps_low", "eps_max": "eps_high", "initial_density": 0.5, "filter_radius": "filter_r",
+           "projection_beta": 8.0, "projection_eta": 0.5},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "mesh", "kind": "tensor", "mode": "uniform", "dx": "dx_cell", "max_ratio": null, "wavelength_min": null,
+     "points_per_wavelength": null, "refinements": [], "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null,
+     "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1,
+     "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "optimization",
+    "settings": {"max_iterations": 15, "tolerance": 1e-06, "continuation_stages": 3, "beta_growth": 2.0,
+      "robust": "worst"},
+    "stored_fields": [], "sweep": null, "stored_cuts": [], "adaptation": null, "estimation": null, "solved_physics": [],
+    "parameter_study": null},
+  "derived_values": [
+    {"name": "P_sh", "expression": "value", "selection": [], "operation": "max", "source": "nl.sh_flux", "at": null,
+     "reference": "P_limit", "tolerance": 0.06, "window": [], "wavelength": null, "fit": "", "degree": 1, "point": "",
+     "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}
