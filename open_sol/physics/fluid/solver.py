@@ -852,7 +852,7 @@ class FluidPhysics(PhysicsSolver):
             backward = self._step_arguments(second, first, STORE_BOUNDARY)
             if self.use_step_graphs and silent_steps >= 2:
                 def block_of(count):
-                    def block():   # fixed arguments, no sync, no allocation, no timed profiler part
+                    def block():   # fixed arguments, no sync, no allocation, no timed span
                         for index in range(count):
                             kernel(*launch, backward if index % 2 else forward)
                     return block

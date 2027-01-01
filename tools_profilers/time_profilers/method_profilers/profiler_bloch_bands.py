@@ -31,8 +31,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from _common import Report, argument_parser, timed_repeats
-from tools_profilers.time_profilers import runners
+from _common import Report, argument_parser, clock, timed_repeats
 
 PERIOD = 0.5e-6                     # a [m]
 EPS = 8.9                           # rods and ellipsoids, in vacuum
@@ -215,10 +214,10 @@ def full_pass(crystal, path) -> FullPass:
     with study_scope():
         for index, wave_vector in enumerate(path):
             reset_external_high_water()   # as at the start of every build: the plan of the one before is freed
-            started = runners._clock(backend)
+            started = clock(backend)
             solver = crystal.solver(wave_vector)
             solve = solver.solve_eigenfrequencies(N_BANDS + EXTRA_MODES)
-            seconds.append(runners._clock(backend) - started)
+            seconds.append(clock(backend) - started)
             del solver
             gc.collect()   # its device arrays go before the next one is built, as with a closed session; not timed
             eigen_seconds += solve.info['seconds']

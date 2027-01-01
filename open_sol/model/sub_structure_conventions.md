@@ -980,8 +980,6 @@ Masks and paint order:
   a missed unit reuses a stale pass. A check that starts a trace inside a self-test takes another tool id.
 - Gap: a plain class used only through attributes of an instance that was built outside the trace.
 - A new optional package or external program that changes results joins `environment_key` (every case then reruns once).
-- The case profilers call `code_units` with other keywords: keep its defaults those of the selftest. run_all_profilers
-  loads the file alone, so it imports nothing from the package at module level.
 - The store of parsed units is keyed by the hash of this file: a unit rule kept elsewhere must enter `_units_store_key`.
 - A new run path goes through start / finish of `_SelftestPlan`, else numbering and time estimates drift.
 - `SelfTestCase.backends`: without a usable GPU the check gets only the cpu runs, so a cpu-vs-gpu check must cope. A

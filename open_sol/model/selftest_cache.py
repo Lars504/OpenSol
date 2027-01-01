@@ -344,16 +344,15 @@ class DependencyTrace:
         return code_units(self._codes)
 
 
-def code_units(codes, keep=None, module_refs=True, second_hop=True):
+def code_units(codes):
     """Unit ids 'path::name' of run code objects [(code, module name of its globals, None: looked up)]: the units whose
-    code ran, MODULE_UNIT of every touched file and the units the run code names; module_refs: also the units a touched
-    file's MODULE_UNIT names; second_hop: those named units name in turn. keep(path) False drops a file like the
-    untracked ones (no unit, its names not followed); the case profilers' narrower dependency set."""
+    code ran, MODULE_UNIT of every touched file, the units that the run code and those MODULE_UNITs name, and the units
+    these name in turn. Untracked files give no unit and their names are not followed."""
     files = package_units()
     module_names = _module_names()
 
     def kept(path):
-        return path is not None and not _untracked(path) and (keep is None or keep(path))
+        return path is not None and not _untracked(path)
     executed, named, touched = set(), set(), {}
     for code, module_name in codes:
         path = _package_path(code.co_filename)
@@ -367,23 +366,22 @@ def code_units(codes, keep=None, module_refs=True, second_hop=True):
         named |= _unit_refs(path, module_name, frozenset(code.co_names + code.co_varnames + code.co_freevars))
     for path, module_name in touched.items():
         named.add((path, MODULE_UNIT))
-        if module_refs and path in files:
+        if path in files:
             named |= _unit_refs(path, module_name, files[path].refs[MODULE_UNIT])
         folder = _DATA_FOLDER_READERS.get(path)
         if folder is not None:
             named |= {(data_path, MODULE_UNIT) for data_path in files if data_path.startswith(folder)}
-    second = set()
-    if second_hop:   # the units named units name; past that hop only through numba dispatchers (njit chains)
-        frontier, first_hop = named - executed, True
-        while frontier:
-            found = set()
-            for path, unit in frontier:
-                if (unit != MODULE_UNIT and path in files and unit in files[path].refs and kept(path)
-                        and (first_hop or _compiled_unit(module_names.get(path), unit))):
-                    found |= _unit_refs(path, module_names.get(path), files[path].refs[unit])
-            frontier = found - executed - named - second
-            second |= frontier
-            first_hop = False
+    # the units named units name; past that hop only through numba dispatchers (njit chains)
+    second, frontier, first_hop = set(), named - executed, True
+    while frontier:
+        found = set()
+        for path, unit in frontier:
+            if (unit != MODULE_UNIT and path in files and unit in files[path].refs and kept(path)
+                    and (first_hop or _compiled_unit(module_names.get(path), unit))):
+                found |= _unit_refs(path, module_names.get(path), files[path].refs[unit])
+        frontier = found - executed - named - second
+        second |= frontier
+        first_hop = False
     return {f'{path}::{unit}' for path, unit in executed | named | second if kept(path)}
 
 
@@ -515,8 +513,8 @@ class SelftestCache:
 
     def _read(self):
         """Take in the file, except the keys that this process changed."""
-        from ..core.shared_file import file_version   # here, not at import: run_all_profilers
-        from ..io.results_io import read_json                # loads this file on its own
+        from ..core.shared_file import file_version
+        from ..io.results_io import read_json
         version = file_version(self.path)
         if version is None or version == self._version:
             return
