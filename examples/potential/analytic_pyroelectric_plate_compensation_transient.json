@@ -1,230 +1,73 @@
 {
- "title": "Pyroelectric plate that loses its field: traps and charge from the air (electric currents, transient, analytic)",
- "description": "A crystal plate such as z-cut lithium niobate, warmed by one degree, shows a strong electric field. Afterwards the field dies away over minutes to days: charge moves between defects inside the crystal, and ions of the air settle on its free face. Both are modelled and checked against the closed-form decay.\n\n### Model\n- `electric_currents_transient` on planar triangles (linear elements); a plate with its polar axis along y, `holder` (ground) below, the upper face free; the sides insulated, so the problem is 1D.\n- `warming`: the temperature rises by `dT` during the first `t_ramp` = 1 s. Material: `pyroelectric_y`.\n- Inside: `trap_dark_conductivity` with many traps (`trap_carrier` = electrons): electrons that heat frees from defects and that other defects catch. The charge ends in thin layers at the two faces.\n- Outside: `air`, a `surface_compensation` of the upper face with the time constant `tau_air`.\n- Round made-up values; measure your own conductivity and time constant, they differ by orders of magnitude.\n\n### Analytic\n- eps0 eps dE/dt = -p dT/dt - sigma E - eps0 eps E / tau_air, as long as the traps are far from used up.\n- After the ramp E(t) = -(p dT / (eps0 eps)) (tau / t_ramp) (exp(t_ramp / tau) - 1) exp(-t / tau), 1 / tau = sigma / (eps0 eps) + 1 / tau_air.\n\n### Probes tab\n`free_face` is the potential of the upper face, V = -E d, with the dashed `free_face_exact`.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `V_check` | potential one tau after the start [V] | 2e-3 (time scheme) |\n| `V_end` | the same shortly before the end [V] | 1e-2 (time scheme, over 4 tau) |\n\n### Notes\nRuns in some seconds on the cpu. Things to try: lower `N_traps` to 1e21 and look at `trap_used_share` and the field `trap_charge` (the charge layers grow into the plate and keep a voltage), or write `sigma_dark` as an expression of the temperature of a heat physics.",
- "version": 1,
- "parameters": [
-  {
-   "name": "p_pyro",
-   "expression": -8e-05,
-   "description": "pyroelectric coefficient along the polar axis [C/(m^2 K)]"
-  },
-  {
-   "name": "dT",
-   "expression": 1.0,
-   "description": "temperature rise [K]"
-  },
-  {
-   "name": "t_ramp",
-   "expression": 1.0,
-   "description": "duration of the rise [s]: also written in the waveform of `warming` (waveforms take numbers only)"
-  },
-  {
-   "name": "eps_r",
-   "expression": 28.0,
-   "description": "static relative permittivity along the polar axis"
-  },
-  {
-   "name": "sigma_dark",
-   "expression": 1e-13,
-   "description": "dark conductivity of the electrons freed from traps [S/m]"
-  },
-  {
-   "name": "tau_air",
-   "expression": 5000.0,
-   "description": "time in which the air alone cancels the surface charge [s]"
-  },
-  {
-   "name": "N_traps",
-   "expression": 1e+25,
-   "description": "trap density [1/m^3]"
-  },
-  {
-   "name": "N_filled",
-   "expression": 4e+24,
-   "description": "traps that hold an electron in the uncharged crystal [1/m^3]"
-  },
-  {
-   "name": "d",
-   "expression": "100*um",
-   "description": "thickness of the plate [m]"
-  },
-  {
-   "name": "tau",
-   "expression": "1/(sigma_dark/(eps0_const*eps_r) + 1/tau_air)",
-   "description": "decay time of the field [s]; derived"
-  },
-  {
-   "name": "V_0",
-   "expression": "p_pyro*dT*d/(eps0_const*eps_r)*tau/t_ramp*(exp(t_ramp/tau) - 1)",
-   "description": "potential of the free face, extrapolated to t = 0 [V]; derived"
-  },
-  {
-   "name": "t_end",
-   "expression": "4*tau",
-   "description": "study duration [s]"
-  },
-  {
-   "name": "t_last",
-   "expression": "3.9*tau",
-   "description": "time of the derived value V_end, inside the sampled range [s]"
-  }
- ],
- "domain": {
-  "size_x": "d/10",
-  "size_y": "d"
- },
- "geometry": [
-  {
-   "name": "crystal",
-   "kind": "rectangle",
-   "params": {
-    "x0": 0.0,
-    "y0": 0.0,
-    "x1": "d/10",
-    "y1": "d"
-   }
-  },
-  {
-   "name": "upper",
-   "kind": "point",
-   "params": {
-    "x": "d/20",
-    "y": "d"
-   }
-  }
- ],
- "selections": [],
- "materials": [
-  {
-   "name": "crystal",
-   "library": null,
-   "properties": {
-    "eps_dc": "eps_r",
-    "pyroelectric_y": "p_pyro",
-    "trap_density": "N_traps",
-    "trap_filled_density": "N_filled",
-    "trap_dark_conductivity": "sigma_dark",
-    "trap_temperature": 293.15
-   },
-   "dispersion": null,
-   "selection": [
-    "crystal"
-   ]
-  }
- ],
- "physics": [
-  {
-   "name": "currents",
-   "type": "electric_currents_transient",
-   "settings": {
-    "time_step": "tau/20",
-    "time_scheme": "bdf2",
-    "adaptive_time_step": true,
-    "time_tolerance": 0.0001,
-    "discretization": "linear",
-    "trap_carrier": "electrons"
-   },
-   "features": [
-    {
-     "name": "holder",
-     "type": "ground",
-     "selection": [
-      "y_lo"
-     ],
-     "params": {},
-     "enabled": true
-    },
-    {
-     "name": "warming",
-     "type": "temperature_change",
-     "selection": [
-      "crystal"
-     ],
-     "params": {
-      "delta_T": "dT",
-      "waveform": "PWL(0 0 1 1)"
-     },
-     "enabled": true
-    },
-    {
-     "name": "air",
-     "type": "surface_compensation",
-     "selection": [
-      "y_hi"
-     ],
-     "params": {
-      "time_constant": "tau_air"
-     },
-     "enabled": true
-    },
-    {
-     "name": "free_face",
-     "type": "probe",
-     "selection": [
-      "upper"
-     ],
-     "params": {
-      "component": "V"
-     },
-     "enabled": true
-    }
-   ],
-   "every": 1,
-   "solvers": {}
-  }
- ],
- "couplings": [],
- "meshes": [
-  {
-   "name": "triangles",
-   "kind": "triangles",
-   "mode": "uniform",
-   "dx": "d/20"
-  }
- ],
- "solvers": [],
- "solver_defaults": {
-  "backend": "cpu"
- },
- "study": {
-  "type": "time_dependent",
-  "settings": {
-   "duration": "t_end",
-   "output_interval": "t_end/6"
-  },
-  "stored_fields": [
-   "currents.V",
-   "currents.trap_charge"
+  "title": "Pyroelectric plate that loses its field: traps and charge from the air (electric currents, transient, analytic)",
+  "description": "A crystal plate such as z-cut lithium niobate, warmed by one degree, shows a strong electric field. Afterwards the field dies away over minutes to days: charge moves between defects inside the crystal, and ions of the air settle on its free face. Both are modelled and checked against the closed-form decay.\n\n### Model\n- `electric_currents_transient` on planar triangles (linear elements); a plate with its polar axis along y, `holder` (ground) below, the upper face free; the sides insulated, so the problem is 1D.\n- `warming`: the temperature rises by `dT` during the first `t_ramp` = 1 s. Material: `pyroelectric_y`.\n- Inside: `trap_dark_conductivity` with many traps (`trap_carrier` = electrons): electrons that heat frees from defects and that other defects catch. The charge ends in thin layers at the two faces.\n- Outside: `air`, a `surface_compensation` of the upper face with the time constant `tau_air`.\n- Round made-up values; measure your own conductivity and time constant, they differ by orders of magnitude.\n\n### Analytic\n- eps0 eps dE/dt = -p dT/dt - sigma E - eps0 eps E / tau_air, as long as the traps are far from used up.\n- After the ramp E(t) = -(p dT / (eps0 eps)) (tau / t_ramp) (exp(t_ramp / tau) - 1) exp(-t / tau), 1 / tau = sigma / (eps0 eps) + 1 / tau_air.\n\n### Probes tab\n`free_face` is the potential of the upper face, V = -E d, with the dashed `free_face_exact`.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `V_check` | potential one tau after the start [V] | 2e-3 (time scheme) |\n| `V_end` | the same shortly before the end [V] | 1e-2 (time scheme, over 4 tau) |\n\n### Notes\nRuns in some seconds on the cpu. Things to try: lower `N_traps` to 1e21 and look at `trap_used_share` and the field `trap_charge` (the charge layers grow into the plate and keep a voltage), or write `sigma_dark` as an expression of the temperature of a heat physics.",
+  "version": 1,
+  "parameters": [
+    {"name": "p_pyro", "expression": -8e-05,
+     "description": "pyroelectric coefficient along the polar axis [C/(m^2 K)]"},
+    {"name": "dT", "expression": 1.0, "description": "temperature rise [K]"},
+    {"name": "t_ramp", "expression": 1.0,
+     "description": "duration of the rise [s]: also written in the waveform of `warming` (waveforms take numbers only)"},
+    {"name": "eps_r", "expression": 28.0, "description": "static relative permittivity along the polar axis"},
+    {"name": "sigma_dark", "expression": 1e-13,
+     "description": "dark conductivity of the electrons freed from traps [S/m]"},
+    {"name": "tau_air", "expression": 5000.0,
+     "description": "time in which the air alone cancels the surface charge [s]"},
+    {"name": "N_traps", "expression": 1e+25, "description": "trap density [1/m^3]"},
+    {"name": "N_filled", "expression": 4e+24,
+     "description": "traps that hold an electron in the uncharged crystal [1/m^3]"},
+    {"name": "d", "expression": "100*um", "description": "thickness of the plate [m]"},
+    {"name": "tau", "expression": "1/(sigma_dark/(eps0_const*eps_r) + 1/tau_air)",
+     "description": "decay time of the field [s]; derived"},
+    {"name": "V_0", "expression": "p_pyro*dT*d/(eps0_const*eps_r)*tau/t_ramp*(exp(t_ramp/tau) - 1)",
+     "description": "potential of the free face, extrapolated to t = 0 [V]; derived"},
+    {"name": "t_end", "expression": "4*tau", "description": "study duration [s]"},
+    {"name": "t_last", "expression": "3.9*tau",
+     "description": "time of the derived value V_end, inside the sampled range [s]"}
   ],
-  "sweep": null
- },
- "derived_values": [
-  {
-   "name": "V_check",
-   "expression": "values",
-   "selection": [],
-   "operation": "at",
-   "source": "currents.free_face",
-   "at": "tau",
-   "reference": "V_0*exp(-1)",
-   "tolerance": 0.002
-  },
-  {
-   "name": "V_end",
-   "expression": "values",
-   "selection": [],
-   "operation": "at",
-   "source": "currents.free_face",
-   "at": "t_last",
-   "reference": "V_0*exp(-t_last/tau)",
-   "tolerance": 0.01
-  }
- ],
- "analytic_curves": [
-  {
-   "name": "free_face_exact",
-   "target": "currents.free_face",
-   "expression": "V_0*exp(-t/tau)*(t > t_ramp)"
-  }
- ]
+  "domain": {"size_x": "d/10", "size_y": "d"},
+  "geometry": [
+    {"name": "crystal", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "d/10", "y1": "d"}},
+    {"name": "upper", "kind": "point", "params": {"x": "d/20", "y": "d"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "crystal", "library": null,
+     "properties": {"eps_dc": "eps_r", "pyroelectric_y": "p_pyro", "trap_density": "N_traps",
+       "trap_filled_density": "N_filled", "trap_dark_conductivity": "sigma_dark", "trap_temperature": 293.15},
+     "dispersion": null, "selection": ["crystal"]}
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents_transient",
+      "settings": {"time_step": "tau/20", "time_scheme": "bdf2", "adaptive_time_step": true, "time_tolerance": 0.0001,
+        "discretization": "linear", "trap_carrier": "electrons"},
+      "features": [
+        {"name": "holder", "type": "ground", "selection": ["y_lo"], "params": {}, "enabled": true},
+        {"name": "warming", "type": "temperature_change", "selection": ["crystal"],
+         "params": {"delta_T": "dT", "waveform": "PWL(0 0 1 1)"}, "enabled": true},
+        {"name": "air", "type": "surface_compensation", "selection": ["y_hi"], "params": {"time_constant": "tau_air"},
+         "enabled": true},
+        {"name": "free_face", "type": "probe", "selection": ["upper"], "params": {"component": "V"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "d/20"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": "t_end/6"},
+    "stored_fields": ["currents.V", "currents.trap_charge"], "sweep": null},
+  "derived_values": [
+    {"name": "V_check", "expression": "values", "selection": [], "operation": "at", "source": "currents.free_face",
+     "at": "tau", "reference": "V_0*exp(-1)", "tolerance": 0.002},
+    {"name": "V_end", "expression": "values", "selection": [], "operation": "at", "source": "currents.free_face",
+     "at": "t_last", "reference": "V_0*exp(-t_last/tau)", "tolerance": 0.01}
+  ],
+  "analytic_curves": [
+    {"name": "free_face_exact", "target": "currents.free_face", "expression": "V_0*exp(-t/tau)*(t > t_ramp)"}
+  ]
 }

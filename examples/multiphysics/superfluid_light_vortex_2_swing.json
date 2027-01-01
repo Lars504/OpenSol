@@ -3,235 +3,60 @@
   "description": "A glass disk swings on a thin post under a superfluid film. A vortex in the film turns the direction of the swing, as the earth turns that of a pendulum. The vortices are those that the pulse of light in file 1 of 2 (`superfluid_light_vortex_1_pulse`) leaves behind.\n\n### Model\n- Left: half of a cut through the disk on its post, axis on the left. `r_post` tunes the swing (71 kHz by itself) close to the wave of the film (77 kHz), so that both move together. Right: the same disk seen from above, with the film.\n- `ride`: the coupling of solid and film.\n- `vortices`: the two places typed from the table `left` of file 1.\n- `swing`: each of the two joint waves is let go along x with an amplitude of 0.1 nm (about three times the thermal motion at 0.3 K) and followed for 3 ms. `swing_numbers` has the numbers, `split` the splitting of the resonances, `losses` what damps each of them.\n\n### Result (Curves & tables tab, 5 s on the cpu)\n\n| Joint wave | share of the solid | splitting | line width | swing turned in 3 ms |\n|---|---|---|---|---|\n| 78.8 kHz, mostly film | 0.19 | 520 Hz | 112 Hz | 281 deg |\n| 69.4 kHz, mostly solid | 0.81 | 102 Hz | 49 Hz | 55 deg |\n\n- **Both show the vortex**: the splitting is 4.6 and 2.1 times the line width, `resolved` = yes. The swing falls to 0.35 and 0.63 of its start meanwhile.\n- A force that shakes the disk along x moves it along y as well: 0.96 and 0.81 of the motion along x, on the peak (`response_tensor` in a frequency_response study).\n- One vortex in the middle would split the lines by 1126 and 202 Hz. Those of the pulse give 0.46 and 0.50 of that, their angular momentum is 0.59.\n\n### Where the damping comes from\n- The film: solved. The wave leaves its entropy behind and gets warmer and colder by turns; the heat goes into the solid (`film_temperature`, `evaporation`, `substrate_conductance` as in file 1). The table `losses` shows it: this heat alone gives the upper line Q = 750, the lower one 3400; evaporation is nothing at 0.3 K. How well heat gets into the solid (`G_solid`) is typed.\n- The glass, `Q_glass`: typed, measured at 90 kHz on silica (arXiv:cond-mat/9912191), 1 / Q = pi C / 2 with C = 3.1e-4.\n\n### Typed or left out\n- What makes the vortices in file 1 is typed there: speed of release at the edge, friction and its law, the share of the heat that goes to the film, and that only the rough edge releases vortices.\n- **The waves left at the end of file 1 (10 nm) are not carried over.** In an experiment they must fade first, which takes milliseconds.\n- The vortices stay where they are.\n- The film covers the upper face only. With film on the rim and the underside too the first line splits by about 1150 Hz (`superfluid_film_axisymmetric`).\n- **The post is perfectly round here.** A post that is 1 % wider along one direction splits the swing by itself by about 1 % x frequency x share of the solid: 150 Hz for the first line and 570 Hz for the second. That hides a vortex in the second line, not in the first.\n\n### Try\n- `r_post` = 72 nm: shares 0.38 and 0.62. 66 nm: the upper line is nearly the film alone.\n- **Take the vortices from your own pulse:** run file 1 with `python -m open_sol run`, then disable `vortices` and enable `from_pulse`. `time` in it takes an earlier moment of that run.",
   "version": 2,
   "parameters": [
-    {
-      "name": "R_disk",
-      "expression": "3*um",
-      "description": "radius of the disk [m]"
-    },
-    {
-      "name": "x_mid",
-      "expression": "2.4*R_disk",
-      "description": "middle of the disk seen from above, x [m]; the same in both files"
-    },
-    {
-      "name": "y_mid",
-      "expression": "1.2*R_disk",
-      "description": "the same, y [m]"
-    },
-    {
-      "name": "d_film",
-      "expression": "20*nm",
-      "description": "mean thickness of the helium film [m]"
-    },
-    {
-      "name": "T_film",
-      "expression": 0.3,
-      "description": "temperature [K]"
-    },
-    {
-      "name": "d_ret",
-      "expression": "23*nm",
-      "description": "retardation length of the attraction [m]: weaker than 1/h^3 in a thick film"
-    },
-    {
-      "name": "h_disk",
-      "expression": "0.3*um",
-      "description": "thickness of the disk [m]"
-    },
-    {
-      "name": "r_post",
-      "expression": "70*nm",
-      "description": "radius of the post [m]: it tunes the swing to the wave of the film"
-    },
-    {
-      "name": "h_post",
-      "expression": "10*um",
-      "description": "length of the post [m]"
-    },
-    {
-      "name": "Q_glass",
-      "expression": 2050.0,
-      "description": "quality factor of silica at 0.3 K and 90 kHz, from measurements"
-    },
-    {
-      "name": "G_solid",
-      "expression": 13.5,
-      "description": "heat conductance into the solid at T_film [W/(m^2 K)]; typed, as in file 1"
-    },
-    {
-      "name": "a_swing",
-      "expression": "0.1*nm",
-      "description": "amplitude of the swing at the start [m]"
-    },
-    {
-      "name": "t_swing",
-      "expression": "3e-3",
-      "description": "how long it is followed [s]"
-    }
+    {"name": "R_disk", "expression": "3*um", "description": "radius of the disk [m]"},
+    {"name": "x_mid", "expression": "2.4*R_disk",
+     "description": "middle of the disk seen from above, x [m]; the same in both files"},
+    {"name": "y_mid", "expression": "1.2*R_disk", "description": "the same, y [m]"},
+    {"name": "d_film", "expression": "20*nm", "description": "mean thickness of the helium film [m]"},
+    {"name": "T_film", "expression": 0.3, "description": "temperature [K]"},
+    {"name": "d_ret", "expression": "23*nm",
+     "description": "retardation length of the attraction [m]: weaker than 1/h^3 in a thick film"},
+    {"name": "h_disk", "expression": "0.3*um", "description": "thickness of the disk [m]"},
+    {"name": "r_post", "expression": "70*nm",
+     "description": "radius of the post [m]: it tunes the swing to the wave of the film"},
+    {"name": "h_post", "expression": "10*um", "description": "length of the post [m]"},
+    {"name": "Q_glass", "expression": 2050.0,
+     "description": "quality factor of silica at 0.3 K and 90 kHz, from measurements"},
+    {"name": "G_solid", "expression": 13.5,
+     "description": "heat conductance into the solid at T_film [W/(m^2 K)]; typed, as in file 1"},
+    {"name": "a_swing", "expression": "0.1*nm", "description": "amplitude of the swing at the start [m]"},
+    {"name": "t_swing", "expression": "3e-3", "description": "how long it is followed [s]"}
   ],
-  "domain": {
-    "size_x": "3.6*R_disk",
-    "size_y": "h_post + 2*h_disk",
-    "size_z": null,
-    "coordinates": "cartesian",
-    "radius_min": 0.0,
-    "angle_min": 0.0,
-    "angle_wrap": "none"
-  },
+  "domain": {"size_x": "3.6*R_disk", "size_y": "h_post + 2*h_disk", "size_z": null, "coordinates": "cartesian",
+    "radius_min": 0.0, "angle_min": 0.0, "angle_wrap": "none"},
   "geometry": [
-    {
-      "name": "plate",
-      "kind": "rectangle",
-      "params": {
-        "x0": 0.0,
-        "y0": "h_post",
-        "x1": "R_disk",
-        "y1": "h_post + h_disk"
-      }
-    },
-    {
-      "name": "post",
-      "kind": "rectangle",
-      "params": {
-        "x0": 0.0,
-        "y0": 0.0,
-        "x1": "r_post",
-        "y1": "h_post"
-      }
-    },
-    {
-      "name": "disk",
-      "kind": "circle",
-      "params": {
-        "cx": "x_mid",
-        "cy": "y_mid",
-        "r": "R_disk"
-      }
-    }
+    {"name": "plate", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": "h_post", "x1": "R_disk", "y1": "h_post + h_disk"}},
+    {"name": "post", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "r_post", "y1": "h_post"}},
+    {"name": "disk", "kind": "circle", "params": {"cx": "x_mid", "cy": "y_mid", "r": "R_disk"}}
   ],
   "selections": [],
   "materials": [
-    {
-      "name": "silica",
-      "library": "silica",
-      "properties": {
-        "mechanical_loss_factor": "1/Q_glass"
-      },
-      "dispersion": null,
-      "selection": [
-        "plate",
-        "post"
-      ]
-    }
+    {"name": "silica", "library": "silica", "properties": {"mechanical_loss_factor": "1/Q_glass"}, "dispersion": null,
+     "selection": ["plate", "post"]}
   ],
   "physics": [
     {
       "name": "film",
       "type": "superfluid_film",
-      "settings": {
-        "temperature": "T_film",
-        "gravity": 0.0,
-        "mean_thickness": "d_film",
-        "retardation_length": "d_ret",
-        "film_ends_at_edge": true,
-        "target_frequency": "77*kHz"
-      },
+      "settings": {"temperature": "T_film", "gravity": 0.0, "mean_thickness": "d_film", "retardation_length": "d_ret",
+        "film_ends_at_edge": true, "target_frequency": "77*kHz"},
       "features": [
-        {
-          "name": "coating",
-          "type": "film",
-          "selection": [
-            "disk"
-          ],
-          "params": {
-            "alpha_vdw": 2.6e-24
-          },
-          "enabled": true
-        },
-        {
-          "name": "warmth",
-          "type": "film_temperature",
-          "selection": [],
-          "params": {},
-          "enabled": true
-        },
-        {
-          "name": "contact",
-          "type": "substrate_conductance",
-          "selection": [
-            "disk"
-          ],
-          "params": {
-            "conductance": "G_solid"
-          },
-          "enabled": true
-        },
-        {
-          "name": "gas",
-          "type": "evaporation",
-          "selection": [],
-          "params": {},
-          "enabled": true
-        },
-        {
-          "name": "vortices",
-          "type": "vortex",
-          "selection": [],
-          "params": {
-            "quantum_number": 1,
-            "positions": [
-              [
-                8.6167e-06,
-                4.9635e-06
-              ],
-              [
-                5.0211e-06,
-                5.6248e-06
-              ]
-            ]
-          },
-          "enabled": true
-        },
-        {
-          "name": "from_pulse",
-          "type": "earlier_vortices",
-          "selection": [],
-          "params": {
-            "start_from": "superfluid_light_vortex_1_pulse_out"
-          },
-          "enabled": false
-        },
-        {
-          "name": "split",
-          "type": "vortex_splitting",
-          "selection": [],
-          "params": {},
-          "enabled": true
-        },
-        {
-          "name": "swing",
-          "type": "swing",
-          "selection": [],
-          "params": {
-            "start_amplitude": "a_swing",
-            "duration": "t_swing"
-          },
-          "enabled": true
-        },
-        {
-          "name": "swing_numbers",
-          "type": "swing_table",
-          "selection": [],
-          "params": {},
-          "enabled": true
-        },
-        {
-          "name": "losses",
-          "type": "loss_table",
-          "selection": [],
-          "params": {},
-          "enabled": true
-        }
+        {"name": "coating", "type": "film", "selection": ["disk"], "params": {"alpha_vdw": 2.6e-24}, "enabled": true},
+        {"name": "warmth", "type": "film_temperature", "selection": [], "params": {}, "enabled": true},
+        {"name": "contact", "type": "substrate_conductance", "selection": ["disk"],
+         "params": {"conductance": "G_solid"}, "enabled": true},
+        {"name": "gas", "type": "evaporation", "selection": [], "params": {}, "enabled": true},
+        {"name": "vortices", "type": "vortex", "selection": [],
+         "params": {"quantum_number": 1, "positions": [[8.6167e-06, 4.9635e-06], [5.0211e-06, 5.6248e-06]]},
+         "enabled": true},
+        {"name": "from_pulse", "type": "earlier_vortices", "selection": [],
+         "params": {"start_from": "superfluid_light_vortex_1_pulse_out"}, "enabled": false},
+        {"name": "split", "type": "vortex_splitting", "selection": [], "params": {}, "enabled": true},
+        {"name": "swing", "type": "swing", "selection": [],
+         "params": {"start_amplitude": "a_swing", "duration": "t_swing"}, "enabled": true},
+        {"name": "swing_numbers", "type": "swing_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "losses", "type": "loss_table", "selection": [], "params": {}, "enabled": true}
       ],
       "every": 1,
       "solvers": {},
@@ -240,111 +65,36 @@
     {
       "name": "solid",
       "type": "solid_mechanics",
-      "settings": {
-        "geometry": "axisymmetric",
-        "azimuthal_order": 1,
-        "discretization": "quadratic"
-      },
-      "features": [
-        {
-          "name": "foot",
-          "type": "fixed",
-          "selection": [
-            "y_lo"
-          ],
-          "params": {},
-          "enabled": true
-        }
-      ],
+      "settings": {"geometry": "axisymmetric", "azimuthal_order": 1, "discretization": "quadratic"},
+      "features": [{"name": "foot", "type": "fixed", "selection": ["y_lo"], "params": {}, "enabled": true}],
       "every": 1,
       "solvers": {},
       "mesh": ""
     }
   ],
   "couplings": [
-    {
-      "name": "ride",
-      "type": "solid_superfluid_motion",
-      "source": "solid",
-      "target": "film",
-      "every": null,
-      "params": {},
-      "enabled": true
-    }
+    {"name": "ride", "type": "solid_superfluid_motion", "source": "solid", "target": "film", "every": null,
+     "params": {}, "enabled": true}
   ],
   "meshes": [
-    {
-      "name": "triangles",
-      "kind": "triangles",
-      "mode": "nonuniform",
-      "dx": "R_disk/8",
-      "max_ratio": null,
-      "wavelength_min": null,
-      "points_per_wavelength": null,
-      "refinements": [
-        {
-          "object": "plate",
-          "dx": "h_disk/2",
-          "margin": null,
-          "dx_x": null,
-          "dx_y": null,
-          "dx_z": null,
-          "automatic": false,
-          "where": "inside"
-        },
-        {
-          "object": "post",
-          "dx": "r_post",
-          "margin": null,
-          "dx_x": null,
-          "dx_y": null,
-          "dx_z": null,
-          "automatic": false,
-          "where": "inside"
-        }
-      ],
-      "outer_dx": null,
-      "outer_ratio": null,
-      "axes": [],
-      "h_min": null,
-      "curvature_factor": 0.3,
-      "mesher": "builtin",
-      "sweep_axis": "none",
-      "polar_segments": 0,
-      "geometry_order": 1,
-      "pml_layers": 8,
-      "mirror_x": false,
-      "mirror_y": false,
-      "size_points": [],
-      "face_sizes": [],
-      "boundary_layers": []
-    }
+    {"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "R_disk/8", "max_ratio": null,
+     "wavelength_min": null, "points_per_wavelength": null,
+     "refinements": [
+       {"object": "plate", "dx": "h_disk/2", "margin": null, "dx_x": null, "dx_y": null, "dx_z": null,
+        "automatic": false, "where": "inside"},
+       {"object": "post", "dx": "r_post", "margin": null, "dx_x": null, "dx_y": null, "dx_z": null, "automatic": false,
+        "where": "inside"}
+     ],
+     "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null, "curvature_factor": 0.3, "mesher": "builtin",
+     "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1, "pml_layers": 8, "mirror_x": false,
+     "mirror_y": false, "size_points": [], "face_sizes": [], "boundary_layers": []}
   ],
   "solvers": [],
-  "solver_defaults": {
-    "backend": "cpu",
-    "precision": "auto",
-    "subpixel_smoothing": false,
-    "conformal_boundaries": false,
-    "memory_check": "error",
-    "model_check": "error"
-  },
-  "study": {
-    "type": "eigenfrequency",
-    "settings": {
-      "n_resonances": 4
-    },
-    "stored_fields": [
-      "film.film_eta_re",
-      "film.vortex_signal"
-    ],
-    "sweep": null,
-    "stored_cuts": [],
-    "adaptation": null,
-    "estimation": null,
-    "solved_physics": [],
-    "parameter_study": null
-  },
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 4},
+    "stored_fields": ["film.film_eta_re", "film.vortex_signal"], "sweep": null, "stored_cuts": [], "adaptation": null,
+    "estimation": null, "solved_physics": [], "parameter_study": null},
   "derived_values": [],
   "analytic_curves": [],
   "derived_curves": [],

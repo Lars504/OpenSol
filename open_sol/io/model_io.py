@@ -9,6 +9,7 @@ import numpy as np
 
 from ..core.shared_file import partial_path, retry_on_windows_sharing
 from ..model.analytic import is_iteration_series, result_curves
+from ..model.json_text import json_lines
 from ..model.spec import ModelSpec
 from ..viz.common import edges_from_centers
 
@@ -24,17 +25,17 @@ _CURVE_PLOT_KEYS = {'x_label': '', 'x_unit': '', 'y_label': '', 'series_units': 
 
 
 def save_model(spec, path, atomic=True):
-    """Write the spec as UTF-8 JSON (indent 2); the file is replaced only after the full text was written (atomic
-    False: written in place, for a results directory whose summary.json is written last)."""
+    """Write the spec as UTF-8 JSON (model.json_text); the file is replaced only after the full text was written
+    (atomic False: written in place, for a results directory whose summary.json is written last)."""
     path = Path(path)
     try:
-        text = json.dumps(spec.to_dict(), indent=2, ensure_ascii=False, allow_nan=False)
+        text = '\n'.join(json_lines(spec.to_dict())) + '\n'
     except ValueError as exc:
         raise ValueError(f'cannot save the model to {path}: {exc}') from exc
     if atomic:
-        _write_text_atomic(path, text + '\n')
+        _write_text_atomic(path, text)
     else:
-        path.write_text(text + '\n', encoding='utf-8')
+        path.write_text(text, encoding='utf-8')
 
 
 def load_model(path):

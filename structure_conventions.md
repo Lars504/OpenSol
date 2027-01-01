@@ -321,6 +321,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   on that backend.
 - An example is a self-test only with an accurate analytic reference (a derived value or an analytic curve). It runs on
   its own `solver_defaults.backend`: 'gpu' where it needs one.
+- An example file has one entity (parameter, object, feature, derived value) per line, a longer one over a few lines of
+  at most 120 characters: `api.save` writes this form (`model.json_text`); never json.dumps with indent.
 - At module level a selftests module imports no physics and no scipy: they go inside the checks. Definitions import
   their cases inside the selftest loader. A module that holds templates joins `import_contracts.TEMPLATE_SOURCES`.
 - Records, relative errors and skips come from `model.selftest_helpers`, never a local copy.

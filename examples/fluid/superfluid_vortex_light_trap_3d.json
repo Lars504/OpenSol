@@ -1,225 +1,68 @@
 {
- "title": "A dark oval in light holds a vortex on a disk with an oval post (superfluid_film_3d)",
- "description": "A vortex on top of a silica disk is caught by a dark oval in the light on it. Neither the oval nor the post is round, so this needs the film in 3D: the flow of the vortex goes on over the rim and the underside to the post.\n\n### Model\n- A disk of radius `R_disk` = 2 um, 0.3 um thick, on a dry oval post.\n- `coating`: 10 nm of helium at 0.5 K on the top, the side and the underside. `wall_curvature` is off: the film is taken as not thinner at the sharp rims.\n- `light`: steady light, given as a formula in x, y, z. It is even but for a dark oval 0.7 um from the middle. The same formula falls on the underside, which has the same dark place. **The pattern and its strength are assumed**, they are not those of a mode of the disk. The heat of absorbed light is left out.\n- `motion` follows one vortex for `t_run`. Its friction of 0.2 is assumed and large, to keep the run short (smooth silica at 0.5 K: some 2e-6, arXiv:1902.04409).\n- `traps` lists the places that hold a vortex.\n\n### Physics\nLight pulls helium to bright places. In the dark oval the film is thinner, and a vortex costs less energy there.\n\n### Results (cpu, about 45 s)\n\n| Where | Value |\n|---|---|\n| `light`: largest decrease of the thickness | 2.0 nm |\n| `traps`: place | in the oval, 0.71 um from the middle |\n| `traps`: `depth` | 1.73e-21 J, 250 k_B T |\n| `traps`: `way_out` | edge 1, the end of the film at the post, over the rim |\n| `traps`: `orbit_frequency` of small circles | 17 kHz |\n| `traps`: `escape_speed` | 3.4 cm/s |\n| `motion` | the vortex goes round the oval in shrinking turns and comes to rest in it |\n\nThe field `vortex_energy` shows the energy of a vortex at every place of the film. The underside has no trap: there the edge of the film at the post, which draws vortices in, runs through the dark oval.",
- "version": 2,
- "parameters": [
-  {
-   "name": "R_disk",
-   "expression": "2*um",
-   "description": "radius of the silica disk [m]"
-  },
-  {
-   "name": "h_disk",
-   "expression": "0.3*um",
-   "description": "thickness of the disk [m]"
-  },
-  {
-   "name": "a_post",
-   "expression": "1.2*um",
-   "description": "half the length of the oval post, along x [m]"
-  },
-  {
-   "name": "b_post",
-   "expression": "0.5*um",
-   "description": "half its width, along y [m]"
-  },
-  {
-   "name": "h_post",
-   "expression": "0.4*um",
-   "description": "height of the post [m]"
-  },
-  {
-   "name": "d_film",
-   "expression": "10*nm",
-   "description": "thickness of the helium film [m]"
-  },
-  {
-   "name": "T_film",
-   "expression": 0.5,
-   "description": "temperature of the film [K]"
-  },
-  {
-   "name": "x_dark",
-   "expression": "0.7*um",
-   "description": "distance of the dark oval from the middle of the disk, along x [m]"
-  },
-  {
-   "name": "a_dark",
-   "expression": "0.55*um",
-   "description": "half the length of the dark oval, along y, where the light is back to 1 - 1/e [m]"
-  },
-  {
-   "name": "b_dark",
-   "expression": "0.35*um",
-   "description": "half its width, along x [m]"
-  },
-  {
-   "name": "E2_light",
-   "expression": 3000000000000000.0,
-   "description": "|E|^2 of the light beside the dark oval [V^2/m^2] (assumed)"
-  },
-  {
-   "name": "friction",
-   "expression": 0.2,
-   "description": "mutual friction coefficient (assumed, high: a short run)"
-  },
-  {
-   "name": "t_run",
-   "expression": "0.25*ms",
-   "description": "time over which the vortex is followed [s]"
-  }
- ],
- "domain": {
-  "size_x": "2.2*R_disk",
-  "size_y": "2.2*R_disk",
-  "size_z": "h_post + 1.6*h_disk"
- },
- "geometry": [
-  {
-   "name": "disk",
-   "kind": "cylinder_z",
-   "params": {
-    "cx": "1.1*R_disk",
-    "cy": "1.1*R_disk",
-    "r": "R_disk",
-    "z0": "h_post",
-    "z1": "h_post + h_disk"
-   }
-  },
-  {
-   "name": "post",
-   "kind": "ellipse",
-   "params": {
-    "cx": "1.1*R_disk",
-    "cy": "1.1*R_disk",
-    "a": "a_post",
-    "b": "b_post",
-    "z0": 0.0,
-    "z1": "h_post"
-   }
-  }
- ],
- "selections": [],
- "materials": [
-  {
-   "name": "silica",
-   "library": "silica",
-   "properties": {},
-   "dispersion": null,
-   "selection": [
-    "disk",
-    "post"
-   ]
-  }
- ],
- "physics": [
-  {
-   "name": "film",
-   "type": "superfluid_film_3d",
-   "settings": {
-    "temperature": "T_film",
-    "mean_thickness": "d_film",
-    "wall_curvature": false
-   },
-   "features": [
-    {
-     "name": "coating",
-     "type": "film",
-     "selection": [
-      "disk"
-     ],
-     "params": {},
-     "enabled": true
-    },
-    {
-     "name": "dry_post",
-     "type": "uncoated_solid",
-     "selection": [
-      "post"
-     ],
-     "params": {},
-     "enabled": true
-    },
-    {
-     "name": "light",
-     "type": "light_pattern",
-     "selection": [],
-     "params": {
-      "intensity": "1 - exp(-((x - 1.1*R_disk - x_dark)/b_dark)**2 - ((y - 1.1*R_disk)/a_dark)**2)",
-      "peak_field_squared": "E2_light"
-     },
-     "enabled": true
-    },
-    {
-     "name": "vortex",
-     "type": "vortex",
-     "selection": [],
-     "params": {
-      "positions": [
-       [
-        "1.1*R_disk + 1.1*um",
-        "1.1*R_disk - 0.6*um",
-        "h_post + h_disk"
-       ]
-      ]
-     },
-     "enabled": true
-    },
-    {
-     "name": "motion",
-     "type": "vortex_motion",
-     "selection": [],
-     "params": {
-      "friction": "friction",
-      "duration": "t_run",
-      "samples": 60
-     },
-     "enabled": true
-    },
-    {
-     "name": "traps",
-     "type": "trap_table",
-     "selection": [],
-     "params": {},
-     "enabled": true
-    }
-   ],
-   "every": 1
-  }
- ],
- "couplings": [],
- "meshes": [
-  {
-   "name": "tetrahedra",
-   "kind": "tetrahedra",
-   "mode": "nonuniform",
-   "dx": "0.25*um",
-   "mesher": "builtin",
-   "sweep_axis": "z",
-   "geometry_order": 2,
-   "curvature_factor": 0.4
-  }
- ],
- "solver_defaults": {
-  "backend": "cpu"
- },
- "study": {
-  "type": "stationary",
-  "settings": {},
-  "stored_fields": [
-   "film.film_thickness",
-   "film.vortex_energy"
+  "title": "A dark oval in light holds a vortex on a disk with an oval post (superfluid_film_3d)",
+  "description": "A vortex on top of a silica disk is caught by a dark oval in the light on it. Neither the oval nor the post is round, so this needs the film in 3D: the flow of the vortex goes on over the rim and the underside to the post.\n\n### Model\n- A disk of radius `R_disk` = 2 um, 0.3 um thick, on a dry oval post.\n- `coating`: 10 nm of helium at 0.5 K on the top, the side and the underside. `wall_curvature` is off: the film is taken as not thinner at the sharp rims.\n- `light`: steady light, given as a formula in x, y, z. It is even but for a dark oval 0.7 um from the middle. The same formula falls on the underside, which has the same dark place. **The pattern and its strength are assumed**, they are not those of a mode of the disk. The heat of absorbed light is left out.\n- `motion` follows one vortex for `t_run`. Its friction of 0.2 is assumed and large, to keep the run short (smooth silica at 0.5 K: some 2e-6, arXiv:1902.04409).\n- `traps` lists the places that hold a vortex.\n\n### Physics\nLight pulls helium to bright places. In the dark oval the film is thinner, and a vortex costs less energy there.\n\n### Results (cpu, about 45 s)\n\n| Where | Value |\n|---|---|\n| `light`: largest decrease of the thickness | 2.0 nm |\n| `traps`: place | in the oval, 0.71 um from the middle |\n| `traps`: `depth` | 1.73e-21 J, 250 k_B T |\n| `traps`: `way_out` | edge 1, the end of the film at the post, over the rim |\n| `traps`: `orbit_frequency` of small circles | 17 kHz |\n| `traps`: `escape_speed` | 3.4 cm/s |\n| `motion` | the vortex goes round the oval in shrinking turns and comes to rest in it |\n\nThe field `vortex_energy` shows the energy of a vortex at every place of the film. The underside has no trap: there the edge of the film at the post, which draws vortices in, runs through the dark oval.",
+  "version": 2,
+  "parameters": [
+    {"name": "R_disk", "expression": "2*um", "description": "radius of the silica disk [m]"},
+    {"name": "h_disk", "expression": "0.3*um", "description": "thickness of the disk [m]"},
+    {"name": "a_post", "expression": "1.2*um", "description": "half the length of the oval post, along x [m]"},
+    {"name": "b_post", "expression": "0.5*um", "description": "half its width, along y [m]"},
+    {"name": "h_post", "expression": "0.4*um", "description": "height of the post [m]"},
+    {"name": "d_film", "expression": "10*nm", "description": "thickness of the helium film [m]"},
+    {"name": "T_film", "expression": 0.5, "description": "temperature of the film [K]"},
+    {"name": "x_dark", "expression": "0.7*um",
+     "description": "distance of the dark oval from the middle of the disk, along x [m]"},
+    {"name": "a_dark", "expression": "0.55*um",
+     "description": "half the length of the dark oval, along y, where the light is back to 1 - 1/e [m]"},
+    {"name": "b_dark", "expression": "0.35*um", "description": "half its width, along x [m]"},
+    {"name": "E2_light", "expression": 3000000000000000.0,
+     "description": "|E|^2 of the light beside the dark oval [V^2/m^2] (assumed)"},
+    {"name": "friction", "expression": 0.2, "description": "mutual friction coefficient (assumed, high: a short run)"},
+    {"name": "t_run", "expression": "0.25*ms", "description": "time over which the vortex is followed [s]"}
   ],
-  "sweep": null
- },
- "derived_values": [
-  {
-   "name": "depth_over_kt",
-   "expression": "depth_over_kt",
-   "selection": [],
-   "operation": "max",
-   "source": "film.traps"
-  }
- ],
- "analytic_curves": []
+  "domain": {"size_x": "2.2*R_disk", "size_y": "2.2*R_disk", "size_z": "h_post + 1.6*h_disk"},
+  "geometry": [
+    {"name": "disk", "kind": "cylinder_z",
+     "params": {"cx": "1.1*R_disk", "cy": "1.1*R_disk", "r": "R_disk", "z0": "h_post", "z1": "h_post + h_disk"}},
+    {"name": "post", "kind": "ellipse",
+     "params": {"cx": "1.1*R_disk", "cy": "1.1*R_disk", "a": "a_post", "b": "b_post", "z0": 0.0, "z1": "h_post"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silica", "library": "silica", "properties": {}, "dispersion": null, "selection": ["disk", "post"]}
+  ],
+  "physics": [
+    {
+      "name": "film",
+      "type": "superfluid_film_3d",
+      "settings": {"temperature": "T_film", "mean_thickness": "d_film", "wall_curvature": false},
+      "features": [
+        {"name": "coating", "type": "film", "selection": ["disk"], "params": {}, "enabled": true},
+        {"name": "dry_post", "type": "uncoated_solid", "selection": ["post"], "params": {}, "enabled": true},
+        {"name": "light", "type": "light_pattern", "selection": [],
+         "params": {"intensity": "1 - exp(-((x - 1.1*R_disk - x_dark)/b_dark)**2 - ((y - 1.1*R_disk)/a_dark)**2)",
+           "peak_field_squared": "E2_light"},
+         "enabled": true},
+        {"name": "vortex", "type": "vortex", "selection": [],
+         "params": {"positions": [["1.1*R_disk + 1.1*um", "1.1*R_disk - 0.6*um", "h_post + h_disk"]]}, "enabled": true},
+        {"name": "motion", "type": "vortex_motion", "selection": [],
+         "params": {"friction": "friction", "duration": "t_run", "samples": 60}, "enabled": true},
+        {"name": "traps", "type": "trap_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "tetrahedra", "kind": "tetrahedra", "mode": "nonuniform", "dx": "0.25*um", "mesher": "builtin",
+     "sweep_axis": "z", "geometry_order": 2, "curvature_factor": 0.4}
+  ],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["film.film_thickness", "film.vortex_energy"],
+    "sweep": null},
+  "derived_values": [
+    {"name": "depth_over_kt", "expression": "depth_over_kt", "selection": [], "operation": "max",
+     "source": "film.traps"}
+  ],
+  "analytic_curves": []
 }
