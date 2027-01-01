@@ -3,6 +3,8 @@ ModeRenderer (ModePhysics modes)."""
 import math
 from dataclasses import replace
 
+import numpy as np
+
 from ...core.constants import C0, DTYPE
 from ...core.renderer import FieldInfo, PhysicsRenderer, polar_field_infos
 from ...core.wavelengths import wavelength_label
@@ -22,7 +24,7 @@ OUT_OF_PLANE_PARITY = {'ez': 'polar_z', 'hz': 'axial_z'}
 
 def _phasor_parts(out_of_plane, label, unit, label_suffix=''):
     """(part, text, unit, signed, cmap, parity) of the Re / Im / modulus / argument fields of a phasor component."""
-    parity = OUT_OF_PLANE_PARITY[out_of_plane]
+    parity = OUT_OF_PLANE_PARITY.get(out_of_plane, '')   # in-plane components: the caller's
     return (('re', f'Re {label}{label_suffix}', unit, True, 'RdBu_r', parity),
             ('im', f'Im {label}{label_suffix}', unit, True, 'RdBu_r', parity),
             ('abs', f'|{label}|{label_suffix}', unit, False, 'inferno', 'even'),
@@ -449,19 +451,47 @@ class CentreFieldRenderer(_EMRendererBase):
         return self.em.selection_label()
 
 
+_MODE_COMPONENTS = (('ex', 'E_x', 'V/m'), ('ey', 'E_y', 'V/m'), ('ez', 'E_z', 'V/m'), ('hx', 'H_x', 'A/m'),
+                    ('hy', 'H_y', 'A/m'), ('hz', 'H_z', 'A/m'))
+
+
+def mode_phasor_infos() -> dict:
+    """<name>_re / _im / _abs / _phase FieldInfos of the six components of a cross-section mode, stored in snapshots
+    only when the study's stored_fields names them."""
+    return {f'{name}_{part}': FieldInfo(f'{name}_{part}', text, unit=part_unit, signed=signed, cmap=cmap, on_request=True,
+                                        parity=_mode_component_info(name, label, unit).parity if part in ('re', 'im')
+                                        else 'even' if part == 'abs' else '')
+            for name, label, unit in _MODE_COMPONENTS
+            for part, text, part_unit, signed, cmap, _ in _phasor_parts(name, label, unit)}
+
+
+def split_phasor_name(component):
+    """('ez', 'im') of 'ez_im' among the mode_phasor_infos names, else None."""
+    name, _, part = component.partition('_')
+    return (name, part) if len(name) == 2 and name[0] in 'eh' and name[1] in 'xyz' and part in (
+        're', 'im', 'abs', 'phase') else None
+
+
 class ModeRenderer(CentreFieldRenderer):
     """Window-shaped float32 fields of the selected mode of a ModePhysics at the cell centres (Re of the six
-    components, moduli, S_z; ModePhysics.mode_fields) and its materials."""
+    components, moduli, S_z; ModePhysics.mode_fields), the parts of the complex components on request and its
+    materials."""
 
     centre_fields = 'mode_fields'
     field_infos = {
-        'ex': _mode_component_info('ex', 'E_x', 'V/m'), 'ey': _mode_component_info('ey', 'E_y', 'V/m'),
-        'ez': _mode_component_info('ez', 'E_z', 'V/m'), 'hx': _mode_component_info('hx', 'H_x', 'A/m'),
-        'hy': _mode_component_info('hy', 'H_y', 'A/m'), 'hz': _mode_component_info('hz', 'H_z', 'A/m'),
+        **{name: _mode_component_info(name, label, unit) for name, label, unit in _MODE_COMPONENTS},
         'e_abs': _MODULUS_FIELD_INFOS['e_abs'],
         'e_intensity': replace(_MODULUS_FIELD_INFOS['e_intensity'], primary=True),
         'h_abs': _MODULUS_FIELD_INFOS['h_abs'],
         'sz': FieldInfo('sz', 'S_z (power flow along z)', unit='W/m^2', signed=True, cmap='RdBu_r', parity='even'),
         'eps_r': FieldInfo('eps_r', 'Relative permittivity zz', unit='1', cmap='YlOrBr'),
         **{name: EMRendererHz.field_infos[name] for name in ('eps_xx', 'eps_yy', 'sigma_e')},
+        **mode_phasor_infos(),
     }
+
+    def device_field(self, component: str):
+        phasor = split_phasor_name(component)
+        if phasor is None:
+            return super().device_field(component)
+        return self.domain.xp.asarray(_phasor_part(self.em.centre_phasor(phasor[0]), self.domain.physical_window(),
+                                                   phasor[1], np))

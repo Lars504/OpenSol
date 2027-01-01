@@ -58,7 +58,9 @@ from ...fem.nedelec_faces3d import assemble_tangential_load, face_local_dofs, po
 from ...fem.quadrature3d import triangle_face_rule
 from ...fem.sampling import PointLocator
 from ..em.boundaries import BoundaryConfig
-from ..em.fem_modes import FEMModeMaterials, _faraday, fem_mode_layout, solve_fem_modes
+from ..em.fem_modes import (FEMModeMaterials, _faraday, fem_mode_layout, prepare_fem_modes, reshifted_fem_problem,
+                            solve_fem_modes)
+from ..em.guided_modes import complete_search
 from .boundaries3d import AXES, MIRROR_TYPES_3D
 from .fem_driven_terms3d import DrivenBoundaryTerm3D
 from .fem_tensor3d import refuse_tensor_face
@@ -418,6 +420,11 @@ class WavePort3D(DrivenBoundaryTerm3D):
         solve = solve_fem_modes(layout, materials, omega, self._n_modes + TRACK_EXTRA_MODES,
                                 n_eff_guess=self.n_eff_guess, start_vector=None if tracked is None else tracked[2],
                                 eigen_solver=eigen_solver)
+        if len(solve.modes) < self._n_modes:   # modes of the absorbing layer took the places: search further down
+            problem = prepare_fem_modes(layout, materials, omega, self.n_eff_guess)
+            solve, _ = complete_search(solve, self._n_modes, None, lambda index, count: solve_fem_modes(
+                layout, materials, omega, count + TRACK_EXTRA_MODES, eigen_solver=eigen_solver,
+                problem=reshifted_fem_problem(problem, index)), guided_only=False)
         if len(solve.modes) < self._n_modes:
             raise ValueError(f"wave port '{self.label}': the mode solve found {len(solve.modes)} of {self._n_modes} "
                              f"modes at {omega / (2.0 * math.pi):.6g} Hz ({'; '.join(solve.info['warnings'])}); set "

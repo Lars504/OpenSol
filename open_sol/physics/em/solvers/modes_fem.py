@@ -9,14 +9,16 @@ from ....core.constants import C0
 from ....core.gpu_memory import format_bytes
 from ....core.wavelengths import wavelength_label
 from ..cross_section_modes import GROUP_RELATIVE_STEP, tracked_betas
-from ..fem_modes import (FEMModeMaterials, element_means, fem_group_indices, fem_mode_layout, mode_error_indicator,
-                         nodal_fields, solve_fem_modes)
+from ..fem_modes import (FEMModeMaterials, element_means, face_stack, fem_group_indices, fem_mode_layout,
+                         mode_error_indicator, nodal_fields, prepare_fem_modes, reshifted_fem_problem,
+                         resolved_ring_layout, solve_fem_modes)
 from ..harmonic import shown_phasor_fields
 from ..mode_dispersion import dispersion_lost_text, dispersion_steps
+from ..mode_fields import TriangleModePoints
 from ..renderer import ModeRenderer
 from .fem_em_base import TriangleEMPhysics
 from .modes_2d import (HOST_DIRECT_KINDS, MODE_PERMITTIVITY_ARRAYS, MODE_PERMITTIVITY_SLOTS, MODE_POLARIZATION,
-                       _ModeStudyMixin)
+                       _ModeStudyMixin, shift_text)
 
 
 class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
@@ -24,10 +26,11 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
     per-element diagonal eps and mu, solved by the study hooks solve_modes / solve_harmonic; the selected one feeds
     the per-element state and fem_field (nodal values in the element degree)."""
     # ModePhysics' attribute set and study hooks (placement / couplings / studies treat both alike), minus the tensor
-    # extras (bend, Bloch, line-block batches, shg / bend overlaps, point_materials: refused on triangles by
+    # extras (bend, Bloch, line-block batches, bend overlaps, point_materials: refused on triangles by
     # validation). State fields and source slots are per element (field_dofs: P0).
 
     name = 'modes'
+    bend = None   # a straight guide: the bend_radius setting is refused on triangles
     type_label = 'em_modes'
     tensor_class = 'ModePhysics'
     state_fields = ('e_intensity', 'sz')   # per-element state fields of the selected mode
@@ -88,7 +91,13 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
                 f'{self.last_solve_seconds:.3g} s{self._stencil_text()} ({factor}; '
                 f'eigs {info["eigen_seconds"]:.3g} s, {info["operator_applications"]} operator applications, '
                 f'{info["eigenvalues_converged"]} of {info["eigenvalues_requested"]} eigenvalues to full accuracy, '
-                f'{info["pml_modes_dropped"]} PML modes dropped)')
+                f'{shift_text(info)}{info["pml_modes_dropped"]} PML modes dropped{self._ring_text()})')
+
+    def _ring_text(self) -> str:
+        """', layer stretch 3.7 of pml_kappa_max 15 (...)' when resolved_ring_layout lowered it, else ''."""
+        used, asked = self._solve_layout.ring.kappa_max, float(self.boundary_config.cpml_kappa_max)
+        return '' if used == asked else (f', layer stretch {used:.3g} instead of pml_kappa_max {asked:g}, which its '
+                                         'element layers would not resolve')
 
     def error_indicator(self):
         """eta^2 per element (float64 (n_elements,)) of the shown mode for mesh refinement (S7.7):
@@ -102,16 +111,18 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
         index by Hellmann-Feynman when enabled, or with the dispersion setting full solves at omega (1 + s h) from this
         solve's modes, each mode followed by overlap (cross_section_modes.tracked_betas), n_group from that stencil."""
         materials = self._materials(omega)
-        layout = self._current_layout(materials.pec)
-        solve = solve_fem_modes(layout, materials, omega, self.n_modes, n_eff_guess=self.n_eff_guess,
-                                eigen_solver=self.eigen_solver)
+        layout, solve = self._searched(materials, omega, self.n_modes, self.n_eff_guess)
         modes = list(solve.modes)
         warnings = list(solve.info['warnings'])
         dispersions = [None] * len(modes)
         if self.dispersion_step is not None and modes:   # the pencil's layout is omega-independent (PEC fixed)
+            # one shift reached every mode, or the first of those that the continued search needed
+            first_guess = (self.n_eff_guess if len(solve.info['shifts']) == 1
+                           else max(complex(mode.n_eff).real for mode in modes))
+
             def full_search(shifted_omega):
                 return solve_fem_modes(layout, self._materials(shifted_omega), shifted_omega, len(modes) + 2,
-                                       n_eff_guess=self.n_eff_guess, start_vector=modes,
+                                       n_eff_guess=first_guess, start_vector=modes,
                                        eigen_solver=self.eigen_solver)
 
             step_betas, _infos, step_warnings = tracked_betas(modes, omega, dispersion_steps(self.dispersion_step),
@@ -125,6 +136,41 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
         self._solved_materials = materials
         return modes, solve.info, warnings, dispersions
 
+    def solve_detached(self, omega, n_modes, n_eff_guess=None, mirrors=None):
+        """CrossSectionSolve at omega of the current materials on the same mesh (mirrors: {face: kind} of its mirror
+        faces, None as they are), leaving modes, selection and monitors untouched (the 2 omega modes of shg_overlap)."""
+        omega = float(omega)
+        materials, config = self._materials(omega), self._mirrored_config(mirrors)
+        layout = None
+        if config is not self.boundary_config:
+            layout = fem_mode_layout(self.mesh, self.order, config, materials.pec)
+        return self._searched(materials, omega, int(n_modes), n_eff_guess, layout, config)[1]
+
+    def _searched(self, materials, omega, n_modes, n_eff_guess, layout=None, boundary_config=None):
+        """(layout, CrossSectionSolve) of up to n_modes modes of FEMModeMaterials at omega, the guided ones complete
+        (_completed); layout, boundary_config: of a solve with other walls."""
+        layout = resolved_ring_layout(layout or self._current_layout(materials.pec), materials, omega)
+        problem = prepare_fem_modes(layout, materials, omega, n_eff_guess)
+
+        def search_at(index, count):
+            return solve_fem_modes(layout, materials, omega, count, eigen_solver=self.eigen_solver,
+                                   problem=reshifted_fem_problem(problem, index))
+
+        solve = solve_fem_modes(layout, materials, omega, n_modes, eigen_solver=self.eigen_solver, problem=problem)
+        return layout, self._completed(solve, n_modes, omega, n_eff_guess, search_at, boundary_config)
+
+    def _new_mode_points(self, omega):
+        return TriangleModePoints(self._solve_layout, self._materials)
+
+    def _face_stacks(self, omega):
+        materials = self._materials(omega)
+        return lambda face: face_stack(self.mesh, materials, face)
+
+    def _passive(self, omega) -> bool:
+        materials = self._materials(omega)
+        return all(bool(np.all(values[~materials.pec].imag <= 0.0))
+                   for values in (materials.eps_xx, materials.eps_yy, materials.eps_zz, materials.mu))
+
     # --- TriangleEMPhysics hooks ---
 
     def _has_shown_field(self) -> bool:
@@ -133,7 +179,10 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
     def _shown_nodal_fields(self, nodal_dofs) -> dict:
         fields = nodal_fields(self._solve_layout, self.modes[self.selected_mode - 1], self._solved_materials.mu,
                               nodal_dofs)   # ModeRenderer fields: Re of the six components, moduli, S_z
-        return shown_phasor_fields(fields, ('ex', 'ey', 'ez'), ('hx', 'hy', 'hz'), abs_parts=False, sz=True)
+        parts = {'re': np.real, 'im': np.imag, 'abs': np.abs, 'phase': np.angle}
+        return {**shown_phasor_fields(fields, ('ex', 'ey', 'ez'), ('hx', 'hy', 'hz'), abs_parts=False, sz=True),
+                **{f'{name}_{part}': value(values) for name, values in fields.items()
+                   for part, value in parts.items()}}
 
     def _outline_materials(self) -> tuple:
         materials = self._solved_materials

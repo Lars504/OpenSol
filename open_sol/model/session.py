@@ -741,6 +741,20 @@ class Session:
             raise ValueError(f"values_at '{physics}.{field_name}': {values.shape} values for {len(points)} points")
         return values
 
+    def mode_fields(self, mode=1, physics=None):
+        """mode_fields.ModeFields (complex E and H at points with integration weights) of mode number `mode` of an em_modes
+        physics (physics: its name, None: the only one), of its last solve; Results.mode_fields."""
+        self._require_open()
+        names = [name for name, solver in self.physics.items() if hasattr(solver, 'complex_mode_fields')]
+        if physics is None and len(names) != 1:
+            raise ValueError('mode_fields: ' + (f"name one of the em_modes physics {', '.join(names)} (physics=)"
+                                                if names else 'this model has no em_modes physics'))
+        name = names[0] if physics is None else physics
+        if name not in names:
+            raise ValueError(f"mode_fields: physics '{name}' is no em_modes physics of this model"
+                             + (f" ({', '.join(names)})" if names else ''))
+        return self.physics[name].complex_mode_fields(mode)
+
     def feature_result(self, physics, feature, **options) -> dict:
         """FeatureType.result of an enabled, built feature, or of a PhysicsType.automatic_results entry (a model feature
         of that name wins; options passed through as a dict); the callback gets the
