@@ -2419,6 +2419,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
 
     def _record_probes(self, t, replace_same_time):
         record_fatigue(self, t)
+        self._record_crack_fronts(t, replace_same_time)
         names = {probe.field_component for probe in self.probes}
         measured = names.intersection(STRESS_MEASURES_2D)
         self._ensure_outputs(names.union(STRESS_COMPONENTS_2D) if measured else names)

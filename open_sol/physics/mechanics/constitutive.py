@@ -217,6 +217,8 @@ def initial_history(model, count, constants=None) -> dict:
 
 def reads_temperature(model, constants) -> bool:
     """The law needs the absolute temperature with these constants (raw values do), its factors aside."""
+    if viscoelastic_laws.has_transition(constants):
+        return True
     reads = LAWS[model].reads_temperature
     return bool(reads(constants)) if callable(reads) else reads
 
@@ -234,6 +236,7 @@ def evaluate(model, deformation, parameters, history, time_step) -> tuple:
 
 def checked_constants(model, values, refuse) -> dict:
     """The constants of `model` picked from values as floats; ValueError for a missing, non-finite or out-of-range one,
+    with the glass transition of its thermal strain (any law: viscoelastic_laws.TRANSITION) when that is set,
     refuse(message, consequence) for softening (hardening < 0) and a negative Mooney-Rivlin constant. A law with
     Law.convert fills in and checks its own."""
     law = LAWS.get(model)
@@ -250,7 +253,7 @@ def checked_constants(model, values, refuse) -> dict:
         raise ValueError(f"material_model {model} needs finite {', '.join(infinite)}")
     if law.check is not None:
         law.check(constants, refuse)
-    return constants
+    return {**constants, **viscoelastic_laws.checked_transition(values, model)}
 
 
 def _linear_elastic_law(deformation, parameters, history, step) -> tuple:

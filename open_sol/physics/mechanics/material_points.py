@@ -9,7 +9,7 @@ TemperatureInput (the temperature rise per element: coupled values and features 
 # where the small-strain bodies turn little; MaterialPoints.small_strain_rotation measures it.
 # Thermal strain e_i = alpha_i dT (axes x, y, z of the drawing; axisymmetric: z = hoop; dT above the stress-free
 # temperature, secant alpha), dT per mesh element. Small-strain laws see sym(F - I) - diag(e), as solid_mechanics.
-# viscoelastic with expansion_above_transition: the material's alpha up to the glass transition T_g and the second slope
+# With expansion_above_transition (any law): the material's alpha up to the glass transition T_g and the second slope
 # above it, e_i = alpha_i dT + (alpha_2 - alpha_i)(<T - T_g> - <T_ref - T_g>) (viscoelastic_laws.transition_strain).
 # Hyperelastic laws: F = F_e F_th, F_th = diag(theta_i), theta_i = 1 + e_i, energy per volume of the freely expanded
 # body: P = J_th P_e F_th^-T, A_iJkL = J_th A_e,iJkL / (theta_J theta_L), sigma = P_e F_e^T / J_e. A free body then
@@ -27,7 +27,7 @@ import numpy as np
 
 from . import constitutive
 from .constitutive import ELASTIC_FACTORS, LAWS, LawStep, Parameters
-from .viscoelastic_laws import transition_strain
+from .viscoelastic_laws import has_transition, transition_strain
 
 ROTATION_LIMIT = 0.05   # [rad] of a small-strain body beside a hyperelastic one; spurious strain theta^2 / 2 ~ 1.3e-3
 POSITIVE_FACTORS = ('yield_stress_factor', 'youngs_modulus_factor')   # > 0 at every temperature met
@@ -146,11 +146,12 @@ class MaterialStep:
     """One increment for every group: entries (Parameters at the end temperature, LawStep, free strain (N, 3)
     alpha dT + swelling or None) in group order; rise_end: the temperature rise [K] per mesh element at its end (None:
     no temperature input), swelling: likewise [1]; expands: a free strain acts; thermal_force: int G^T C e dV over the
-    elastic-constant groups [N], set by the owner when it expands."""
+    elastic-constant groups [N], set by the owner when it expands, thermal_first the stresses C e behind it where the
+    owner keeps them."""
 
     def __init__(self, entries, rise_end, expands, swelling=None):
         self.entries, self.rise_end, self.expands, self.swelling = entries, rise_end, expands, swelling
-        self.thermal_force = None
+        self.thermal_force = self.thermal_first = None
 
 
 class MaterialPoints:
@@ -182,8 +183,7 @@ class MaterialPoints:
             start, end = (self.reference_temperature if rise is None else self.reference_temperature
                           + rise[group.elements] for rise in (rise_start, rise_end))
             local = None if strain is None else strain[group.elements]
-            if (group.constants.get('expansion_above_transition') is not None and rise_end is not None
-                    and expansion is not None):
+            if has_transition(group.constants) and rise_end is not None and expansion is not None:
                 local = transition_strain(group.constants, expansion[group.elements], rise_end[group.elements],
                                           self.reference_temperature)
                 expands = True
@@ -199,8 +199,9 @@ class MaterialPoints:
         ValueError where a group's constants follow it."""
         rate = np.empty_like(first)
         for group, (_, _, strain) in zip(self.groups, step.entries):
-            if heated and group.factors:
-                raise ValueError(f"{group.label}: {', '.join(group.factors)} follow the temperature: no exact rate")
+            if heated and (group.factors or has_transition(group.constants)):
+                names = ', '.join(group.factors) or 'the thermal expansion'
+                raise ValueError(f'{group.label}: {names} follows the temperature: no exact rate')
             rows = slice(None) if group.rows is None else group.rows
             layout, change = constitutive._layout(deformation), strain_rate[group.elements]
             if not group.law.finite:

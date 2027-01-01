@@ -641,6 +641,11 @@ discretisations are in the module headers and are not repeated here.
   'follows', True)`. Its facet rules stay exact for the polynomials, else closed surfaces lose their balance.
 - 3D state, holds and outputs live on the FULL-mesh map. No F-bar: P1 locks for J2, creep and nearly incompressible laws
   (validation warns). Curved meshes are refused.
+- Generalized plane strain (`axial_strain.py`, 2D): the terms of eps_zz are unknowns of Newton beside u (`_axial`, a
+  border on the held factor). Whoever evaluates F on his own adds them (`AxialStrain.add_to`), or refuses `_axial`, as
+  `solid_load_path` does. It leaves the kept-K path. Settings shared with solid_mechanics: `definition_out_of_plane`.
+- A step is divided at the corners in time of its features (`corner_times`, `_pieces`): march through `_pieces`, never
+  over [start, end] at once. A new time-dependent input typed as a feature parameter is covered by itself.
 - Estimates count unknowns, elements and points of the stiff materials only (`definition_common.solid_share`), since
   contact models surround the body with void.
 
@@ -693,6 +698,8 @@ discretisations are in the module headers and are not repeated here.
 - The Armstrong-Frederick tangent is returned as its symmetric part: compare it with symmetrised differences.
 - ELASTIC_FACTORS only in laws that form sigma = C(T) : (eps - eps_in) from kept inelastic STRAINS; that is what makes a
   closed temperature cycle stress free. Laws that keep stresses (viscoelastic) or have no E must not list them.
+- The glass transition of the thermal strain (`viscoelastic_laws.TRANSITION`) belongs to every law: `checked_constants`
+  adds it, `has_transition` asks for it. It makes a law read T, and the thermal strain is then not alpha dT.
 - The kept back STRAIN of chaboche needs no rate term for C_i(T).
 - viscoelastic: E and nu are the RELAXED moduli and the branches add on top.
   - `LawStep.relaxed` gives the relaxed response, dt = 0 alone the instantaneous one.
@@ -761,6 +768,9 @@ discretisations are in the module headers and are not repeated here.
   them in the solver AND in `_refused_settings`: a new formulation decides in both.
 - Cohesive damage moves only in `accept`, and a damaged point keeps its committed mode ratio, which keeps the tangent
   symmetric. Points are the trace nodes: Gauss points let the traction oscillate at the crack front.
+- `initial_crack` belongs to `InterfaceLayer` (`debonded`, `closes`); G at its fronts is the work per area of the
+  layer there (`crack_fronts.py`, header). A new law in the layer gives it in `accept` (`front_history`, one row per
+  front); linear solids record it in `_record_probes`.
 - `crack_area` / `interface_area` are plain lengths or areas, axisymmetric too; energies and forces are whole rings.
 
 ## Cracks (`fracture.py`, `definition_fracture.py`; triangles, linear solid)

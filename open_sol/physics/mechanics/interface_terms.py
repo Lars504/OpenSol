@@ -24,6 +24,7 @@ from ...fem.elasticity import RING, component_dofs
 from ...fem.fixed_pattern import scatter_add
 from ...fem.interface_layers import facet_trace_dofs, trace_basis
 from ...fem.mesh import side_members
+from .crack_fronts import CrackFronts
 
 AXES = ('x', 'y', 'z')
 
@@ -306,14 +307,17 @@ class InterfaceLayer(SurfaceTerm):
     facet named by `elements` (k,) mesh indices aligned with `facets`, the normal points from it to side 1. stiffness as
     SpringSupport; opening [m/K]: the free thermal opening per kelvin of the mean of the two elements' temperature
     changes (needs normal / tangential stiffness); thermal(t) -> dT per element or None is the nonlinear solids' input,
-    the linear ones pass theirs to thermal_load."""
+    the linear ones pass theirs to thermal_load. debonded: bool per facet or None, the part cracked from the start: no
+    traction (matrix), and in the nonlinear solids, which call evaluate, pressure where its faces close. critical
+    [J/m^2] or None: the energy release rate the fronts are compared with (crack_fronts)."""
 
     kind = 'interface layer'
     couples = True
     columns = ('area', 'opening_min', 'opening_max', 'slip_max', 'traction_n_max', 'traction_t_max', 'energy')
-    nodal = False
+    nodal = False           # points at the trace nodes; with a crack always (Gauss points ripple at its front)
+    fronts = None           # crack_fronts.CrackFronts of an attached layer with a crack
 
-    def __init__(self, name, facets, elements, stiffness, opening=0.0, thermal=None):
+    def __init__(self, name, facets, elements, stiffness, opening=0.0, thermal=None, debonded=None, critical=None):
         facets, elements = np.asarray(facets, dtype=np.int64), np.asarray(elements, dtype=np.int64)
         super().__init__(name, facets)
         if self.requested.size != facets.size or elements.shape != facets.shape:
@@ -326,6 +330,17 @@ class InterfaceLayer(SurfaceTerm):
         if not any(float(number) > 0.0 for number in stiffness[1]):
             raise ValueError(f"{self.kind} '{self.name}': every stiffness is 0")
         self.thermal = thermal
+        count = self.requested.size
+        debonded = np.zeros(count, dtype=bool) if debonded is None else np.asarray(debonded, dtype=bool)
+        if debonded.shape != (count,):
+            raise ValueError(f"{self.kind} '{self.name}': the initial crack needs one flag per facet")
+        self.debonded = debonded[np.argsort(facets, kind='stable')]
+        if self.debonded.all():
+            raise ValueError(f"{self.kind} '{self.name}': the initial crack covers the whole interface")
+        if self.debonded.any() and stiffness[0] != 'normal':
+            raise ValueError(f"{self.kind} '{self.name}': a crack needs normal / tangential stiffness")
+        self.critical = critical
+        self.front_history = []
 
     def attach(self, dofs, solid, axisymmetric) -> None:
         pairs = _facet_elements(dofs.mesh)[self.requested].astype(np.int64)
@@ -339,13 +354,16 @@ class InterfaceLayer(SurfaceTerm):
             raise ValueError(f"{self.kind} '{self.name}': a side-0 element is not beside its facet")
         side1 = np.where(pairs[:, 0] == side0, pairs[:, 1], pairs[:, 0])
         self.pairs = np.stack([side0, side1], axis=1)
-        self.rule = FacetRule(dofs, self.facets, side0, axisymmetric, nodal=self.nodal)
+        self.rule = FacetRule(dofs, self.facets, side0, axisymmetric, nodal=self.nodal or self.debonded.any())
         self.n_vector = self.rule.dimension * dofs.n_dofs
-        self.tensor = _tensor(self.stiffness, self.rule.normals, f"{self.kind} '{self.name}'")
+        self.tensor = (_tensor(self.stiffness, self.rule.normals, f"{self.kind} '{self.name}'")
+                       * self._bonded_facets()[:, None, None, None])
         traces = [facet_trace_dofs(dofs, self.facets, side) for side in (side0, side1)]
         if np.all(traces[0] == traces[1]):
             raise RuntimeError(f"{self.kind} '{self.name}': its dofs are not doubled (split_interfaces first)")
         self._place(np.concatenate(traces, axis=1), self._jump_blocks(self.rule.mass_blocks(self.tensor)))
+        self.fronts = CrackFronts(dofs, self) if self.debonded.any() else None
+        self.front_history = []
 
     @staticmethod
     def _jump_blocks(mass) -> np.ndarray:
@@ -358,7 +376,7 @@ class InterfaceLayer(SurfaceTerm):
         return self.local[bonded, 0], self.local[bonded, self.local.shape[1] // 2]
 
     def _bonded_facets(self) -> np.ndarray:
-        return np.ones(len(self.facets), dtype=bool)
+        return ~self.debonded
 
     # ---- thermal opening ----
     def _facet_change(self, temperature_change) -> np.ndarray:
@@ -372,10 +390,15 @@ class InterfaceLayer(SurfaceTerm):
         return (self.opening * self._facet_change(temperature_change))[:, None]
 
     def _opening_load(self, free_opening) -> np.ndarray:
-        """(k, w) nodal loads of a free opening (k, 1): -int N^T k_n d_th n on side 0, + on side 1."""
-        push = self.rule.load_blocks(float(self.stiffness[1][0]) * free_opening[..., None] * self.rule.normals)
+        """(k, w) nodal loads of a free opening (k, 1): -int N^T k_n d_th n on side 0, + on side 1 (none of it on a
+        cracked facet)."""
+        push = self.rule.load_blocks(self._opening_traction(free_opening))
         push = push.reshape(len(push), -1)
         return np.concatenate([-push, push], axis=1)
+
+    def _opening_traction(self, free_opening) -> np.ndarray:
+        bonded = self._bonded_facets()[:, None, None]
+        return float(self.stiffness[1][0]) * free_opening[..., None] * bonded * self.rule.normals
 
     def thermal_load(self, temperature_change):
         """Flat load vector of the free opening at element temperature changes [K], None without one."""
@@ -409,8 +432,69 @@ class InterfaceLayer(SurfaceTerm):
         traction = np.einsum('kqab,kqb->kqa', self.tensor, jump)
         free_opening = self._free_opening(temperature_change)
         if free_opening is not None:
-            traction = traction - float(self.stiffness[1][0]) * free_opening[..., None] * self.rule.normals
+            traction = traction - self._opening_traction(free_opening)
+        if self.closes:
+            closed = self._closed(jump, free_opening)[0]
+            traction = traction + closed[..., None] * self.rule.normals
         return traction
+
+    # ---- crack ----
+    closes = False   # True: the cracked facets press on each other (bind of the nonlinear solids)
+
+    def _closed(self, jump, free_opening) -> tuple:
+        """(normal traction (k, q) <= 0 of cracked facets that touch, its slope over the opening)."""
+        opening = np.einsum('kqa,kqa->kq', jump, self.rule.normals)
+        if free_opening is not None:
+            opening = opening - free_opening
+        slope = float(self.stiffness[1][0]) * ((opening < 0.0) & self.debonded[:, None])
+        return slope * opening, slope
+
+    def bind(self, *_) -> None:
+        self.closes = bool(self.debonded.any())
+        self.front_history = []
+
+    def evaluate(self, displacement, t, n_vector, motion_scale=1.0) -> tuple:
+        force, tangent, record = super().evaluate(displacement, t, n_vector, motion_scale)
+        if not self.closes:
+            return force, tangent, record
+        free_opening = self._free_opening(self._temperature_change(t, motion_scale))
+        traction, slope = self._closed(self.jump(displacement), free_opening)
+        blocks = self.blocks
+        if slope.any():
+            push = self.rule.load_blocks(traction[..., None] * self.rule.normals).reshape(len(slope), -1)
+            scatter_add(force, self.vector_local, np.concatenate([push, -push], axis=1))
+            outer = self.rule.normals[..., :, None] * self.rule.normals[..., None, :]
+            blocks = blocks + self._jump_blocks(self.rule.mass_blocks(slope[..., None, None] * outer))
+        fronts = self.fronts.jump(displacement)
+        return force, lambda: [(None, blocks)], {'time': float(t), 'scale': float(motion_scale), 'fronts': fronts,
+                                                 'free_opening': free_opening}
+
+    def accept(self, record) -> None:
+        """One row per crack front (front_history)."""
+        if record:
+            self._add_front_rows(record['time'], record['scale'], record['fronts'], record['free_opening'])
+
+    def record_fronts(self, t, replace_same_time, displacement, temperature_change) -> None:
+        """Linear solids: the fronts of the solved state at t."""
+        if self.fronts is None or not self.fronts.count:
+            return
+        if replace_same_time and self.front_history and self.front_history[-1][0] == t:
+            del self.front_history[-self.fronts.count:]
+        self._add_front_rows(t, 1.0, self.fronts.jump(displacement), self._free_opening(temperature_change))
+
+    def _add_front_rows(self, t, scale, jump, free_opening) -> None:
+        opening, slip = self.fronts.parts(jump)
+        if free_opening is not None:
+            opening = opening - free_opening[self.fronts.rows, 0]
+        normal, tangential = (0.5 * float(value) for value in self.stiffness[1])
+        energies = np.column_stack([normal * np.maximum(opening, 0.0) ** 2, tangential * slip])
+        self.front_history += self.fronts.rows_at(t, scale, energies, self.critical)
+
+    @property
+    def front_columns(self) -> tuple:
+        """(names, units) of front_history."""
+        return self.fronts.columns(self.critical is not None)
+
 
     def _point_values(self, jump, traction) -> tuple:
         """(opening, slip, normal traction, shear traction) (k, q) each."""

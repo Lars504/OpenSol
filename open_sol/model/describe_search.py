@@ -34,7 +34,7 @@ SYNONYMS = {
     'neural': ('surrogate',), 'opo': ('parametric',), 'rollin': ('superfluid',), 'snell': ('refraction', 'fresnel'),
     'sic': ('carbide',), 'solidification': ('melting', 'latent'), 'sonar': ('acoustic',),
     'spdc': ('parametric',), 'stiction': ('adhesion',), 'ultrasound': ('acoustic',), 'vapor': ('vapour',),
-    'verdet': ('faraday',), 'warpage': ('bending', 'curvature')}
+    'verdet': ('faraday',)}
 # Words the texts have, but in another sense beside a certain word: {that word: {word: (what the texts say then)}}. They
 # count only in a query with both, so 'carrier lifetime' and 'detection limit' stay as they are (same selftest), and
 # less than the word itself (_SENSE_SHARE).

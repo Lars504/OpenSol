@@ -60,6 +60,14 @@ class FiniteStrainAssembler:
         """(n_points,) reference volume of every point (planar: m^2 per m of depth; axisymmetric: whole rings)."""
         return np.concatenate([group[3].ravel() for group in self.groups])
 
+    def point_positions(self) -> np.ndarray:
+        """(n_points, 2) reference positions of the points."""
+        dofs = self.dofs
+        degree = AXISYMMETRIC_DEGREE if self.axisymmetric else 2 * dofs.order   # the groups of __init__, in order
+        return np.concatenate([element_geometry(dofs.mesh, dofs.elements[positions], rule.points,
+                                                dofs.geometry_order).points.reshape(-1, 2)
+                               for positions, rule in _element_groups(dofs, degree)])
+
     def _operator(self, group) -> np.ndarray:
         """G (m, q, 5, 2 n) of a group."""
         _, basis, gradients, _, radius, _, _ = group

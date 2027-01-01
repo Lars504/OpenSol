@@ -19,12 +19,14 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DIFFUSION_
 from ...model.expressions import Expression, evaluate_scalar
 from ...model.schema import (LOAD_PATH_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              PhysicsType, SolverRole, feature_path)
+from ...model.time_corners import feature_corners
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import HYPERELASTIC, REDUCED
 from .contact import CONTACT_TOLERANCE
 from .definition_common import (CIJ_ONLY, DENSITY_PARAM, POINT_CONSTRAINT_FEATURE, POINT_HOLD_ADVICE,
                                 STIFFNESS_TENSOR_PROPERTIES, SYMMETRY_FEATURE,
-                                background_context, material_issues, model_mirror_issues, plain_value,
+                                background_context, material_issues, model_mirror_issues, outer_faces,
+                                plain_value,
                                 solid_part, solid_scalar_dofs, solid_share, solid_study,
                                 support_result, symmetry_issues, union_masks, validate_solid_probe)
 from .definition_contact import CONTACT_FEATURES, PAIR_FEATURES
@@ -42,18 +44,22 @@ from .definition_pressure_load import PRESSURE_FEATURE, pressure_load_feature
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_dynamics import INITIAL_VALUES_FEATURE, equilibrium_start_issues, initial_values_feature
 from .definition_load_path import LOAD_PATH_SCALES_PARAM
+from .definition_out_of_plane import (AXIAL_FORCE_PARAM, BENDING_MOMENT_X_PARAM, BENDING_MOMENT_Y_PARAM, BENDING_PARAM,
+                                      symmetry_bending_text)
 from .definition_point_hold import hold_points, point_constraint_feature
 from .definition_solid_load_path import (kept_step_items, path_and_snap_memory, path_time_items, shown_field_items,
                                          snap_time_items, solid_path_issues, switching_work, with_load_path)
 from .definition_unset import solid_unset_values
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .materials import OPTIONAL_STIFFNESS_SCHEMA, OPTIONAL_STIFFNESS_SCHEMA_3D
-from .nonlinear_solid import (DYNAMIC_INTEGRATIONS, ELEMENT_OUTPUTS, FIELD_INFOS, NODAL_OUTPUTS, SOURCE_SLOTS,
-                              TIME_INTEGRATIONS, NonlinearSolidPhysics)
+from .generalized_plane_strain import BENDING_TERMS
+from .nonlinear_solid import (DYNAMIC_INTEGRATIONS, ELEMENT_OUTPUTS, FIELD_INFOS, NODAL_OUTPUTS,
+                              OUT_OF_PLANE_CONDITIONS, SOURCE_SLOTS, TIME_INTEGRATIONS, NonlinearSolidPhysics)
 from .nonlinear_state import INITIAL_STATES, INITIAL_VALUES, STATIC_EQUILIBRIUM, published_fields
 from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
 from .fatigue import FATIGUE_FIELD_INFOS
 from .safety import SAFETY_FIELD_INFOS
+from .solver import GENERALIZED_PLANE_STRAIN, PLANE_STRAIN
 from .solver_common import SupportRegion
 
 NONLINEAR_SOLID_TYPE_NAME = 'nonlinear_solid'
@@ -88,7 +94,7 @@ _DYNAMIC_VISIBLE = (('time_integration', DYNAMIC_INTEGRATIONS),)
 
 _SETTINGS = (
     geometry_param(
-        'plane strain cross-section (eps_zz = 0), forces per m of depth (N/m)',
+        'a cross-section (out_of_plane sets the z condition), forces per m of depth (N/m)',
         '(r, z) without torsion: u_r = u_x, u_z = u_y, hoop stretch 1 + u_r / r, integrals weighted by 2 pi r, so '
         'loads keep their units (Pa, N/m^3) and reactions / contact forces are whole rings in N; u_r = 0 is held on '
         'x_lo when x_lo lies on r = 0 (a hollow body drawn from r > 0 has no axis)',
@@ -96,6 +102,22 @@ _SETTINGS = (
         axis_text='u_r = 0 is held there automatically when x_lo is at r = 0'),
     DISCRETIZATION_PARAM,
     *LAW_SETTINGS,
+    Param('out_of_plane', 'choice', PLANE_STRAIN, label='Out-of-plane condition', choices=OUT_OF_PLANE_CONDITIONS,
+          choice_labels=((PLANE_STRAIN, 'Plane strain (held ends)'),
+                         (GENERALIZED_PLANE_STRAIN, 'Generalized plane strain (free ends)')),
+          visible_if=(('geometry', ('planar',)),),
+          help='Planar geometry only. plane_strain: F_zz = 1, a slice of a long body held at its ends; a temperature '
+               'change then loads it along the depth with up to E alpha dT, which also drives yield and creep. '
+               'generalized_plane_strain: F_zz - 1 = e0 + e1 x + e2 y over the drawn cross-section, one plane that '
+               'stays plane: e0 set by axial_force (0 = free ends), e1 / e2 (setting bending) by bending_moment_x / '
+               '_y, balanced in every Newton iteration with plastic, creep and thermal strain. Names and signs as in '
+               'solid_mechanics. The strains are the field strain_zz. quasi_static and stationary only (no newmark / '
+               'generalized_alpha, no load_path study).',
+          tip='What happens along the depth of the drawing.\n\n'
+              '- Plane strain: the ends are held, no stretching along the depth.\n'
+              '- Generalized plane strain: the ends are free, so the whole slice stretches by one common amount and '
+              'may bend. Suits heated or cooled long parts such as solder joints and waveguides.'),
+    AXIAL_FORCE_PARAM, BENDING_PARAM, BENDING_MOMENT_X_PARAM, BENDING_MOMENT_Y_PARAM,
     Param('time_integration', 'choice', 'quasi_static', label='Time integration', choices=TIME_INTEGRATIONS,
           choice_labels=(('quasi_static', 'Quasi-static (no inertia)'), ('newmark', 'Newmark (average acceleration)'),
                          ('generalized_alpha', 'Generalized-alpha')),
@@ -255,6 +277,17 @@ def _apply_body_force(ctx, solver, feature_spec, values, selection):
                           _time_function(ctx, values['f_y']))
 
 
+def _generalized(settings_values) -> bool:
+    return (settings_values.get('out_of_plane') == GENERALIZED_PLANE_STRAIN
+            and not is_axisymmetric(settings_values))
+
+
+def _keeps_stiffness(physics_spec, settings_values) -> bool:
+    """The runtime keeps one K (constant_stiffness): generalized plane strain needs the point stresses every
+    iteration."""
+    return constant_stiffness(physics_spec, settings_values) and not _generalized(settings_values)
+
+
 def _validate_displacement(vctx, physics_spec, feature_spec, values):
     if values.get('u_x') is None and values.get('u_y') is None:
         return [Issue('error', feature_path(physics_spec, feature_spec), 'displacement holds nothing: set u_x and / or '
@@ -266,8 +299,14 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
     """symmetry of both nonlinear solids: the shared solid rules (definition_common.symmetry_issues)."""
     volumetric = vctx.spec.is_3d
     names = tuple(OPTIONAL_STIFFNESS_SCHEMA_3D if volumetric else OPTIONAL_STIFFNESS_SCHEMA)
-    return symmetry_issues(vctx, physics_spec, feature_spec, vctx.registry.physics_type(physics_spec.type).settings,
-                           FACES_3D if volumetric else FACES, names)
+    params = vctx.registry.physics_type(physics_spec.type).settings
+    issues = symmetry_issues(vctx, physics_spec, feature_spec, params, FACES_3D if volumetric else FACES, names)
+    if not volumetric:
+        text = symmetry_bending_text(vctx.values(params, physics_spec.settings) or {},
+                                     outer_faces(vctx, feature_spec, FACES))
+        if text:
+            issues.append(Issue('error', feature_path(physics_spec, feature_spec), text))
+    return issues
 
 
 def mirror_rules(vctx, physics_spec, path, faces, axisymmetric=False) -> list:
@@ -442,6 +481,12 @@ def _validate(vctx, physics_spec, settings_values):
                 issues.append(Issue('error', ('material', material.name),
                                     f"material '{material.name}' has no density rho > 0: {time_integration} needs the "
                                     f'mass of every solid element of {physics_spec.name}'))
+    if _generalized(settings_values):
+        if vctx.study_type == LOAD_PATH_STUDY:
+            issues.append(Issue('error', path, f'a {LOAD_PATH_STUDY} study follows out_of_plane {PLANE_STRAIN} only'))
+        elif vctx.study_type == TIME_DEPENDENT_STUDY and time_integration in DYNAMIC_INTEGRATIONS:
+            issues.append(Issue('error', path, f'{GENERALIZED_PLANE_STRAIN} has no inertia along the depth: set '
+                                               f'time_integration quasi_static, or out_of_plane {PLANE_STRAIN}'))
     if vctx.study_type != TIME_DEPENDENT_STUDY:
         if time_integration != 'quasi_static':
             issues.append(Issue('info', path, f'time_integration {time_integration} is read only by a '
@@ -462,7 +507,7 @@ def _create(ctx, physics_spec, values):
     background physics of StudySpec.solved_physics solves stationary)."""
     stepping = solid_study(ctx.spec, physics_spec.name) == TIME_DEPENDENT_STUDY
     model, constants, factors = law_assignment(values, ctx.parameters)
-    return NonlinearSolidPhysics(
+    solver = NonlinearSolidPhysics(
         ctx.domain, material_model=model, material_parameters=constants,
         geometry=values['geometry'], discretization=values['discretization'], stepping=stepping,
         time_integration=values['time_integration'], time_step=values['time_step'],
@@ -473,7 +518,11 @@ def _create(ctx, physics_spec, values):
         linear_solver=ctx.solvers(physics_spec.name).get('linear'),
         reference_temperature=values['reference_temperature'],
         temperature_factors=factors, load_path_scales=values['load_path_scales'],
-        initial_state=values['initial_state'])
+        initial_state=values['initial_state'], out_of_plane=values['out_of_plane'],
+        axial_force=values['axial_force'], bending=values['bending'], bending_moment_x=values['bending_moment_x'],
+        bending_moment_y=values['bending_moment_y'])
+    solver.corner_times = feature_corners(physics_spec, ctx.parameters) if stepping else ()
+    return solver
 
 
 # ---- estimates ----
@@ -540,7 +589,7 @@ def _memory_estimate(settings_values, mesh, context):
                    3 * FLOAT64_CSR_ENTRY_BYTES * entries),
                   ('nonlinear solid: quadrature-point data of a Newton iteration (host)', _POINT_BYTES * points)]
     host_items.extend(group_point_items(context.spec, context.physics_spec, settings_values, REDUCED, points))
-    if constant_stiffness(context.physics_spec, settings_values):
+    if _keeps_stiffness(context.physics_spec, settings_values):
         host_items.append(('nonlinear solid: kept elastic stiffness values (host float64)', FLOAT64_BYTES * entries))
     if dynamic:
         host_items.append(('nonlinear solid: mass and damping matrices (host CSR)',
@@ -581,7 +630,7 @@ def _time_estimate(settings_values, mesh, context):
     stepping = _stepping(context, settings_values)
     increments = 1.0 if stepping else float(settings_values.get('load_steps') or 1)
     iterations = increments * _NEWTON_ITERATIONS_GUESS * (_CONTACT_ROUNDS_GUESS if _contact_rounds(context) else 1)
-    elastic = constant_stiffness(context.physics_spec, settings_values)
+    elastic = _keeps_stiffness(context.physics_spec, settings_values)
     iteration_bytes = (_ELASTIC_ENTRY_PASSES * FLOAT64_CSR_ENTRY_BYTES * entries if elastic
                        else _POINT_STREAM_BYTES * points + 2 * FLOAT64_BYTES * entries)
     items = [te.TimeItem('nonlinear solid: Newton assembly (material model, internal force, tangent)', 'iteration',
@@ -606,11 +655,13 @@ def _time_estimate(settings_values, mesh, context):
     linear = dict(unknowns=float(unknowns), nnz=float(entries), value_bytes=FLOAT64_BYTES, dimensions=2,
                   solves_kind='guess', factorizations_kind='guess', factor_scale=_FILL_FACTOR,
                   solve_scale=_FILL_FACTOR)
-    work = [context.solver_work('linear', solves=iterations, factorizations=iterations, per_step=stepping,
+    # generalized plane strain: one more back substitution per free term and iteration (axial_strain.py)
+    solves = 1 + (len(BENDING_TERMS[settings_values.get('bending') or 'xy']) if _generalized(settings_values) else 0)
+    work = [context.solver_work('linear', solves=iterations * solves, factorizations=iterations, per_step=stepping,
                                 factorizations_per_step=stepping, plans=increments if pairs else 1.0,
                                 plans_per_step=stepping and pairs, **linear)]
     if ramp:
-        work.append(context.solver_work('linear', solves=ramp * iterations, factorizations=ramp * iterations,
+        work.append(context.solver_work('linear', solves=ramp * iterations * solves, factorizations=ramp * iterations,
                                         plans=0.0, **linear))
     return te.combine((te.TimeEstimate(tuple(items), dt_limit=dt_limit, not_estimated=switching_work(context)), *work))
 
@@ -620,7 +671,7 @@ def _build_time_estimate(settings_values, mesh, context, shapes):
     _, _, elements, points = _counts(settings_values, mesh, context.spec)
     block_entries = (6 * element_order(settings_values)) ** 2 * elements
     stream_bytes = _BUILD_ASSEMBLIES * FEM_ASSEMBLY_BYTES_PER_COO * block_entries
-    if constant_stiffness(context.physics_spec, settings_values):
+    if _keeps_stiffness(context.physics_spec, settings_values):
         stream_bytes += _POINT_STREAM_BYTES * points
     ops = (te.HostStream(stream_bytes), te.PythonCalls(_BUILD_ASSEMBLIES * FEM_ASSEMBLY_CALLS + _POINT_CALLS))
     return te.TimeEstimate((te.TimeItem('stiffness, tangent pattern and reference state', 'setup', 1.0, 'exact', ops),))
@@ -639,7 +690,8 @@ NONLINEAR_SOLID = PhysicsType(
     space_settings=AXISYMMETRIC_SPACE_SETTINGS,
     summary='Large deformation, plasticity, creep, thermal expansion, contact with friction (rigid obstacles, other '
             'bodies) and dynamics with inertia of a 2D solid (plane strain or axisymmetric) on a triangle mesh.',
-    description='2D nonlinear solid (plane strain or axisymmetric (r, z)) on triangles, P1 / P2: a material law per '
+    description='2D nonlinear solid (plane strain, generalized plane strain (out_of_plane: free ends, axial force and '
+                'moments) or axisymmetric (r, z)) on triangles, P1 / P2: a material law per '
                 'domain (setting material_model for all, feature material_model for some: linear elastic '
                 '(isotropic, or a crystal by its c_ij entries), '
                 'neo-Hookean, Mooney-Rivlin, J2 plasticity with isotropic and kinematic hardening, Norton / Garofalo '
@@ -692,6 +744,7 @@ NONLINEAR_SOLID = PhysicsType(
     time_estimate=with_fatigue_time(_time_estimate, TRIANGLE_MESH, 2, nonlinear=True),
     build_time_estimate=_build_time_estimate,
     steps_in_time=_steps_in_time,
+    meets_corners=True,
     grids=(TRIANGLE_MESH,),
 )
 

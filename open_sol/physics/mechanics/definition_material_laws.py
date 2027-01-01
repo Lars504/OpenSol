@@ -18,7 +18,7 @@ from .definition_common import MATERIAL_PROPERTIES, plain_value
 from .inelastic_data import INELASTIC_DATA
 from .material_points import ANISOTROPIC_REFUSAL, POSITIVE_FACTORS, SIGNED_FACTORS, elastic_factor_refusal
 from .materials import STIFFNESS_TENSOR_ARRAYS_3D
-from .viscoelastic_laws import CURE_MODELS, DEFAULTS, GROWTH_MODELS, SHIFT_MODELS
+from .viscoelastic_laws import CURE_MODELS, DEFAULTS, GROWTH_MODELS, SHIFT_MODELS, TRANSITION, has_transition
 
 MATERIAL_MODEL_FEATURE = 'material_model'
 DEFAULT_MODEL = 'linear_elastic'
@@ -130,14 +130,16 @@ _VISCOELASTIC_PARAMS = (
     _viscoelastic_param('shift_q_over_r', 'Activation temperature of the shift', 'K', _ARRHENIUS,
                         f'Q/R (activation energy over gas constant) of the arrhenius part. {_OWN_DATA}',
                         'How strongly the relaxation speeds up with temperature, as a temperature in kelvin.', min=0.0),
-    _viscoelastic_param('glass_transition_temperature', 'Glass transition temperature', 'K', _VISCOELASTIC,
-                        'T_g of the thermal expansion (read only with expansion_above_transition); it does not follow '
-                        'the cooling rate or the cure.',
+    _viscoelastic_param('glass_transition_temperature', 'Glass transition temperature', 'K', (),
+                        'Every material model: T_g of the thermal expansion (read only with '
+                        'expansion_above_transition); it does not follow the cooling rate or the cure.',
                         'Temperature above which the material expands faster.', min=0.0, min_exclusive=True),
-    _viscoelastic_param('expansion_above_transition', 'Thermal expansion above the transition', '1/K', _VISCOELASTIC,
-                        'alpha_2: slope of the thermal strain above glass_transition_temperature, the same along every '
-                        'axis; the alpha of the material is then the slope below it (alpha_1), and the strain is the '
-                        'integral of the slope from reference_temperature. Empty: alpha at every temperature.',
+    _viscoelastic_param('expansion_above_transition', 'Thermal expansion above the transition', '1/K', (),
+                        'Every material model, of polymers such as epoxies and underfills: alpha_2, slope of the '
+                        'thermal strain above glass_transition_temperature, the same along every axis; the alpha of '
+                        'the material is then the slope below it (alpha_1), and the strain is the integral of the '
+                        'slope from reference_temperature to the temperature, whatever the way there. '
+                        'With library_law too. Empty: alpha at every temperature.',
                         'Thermal expansion coefficient above the glass transition, usually two to four times the one '
                         'below. Empty: one coefficient at all temperatures.'),
     Param('cure_model', 'choice', DEFAULTS['cure_model'], label='Cure', choices=CURE_MODELS,
@@ -380,13 +382,15 @@ def resolved_law(values) -> tuple:
     record = INELASTIC_DATA.get(values.get('library_law') or DEFAULT_LIBRARY_LAW) if model == LIBRARY_LAW else None
     if record is None:
         return model, values
-    chosen = {name: values[name] for name in ELASTIC_FACTOR_NAMES if values.get(name)}   # a record has no E, nu
+    chosen = {name: values[name] for name in (*ELASTIC_FACTOR_NAMES, *TRANSITION) if values.get(name)}   # no record has
     return record.law, {**LAW_DEFAULTS, **chosen, **record.constants, 'material_model': record.law}
 
 
 def law_constants(model, values) -> dict:
-    """constitutive.Parameters names -> numbers of the constants `model` reads, from resolved values."""
-    return {name: values['kappa' if name == 'bulk_modulus' else name] for name in LAWS[model].constants}
+    """constitutive.Parameters names -> numbers of the constants `model` reads, from resolved values; the glass
+    transition of the thermal strain with every law."""
+    names = dict.fromkeys((*LAWS[model].constants, *TRANSITION))
+    return {name: values['kappa' if name == 'bulk_modulus' else name] for name in names}
 
 
 def law_assignment(values, parameters) -> tuple:
@@ -543,10 +547,12 @@ def relaxation_items(laws, points) -> list:
 
 
 def _constant_issues(path, values, parameters) -> list:
-    """Error for a Voce part that takes the whole yield stress and for viscoelastic constants the law refuses; info with
-    the numbers and the source of a library law."""
+    """Error for a Voce part that takes the whole yield stress, for viscoelastic constants the law refuses and for a
+    second thermal expansion without a glass transition; info with the numbers and the source of a library law."""
     if values.get('material_model') == 'viscoelastic':
         return _viscoelastic_issues(path, values, parameters)
+    if has_transition(values) and values.get('glass_transition_temperature') in (None, ''):
+        return [Issue('error', path, 'expansion_above_transition needs glass_transition_temperature')]
     if values.get('material_model') == 'chaboche_plasticity':
         yield_stress, voce_stress = (plain_value(values.get(name, LAW_DEFAULTS[name]), parameters)
                                      for name in ('yield_stress', 'voce_stress'))
@@ -678,8 +684,8 @@ def _moving_material_issues(vctx, path) -> list:
 
 
 def reads_temperature(physics_spec, settings_values) -> bool:
-    """A law of the physics reads the absolute temperature (anand; viscoelastic with a shift, a cure or a second
-    expansion) or a non-empty temperature factor."""
+    """A law of the physics reads the absolute temperature (anand, viscoelastic with a shift or a cure, any law with a
+    second expansion) or a non-empty temperature factor."""
     return any((model in LAWS and constitutive.reads_temperature(model, values))
                or any(str(values.get(name) or '').strip() for name in _factor_names(model))
                for model, values, _ in used_laws(physics_spec, settings_values))
@@ -775,8 +781,16 @@ def material_features(grid, field_infos, element_outputs) -> tuple:
                                   tip='How much warmer the selected domains are than when they were stress free.'),
                             Param('time_factor', 'float', 1.0, label='Time factor', unit='1', time_dependent=True,
                                   help='Multiplies delta_T, may use t [s] (e.g. min(t / t_ramp, 1)); evaluated at the '
-                                       'end of every step; stationary: at t = 0, ramped over load_steps.',
-                                  tip='How the temperature change varies with time t: 1 keeps it constant.')),
+                                       'end of every step; stationary: at t = 0, ramped over load_steps. Thermal '
+                                       'cycling: delta_T 1 and temperature_cycle(t, start, low, high, ramp, dwell, '
+                                       'cycles) in K above the stress-free state; a table of times and values: '
+                                       'interpolate(t, t1, v1, t2, v2, ...). A step that holds a corner of these two '
+                                       'is divided there. To store the end of every ramp and dwell, or to give each '
+                                       'its own step, type them as rows of the study setting stages.',
+                                  tip='How the temperature change varies with time t: 1 keeps it constant.\n\n'
+                                      'For a thermal cycling test set the temperature change to 1 K and write '
+                                      'temperature_cycle(t, 0, -65, 100, 900, 900, 3) here: from 0 K down to -65 K, '
+                                      'then 3 cycles up to 100 K and back with ramps and holding times of 900 s.')),
                     summary='Heats or cools the selected domains by a given, possibly time-dependent amount without a '
                             'heat physics, so that they expand and their temperature-dependent constants follow.',
                     description='Temperature change dT = delta_T x time_factor above the stress-free state, added to '

@@ -355,6 +355,68 @@ def _check_split_points(_):
     return checks.result()
 
 
+# ---- solid_interface_crack_energy: two strips (height h each, nu = 0) heated by +dT and cooled by -dT, bonded by a
+# layer from _STRIP_CRACK to the clamped end. Cracked arms are free of stress; the bonded strip (height 2 h, mismatch
+# +-e, e = alpha dT) keeps the best-fitting curvature 3 e / (2 h) and the energy E h e^2 / 4 per area, which is the
+# energy release rate of a crack far from both ends, whatever the layer. nonlinear_solid: a cohesive layer below its
+# strength, toughness twice that energy.
+_STRIP = {'length': 4e-3, 'height': 2e-4, 'cell': 1e-4}
+_STRIP_CRACK = 1e-3
+_STRIP_MISMATCH = 1e-3
+_STRIP_LAYER = 1e13                            # [Pa/m]: E / k = 7e-3 m, far longer than a cell
+_STRIP_STRENGTH = 1e7                          # [Pa]: sqrt(2 k G) = 8.4e6 (no damage) < it < sqrt(2 k G_c) = 1.18e7
+_STRIP_TOLERANCE = 3e-3                        # measured 2e-5 (2D) and 8e-4 (3D) at this mesh
+
+
+def _crack_energy() -> float:
+    return 0.25 * _YOUNGS * _STRIP['height'] * _STRIP_MISMATCH ** 2
+
+
+def _strips_spec(type_name):
+    three_d, height, length, cell = type_name.endswith('_3d'), _STRIP['height'], _STRIP['length'], _STRIP['cell']
+
+    def strip(name, low):
+        bounds = {'x0': 0.0, 'x1': length, 'y0': 0.0 if three_d else low, 'y1': cell if three_d else low + height}
+        if three_d:
+            bounds.update(z0=low, z1=low + height)
+        return GeometrySpec(name, 'box' if three_d else 'rectangle', bounds)
+
+    layer = {'specify': 'stiffness', 'k_normal': _STRIP_LAYER, 'k_tangential': _STRIP_LAYER,
+             'initial_crack': f'{_STRIP_CRACK}-x', 'report': 'crack_fronts'}
+    if type_name == 'nonlinear_solid':
+        kind = 'cohesive_interface'
+        layer.update(normal_strength=_STRIP_STRENGTH, shear_strength=_STRIP_STRENGTH,
+                     toughness_normal=2.0 * _crack_energy(), toughness_shear=2.0 * _crack_energy())
+    else:
+        kind = 'elastic_layer'
+        layer['critical_energy'] = 2.0 * _crack_energy()
+    features = [FeatureSpec('end', 'fixed', ['x_hi']), FeatureSpec('bond', kind, ['lower'], layer),
+                FeatureSpec('hot', 'temperature_change', ['upper'], {'delta_T': 100.0}),
+                FeatureSpec('cold', 'temperature_change', ['lower'], {'delta_T': -100.0})]
+    size = {'size_x': length, 'size_y': cell, 'size_z': 2.0 * height} if three_d else {'size_x': length,
+                                                                                      'size_y': 2.0 * height}
+    properties = {'youngs_modulus': _YOUNGS, 'poisson_ratio': 0.0, 'alpha': _STRIP_MISMATCH / 100.0}
+    return ModelSpec(
+        title=f'Self-test: heated strips with a crack between them ({type_name})', domain=DomainSpec(**size),
+        geometry=[strip('lower', 0.0), strip('upper', height)],
+        materials=[MaterialSpec('solid', properties=properties, selection=['lower', 'upper'])],
+        physics=[PhysicsSpec(_PHYSICS, type_name, settings={'discretization': 'quadratic'}, features=features)],
+        meshes=[MeshSpec(name='mesh', kind=TETRAHEDRON_MESH if three_d else TRIANGLE_MESH, mode='uniform', dx=cell,
+                         mesher='builtin')],
+        solver_defaults=cpu_defaults(), study=StudySpec(type=STATIONARY_STUDY))
+
+
+def _check_strips(results):
+    checks, expected = SubChecks(), _crack_energy()
+    for name, run in results.items():
+        rows = run.rows(f'{_PHYSICS}.bond')
+        for quantity, value, reference in (('G', 'G', expected), ('ratio', 'G_to_critical', 0.5)):
+            checks.add_error(f'{name}.{quantity}', max(abs(row[value] / reference - 1.0) for row in rows),
+                             _STRIP_TOLERANCE)
+        checks.add_error(f'{name}.front', max(abs(row['x'] / _STRIP_CRACK - 1.0) for row in rows), 1e-6)
+    return checks.result()
+
+
 INTERFACE_LAYER_CASES = (
     SelfTestCase(
         'solid_interface_layer_stack', 'Blocks on springs across a thin elastic layer',
@@ -382,4 +444,11 @@ INTERFACE_LAYER_CASES = (
         'which reads the drawing, and the split mesh must name the same ones as having two displacements. Nothing is '
         'solved.',
         no_runs, _check_split_points, max_wall_time=30.0),
+    SelfTestCase(
+        'solid_interface_crack_energy', 'Energy release rate of a crack in a bonded interface',
+        'Two strips with opposite temperature changes, bonded by a layer up to a crack (solid_mechanics, '
+        'solid_mechanics_3d, nonlinear_solid_3d: elastic_layer with initial_crack; nonlinear_solid: '
+        'cohesive_interface): G at the front against the energy E h (alpha dT)^2 / 4 per area that the bonded part '
+        'stores and the cracked part does not, and its ratio to the critical energy.',
+        lambda: {name: _strips_spec(name) for name in _STACK_TYPES}, _check_strips, max_wall_time=60.0),
 )

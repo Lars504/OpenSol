@@ -58,6 +58,9 @@ class SolidResponse:
       cauchy (points, 3, 3) [Pa], deformation (points, k): F at the quadrature points."""
 
     def __init__(self, solid, displacement, step):
+        if solid._axial is not None:
+            raise ValueError(f'{solid._label()}: the states of a script or load path know out_of_plane plane_strain '
+                             'only, not generalized_plane_strain')
         self._solid, self.step, self.displacement = solid, step, displacement
         assembler = solid._assembler
         self.deformation = assembler.deformation(displacement)

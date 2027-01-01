@@ -71,6 +71,8 @@ reactions)."""
 # other steps of the run keep their lag, and so do all steps with inertia: a repeat would change the momentum the
 # earlier samples show.
 import math
+from bisect import bisect_left, bisect_right
+from itertools import pairwise
 from types import SimpleNamespace
 
 import numpy as np
@@ -87,6 +89,7 @@ from ...fem.finite_strain import FiniteStrainAssembler
 from ...fem.renderer import FEMFieldRenderer
 from . import constitutive
 from .anisotropic_elasticity import plane_elasticity
+from .axial_strain import AxialStrain
 from .material_points import ROTATION_LIMIT, MaterialGroup, MaterialPoints, TemperatureInput
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
 from .final_temperature import FinalTemperature
@@ -108,6 +111,7 @@ from .solid_load_path import SolidLoadPath
 from .solid_outlines import NonlinearSolidOutlines
 from .stress_measures import (PRINCIPAL_DIRECTIONS, STRESS_COMPONENTS_2D, STRESS_MEASURES_2D, measure_field,
                               measure_field_infos, plane_measure)
+from .solver import GENERALIZED_PLANE_STRAIN, PLANE_STRAIN
 from .system_fem import ElasticFEMSystem
 from .turning_loss import REPORTED_SHARE, TurningLoss
 
@@ -115,7 +119,9 @@ DISCRETIZATIONS = {'quadratic': 2, 'linear': 1}
 GEOMETRIES = ('planar', 'axisymmetric')
 TIME_INTEGRATIONS = ('quasi_static', 'newmark', 'generalized_alpha')
 DYNAMIC_INTEGRATIONS = ('newmark', 'generalized_alpha')
+OUT_OF_PLANE_CONDITIONS = (PLANE_STRAIN, GENERALIZED_PLANE_STRAIN)
 _AXIS_TOLERANCE = 1e-9   # x_lo within this fraction of the window size of r = 0: the axis (u_r held)
+CORNER_MARGIN = 1e-6     # share of a step: a corner in time this close to its end is taken as the end
 ROUND_OFF_STEP = 1e-14   # Newton update / largest node coordinate below which the residual is at round-off (header)
 LINE_SEARCH_BISECTIONS = 8     # bisections of a Newton update that overshoots the potential's minimum (header)
 KNOWN_SNAP_ITERATIONS = 10     # Newton iterations at most in a step taken back whose snap is known (continued_solid.py)
@@ -218,7 +224,8 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
                  rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0, load_steps=1, tolerance=1e-8,
                  max_iterations=25, max_cuts=6, contact_iterations=20, contact_tolerance=CONTACT_TOLERANCE,
                  linear_solver=None, reference_temperature=293.15, temperature_factors=None,
-                 load_path_scales='loads', initial_state=INITIAL_VALUES):
+                 load_path_scales='loads', initial_state=INITIAL_VALUES, out_of_plane=PLANE_STRAIN, axial_force=0.0,
+                 bending='xy', bending_moment_x=0.0, bending_moment_y=0.0):
         if not (math.isfinite(float(reference_temperature)) and float(reference_temperature) > 0.0):
             raise ValueError(f'reference_temperature must be finite and > 0 [K], got {reference_temperature!r}')
         if geometry not in GEOMETRIES or discretization not in DISCRETIZATIONS:
@@ -236,6 +243,15 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
             raise ValueError('tolerance and contact_tolerance must be > 0')
         if initial_state not in INITIAL_STATES:
             raise ValueError(f"initial_state must be one of {', '.join(INITIAL_STATES)}, got {initial_state!r}")
+        if out_of_plane not in OUT_OF_PLANE_CONDITIONS:
+            raise ValueError(f"out_of_plane must be one of {', '.join(OUT_OF_PLANE_CONDITIONS)}, got {out_of_plane!r}")
+        self._axial = self._axial_settings = None   # AxialStrain and its arguments (generalized plane strain)
+        if out_of_plane == GENERALIZED_PLANE_STRAIN and geometry == 'planar':
+            if stepping and time_integration in DYNAMIC_INTEGRATIONS:
+                raise ValueError('generalized plane strain has no inertia along the depth: use time_integration '
+                                 'quasi_static, or out_of_plane plane_strain')
+            self._axial_settings = dict(bending=bending, axial_force=axial_force,
+                                        moments=(bending_moment_x, bending_moment_y))
         self.initial_state = initial_state   # read with inertia only
         self.load_path_scales = checked_scales(load_path_scales)
         # the law of the elements no add_material_model names
@@ -291,6 +307,8 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         self.system = ElasticFEMSystem(domain.mesh, self.order, self.axisymmetric, self._label, self.linear_solver,
                                        backend=domain.backend.name)
         self._window = np.asarray(to_host(domain.window_elements()), dtype=bool)
+        settings = self._axial_settings
+        self._axial = None if settings is None else AxialStrain(domain.mesh, **settings)
         self._holds = []          # (dof mask (n_global, 2), (u_x(t) or None, u_y(t) or None))
         self._tractions = []      # (mesh edges, t_x(t), t_y(t)) [Pa]
         self._body_forces = []    # (host bool element mask, f_x(t), f_y(t)) [N/m^3]
@@ -395,10 +413,11 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
             self._start_dynamics(t, end)
         for slot in inputs:
             slot.open_step(t, end)
-        if self.dynamic:
-            self._march(t, end, 0, self._dynamic_increment)
-        else:
-            self._step_march(t, end)
+        for piece in self._pieces(t, end):
+            if self.dynamic:
+                self._march(*piece, 0, self._dynamic_increment)
+            else:
+                self._step_march(*piece)
         for slot in inputs:
             slot.close_step()
         if self._last_step is not None:
@@ -408,6 +427,15 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         self.n_solves += 1
         self._record_probes(end, False)
 
+    corner_times = ()   # sorted [s]: where the course in time of a load, a held value or a temperature has a corner
+
+    def _pieces(self, start, end) -> list:
+        """[(start, end)] of the step [start, end] divided at the corner_times inside it."""
+        margin = CORNER_MARGIN * (end - start)
+        inside = self.corner_times[bisect_left(self.corner_times, start + margin):
+                                   bisect_right(self.corner_times, end - margin)]
+        return list(pairwise((start, *inside, end)))
+
     def _step_start(self, start, end):
         """What _solve_last_step needs to take the quasi_static step [start, end] again; None without a coupled
         temperature or swelling. The displacement and the history are never changed in place: kept by reference."""
@@ -415,7 +443,7 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         if not any(slot.coupled for slot in inputs):
             return None
         return SimpleNamespace(start=start, end=end, displacement=self._u, history=self._history,
-                               contacts=[_held(vars(contact)) for contact in self.contacts],
+                               axial=self._axial_values, contacts=[_held(vars(contact)) for contact in self.contacts],
                                committed=[slot.committed for slot in inputs], reached=None)
 
     def _temperature_changed(self) -> bool:
@@ -430,7 +458,7 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
             raise RuntimeError(f'{self._label()}: a temperature, swelling or surface traction arrived for the first '
                                'time after the last step, so no step of the run has seen it. In a script inject it '
                                'before the first step; a coupling of the model does so by itself')
-        self._u, self._history = last.displacement, last.history
+        self._u, self._history, self._axial_values = last.displacement, last.history, last.axial
         for contact, attributes in zip(self.contacts, last.contacts):
             vars(contact).clear()
             vars(contact).update(_held(attributes))
@@ -441,11 +469,13 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         for slot, committed, reached in zip(inputs, last.committed, last.reached):
             slot.start_from(committed)
             slot.open_step_to(last.start, middle, reached)
-        self._step_march(last.start, middle)
+        for piece in self._pieces(last.start, middle):
+            self._step_march(*piece)
         for slot in inputs:
             slot.close_step()
             slot.open_step(middle, last.end)
-        self._step_march(middle, last.end)
+        for piece in self._pieces(middle, last.end):
+            self._step_march(*piece)
         for slot in inputs:
             slot.close_step()
         self.n_solves += 1   # another state for whoever reads it (state)
@@ -501,7 +531,7 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         return {'u': self._u.copy(), 'v': self._v.copy(), 'cauchy': self._cauchy.copy(),
                 'deformation': self._deformation.copy(), 'time': self.time,
                 'temperature_rise': None if self._rise is None else self._rise.copy(), 'swelling': self._swollen,
-                'history': _copied(self._history)}
+                'history': _copied(self._history), 'axial': self._axial_values}
 
     def restore_solution(self, state) -> None:
         if not state:
@@ -511,8 +541,25 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         self._shown_history = _copied(state['history'])
         self._rise = None if state['temperature_rise'] is None else state['temperature_rise'].copy()
         self._swollen = state['swelling']   # never written in place
+        self._axial_values = state['axial']
         self.time = state['time']
         self._outputs = None
+
+    @property
+    def _axial_values(self):
+        """The committed terms of generalized plane strain (never written in place), None without."""
+        return None if self._axial is None else self._axial.values
+
+    @_axial_values.setter
+    def _axial_values(self, values):
+        if self._axial is not None:
+            self._axial.values = values
+
+    @property
+    def axial_strain_terms(self) -> tuple:
+        """(e0, e1, e2) of eps_zz = e0 + e1 x + e2 y [1, 1/m, 1/m] (x, y of the drawing) of the last solve; zeros in
+        plane strain."""
+        return (0.0, 0.0, 0.0) if self._axial is None else self._axial.strain_terms()
 
     # --- features --------------------------------------------------------------
 
@@ -649,6 +696,8 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         assembler = FiniteStrainAssembler(dofs, self.axisymmetric, free=system.free,
                                           extra_groups=self._contact_groups())
         self._assembler = assembler
+        if self._axial is not None:
+            self._axial.bind(assembler)
         self._assign_materials()
         self._check_pressure_loads()
         # curved obstacles and mortar pairs add geometric stiffness (p H_g, q H_s): an indefinite tangent, LDL^T
@@ -720,6 +769,8 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         assembler = self._assembler
         self._history = self._shown_history = self._points.initial_history()
         self._u, self._v, self._a = np.zeros(assembler.n_vector), np.zeros(assembler.n_vector), None
+        if self._axial is not None:
+            self._axial_values = np.zeros(len(self._axial.terms))
         self._deformation = assembler.deformation(self._u)
         self._cauchy = np.zeros((assembler.n_points, 3, 3))
         self._rise = None   # dT per element of the committed state (None: no temperature input)
@@ -737,9 +788,10 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
 
     def _elastic_stiffness(self) -> None:
         """_elastic = (pattern data, host CSR) of the constant stiffness on the assembler's current pattern (f_int =
-        K u - f_th in _newton) when linear_elastic with constant moduli is the only law, else None."""
+        K u - f_th in _newton) when linear_elastic with constant moduli is the only law, else None (generalized plane
+        strain too: its border needs the stresses)."""
         self._elastic = None
-        if self._points.linear_elastic:
+        if self._points.linear_elastic and self._axial is None:
             data = self._assembler.tangent_data(self._reference_moduli())
             self._elastic = (data, self._assembler.pattern.full(data))
 
@@ -831,7 +883,9 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         expansion = None if rise_end is None else self._expansion_coefficients()
         material = points.step(time_step, rise_start, rise_end, expansion, relaxed, swelling)
         if material.expands:
-            material.thermal_force = self._assembler.force(points.thermal_stress(self._deformation.shape[1], material))
+            first = points.thermal_stress(self._deformation.shape[1], material)
+            material.thermal_force = self._assembler.force(first)
+            material.thermal_first = first if self._axial is not None else None
         return material
 
     def _external(self, t, scale=1.0) -> np.ndarray:
@@ -1108,6 +1162,8 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         base, step, descent = u, None, 0.0   # the last Newton update `step` from `base`, phi'(0) (line search)
         bisections, alpha, low, high = 0, 1.0, 0.0, 1.0
         iteration = 0   # Newton updates so far (line-search points do not count)
+        border, axial = self._axial, self._axial_values   # generalized plane strain: its terms are unknowns too
+        axial_base, axial_step, first_axial = axial, 0.0, None
         while True:
             self.n_newton_iterations += 1
             if elastic is not None:
@@ -1116,6 +1172,8 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
                     internal -= material.thermal_force
             else:
                 deformation = assembler.deformation(u)
+                if border is not None:
+                    border.add_to(deformation, axial)
                 try:
                     first, moduli, trial, cauchy = self._points.evaluate(deformation, self._history, material)
                 except FloatingPointError as exc:
@@ -1152,15 +1210,26 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
             if step is None:
                 first_error = error
             scale = max(scale, first_error)
-            if error <= self.tolerance * scale or last_step <= round_off_step:
+            plane = True   # generalized plane strain: the force and moments balance too
+            if border is not None:
+                scale = max(scale, border.force_scale(cauchy))
+                axial_balance, axial_size = border.balance(first, motion_scale,
+                                                           material.thermal_first if material.expands else None)
+                first_axial = np.abs(axial_balance) if first_axial is None else first_axial
+                plane = bool(np.all(np.abs(axial_balance)
+                                    <= self.tolerance * np.maximum(axial_size, first_axial)))
+            if (error <= self.tolerance * scale and plane) or last_step <= round_off_step:
                 return SimpleNamespace(u=u, internal=internal, contact_force=contact_force, contacts=contacts,
                                        trial=trial, cauchy=cauchy, deformation=deformation, acceleration=acceleration,
-                                       velocity=velocity, reactions=reactions, scale=scale)
+                                       velocity=velocity, reactions=reactions, scale=scale, axial=axial)
             if iteration == limit:
                 raise _NotConverged(f'residual {error:.3g} above the target {self.tolerance * scale:.3g} (tolerance x '
-                                    f'force scale {scale:.3g}) after {iteration} iterations')
+                                    f'force scale {scale:.3g}) after {iteration} iterations'
+                                    f"{'' if plane else '; the axial force or moment is not balanced'}")
             if descent < 0.0 and bisections < LINE_SEARCH_BISECTIONS:
                 slope = float(residual[free] @ step)
+                if border is not None:
+                    slope += weight * float(axial_balance @ axial_step)
                 kept = LINE_SEARCH_CURVATURE * -descent   # |phi'| at which a point is kept (alpha 1: any phi' below)
                 if slope > kept or (alpha < 1.0 and slope < -kept):
                     low, high = (alpha, high) if slope <= 0.0 else (low, alpha)
@@ -1169,8 +1238,10 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
                     self.n_line_search_steps += 1
                     u = base.copy()
                     u[free] += alpha * step
+                    if border is not None:
+                        axial = axial_base + alpha * axial_step
                     continue
-            base = u
+            base, axial_base = u, axial
             bisections, alpha, low, high = 0, 1.0, 0.0, 1.0
             if elastic is not None:
                 data = weight * elastic[0]   # a new array: the contact blocks are added to it
@@ -1188,9 +1259,16 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
             if not np.all(np.isfinite(update)):
                 raise _NotConverged('non-finite Newton update')
             update = self._with_load_stiffness(update, reduced, -residual[free], weight, contacts)
+            if border is not None:
+                coupling, corner = border.border(moduli)
+                update, axial_step = self._bordered_update(
+                    update, reduced, weight * coupling[free], weight * corner, weight * axial_balance, weight, contacts)
             last_step = float(np.abs(update).max(initial=0.0))
             step = update
             descent = float(residual[free] @ update)   # phi'(0) = -du^T K du: < 0 for a positive definite tangent
+            if border is not None:
+                descent += weight * float(axial_balance @ axial_step)
+                axial = axial + axial_step
             if damped and descent > 0.0:
                 raise _NotConverged('the damped tangent is not positive definite')
             if self._trace is not None:
@@ -1199,11 +1277,23 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
             u = u.copy()
             u[free] += update
 
+    def _bordered_update(self, update, reduced, coupling, corner, balance, weight, contacts) -> tuple:
+        """(du, de) of a Newton step with the terms of generalized plane strain (axial_strain.py)."""
+        def solve(rhs):
+            return self._with_load_stiffness(self.system.solve_last_tangent(rhs), reduced, rhs, weight, contacts)
+        try:
+            update, step = self._axial.bordered_update(update, solve, coupling, corner, balance)
+        except np.linalg.LinAlgError:
+            raise _NotConverged('singular tangent of the out-of-plane strain') from None
+        if not (np.all(np.isfinite(update)) and np.all(np.isfinite(step))):
+            raise _NotConverged('non-finite Newton update')
+        return update, step
+
     def _commit(self, solution, external, material, dynamic):
         """Accept a converged increment: displacement, history, temperature, point stresses, contact states, dynamic
         state and the system's solution (reactions)."""
         u_before, deformation_before = self._u, self._deformation
-        self._u = solution.u
+        self._u, self._axial_values = solution.u, solution.axial
         self._history = self._shown_history = solution.trial
         self._rise, self._swollen = material.rise_end, material.swelling
         if self._elastic is not None:   # _newton ran on K u: the point values of the committed state only

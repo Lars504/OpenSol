@@ -15,6 +15,7 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, cg_solver_i
                                          merged_materials)
 from ...model.schema import (LOAD_PATH_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              PhysicsType, SolverRole, feature_path)
+from ...model.time_corners import feature_corners
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import FULL, INELASTIC
 from .definition3d import _TET_LU_TIME_SCALE
@@ -78,7 +79,8 @@ NONLINEAR_SOLID_3D_LINEAR_ROLE = SolverRole('spd', 'sparse_direct', precisions=(
                                             setting_choices={'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                             auto_back_ends={TETRAHEDRON_MESH: 'cudss_mixed'}, direct_components=3)
 
-_SETTINGS_3D = _SETTINGS[1:]   # nonlinear_solid's without its geometry (planar / axisymmetric) choice
+_PLANAR_SETTINGS = ('geometry', 'out_of_plane', 'axial_force', 'bending', 'bending_moment_x', 'bending_moment_y')
+_SETTINGS_3D = tuple(param for param in _SETTINGS if param.name not in _PLANAR_SETTINGS)   # of nonlinear_solid
 if _SETTINGS_3D[0].name != 'discretization':
     raise AssertionError('definition_nonlinear_solid._SETTINGS must start with geometry, discretization')
 
@@ -316,7 +318,7 @@ def _create(ctx, physics_spec, values):
     background physics of StudySpec.solved_physics solves stationary)."""
     stepping = solid_study(ctx.spec, physics_spec.name) == TIME_DEPENDENT_STUDY
     model, constants, factors = law_assignment(values, ctx.parameters)
-    return NonlinearSolid3DPhysics(
+    solver = NonlinearSolid3DPhysics(
         ctx.domain, material_model=model, material_parameters=constants,
         discretization=values['discretization'], stepping=stepping, time_integration=values['time_integration'],
         time_step=values['time_step'], rho_infinity=values['rho_infinity'], rayleigh_alpha=values['rayleigh_alpha'],
@@ -327,6 +329,8 @@ def _create(ctx, physics_spec, values):
         reference_temperature=values['reference_temperature'],
         temperature_factors=factors, load_path_scales=values['load_path_scales'],
         initial_state=values['initial_state'])
+    solver.corner_times = feature_corners(physics_spec, ctx.parameters) if stepping else ()
+    return solver
 
 
 # ---- estimates ----
@@ -540,6 +544,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
     time_estimate=with_fatigue_time(_time_estimate, TETRAHEDRON_MESH, 3, nonlinear=True),
     build_time_estimate=_build_time_estimate,
     steps_in_time=_steps_in_time,
+    meets_corners=True,
     grids=(TETRAHEDRON_MESH,),
 )
 
