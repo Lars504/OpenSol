@@ -38,18 +38,18 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/particles/: lines 1827-1835
 - open_sol/physics/pde/: lines 1837-1849
 - open_sol/physics/potential/: lines 1851-1948
-- open_sol/physics/semiconductor/: lines 1950-2022
-- open_sol/physics/species/: lines 2024-2033
-- open_sol/physics/superfluid/: lines 2035-2165
-- open_sol/plane_wave/: lines 2167-2173
-- open_sol/quantum/: lines 2175-2192
-- open_sol/quantum_well/: lines 2194-2201
-- open_sol/rcwa/: lines 2203-2212
-- open_sol/solvers/: lines 2214-2244
-- open_sol/thin_film/: lines 2246-2252
-- open_sol/times_report/: lines 2254-2262
-- open_sol/viz/: lines 2264-2283
-- open_sol/web/: lines 2285-2324
+- open_sol/physics/semiconductor/: lines 1950-2025
+- open_sol/physics/species/: lines 2027-2036
+- open_sol/physics/superfluid/: lines 2038-2168
+- open_sol/plane_wave/: lines 2170-2176
+- open_sol/quantum/: lines 2178-2195
+- open_sol/quantum_well/: lines 2197-2204
+- open_sol/rcwa/: lines 2206-2215
+- open_sol/solvers/: lines 2217-2247
+- open_sol/thin_film/: lines 2249-2255
+- open_sol/times_report/: lines 2257-2265
+- open_sol/viz/: lines 2267-2286
+- open_sol/web/: lines 2288-2327
 
 ## open_sol/
 
@@ -1950,10 +1950,12 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/physics/semiconductor/
 
 - `__init__.py`: Semiconductor package (drift_diffusion): re-exports DriftDiffusionPhysics, DriftDiffusionSystem, SemiconductorRenderer, the semiconductor schema and the contact / gate regions.
+- `bulk_traps.py`: Bulk traps of drift_diffusion (host numpy float64, no state): the energy levels of a trap distribution, the photon flux that empties traps and the field-assisted (Poole-Frenkel) release
 - `carrier_models.py`: Carrier and transport models of drift_diffusion (host numpy float64, no state): the band parameters per site (effective densities of states, band offsets, dopant ionisation; homojunction or heterostructure band edges), the Boltzmann / ...
 - `circuit_drive.py`: Contacts and gates of a drift-diffusion device driven by an external circuit (core.circuit.FieldCircuit, port_form 'admittance'): CircuitDrive closes the netlist with the nonlinear device linearised at its terminals and iterates until the ...
 - `couplings.py`: Transforms of the semiconductor <-> EM couplings (full grid, on the run backend): photogeneration G = eta q_abs / (hbar omega) from the absorbed optical power, and the free-carrier plasma-dispersion index change (E13 'index').
 - `definition.py`: Model-layer definition of the physics type 'drift_diffusion' (settings, doping / contact / gate / generation features, material vocabulary, validation, memory estimate) plus its template and selftests
+- `definition_bulk_traps.py`: Model-layer feature bulk_traps of drift_diffusion (bulk_traps, surface_states.Traps): parameters, validation and the counts of the estimates; imported by definition.py.
 - `definition_circuit.py`: Model-layer pieces of the external circuit of drift_diffusion (circuit_drive.CircuitDrive): the drive choice of the contacts and gates, the settings thickness and ac_generation_factor, the external_circuit and circuit_probe features, their ...
 - `definition_density_gradient.py`: Model-layer pieces of the density-gradient quantum correction of drift_diffusion (setting quantum_correction, density_gradient.py): the settings, the effective-mass material properties, their validation, the counts of the estimates and the ...
 - `definition_doping_profiles.py`: Model-layer feature doping_profile of drift_diffusion: implanted and diffused dopants from dose, range and heat treatment (doping_profiles), with its validation; imported by definition.py.
@@ -1963,6 +1965,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_interfaces.py`: Model-layer feature of the heterointerface transport of drift_diffusion (tensor meshes): thermionic_emission (Richardson-velocity flux across a band edge step instead of the graded-band Scharfetter-Gummel term); imported by definition.py.
 - `definition_light_emission.py`: Model-layer pieces of light emission in drift_diffusion (light_emission.LightEmission, travelling_light.TravellingLight): the light_emission feature (LED, optical amplifier or laser diode), the light_profile result along a 3D device, ...
 - `definition_noise.py`: Model-layer monitors of the drift_diffusion noise analysis (noise.py) in the frequency_response study: device_noise and dopant_spread with their validation, and the terminals whose noise the estimates count; imported by definition.py.
+- `definition_pyroelectric.py`: Model-layer feature pyroelectric_polarization of drift_diffusion (drift_diffusion._pyroelectric_polarization: P = p (T - T_ref) at the lattice temperature the carriers see); imported by definition.py.
 - `definition_quantum_well.py`: Model-layer pieces of quantum wells in drift_diffusion (quantum_well_layer): the quantum_well feature (layer data -> band data of the cells, gain and emission of a light_emission there), the results gain_spectrum and well_subbands, scalar ...
 - `definition_small_signal.py`: Model-layer pieces of the drift_diffusion small-signal (AC) analysis in the frequency_response study: the small_signal_admittance monitor feature, its validation, the memory / run-time items of the complex solves and their solve-method ...
 - `definition_stress_effects.py`: Model-layer pieces of the stress effects of drift_diffusion (laws: stress_effects; coupling: coupling/definitions_semiconductor_stress): the material constants, the source slots and the validation of constants nothing reads
@@ -2015,7 +2018,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `solver_fem.py`: drift_diffusion on a triangle mesh: FEMDriftDiffusionPhysics, the DriftDiffusionPhysics API over the box-method FEMDriftDiffusionSystem (P1 nodes of the window elements)
 - `solver_tet.py`: drift_diffusion on a tetrahedron mesh: TetDriftDiffusionPhysics, the FEMDriftDiffusionPhysics API over the box-method TetDriftDiffusionSystem (P1 nodes of the window elements, circumcentric dual)
 - `stress_effects.py`: Stress effects in transistors: the shifts of the band edges, the mobility tensor and the polarisation that a solid's stress state gives drift_diffusion on the same triangle mesh (laws and the transforms of coupling ...
-- `surface_states.py`: Surfaces of a drift-diffusion problem (host numpy float64): fixed interface charge, surface recombination and interface traps with their own occupation, on the sites next to an insulator or the outer boundary
+- `surface_states.py`: Surfaces and traps of a drift-diffusion problem (host numpy float64): fixed interface charge, surface recombination and interface traps with their own occupation, on the sites next to an insulator or the outer boundary, and bulk traps in ...
 - `thermal_models.py`: Lattice-temperature laws of drift_diffusion (host numpy float64, no state): the material values given at 300 K scaled to a lattice temperature (Varshni band gap, N_c, N_v ~ T^1.5, n_i(T), power-law mobility) and the reciprocal logarithmic ...
 - `transient.py`: Transient drift-diffusion on the Newton core (host numpy float64): the input waveforms of contacts, gates and generation (Waveform), and TransientIntegrator, carrier continuity dS/dt + F = 0 (S = DriftDiffusionCore.carrier_storage, the ...
 - `travelling_light.py`: Light that changes along a 3D drift-diffusion device: TravellingLight, a light_emission.LightEmission whose guided mode is a forward and a backward wave over the cell planes across the light axis (optical amplifier with an input power, ...
