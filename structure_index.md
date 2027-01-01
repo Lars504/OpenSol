@@ -5,51 +5,51 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## Contents
 
 - open_sol/: lines 54-58
-- open_sol/api/: lines 60-76
-- open_sol/app_state/: lines 78-131
-- open_sol/circuit/: lines 133-147
-- open_sol/core/: lines 149-238
-- open_sol/coupling/: lines 240-319
-- open_sol/fem/: lines 321-436
-- open_sol/gui/: lines 438-474
-- open_sol/io/: lines 476-485
-- open_sol/laser/: lines 487-494
-- open_sol/materials/: lines 496-565
-- open_sol/mesh_study/: lines 567-577
-- open_sol/method_compare/: lines 579-588
-- open_sol/model/: lines 590-756
-- open_sol/photonic_circuit/: lines 758-777
-- open_sol/photonic_link/: lines 779-793
-- open_sol/physics/: lines 795-799
-- open_sol/physics/acoustics/: lines 801-854
-- open_sol/physics/ale/: lines 856-862
-- open_sol/physics/em/: lines 864-1025
-- open_sol/physics/em/solvers/: lines 1027-1051
-- open_sol/physics/em3d/: lines 1053-1152
-- open_sol/physics/eme/: lines 1154-1175
-- open_sol/physics/fluid/: lines 1177-1208
-- open_sol/physics/heat/: lines 1210-1254
-- open_sol/physics/magnetic/: lines 1256-1422
-- open_sol/physics/mechanics/: lines 1424-1718
-- open_sol/physics/membrane/: lines 1720-1756
-- open_sol/physics/migration/: lines 1758-1766
-- open_sol/physics/moisture/: lines 1768-1776
-- open_sol/physics/nlfd/: lines 1778-1814
-- open_sol/physics/particles/: lines 1816-1824
-- open_sol/physics/pde/: lines 1826-1838
-- open_sol/physics/potential/: lines 1840-1935
-- open_sol/physics/semiconductor/: lines 1937-2009
-- open_sol/physics/species/: lines 2011-2020
-- open_sol/physics/superfluid/: lines 2022-2152
-- open_sol/plane_wave/: lines 2154-2160
-- open_sol/quantum/: lines 2162-2179
-- open_sol/quantum_well/: lines 2181-2188
-- open_sol/rcwa/: lines 2190-2199
-- open_sol/solvers/: lines 2201-2231
-- open_sol/thin_film/: lines 2233-2239
-- open_sol/times_report/: lines 2241-2249
-- open_sol/viz/: lines 2251-2270
-- open_sol/web/: lines 2272-2311
+- open_sol/api/: lines 60-77
+- open_sol/app_state/: lines 79-132
+- open_sol/circuit/: lines 134-148
+- open_sol/core/: lines 150-239
+- open_sol/coupling/: lines 241-320
+- open_sol/fem/: lines 322-437
+- open_sol/gui/: lines 439-475
+- open_sol/io/: lines 477-486
+- open_sol/laser/: lines 488-495
+- open_sol/materials/: lines 497-566
+- open_sol/mesh_study/: lines 568-578
+- open_sol/method_compare/: lines 580-589
+- open_sol/model/: lines 591-757
+- open_sol/photonic_circuit/: lines 759-778
+- open_sol/photonic_link/: lines 780-794
+- open_sol/physics/: lines 796-800
+- open_sol/physics/acoustics/: lines 802-855
+- open_sol/physics/ale/: lines 857-863
+- open_sol/physics/em/: lines 865-1028
+- open_sol/physics/em/solvers/: lines 1030-1054
+- open_sol/physics/em3d/: lines 1056-1155
+- open_sol/physics/eme/: lines 1157-1178
+- open_sol/physics/fluid/: lines 1180-1211
+- open_sol/physics/heat/: lines 1213-1257
+- open_sol/physics/magnetic/: lines 1259-1425
+- open_sol/physics/mechanics/: lines 1427-1721
+- open_sol/physics/membrane/: lines 1723-1759
+- open_sol/physics/migration/: lines 1761-1769
+- open_sol/physics/moisture/: lines 1771-1779
+- open_sol/physics/nlfd/: lines 1781-1817
+- open_sol/physics/particles/: lines 1819-1827
+- open_sol/physics/pde/: lines 1829-1841
+- open_sol/physics/potential/: lines 1843-1938
+- open_sol/physics/semiconductor/: lines 1940-2012
+- open_sol/physics/species/: lines 2014-2023
+- open_sol/physics/superfluid/: lines 2025-2155
+- open_sol/plane_wave/: lines 2157-2163
+- open_sol/quantum/: lines 2165-2182
+- open_sol/quantum_well/: lines 2184-2191
+- open_sol/rcwa/: lines 2193-2202
+- open_sol/solvers/: lines 2204-2234
+- open_sol/thin_film/: lines 2236-2242
+- open_sol/times_report/: lines 2244-2252
+- open_sol/viz/: lines 2254-2273
+- open_sol/web/: lines 2275-2314
 
 ## open_sol/
 
@@ -64,6 +64,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `check_report.py`: check (the CPU-only model report: issues, meshes, memory, run-time, study and solver estimates -> check.json) and profile_machine (the machine profile of the run-time estimate).
 - `common.py`: Shared helpers of the api package (spec coercion and overrides, host field records, DFT stacks, issue records, log and error texts) and its model-file entry points: template / load / save, the 3D scene_figure, export_layout / import_layout ...
 - `curve_pages.py`: The curves and tables of a run as web pages: `curve_page_names` lists them, `write_curve_page` writes one (viz.curve_viewer)
+- `design_loop.py`: DesignLoop: the density designs of a 2D frequency-domain model driven from a script (own optimiser, own objective, own combination of channels) through the calls the optimization study is made of
 - `field_pictures.py`: The cut planes on which a run shows a 3D field: the study's stored cuts, else a plane through the structure.
 - `layout_cells.py`: Layout cells simulated from a script: layout_cell_model (a gdsfactory / kfactory / KLayout cell and a process stack -> the em_fdtd_3d model of its S matrix, CPU only), simulate_cell (that model run -> SParameters at its ports) and ...
 - `layout_check.py`: check_layout: the design-rule check of a layout file or a layout cell in memory (model.layout_rules, CPU only).
@@ -900,6 +901,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_resonance.py`: EM resonance_monitor (A6) over the shared row of model.definition_resonance: the ResonanceProbe declarations of the FDTD EM types (em_fdtd_ez / _hz here, em_fdtd_3d through em_resonance_probe), the EM source pulse ends, and register() for ...
 - `definition_sparameters.py`: Model feature 'sparameters' of the mode-port EM types (em_fdfd_ez / _hz, em_fdtd_ez / _hz, em_fdfd_bor, em_fdtd_bor): the S-matrix column of the one mode_source over the named mode_monitor ports, or (the 2D Cartesian types, no source_port) ...
 - `definition_sphere.py`: Model definition of 'em_fdfd_sphere' (spherically symmetric FDFD: the radial equation of each multipole term on a spherical (r, theta) or 1D spherical domain, exact outgoing-wave boundary; spherical_multipoles, solvers/fdfd_sphere) with ...
+- `design_mixture.py`: The two materials of an EM density design region that differ in more than one real number: permittivity per axis, loss and dispersion poles
 - `device_templates.py`: Templates of photonic devices drawn as a cross-section (em_modes): a ridge waveguide, its second harmonic, a ring resonator and the heating of a ring by the light it absorbs; every dimension is a model parameter.
 - `dispersion.py`: Complex permittivity eps(omega) of the FDTD material arrays in the exp(+j omega t) convention (lossy: Im < 0), one component at a time; H_z face values come from yee_grid.face_average of eps, sigma_e and the mask weights.
 - `effective_index.py`: Effective-index (2.5D) collapse of a vertical layer stack (B4): the guided mode of the stack, solved by the A3 slab mode solver on a fine 1D grid across the layers, gives n_eff; a 2D top view then uses eps = n_eff^2
@@ -957,6 +959,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `resonance_mode_shape.py`: The field of an optical resonance as a shape that is recognised again after a parameter changed (solver_hooks ModeShapeSolver of the EM solvers): (points (n, d) [m], values (n, c), weights (n,))
 - `resonance_shape.py`: Which mode a solved body-of-revolution resonance is, from its field (host numpy): the share of its energy in the solids, the number of field maxima along r and along z there and the share of E_z (ResonanceShape); the extra columns of the ...
 - `resonance_shifts.py`: Several shifts of an optical resonance search (eigenfrequency search 'targets' / 'band'): the request a solver passes to eigenfrequency.solve_resonances, the range that a shift searched completely, and the study hooks
+- `resonance_tuning.py`: Solve a driven frequency-domain physics at a peak of its own objective near the nominal wavelength: what a laser tuned to the finished device sees (robust optimization with retune 'resonance', model.study_optimization).
 - `results.py`: Result dicts of EM monitors (numpy arrays, builtin floats / ints / str) for plots, export and the GUI.
 - `roughness_loss.py`: Interface roughness scattering loss of cross-section modes (em_modes feature 'roughness_loss'): the volume-current (Payne-Lacey / Marcuse) radiation of the polarisation a rough wall adds, from the solved mode's fields on the walls of the ...
 - `selftests.py`: Analytic E_z-polarisation EM self-test cases (line-current Hankel field and far-field isotropy; the plane-wave and Fresnel cases come from selftests_hz's polarisation-generic factories), the wall-plane case of both FDTD polarisations (wall ...
