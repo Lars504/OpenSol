@@ -149,6 +149,7 @@ from .motion2d import (bind_region, motion_terms, moving_conductor_2d, part_forc
                        region_scalars, still_parts)
 from .moving_band import DIRECTIONS, CondensedBand, CylindricalMovingBand, LinearMovingBand, MovingBand
 from .operator_cache import OPERATOR_CACHE_SIZE, OperatorCache, scale_key
+from .passive_pieces import TRANSIENT_CURE, LoosePieces, isolated_numbers
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
 from .superconductor import SUPERCONDUCTOR_RULE_DEGREE, SuperconductorRegion, SuperconductorTerms
@@ -559,6 +560,10 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self._pieces, self._piece_count, self._passive = None, 0, []
         self._piece_coupling = self._piece_conductance = self._piece_tangent = self._piece_drive = None
         self._piece_motion = None
+        # passive_pieces.LoosePieces of the metal beside coils (_bind_loose; None without any), the metal it was made
+        # for, the positions among the FEM elements and the surface terms of its rows
+        self._loose = self._loose_key = None
+        self._loose_elements, self._loose_terms = np.zeros(0, dtype=np.int64), []
         # laminated cores (add_lamination) and litz windings (add_coil winding 'litz'), transient_homogenization: the
         # lamination features, the DispersiveRegions of the build (their elements take curve index DISPERSIVE), the
         # laminated window elements (no eddy current there: the sheets' own is in the series), the step's load int Q^T
@@ -730,6 +735,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             region.clear()
         self._element_drive[...] = 0.0
         self._piece_drive = None
+        if self._loose is not None:
+            self._loose.clear()
         self._periodic = None
         if self._ja is not None:
             self._ja.reset()
@@ -2330,6 +2337,61 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             self._warn_net_current(labels, centres, section, area, super_piece,
                                    holding(on_sheet), ~isolated & ~imaged & (area > 0.0))
 
+    def _bind_loose(self) -> None:
+        """LoosePieces of the plain metal, conducting sheets and impedance walls beside coils (passive_pieces header):
+        planar with an A = 0 edge, without an external field or a BEM exterior (their own rules), without the pieces of
+        _bind_pieces. A rebind in mid-run with the same metal keeps what the steps added."""
+        metal = self._sigma_eddy > 0.0
+        for conductor in self.conductors:
+            metal &= ~conductor.mask[self.elements]
+        if self._pieces is not None:
+            metal &= self._pieces < 0
+        terms = [] if self._surfaces is None else [
+            index for index, term in enumerate(self._surfaces.terms) if term.damping is not None
+            or term.trace is not None]
+        if (self.axisymmetric or self.external is not None or self._exterior is not None or not self._held.any()
+                or not (metal.any() or terms)):
+            self._loose = self._loose_key = None
+            return
+        kept = self._loose_key
+        if kept is not None and kept[0] is self.dofs and np.array_equal(kept[1], metal):
+            return
+        listed = np.flatnonzero(metal)
+        rows = [self._surfaces.terms[index].local for index in terms]
+        width = max([1, *(row.shape[1] for row in rows)])
+        edge_dofs = np.concatenate([np.zeros((0, width), dtype=np.int64)] + [
+            np.pad(row, ((0, 0), (0, width - row.shape[1])), mode='edge') for row in rows])
+        stopped = self._held.copy()
+        stopped[self.dofs.edge_dofs(self._outer_edges).ravel()] = True
+        element_dofs = self._local_dofs[listed][:, :3]
+        numbers, count = isolated_numbers(element_dofs, edge_dofs, np.concatenate(
+            [stopped[element_dofs].any(axis=1), stopped[edge_dofs].any(axis=1)]))
+        points = self.dofs.dof_points()[:, :2]
+        self._loose_key = self.dofs, metal
+        self._loose = None if not count else LoosePieces(
+            numbers, count, np.concatenate([points[element_dofs].mean(axis=1), points[edge_dofs[:, :2]].mean(axis=1)]),
+            np.arange(numbers.size) >= listed.size)
+        self._loose_elements, self._loose_terms = listed, terms
+
+    def _add_loose(self, density, sheet_currents, coil_currents) -> None:
+        """One state into the loose pieces' net currents: J_z per mesh element, the current per edge of every surface
+        term, current x turns of the coils and solid conductors."""
+        if self._loose is not None:
+            rows = self._loose_elements
+            self._loose.add(np.concatenate([density[self.elements[rows]] * self._measure[rows],
+                                            *(sheet_currents[index] for index in self._loose_terms)]), coil_currents)
+
+    def finished_run_warnings(self) -> list:
+        """The loose metal beside coils that carried a net current in the run: the largest of its steps, or of the
+        harmonics of a periodic steady state (passive_pieces header)."""
+        if self._loose is None:
+            return []
+        if self._periodic is not None:
+            self._loose.clear()
+            self._periodic.add_loose_currents()
+        text = self._loose.warning(self._label(), TRANSIENT_CURE)
+        return [] if text is None else [text]
+
     def _isolate(self, listed, sheets, numbers, count) -> None:
         """The bordered rows of `count` pieces (number per listed FEM element, then per edge of the surface terms
         `sheets`; -1 none): the metal part's int sigma phi dA (CSR (n_dofs, count)) and int sigma dA; the power-law part
@@ -2592,6 +2654,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self._bind_motion(winding)
         self._bind_held()
         self._bind_pieces()
+        self._bind_loose()
         if self._surfaces is not None and not self._piece_count:
             self._surfaces.isolate([None] * len(self._surfaces.terms), 0)
         self._expect_order()
@@ -4276,6 +4339,9 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             q_eddy[elements] += homogenized_density
         fields['J_z'] = density
         fields['q_eddy'] = q_eddy
+        self._add_loose(density, [] if self._surfaces is None else [term.current for term in self._surfaces.terms],
+                        [coil.turns * coil.current for coil in self.coils]
+                        + [conductor.current for conductor in self.conductors])
         w_hyst = np.zeros(count)
         w_hyst[elements] = previous_w + point_work / self._measure
         fields['w_hyst'] = w_hyst

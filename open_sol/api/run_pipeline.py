@@ -23,12 +23,11 @@ from ..core.solver_base import ResultNotApplicable, ResultNotSolved
 from ..io.results_io import (LOG_FILE, RUNNING_FILE, SUMMARY_FILE, field_digest, json_safe, result_digest,
                              write_json)
 from ..io.run_status import RunStatus
-from ..model.analytic import (built_parameters, curve_error, feature_curve_samples, line_cell_curve_values,
-                              parameters_with, sweep_curve_values, sweep_simulated)
 from ..model.builder import build as build_model
 from ..model.conservation import conservation_messages, conservation_record
 from ..model.expressions import error_message
 from ..model.meshing import backend_memory
+from ..model.reference_check import curve_errors, missed_tolerance_warning
 from ..model.schema import Issue, get_registry, node_label, solver_backend, with_gui_run_features
 from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
                            RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, cells_text,
@@ -142,7 +141,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     collector = _Collector(progress, wall_start)
     live_warning = _live_results_warning()
     if live_warning is not None:
-        collector.add_line('warning', live_warning)
+        collector.add_line('warning', live_warning)   # shown by warnings.warn
         warnings.warn(live_warning, RuntimeWarning, stacklevel=2)
     source = None   # Origin of the run in the run history
     spec_issues, setup_failure = [], None   # setup_failure: message of a run that cannot start
@@ -173,7 +172,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     if out_dir is not None:   # stays when the system kills the run: 'show' then tells how far it came
         collector.status_file = RunStatus(out_dir, None if input_spec is None else input_spec.title,
                                           _model_file(spec), max_wall_time,
-                                          lambda text: collector.add_line('warning', text))
+                                          collector.warn)
     budget_error = _log_device(collector, solver_backend(input_spec) if input_spec is not None
                                else default_backend_name())
     if budget_error is not None and setup_failure is None:   # never run without a pool limit
@@ -376,6 +375,14 @@ class _Collector:
             self.final_event = event
             self.add_line('error', f'study failed: {event.message}')
             self.add_traceback(event.traceback)
+        self._show(event)
+
+    def warn(self, message):
+        """A warning that the run adds itself, outside the study's events: into the log and to progress."""
+        self.add_line('warning', message)
+        self._show(LogEvent('warning', message))
+
+    def _show(self, event):
         if self.progress is not None and not isinstance(event, (LiveFrame, LiveResults)):
             try:
                 self.progress(event)
@@ -462,7 +469,7 @@ def _execute_study(input_spec, collector, recorder, tracker, max_wall_time, wall
     session = run_study(run_spec, collector.emit, control, build=recorder,
                         service=None if max_wall_time is None else stop_after_max_wall_time, on_session=tracker)
     if timed_out:
-        collector.add_line('warning', _timeout_text(max_wall_time))
+        collector.warn(_timeout_text(max_wall_time))
     return session, timed_out
 
 
@@ -586,7 +593,7 @@ def _after_interrupt(collector, tracker, results, out_dir, written_files):
         results.session = None
         _LIVE_RESULTS.discard(results)
     release_session(None, session, emit=collector.emit)
-    collector.add_line('warning', 'interrupted by the user')
+    collector.add_line('warning', 'interrupted by the user')   # the caller gets the KeyboardInterrupt
     if out_dir is not None:
         figure_files = [] if results is None else results._data.figure_files
         _write_fallback_report(out_dir, 'cancelled', 'interrupted by the user', collector.errors, '',
@@ -610,7 +617,7 @@ def _log_device(collector, backend='gpu'):
     try:
         info = gpu_memory.budget_device_info()   # set_budget's memory numbers: one driver memory query per run
     except Exception as exc:   # informational line; the build reports a real GPU problem itself
-        collector.add_line('warning', f'GPU query failed: {_error_text(exc)}')
+        collector.warn(f'GPU query failed: {_error_text(exc)}')
         return None
     collector.add_line('info', f'GPU {info.name}: {gpu_memory.format_bytes(info.total_bytes)} total, '
                                f'{gpu_memory.format_bytes(info.free_bytes)} free; memory budget '
@@ -755,7 +762,7 @@ def _run_summary(results, outcome, collector, stack_dft):
         mesh_records = session.mesh_records() if mesh_records is None else mesh_records
         stored_meshes = field_meshes(session, stored_keys) if stored_meshes is None else stored_meshes
     no_curves = spec is None or study_summary is None
-    curve_errors, sweep_curve_errors = ({}, {}) if no_curves else _curve_errors(results, sweep, study_summary)
+    final_curve_errors, sweep_curve_errors = ({}, {}) if no_curves else _curve_errors(results, study_summary)
     if study_summary is not None:
         t_end = study_summary.get('t_end')
     else:
@@ -768,7 +775,7 @@ def _run_summary(results, outcome, collector, stack_dft):
         known = {text.rstrip() for text in collector.warnings}
         for text in [] if session.warning_log is None else session.warning_log.warnings:
             if text.rstrip() not in known:
-                collector.add_line('warning', text)
+                collector.warn(text)
     conservation = _conservation(results, outcome, collector)   # may turn the status 'failed': before the dict
     shortage = _memory_shortage(outcome)
     summary = {
@@ -803,7 +810,7 @@ def _run_summary(results, outcome, collector, stack_dft):
         'derived': dict.fromkeys(study.get('derived', {}), math.nan) if unsolved else dict(study.get('derived', {})),
         'derived_reference': dict(study.get('derived_reference', {})),
         'derived_error': {} if unsolved else dict(study.get('derived_error', {})),
-        'curve_error': curve_errors,
+        'curve_error': final_curve_errors,
         'derived_curves': {} if no_curves else _derived_curve_records(results),
         'conservation': conservation,
         'fixed_point': study.get('fixed_point'),
@@ -830,6 +837,10 @@ def _run_summary(results, outcome, collector, stack_dft):
     for key in _STUDY_SUMMARY_KEYS:   # study-specific records (describe('results'))
         if study.get(key) is not None:
             summary[key] = json_safe(study[key])
+    missed = missed_tolerance_warning(spec, {**summary, 'status': study.get('status')})
+    if missed is not None and missed not in collector.warnings:   # the log of a GUI run has it
+        collector.warn(missed)
+        summary['warnings'] = list(collector.warnings)
     summary['files'] = None   # set by results_io.save_results
     return summary
 
@@ -874,7 +885,7 @@ def _conservation(results, outcome, collector):
         return {'status': 'error', 'error': text, 'checks': [], 'skipped': []}
     warning_texts, failure_texts, error_texts = conservation_messages(record)
     for text in warning_texts:
-        collector.add_line('warning', text)
+        collector.warn(text)
     for text in (*failure_texts, *error_texts):
         collector.add_line('error', text)
     if failure_texts and outcome.status in ('completed', 'partial'):
@@ -923,7 +934,7 @@ def _digest_failure(collector, what, exc):
     if gpu_memory.is_out_of_memory(exc):
         raise exc
     text = _error_text(exc)
-    collector.add_line('warning', f'summary: {what} not digested ({text})')
+    collector.warn(f'summary: {what} not digested ({text})')
     return text
 
 
@@ -969,38 +980,15 @@ def _recorded_parameters(study_summary):
     return None if recorded is None else {name: float(value) for name, value in recorded.items()}
 
 
-def _curve_errors(results, sweep, study_summary):
-    """(curve_error {name: {max, rms, n_points}}, sweep curve_error {name: [record per sweep value]}) of the spec's
-    analytic curves: feature targets on the final results (and per sweep value), line targets on the field profile,
-    sweep targets over the swept values; a curve that cannot be compared: NaN, n_points 0 and a note."""
-    spec, data = results.spec, results._data
-    parameters = built_parameters(spec, study_summary)
-    final, per_value = {}, {}
-    for curve in spec.analytic_curves:
-        try:
-            if curve.target == 'sweep':
-                if sweep is None:
-                    raise ValueError('the study has no sweep')
-                final[curve.name] = curve_error(sweep_simulated(curve.series, sweep),
-                                                sweep_curve_values(curve.expression, spec, sweep['values']),
-                                                per_point=True)
-            elif curve.target == 'line':
-                profile = results._line_profile(curve, parameters)
-                final[curve.name] = curve_error(profile.samples, line_cell_curve_values(
-                    curve.expression, parameters, profile.start, profile.end, profile.centres, z=profile.height))
-                if profile.note:
-                    final[curve.name]['note'] = profile.note
-            else:
-                if curve.target not in data.results:
-                    raise KeyError(f'no result {curve.target!r} in this run')
-                final[curve.name] = curve_error(*feature_curve_samples(curve, data.results[curve.target], parameters))
-        except Exception as exc:   # text only: one curve must not cost the summary
-            final[curve.name] = _uncompared_curve(exc)
-        if sweep is not None and curve.target not in ('sweep', 'line'):
-            per_value[curve.name] = [_value_curve_error(curve, value_results.get(curve.target),
-                                                        parameters_with(spec, sweep['parameter'], value))
-                                     for value, value_results in zip(sweep['values'], sweep['results'])]
-    return final, per_value
+def _curve_errors(results, study_summary):
+    """reference_check.curve_errors of a run: of its final results and the line profiles its figures show."""
+    data = results._data
+
+    def fetch(key):
+        if key not in data.results:
+            raise KeyError(f'no result {key!r} in this run')
+        return data.results[key]
+    return curve_errors(results.spec, study_summary, fetch, results._line_profile)
 
 
 def _derived_curve_records(results):
@@ -1021,20 +1009,6 @@ def _derived_curve_records(results):
                     record['y_reference'] = np.asarray(xy['series'][reference_series]).tolist()
             records[name] = json_safe(record)
     return records
-
-
-def _value_curve_error(curve, result, parameters):
-    """curve_error record of a feature-target curve on one sweep value's result (None: the value failed)."""
-    try:
-        if result is None:
-            raise KeyError(f'no result {curve.target!r} for this sweep value')
-        return curve_error(*feature_curve_samples(curve, result, parameters))
-    except Exception as exc:   # text only
-        return _uncompared_curve(exc)
-
-
-def _uncompared_curve(exc):
-    return {'max': math.nan, 'rms': math.nan, 'n_points': 0, 'note': _error_text(exc)}
 
 
 def _result_digest_list(results_per_run, collector, what):
@@ -1099,16 +1073,16 @@ def _render_figures(results, collector):
     failures are logged, not raised."""
     data = results._data
     if results.out_dir is None:
-        collector.add_line('warning', 'figures=True needs out_dir; no figures were written')
+        collector.warn('figures=True needs out_dir; no figures were written')
     else:
         for text in beside_texts(results):
-            collector.add_line('warning', text)
+            collector.warn(text)
         for key, render in results._figure_jobs():
             relative = f'figures/{key}.png'
             try:
                 render(results.out_dir / relative)
             except Exception as exc:   # a figure must not cost the report
-                collector.add_line('warning', f'{relative} not written: {_error_text(exc)}')
+                collector.warn(f'{relative} not written: {_error_text(exc)}')
             else:
                 data.figure_files.append(relative)
     data.summary['warnings'] = list(collector.warnings)
@@ -1120,20 +1094,23 @@ def _write_web_page(results, collector, html):
     all is logged, and a failure is, not raised."""
     data = results._data
     if html is True and results.out_dir is None:
-        collector.add_line('warning', 'web page not written: html=True needs out_dir (or give a path)')
+        collector.warn('web page not written: html=True needs out_dir (or give a path)')
     else:
         try:
             path = Path(results.out_dir) / results.page_file_name() if html is True else Path(html)
             path.parent.mkdir(parents=True, exist_ok=True)      # the run directory is made by the save after this
             written, told = write_results_page(results, path)
         except Exception as exc:   # a page must not cost the report
-            collector.add_line('warning', f'web page not written: {_error_text(exc)}')
+            collector.warn(f'web page not written: {_error_text(exc)}')
         else:
             written = Path(written)
             inside = results.out_dir is not None and written.parent.resolve() == Path(results.out_dir).resolve()
             data.page_files.append(written.name if inside else str(written.resolve()))
             for level, text in told:
-                collector.add_line(level, f'web page: {text}')
+                if level == 'warning':
+                    collector.warn(f'web page: {text}')
+                else:
+                    collector.add_line(level, f'web page: {text}')
             collector.add_line('info', f'web page: {written}')
     data.summary['warnings'] = list(collector.warnings)
 

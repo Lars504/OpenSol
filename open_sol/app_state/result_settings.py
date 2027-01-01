@@ -199,9 +199,10 @@ FIT_QUANTITY_LABELS = {'amplitude': 'Amplitude', 'rate': 'Rate (per unit of the 
                         'peak_value': 'Largest value of the line', 'dip': 'Position of the smallest value of the line',
                         'dip_value': 'Smallest value of the line', 'spacing': 'Mean spacing of neighbouring lines'}
 DERIVED_TOLERANCE = Param(
-    'tolerance', 'float', None, label='Self-test tolerance', unit='1', optional=True, min=0.0,
-    help='selftest --examples: passes when the relative error to the reference is <= tolerance; empty = not checked',
-    tip='Largest relative difference to the reference that the example self-test accepts.\n\n'
+    'tolerance', 'float', None, label='Tolerance of the reference', unit='1', optional=True, min=0.0,
+    help='Largest accepted relative error to the reference: a run above it warns; empty = not checked',
+    tip='Largest relative difference to the reference that you accept. A run that misses it says '
+        'so in the messages.\n\n'
         'Empty: the value is not checked. Needs a reference.')
 DERIVED_CURVE_REFERENCE = Param(
     'reference', 'expression', None, label='Reference', optional=True,
@@ -211,9 +212,10 @@ DERIVED_CURVE_REFERENCE = Param(
         'It is drawn dotted in grey beside the derived curve, and the difference between the two is reported.')
 DERIVED_CURVE_TOLERANCE = replace(
     DERIVED_TOLERANCE,
-    help='selftest --examples: passes when the curve error to the reference (max |difference| / its range) is <= '
-         'tolerance; empty = not checked',
-    tip='Largest difference to the reference curve, relative to its range, that the example self-test accepts.\n\n'
+    help='Largest accepted curve error to the reference (max |difference| / its range): a run above it warns; empty = '
+         'not checked',
+    tip='Largest difference to the reference curve, relative to its range, that you accept. A run that misses it says '
+        'so in the messages.\n\n'
         'Empty: the curve is not checked. Needs a reference.')
 CURVE_SERIES = Param('series', 'str', '', label='Series',
                       help="Simulated quantity the curve belongs to and takes its colour from: an xy series or table "

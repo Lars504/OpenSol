@@ -3242,7 +3242,7 @@ class _Validator:
             self._check_tolerance(path, curve.tolerance)
             if curve.tolerance is not None and curve.series in (FFT_SERIES, RATIO_SERIES):
                 self.warning(path, f"tolerance: a curve with series '{curve.series}' is never compared (curve_error "
-                                   f'note), so selftest --examples fails it; clear the tolerance')
+                                   f'note), so a tolerance judges nothing and selftest --examples fails it; clear it')
 
     def _check_curve_interface(self, path, curve):
         """Errors at path for an analytic curve interface: target 'line' of a 2D model only, naming an 'interface'

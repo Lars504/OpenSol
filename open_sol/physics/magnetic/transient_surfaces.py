@@ -71,6 +71,7 @@ class SurfaceTerm:
     loss: float = 0.0
     energy: float = 0.0
     dissipated: float = 0.0
+    current: np.ndarray = None   # (k,) current of every edge at the latest step [A], planar
     _cached: list = field(default_factory=lambda: [None, None])   # (scale, blocks) of the last blocks() call
 
     @property
@@ -381,6 +382,7 @@ class TransientSurfaces:
                 edge_loss += (fit.slope * np.einsum('ki,ki->k', rate, _apply(term.trace, rate))
                               + ((fit.poles / fit.residues)[:, None] * squares).sum(axis=0))
             new_states.append(states)
+            term.current = -force.sum(axis=1)   # (a sheet's reluctance part adds up to 0)
             step_work = float(np.sum(change * force))
             work += step_work
             stored_change += energy - term.energy

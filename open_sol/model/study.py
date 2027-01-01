@@ -49,10 +49,10 @@ from .session import (LIVE_SOLUTION, ScalarNotReported, SelectedSolution, Snapsh
                       earlier_derived_names, live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .repeated_warnings import RepeatedWarnings
 from .result_views import count_text
-from .solver_hooks import (AbsorptionReporter, BiasedSolver, EigenProgressSolver, HarmonicFrequencyPlanner,
-                           HarmonicSolver, JointModeSolver, ModeSolver, PrestressSolver, PulsedHarmonicSolver,
-                           ReducedWavelengthSolver, SolutionStateSolver, SourceReadingSolver, SteadyStateStopSolver,
-                           WarmStartSolver, hook_names)
+from .solver_hooks import (AbsorptionReporter, BiasedSolver, EigenProgressSolver, FinishedRunReporter,
+                           HarmonicFrequencyPlanner, HarmonicSolver, JointModeSolver, ModeSolver, PrestressSolver,
+                           PulsedHarmonicSolver, ReducedWavelengthSolver, SolutionStateSolver, SourceReadingSolver,
+                           SteadyStateStopSolver, WarmStartSolver, hook_names)
 from .switches import switches_of
 from .run_extremes import LevelNotReached, RunExtremes, followed_values
 from .time_corners import corner_issues
@@ -558,8 +558,22 @@ def _run_study(spec, emit, control, build, service, on_session, times):
         summary['run_times'] = times.record()
         if summary.get('time_check'):
             emit(LogEvent('info', time_check_text(summary['time_check'])))
+        if control.live_results:   # the GUI: a headless run compares in its summary (api.run_pipeline)
+            _tell_missed_tolerance(spec, latest_session, summary, emit)
         emit(StudyFinished(summary))
     return latest_session
+
+
+def _tell_missed_tolerance(spec, session, summary, emit) -> None:
+    """The warning of reference_check.session_warning into the log; a comparison that fails costs a line, never the
+    run."""
+    from .reference_check import session_warning   # it reads the session
+    try:
+        text = session_warning(spec, session, summary)
+    except Exception as exc:   # text only
+        text = f'results not compared with the references in the model: {_failure_message(exc)}'
+    if text is not None:
+        emit(LogEvent('warning', text))
 
 
 def build_session(spec, emit, on_session=None, build=None, registry=None, live_parameters=()):
@@ -1289,6 +1303,10 @@ def _run_built(session, spec, registry, emit, control, service):
     summary['time_check'] = _time_check(session, summary)
     session.run_finished = True
     tell_result_warnings(session, {})   # what the solvers added while the derived values were computed
+    for name, solver in session.physics.items():
+        if session.warning_log is not None and isinstance(solver, FinishedRunReporter):
+            for text in solver.finished_run_warnings():
+                session.warning_log.tell_solver(name, text)
     _tell_driven_rounding(session, [derived[value.name] for value in spec.derived_values
                                     if value.fit.rstrip('0123456789').rstrip('_') == 'q'], emit)
     return summary

@@ -196,6 +196,9 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   code of their own.
 - Curve errors all go through analytic. A new curve target kind or series rule changes both `feature_curve` and
   `feature_curve_samples` (they share `_axis_variables`).
+- `tolerance` is judged by `analytic.misses_tolerance` alone, always on the largest error, never the rms; the
+  entries of a run (`reference_check.comparison_entries`) serve its warning, `selftest --examples` and, for a GUI run,
+  `session_warning`, which must read a line as `Results._line_profile` does: else a saved GUI run warns twice.
 - A line curve is compared at the centres of the sampled cells (`line_cell_curve_values`), on element meshes at the
   sample points: half a cell of offset would cost about pi dx / lambda of a pulse peak.
 - A line that ends on a material interface still samples one cell of the other side: example lines start a fraction of a
@@ -989,8 +992,8 @@ Masks and paint order:
 - Code that repeats the runs of a variant takes them from `api.selftest_runner.variant_specs`, never `case.specs()`.
 - A cpu-vs-gpu case calls `selftest_helpers.require_roles_on`, else a cpu run that fell to the gpu compares the gpu with
   itself. Scalars are compared by `relative_difference`, cuDSS with SuperLU eigen solves by `cudss_eigen_comparison`.
-- `tolerance` of a derived value or curve is read only by `selftest_examples`. Its flag sweep_not_converging sees a
-  refinement sweep only if the swept parameter changes dx (auto: points_per_wavelength), not MeshSpec.refinements.
+- The flag sweep_not_converging of `selftest_examples` sees a refinement sweep only if the swept parameter changes dx
+  (auto: points_per_wavelength), not MeshSpec.refinements.
 - Every run goes through `_run_times` of the runner and `TimesLog.add`, else it is missing in `times`
   (`times_report`, its sub file).
 - A reused case keeps its old wall_time: compare run times only between `--reset` runs. Reports are written through

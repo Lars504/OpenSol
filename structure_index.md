@@ -16,39 +16,39 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/materials/: lines 462-531
 - open_sol/mesh_study/: lines 533-543
 - open_sol/method_compare/: lines 545-554
-- open_sol/model/: lines 556-730
-- open_sol/photonic_circuit/: lines 732-751
-- open_sol/photonic_link/: lines 753-767
-- open_sol/physics/: lines 769-773
-- open_sol/physics/acoustics/: lines 775-828
-- open_sol/physics/ale/: lines 830-836
-- open_sol/physics/em/: lines 838-1002
-- open_sol/physics/em/solvers/: lines 1004-1028
-- open_sol/physics/em3d/: lines 1030-1129
-- open_sol/physics/eme/: lines 1131-1152
-- open_sol/physics/fluid/: lines 1154-1185
-- open_sol/physics/heat/: lines 1187-1231
-- open_sol/physics/magnetic/: lines 1233-1406
-- open_sol/physics/mechanics/: lines 1408-1709
-- open_sol/physics/membrane/: lines 1711-1749
-- open_sol/physics/migration/: lines 1751-1759
-- open_sol/physics/moisture/: lines 1761-1769
-- open_sol/physics/nlfd/: lines 1771-1807
-- open_sol/physics/particles/: lines 1809-1817
-- open_sol/physics/pde/: lines 1819-1831
-- open_sol/physics/potential/: lines 1833-1932
-- open_sol/physics/semiconductor/: lines 1934-2009
-- open_sol/physics/species/: lines 2011-2020
-- open_sol/physics/superfluid/: lines 2022-2152
-- open_sol/plane_wave/: lines 2154-2160
-- open_sol/quantum/: lines 2162-2179
-- open_sol/quantum_well/: lines 2181-2188
-- open_sol/rcwa/: lines 2190-2199
-- open_sol/solvers/: lines 2201-2231
-- open_sol/thin_film/: lines 2233-2239
-- open_sol/times_report/: lines 2241-2249
-- open_sol/viz/: lines 2251-2271
-- open_sol/web/: lines 2273-2312
+- open_sol/model/: lines 556-731
+- open_sol/photonic_circuit/: lines 733-752
+- open_sol/photonic_link/: lines 754-768
+- open_sol/physics/: lines 770-774
+- open_sol/physics/acoustics/: lines 776-829
+- open_sol/physics/ale/: lines 831-837
+- open_sol/physics/em/: lines 839-1003
+- open_sol/physics/em/solvers/: lines 1005-1029
+- open_sol/physics/em3d/: lines 1031-1130
+- open_sol/physics/eme/: lines 1132-1153
+- open_sol/physics/fluid/: lines 1155-1186
+- open_sol/physics/heat/: lines 1188-1232
+- open_sol/physics/magnetic/: lines 1234-1407
+- open_sol/physics/mechanics/: lines 1409-1710
+- open_sol/physics/membrane/: lines 1712-1750
+- open_sol/physics/migration/: lines 1752-1760
+- open_sol/physics/moisture/: lines 1762-1770
+- open_sol/physics/nlfd/: lines 1772-1808
+- open_sol/physics/particles/: lines 1810-1818
+- open_sol/physics/pde/: lines 1820-1832
+- open_sol/physics/potential/: lines 1834-1933
+- open_sol/physics/semiconductor/: lines 1935-2010
+- open_sol/physics/species/: lines 2012-2021
+- open_sol/physics/superfluid/: lines 2023-2153
+- open_sol/plane_wave/: lines 2155-2161
+- open_sol/quantum/: lines 2163-2180
+- open_sol/quantum_well/: lines 2182-2189
+- open_sol/rcwa/: lines 2191-2200
+- open_sol/solvers/: lines 2202-2232
+- open_sol/thin_film/: lines 2234-2240
+- open_sol/times_report/: lines 2242-2250
+- open_sol/viz/: lines 2252-2272
+- open_sol/web/: lines 2274-2313
 
 ## open_sol/
 
@@ -624,6 +624,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `polygon_spacing.py`: Exact widths, gaps and distances of plane regions given as boundary loops (host numpy, scipy inside a function): where a region, or the space around it, is narrower than a length (`facing_spots`), where two regions come closer to each ...
 - `process_stack.py`: Reusable process stacks: what a fabrication process makes of the layers of a chip layout (material, height, thickness, sidewall angle per layer, films without a mask, etched regions), and the 3D model of an in-memory model.fab_layout ...
 - `quantum_seam.py`: Plain-number records of solved optical and mechanical modes and the calls that turn them into quantum figures of merit through open_sol.quantum (the only module of the package that calls it).
+- `reference_check.py`: A run against the references of its model: one entry per derived value, analytic curve and derived curve (value, reference, error, tolerance, flags) and the warning that names those missing their tolerance.
 - `repeated_warnings.py`: The warnings that the later runs of a study (sweep values, builds) repeat with other numbers, such as the wavelength of the value: kept back and told at the end as one line that names the range of each number.
 - `resonance_follow.py`: One resonance followed through the parameter sweep of an eigenfrequency study (settings follow_resonance and follow_physics): the resonance whose field has the largest share of the field followed so far
 - `resonance_window.py`: A frequency window around a resonance of the model (study settings frequency_range 'resonance' of frequency_response and quantum_noise; nonlinear_vibration: detunings from it, detuned_range): the shared Params and their checks, the range ...
@@ -1318,7 +1319,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `moving_band.py`: Air gap between the moving and standing parts of the 2D transient magnetics: the moving band as an analytical element, the annulus of a rotating machine (MovingBand), the strip of a linear one (LinearMovingBand) or the cylindrical gap of a ...
 - `nedelec_common3d.py`: NedelecMagnetics3D: the shared space and helpers of the tetrahedron vector-potential solvers (Nedelec first kind degree 1 / 2 on the window elements): dof maps and outer faces, face kinds, the gauge-consistent coil load int T . curl W, ...
 - `operator_cache.py`: Keyed step-operator cache of the magnetic transient solvers (magnetic_fields_transient on triangles, magnetic_fields_transient_3d on tetrahedra): the c0 / dt key (scale_key, rounded so a landing dt a few ulps off its ladder rung reuses the ...
-- `passive_pieces.py`: Electrically connected pieces of passive metal (meshed conductors, thin layers, impedance walls) in a planar applied field: each has an applied field v of its own that holds its net current at 0
+- `passive_pieces.py`: Electrically connected pieces of passive metal (meshed conductors, thin layers, impedance walls) of planar models: in an applied field each has an applied field v of its own that holds its net current at 0; beside coils a loose piece that ...
 - `periodic.py`: Periodic and sector (rotational) symmetry of the magnetic element-mesh types: the magnetic texts and rules of the shared 'periodic_condition' feature (model.definition_periodic: PeriodicCondition, validation, apply_periodic_conditions, ...
 - `periodic_band.py`: Moving band in the harmonic-balance periodic steady state of magnetic_fields_transient (periodic_fem.py): a rotor turning at a prescribed constant speed omega_m, theta(t) = theta0 + omega_m t (dynamic motion is refused: its speed is no ...
 - `periodic_circuit.py`: Periodic steady state of an external circuit with diodes, switches or transistors (netlist kinds D, S, M, Q, J) between the harmonics of the field's coils (periodic_fem.PeriodicSteadyState): the field stays in harmonics, the circuit is ...
