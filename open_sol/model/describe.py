@@ -218,11 +218,10 @@ _SPEC_FIELD_HELP = {
                                 'several spectra on one plot, a sum or ratio of results or a result scaled to '
                                 'physical units; shown in the GUI Derived curves tab, in summary.json derived_curves '
                                 'and with figures=True in figures/derived_<plot>.png. They do not change the run.',
-    'ModelSpec.app': 'Optional app over the model (AppSpec; null = none): an interactive page or form with menus, '
+    'ModelSpec.app': 'Optional app over the model (AppSpec; null = none): an interactive page with menus, '
                      'sliders and number inputs for the parameters a user sets, and the values, field images and '
                      'curves shown back. python -m open_sol app <model> runs it headless '
-                     '(--set, --html for a self-contained page over an input grid), python -m open_sol.gui --app '
-                     '<model> opens it as a form. It does not change the run.',
+                     '(--set, --html for a self-contained page over an input grid). It does not change the run.',
     'ParameterSpec.name': 'Identifier; not a reserved expression name (function, constant, x, y, z, t, value) '
                           'nor a physics field name.',
     'ParameterSpec.expression': 'Number or expression of other parameters and constants, e.g. "550*nm"; it must '
@@ -899,7 +898,7 @@ _SPEC_FIELD_HELP = {
                                   'reference. Used only by selftest --examples, which fails the example above it or '
                                   'when the curve fails; null = reported, never failed.',
     'AppSpec.title': "Window / page title; '' = the model title.",
-    'AppSpec.description': 'Free text (Markdown in the GUI form) shown above the inputs.',
+    'AppSpec.description': 'Free text shown above the inputs.',
     'AppSpec.inputs': 'AppInputSpecs: the parameters the app user sets, at most one per parameter. A run replaces '
                       'each by its number (other parameters depending on it follow) and drops the study sweep.',
     'AppSpec.outputs': 'AppOutputSpecs shown after each run, in order: derived values, field images and curve plots.',
@@ -913,11 +912,11 @@ _SPEC_FIELD_HELP = {
     'AppInputSpec.min': 'Smallest accepted value (a number; null = unbounded). Values out of [min, max] are refused '
                         '(CLI exit code 2). The HTML page needs both min and max (its slider grid).',
     'AppInputSpec.max': 'Largest accepted value (a number > min; null = unbounded).',
-    'AppInputSpec.step': 'Step of the GUI spin box or slider (a number > 0; null = (max - min) / 100 with both '
-                         'bounds, else 1 % of the default, or 1 for a default of 0; a slider needs it).',
+    'AppInputSpec.step': 'Step of a slider (a number > 0; a slider needs it: (max - min) / step is a whole number). '
+                         'The HTML page steps through its --points grid instead.',
     'AppInputSpec.unit': "Unit shown with the value, free text ('' = none).",
     'AppInputSpec.description': 'Tooltip text of the input.',
-    'AppInputSpec.widget': "Control of the input: 'number' (spin box), 'slider' (needs min, max and step, (max - "
+    'AppInputSpec.widget': "Control of the input: 'number', 'slider' (needs min, max and step, (max - "
                            "min) / step a whole number), 'combo' (a menu of the choices), 'checkbox' (the value 0 or "
                            "1); '' = automatic: 'combo' with choices, else 'number'. The HTML page draws number and "
                            'slider inputs as sliders over its --points grid. Rules: spec notes "App layout".',
@@ -1183,11 +1182,14 @@ _RESULTS_NOTES = (
         'further cut plane of a 3D field, derived_<plot>.png per '
         'derived curve plot, <result>_vs_<column or row>.png per table x_column of its curves, curve_<name>.png per '
         'line curve, scene_3d.png for a 3D model: perspective picture of the objects with the first saved field on '
-        'the x, y and z cut planes through the window middle); --html writes a self-contained web page to turn, colour '
-        'and animate in a browser (default <out>/<model stem>_modes.html, _film.html or _<field>.html): a helium film, '
+        'the x, y and z cut planes through the window middle); --html writes one self-contained web page of the '
+        'whole run (default <out>/<model stem>_page.html), also of a failed one: title and description, errors and '
+        'warnings; a picture to turn, colour and animate: a helium film, '
         'else the animated mode shapes of an eigenfrequency study (solid_mechanics_3d on tetrahedra, beam, frame, '
         'plate, shell; a mode_shapes feature is added when the model has none), else the first stored field, 3D with '
-        'its volume views, else the curves and tables of the run; '
+        'its volume views, of a sweep with a choice of the swept values; every curve and table, derived values over '
+        'the sweep first; the derived values of every case with reference, error and limits met or missed (details: '
+        'describe results, export_html what = None); '
         'exit 1 when no page was written; without --html the last line printed is the command that gives the page; '
         '--max-wall-time stops cleanly with status timeout and '
         'partial results; --timing: what summary run_times measures: basic (default: seconds per step of the solve '
@@ -1226,8 +1228,7 @@ _RESULTS_NOTES = (
         'runs --points values (default 5) per slider / number input over [min, max] and every value of a combo / '
         'checkbox input (at most 64 runs, in DIR/runs/run_<k>) and writes one self-contained page with a control per '
         'input, laid out by AppSpec.layout when given (default DIR/<model stem>_app.html; api.app_page); '
-        '--list prints the inputs and outputs only. Exit 1 when a run did not complete or an output failed. '
-        'python -m open_sol.gui --app MODEL.json opens the same app as a form.',
+        '--list prints the inputs and outputs only. Exit 1 when a run did not complete or an output failed.',
         'show PATH [--out DIR] [--figures] [--series NAME] [--vectors streamlines|arrows] [--html [FILE]] [--what NAME] [--fields LIST] '
         '[--samples N] [--no-geometry] [--times csv|json] '
         '[--set NAME=EXPR ...] '
@@ -1240,10 +1241,10 @@ _RESULTS_NOTES = (
         'draws '
         'scene_3d.png with the planes of its figures: the stored cuts, else the z plane through the structure) -> '
         'show.json. A 3D model file with --figures gets <out>/figures/scene_3d.png, the objects only (CPU, no run; '
-        'api.scene_figure). --html [FILE] (results directory) writes the self-contained web page of --what NAME '
+        'api.scene_figure). --html [FILE] (results directory) writes the self-contained web page of the whole '
+        'run (as run --html) to <out>/<model stem>_page.html, with --what NAME of one thing '
         '(Results.export_html: a field, a dft_fields, mode_shapes or film_view result, or a result of curves or a '
-        'table; default the only film_view result, else the only mode_shapes result, else the first stored field, '
-        'else the first curves) to <out>/<model stem>_<what>.html (_modes.html for mode shapes; a field page '
+        'table) to <out>/<model stem>_<what>.html (_modes.html for mode shapes; a field '
         'carries the model objects, '
         'shown or hidden on the page, unless --no-geometry; a mode page takes the kept stress / strain, --fields '
         'stress,strain | stress | strain | none choosing them; --samples N (3D field on tetrahedra) refuses unless the '
@@ -1609,7 +1610,7 @@ _RESULTS_NOTES = (
         'derived_curves {name: {plot, label, unit, x_label, x_unit, x [abscissa values], y [values], with a '
         'reference also y_reference and curve_error {max, rms, n_points (, note)}} or {plot, error}} of every derived '
         'curve over the final results (a sweep: its last value).',
-        'iteration_history [stream] (core.iteration_log, also the GUIs\' live Iterations tab): one record per '
+        'iteration_history [stream] (core.iteration_log, also the GUI\'s live Iterations tab): one record per '
         'recorded iterative loop of the run (CG / GMRES / LOBPCG residuals per solver role, nonlinear updates, the '
         'coupled fixed point, feedback rounds, harmonic pulse decay, optimization objective, estimation cost; not '
         'ARPACK or direct solves) = {key, physics ("" = the study), task, method, quantity, tolerance (null: none), '
@@ -2201,9 +2202,8 @@ _RESULTS_NOTES = (
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '
         'solver_defaults.backend, kept in model.json); snapshots=False stores only the final state (time_dependent: '
         'output_interval 0, n_snapshots 1; model.json keeps the model\'s values); html=True writes the web '
-        'page of Results.export_html() into out_dir (a helium film, or the animated mode shapes of an '
-        'eigenfrequency run, a mode_shapes feature added when the model has none and kept in model.json; else the '
-        'first stored field, or without one the first curves), a path to that '
+        'page of the whole run (Results.export_html() without what) into out_dir, also of a failed one (an '
+        'eigenfrequency run gets a mode_shapes feature when the model has none, kept in model.json), a path to that '
         'file; listed in summary files.pages, a warning when it could not be written; progress=True prints a short '
         'line per event; progress(event) receives every event except live frames, str(event) is its line. '
         "timing is the level of summary run_times: 'basic', 'split' (waits for the graphics card at every timed part: "
@@ -2365,9 +2365,17 @@ _RESULTS_NOTES = (
         "  - what = a film_view result: the helium film in 3D; figure = {'view': {...}} opens it on a view, e.g. "
         "{'show': 'signal'}: coloured by how far one vortex at each place splits a pair of waves (planar films with a "
         "vortex_splitting feature, the field vortex_signal), under the paths of the vortices; 'wave' picks the pair.",
-        '  - what = None: the only film_view result, else the only mode_shapes result, else the first stored field, '
-        'else the first curves '
-        '(Results.default_page()); ValueError when an eigenfrequency run kept no mode shapes it could have (api.run(..., html=True) keeps them).',
+        '  - what = None: the page of the whole run, <model stem>_page.html of run --html and show --html: title and '
+        'description, errors and warnings; the film_view results, else the mode_shapes results, else the first stored '
+        'field, of a sweep with a choice of the values whose fields were kept (keep_fields), each named parameter = '
+        'value; of a parameter study its last run, named (no other keeps fields); corners, and a grid or list of '
+        'several parameters, as named points against their limits; every curve and table of the run, derived values '
+        'over the sweep or the one studied parameter first; the derived values, a row per case, with reference, '
+        'relative error, limits met or missed, and the unit where the program knows it (an app output that states one, '
+        'or the unchanged value of a field, result or derived curve). geometry, planes, figure, fields and samples go '
+        'to its picture, max_bytes (default 50 MB) limits the pictures of all cases together: above it each case is '
+        'thinned, then fewer cases are shown, evenly chosen; the page and a warning say so. What cannot be drawn is '
+        'named on the page instead. physics / sweep_index without what: ValueError.',
         '  - what = a mode_shapes result: the complex mode shapes animated on the solid surface (beam, frame, plate, '
         'shell: on the drawn members / slabs) beside the mode frequencies or the band diagram (a sweep: every '
         'successful value, abscissa k a / 2 pi of the Bloch wavenumber, '
@@ -2489,7 +2497,7 @@ _RESULTS_NOTES = (
         'the written path: '
         'Results.export_html of such a '
         'live session '
-        '(the GUI View in browser buttons, canvas and Results Field tab: planes = the shown 3D cut); the session '
+        '(the GUI Show in viewer buttons, canvas and Results Field tab: planes = the shown 3D cut); the session '
         'stays open.',
         'run_app(model, out_dir, values=None, progress=None, backend=None, max_wall_time=None) -> app record: one run '
         'of the model app (ModelSpec.app) at values {parameter: number or expression} over the input defaults '
@@ -2987,7 +2995,7 @@ def _spec_notes():
             'cells; a larger window holds cell samples: the cell under each pixel centre of square pixels of '
             'max(finest cell, sqrt(window area / 250,000)) (native_shape set, x_centers None, FieldData.reduction '
             '{mode "nearest", per_pixel, unit, exact}), the values profiles, curve errors and exports read, which can '
-            'skip features finer than a pixel; FieldData.display holds the image the GUIs show: uniform pixels (per '
+            'skip features finer than a pixel; FieldData.display holds the image the GUI shows: uniform pixels (per '
             'axis one per finest cell, both axes shrunk by one factor to 250,000 pixels), each the peak of the cells '
             'it overlaps (the maximum; a signed field the value of largest magnitude with its sign), so a one-cell '
             'feature survives. Session.display_field (live frames) gives such images, its reduction= also "mean" '
@@ -3595,9 +3603,10 @@ def _header_blocks(topic_groups, source=''):
          '-m open_sol describe examples WORDS finds it, describe examples lists some to start from, examples/README.md '
          'all of them; many have an analytic reference) to model.json, edit it, run python -m open_sol check '
          'model.json (check.json), then python -m open_sol run '
-         'model.json --figures (summary.json, log.txt, figures/) or --html (a self-contained interactive web page: '
-         'animated vibration modes or the first stored field); --set NAME=EXPR changes a parameter for one check / '
-         'run. Units are SI unless a unit says otherwise; every wavelength is a vacuum wavelength.'],
+         'model.json --figures (summary.json, log.txt, figures/) or --html (a self-contained interactive web page '
+         'of the whole run: description, warnings, fields of every sweep value, curves, values and limits); '
+         '--set NAME=EXPR changes a parameter for one check / run. Units are SI unless a unit says otherwise; '
+         'every wavelength is a vacuum wavelength.'],
         [f'Topics (describe(topic) or python -m open_sol describe <topic>): {rules}. Any other '
          'name or words are looked up: describe flux_monitor, describe heat.convection.h, describe vortex trap light; '
          f'--brief gives a short view, which the command also prints of a text over {SHORT_VIEW_CHARS // 1000} kB '

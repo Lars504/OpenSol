@@ -1,9 +1,9 @@
 r"""Equations of the solve flow (core.solve_method teaching fields) from the TeX subset its module docstring defines
 to MathML Core (`tex_to_mathml`: the browser renders it natively, no script library) and to one readable Unicode
-text (`tex_to_plain`: the Qt solve flow and tooltips, 'ρc ∂T/∂t = ∇·(k∇T) + Q'). Exactly that subset: any other
-command or character raises ValueError naming the token, its position and the equation (fail loudly; the
-solve_flow_teaching selftest parses every equation the solve flows name). Every text is escaped. Both are cached by
-the equation string (a chart renders the same few dozen equations again on every redraw). Pure Python, Qt-free.
+text (`tex_to_plain`: the details of a box, 'ρc ∂T/∂t = ∇·(k∇T) + Q'). Exactly that subset: any other command or
+character raises ValueError naming the token, its position and the equation (fail loudly; the solve_flow_teaching
+selftest parses every equation the solve flows name). Every text is escaped. Both are cached by the equation string (a
+chart renders the same few dozen equations again on every redraw). Pure Python.
 
 Layout rules of the subset: lines are separated by `\\`; `&` marks the alignment points of a line, the cells
 alternating right / left aligned (TeX's aligned); without `&` the lines are centred. `\\` and `&` belong to the top

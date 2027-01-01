@@ -1,6 +1,6 @@
-"""Field page rules both GUIs share (Qt gui.main_window's View in browser, the web GUI's Results Viewer tab in
-web.results_api): the page target of a shown field, the page folder and file name, the mode-page size above
-which the user picks the kept groups, the file-name stem of a plot / result name, and the button / tab texts."""
+"""Field page rules of the Viewer tab (web.results_api): the page target of a shown field, the page folder and file
+name, the mode-page size above which the user picks the kept groups, the file-name stem of a plot / result name, and the
+button / tab texts."""
 import os
 import re
 
@@ -8,14 +8,7 @@ from ..core.local_data import local_data_folder
 
 PAGE_ONLY_KINDS = ('mode_shapes', 'film_view')   # result kinds only a page shows: the result panels never fetch them
 MODE_PAGE_ASK_BYTES = 50e6   # the page of a mode animation: above this much mode data the user picks groups
-VIEW_IN_BROWSER_TIP = ('Open the shown field in the web browser, to turn, zoom and colour it: a 2D map or the 3D cut '
-                       'planes in place; stored snapshots become frames (time snapshots play). A DFT map shown from the DFT tab '
-                       'opens its intensity at every monitored frequency; a field of a physics that computes mode '
-                       'shapes opens the mode animation beside the mode frequencies, one of a helium film the film with '
-                       'its waves, vortices and thickness. The page is self-contained; opening '
-                       'the same field again overwrites it, so save a copy from the browser to keep it. Needs a '
-                       'finished run.')   # the Qt canvas button and the Qt Results Field tab's
-# the web GUI: the same page in the Viewer tab of the View column (its canvas and Field tab buttons, the tab's notes)
+# texts of the Viewer tab of the View column (its canvas and Field tab buttons, the tab's notes)
 RESULTS_VIEWER_TIP = ('Show the shown field in the Viewer tab (left of the Model tab), to turn, zoom, colour and animate '
                       'it: a 2D map or the 3D cut planes in place; stored snapshots become frames (time snapshots '
                       'play). A DFT map shown from the DFT tab shows its intensity at every monitored frequency; a field '
@@ -36,8 +29,8 @@ def file_stem(text, default='plot'):
 
 
 def web_page_directory():
-    """Folder of the field pages (Qt View in browser, web Viewer tab): local_data/pages next to the package, never
-    cleared; one file per model and target, rewritten on each open."""
+    """Folder of the field pages (Viewer tab): local_data/pages next to the package, never cleared; one file per model
+    and target, rewritten on each open."""
     return local_data_folder('pages')
 
 

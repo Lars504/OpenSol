@@ -2,8 +2,8 @@
 
 Read only the sections of the files you change (`grep '^#'`); there is no section for everybody. Root rules:
 `structure_conventions.md`. What a module, class or page block does is in its docstring or block comment. GUI-side
-rules: gui sub file (Export plot), app_state sub file (sharing of PlotStyle, imports of `viz.common` and `DARK_CMAPS`,
-canvas cell edges).
+rules: web sub file (Plots: Export plot), app_state sub file (sharing of PlotStyle, imports of `viz.common` and
+`DARK_CMAPS`, canvas cell edges).
 
 ## Matplotlib figures (visualization, result_plots, curve_figure, scene_figure, frame_figure)
 - Every figure is a `matplotlib.figure.Figure` made without pyplot (`_new_figure`): no backend switch, nothing to close.
@@ -62,15 +62,15 @@ canvas cell edges).
 - Contours of an enlarged trap cover only the hollow round it (`_around`): at the edge of the film the energy falls
   through every level again.
 
-## HTML pages (mode_player, field_viewer, film_viewer, curve_viewer)
+## HTML pages (mode_player, field_viewer, film_viewer, curve_viewer, run_page)
 ### Shared code and data (page_common)
 - The pages are self-contained on purpose (hand-written WebGL2, data embedded, work offline): no external scripts, fonts
   or CDNs. A new page file joins the package-data of pyproject.
-- JavaScript that pages share lives once in `page_common.js`, spliced in by `page_common.render_page`, never a `<script
+- JavaScript that pages share lives once in `page_common.js`, spliced in by `page_common.page_template`, never a `<script
   src>`. The globals it expects from a page are listed in its header: a page declares all of them before the first call.
 - Page and shared code have one scope. A `const` or `let` of a shared name is a SyntaxError (blank page), a page
   function of a shared name silently replaces it.
-- Its top level reads nothing of a page. The web GUI serves the file as /static/video.js too, so this holds there.
+- Its top level reads nothing of a page. The GUI serves the file as /static/video.js too, so this holds there.
 - CSS (theme variables, `.empty[hidden]`) stands in every page: change all.
 - A page runs top to bottom, and top-level code may call shared functions that read the state of a later block. Such
   state is declared with the page constants near the top: a `const` read before its line leaves the page blank.
@@ -86,7 +86,7 @@ canvas cell edges).
 - Page choices (`store`) last for the browser tab (sessionStorage). Two exceptions in localStorage: the theme and the 3D
   view of field_viewer ('view3d'). Rename a store key when its defaults change (`FLOW_STORE`), or old stored defaults
   stay.
-- In the web GUI a page runs in an iframe and takes the theme from the message {open_sol_theme}: a new drawing that
+- In the GUI a page runs in an iframe and takes the theme from the message {open_sol_theme}: a new drawing that
   depends on the theme redraws there as in the Theme button.
 - No help text over the view: the mouse help is the tooltip of the [A] corner button.
 - Every block has its own keydown listener: grep `e.key` in all blocks before you take a key. V is the flow on 2D pages
@@ -137,7 +137,7 @@ canvas cell edges).
   but box and axes stand on the rest shape.
 
 ### Curve page (curve_viewer)
-- It draws with the plot of the web GUI (`web/static/plot.js`, spliced in by `render_page(scripts=)`), one OSPlot per
+- It draws with the plot of the GUI (`web/static/plot.js`, spliced in by `write_data_page(scripts=)`), one OSPlot per
   unit on a common x: improve curves there, for both.
 - Axes, units and series of an xy result come from `result_plots.xy_layout`, which `_draw_xy` uses too: page and PNG
   agree only as long as both read it.
@@ -184,6 +184,14 @@ canvas cell edges).
   line widths are px times `pixelRatio`, and WebGL lines are thickened by `eachLine`.
 - A view setting (`figure['view']`) is checked in film_viewer.py (`VIEW_*`, `_view_fits`), read into `state` / `cam` and
   written by `currentView`: change the three together.
+
+## Page of a run (run_page)
+- It puts the other pages together: their `write_*` functions take a `page_common.PageParts` as path, and the page shows
+  each in an iframe (srcdoc), one template per kind. A page must end in `write_data_page`, never in `write_page`.
+- In it a page has the class `embedded` on <html> (no title, no Theme button). On narrow screens, and always for the
+  curve page, the iframe is as high as `.app`: an `.app` or a child sized by vh there grows without end.
+- The address of a srcdoc page is `about:srcdoc`: remember things per file under `pagePath()`, never
+  `location.pathname`, and compare origins with `window.origin`.
 
 ## App page (app_page)
 - A deliberately simple third kind of page: no WebGL, no page_common.js, its template inline (no package-data).

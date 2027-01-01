@@ -1,4 +1,4 @@
-"""Markdown -> safe HTML for the browser GUI's model texts (the model description), as gui.forms.set_markdown reads them:
+"""Markdown -> safe HTML for the GUI's model texts (the model description) and the web pages of models and apps:
 the source is HTML-escaped before any tag is added (model text cannot inject HTML), single newlines are line breaks, a
 lone '~' stays a tilde ('~0.3 %' = about; only '~~text~~' strikes through), links only for http(s) / mailto. Covers
 headings, paragraphs, bullet / numbered lists, fenced code, pipe tables, code spans, bold, italic and links."""

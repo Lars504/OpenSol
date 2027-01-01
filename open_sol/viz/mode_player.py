@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..core.picklable_error import PicklableError
-from .page_common import OUTER_FACES, figure_rules, figure_settings, render_page, write_page
+from .page_common import OUTER_FACES, figure_rules, figure_settings, write_data_page
 
 TEMPLATE_FILE = 'mode_player.html'
 DATA_MARKER = '/*__MODE_DATA__*/null'
@@ -244,14 +244,9 @@ def player_data(positions, triangles, modes, bands=None, lattice_period=None, la
     return data
 
 
-def render_html(data):
-    """The page text with data embedded (page_common.render_page)."""
-    return render_page(TEMPLATE_FILE, DATA_MARKER, data)
-
-
 def write_mode_player(path, positions, triangles, modes, **options) -> str:
     """Write the player page for plain arrays (arguments of `player_data`); returns the path."""
-    return write_page(path, render_html(player_data(positions, triangles, modes, **options)))
+    return write_data_page(path, TEMPLATE_FILE, DATA_MARKER, player_data(positions, triangles, modes, **options))
 
 
 # ---- from open_sol results (duck-typed api.Results) ----

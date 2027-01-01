@@ -42,9 +42,9 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - On plain numbers, without a mesh: `open_sol/quantum/`, `circuit/` (coupled modes, combs, S-parameter networks),
   `thin_film/`, `rcwa/`, `plane_wave/` (bands of photonic crystals on a grid of cells), `quantum_well/`, `laser/`,
   `photonic_link/` (optical data links), `photonic_circuit/` (saved circuits on the last two and `circuit/`).
-- `open_sol/io/`: model files, run directories, fab files. `open_sol/viz/`: figures and HTML pages, no Qt.
-- `open_sol/app_state/`: the state and logic both GUIs share. `open_sol/web/`: the browser GUI. `open_sol/gui/`: the
-  Qt GUI, being retired (`open_sol/web/port_plan.md`).
+- `open_sol/io/`: model files, run directories, fab files. `open_sol/viz/`: figures and HTML pages.
+- The GUI: `open_sol/app_state/` holds its state, rules and texts, `open_sol/web/` the local server and the page in the
+  browser (`python -m open_sol.web`).
 - `open_sol/mesh_study/`: the CLI mesh-study. `open_sol/method_compare/`: `compare`, the solver choices of one step
   of a model against each other (time, memory, results). `open_sol/times_report/`: the times of all runs of a
   self-test, `times`, where they went, and the run history (first, previous, current run of every model).
@@ -134,7 +134,7 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   exception is an edit there.
 - cupy at module level only in `core.backend`; others `from ..core.backend import cp / cupyx_sparse / cupyx_ndimage`.
   scipy, nvmath, klayout, kfactory and gdsfactory only inside functions; mumps, pydiso and threadpoolctl only in
-  functions of `solvers.host_direct`; PySide6 and pyqtgraph only in `gui`.
+  functions of `solvers.host_direct`.
 - core imports only core (`CONTRACTS` lists the exceptions), solvers only solvers and core, fem never model, physics or
   coupling. `physics/<package>` never imports the model runtime (meshing, builder, study, session, validate): a rule
   that both need goes to core or `model.definition_helpers`. `open_sol.materials` only inside functions there, since it

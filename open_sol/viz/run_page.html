@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title><!--__RUN_TITLE__--></title>
+<!-- open_sol page of a whole run: one self-contained file (no network). viz/run_page.py writes the texts and tables as
+     HTML at the RUN_BODY marker and, at RUN_PARTS, the field and curve pages it shows: each page template once, the data
+     of every part as JSON. The script below puts template and data together in an iframe (srcdoc). -->
+<style>
+:root {
+  --bg: #f4f5f7; --panel: #ffffff; --panel-2: #f8f9fb; --ink: #16181d; --ink-2: #4a5160; --ink-3: #626a79;
+  --rule: #e2e5eb; --accent: #2f6fdf; --good: #1a7f37; --warn: #b45309; --bad: #d13438; --band: #2f6fdf1f;
+  --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 8px 24px rgba(16, 24, 40, 0.06);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d0f13; --panel: #151820; --panel-2: #1a1e27; --ink: #eef0f4; --ink-2: #b4bac6; --ink-3: #929aaa;
+    --rule: #262b36; --accent: #6ea0ff; --good: #4ac26b; --warn: #f0b45c; --bad: #ff7b7f; --band: #6ea0ff2b;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0d0f13; --panel: #151820; --panel-2: #1a1e27; --ink: #eef0f4; --ink-2: #b4bac6; --ink-3: #929aaa;
+  --rule: #262b36; --accent: #6ea0ff; --good: #4ac26b; --warn: #f0b45c; --bad: #ff7b7f; --band: #6ea0ff2b;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); -webkit-font-smoothing: antialiased;
+  font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+main { max-width: 1320px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+h1 { font-size: 21px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.25; margin: 0; overflow-wrap: anywhere; }
+h2 { font-size: 16px; font-weight: 650; margin: 0; }
+button, select { font: inherit; font-size: 13px; color: var(--ink); background: var(--panel-2); max-width: 100%;
+  border: 1px solid var(--rule); border-radius: 8px; padding: 5px 10px; cursor: pointer; }
+button:hover, select:hover { border-color: var(--ink-3); }
+button:disabled { opacity: 0.45; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.facts, .note { margin: 3px 0 0; color: var(--ink-3); font-size: 13px; overflow-wrap: anywhere; }
+.about { color: var(--ink-2); max-width: 88ch; overflow-wrap: anywhere; }
+.about > :first-child { margin-top: 0; } .about > :last-child { margin-bottom: 0; }
+.about h2, .about h3, .about h4 { color: var(--ink); font-size: 14px; margin: 14px 0 4px; }
+.about table, .about pre { display: block; overflow-x: auto; }
+.about th, .about td { border-bottom: 1px solid var(--rule); padding: 3px 12px 3px 0; text-align: left; vertical-align: top; }
+.about code { font: 12.5px ui-monospace, "Cascadia Mono", Consolas, monospace; }
+summary { cursor: pointer; } .about a { color: var(--accent); }
+.card { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; box-shadow: var(--shadow); }
+.told { padding: 8px 14px; border-left: 4px solid var(--warn); font-size: 13px; color: var(--ink-2); }
+.told.errors { border-left-color: var(--bad); }
+.told h2 { font-size: 13px; color: var(--ink); } .told ul { margin: 2px 0 0; padding-left: 18px; }
+.told li { overflow-wrap: anywhere; white-space: pre-line; } .told li details { white-space: pre-line; }
+section > .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; }
+.bar .step { min-width: 34px; } .bar label { color: var(--ink-2); }
+section > .note { margin: 0 0 8px; }
+iframe { display: block; width: 100%; height: clamp(460px, 82vh, 860px); border: 0; background: var(--bg); }
+.scroll { overflow-x: auto; }
+table.values { border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.values th, .values td { padding: 5px 14px; border-bottom: 1px solid var(--rule); text-align: right; white-space: nowrap;
+  font-variant-numeric: tabular-nums; }
+.values th { color: var(--ink-2); font-weight: 600; vertical-align: bottom; background: var(--panel-2); }
+.values th small { display: block; color: var(--ink-3); font-weight: 400; }
+.values .text { text-align: left; white-space: normal; min-width: 9ch; max-width: 42ch; overflow-wrap: break-word; }
+.values th.text, .values td:first-child.text { min-width: min(16ch, 30vw); } .values th.text ~ th.text { min-width: 0; }
+.values tr > :first-child { position: sticky; left: 0; background: var(--panel); text-align: left; z-index: 1; }
+.values thead tr > :first-child { background: var(--panel-2); }
+.values tbody tr:last-child > * { border-bottom: 0; }
+.mark { font-size: 12px; margin-left: 6px; color: var(--ink-2); }
+.mark::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--good); }
+.mark.missed { color: var(--ink); font-weight: 600; } .mark.missed::before { background: var(--bad); border-radius: 1px; }
+.mark.unknown::before { background: none; border: 1.5px solid var(--ink-3); }
+.plots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 16px; }
+.dots { padding: 12px 14px; } .dots h3 { font-size: 14px; margin: 0 0 6px; } .dots h3 small { color: var(--ink-3); font-weight: 400; }
+.dots .rows { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr) auto; gap: 0 12px; font-size: 13px; }
+.dots .row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+.dots .row > :first-child { overflow-wrap: anywhere; } .dots .row > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.dots .row:hover { background: var(--panel-2); }
+.track { position: relative; height: 26px; margin: 0 6px; }
+.track::before { content: ""; position: absolute; left: -6px; right: -6px; top: 50%; border-top: 1px solid var(--rule); }
+.track i { position: absolute; top: 0; bottom: 0; background: var(--band); }
+.track b { position: absolute; top: 0; bottom: 0; border-left: 1.5px dashed var(--ink-3); }
+.track span { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%;
+  background: var(--accent); box-shadow: 0 0 0 2px var(--panel); }
+.track span.missed { background: var(--bad); border-radius: 1px; }
+footer { color: var(--ink-3); font-size: 13px; overflow-wrap: anywhere; } footer p { margin: 0 0 4px; }
+@media (max-width: 700px) { main { padding: 12px; gap: 14px; } h1 { font-size: 18px; } .values th, .values td { padding: 5px 9px; } }
+</style>
+</head>
+<body>
+<main>
+<!--__RUN_BODY__-->
+</main>
+<!--__RUN_PARTS__-->
+<script>
+'use strict';
+(function () {
+const $ = (id) => document.getElementById(id);
+const TEMPLATES = JSON.parse($('templates').textContent);    // { file: [page text, the marker its data replace] }
+const media = matchMedia('(prefers-color-scheme: dark)');
+function saved(value) { try { if (value === undefined) return localStorage.getItem('run_page.theme');
+  localStorage.setItem('run_page.theme', value); } catch (e) { return null; } return null; }
+const theme = () => document.documentElement.dataset.theme || (media.matches ? 'dark' : 'light');
+if (['light', 'dark'].includes(saved())) document.documentElement.dataset.theme = saved();
+const frames = { view: $('view'), curves: $('curves') };
+function tellTheme(frame) { if (frame) frame.contentWindow.postMessage({ open_sol_theme: theme() }, '*'); }
+function tellAll() { tellTheme(frames.view); tellTheme(frames.curves); }
+$('theme').onclick = () => { document.documentElement.dataset.theme = theme() === 'dark' ? 'light' : 'dark'; saved(theme()); tellAll(); };
+media.addEventListener('change', tellAll);
+
+function show(name, part) {
+  // a new iframe for every part: the page in the old one stops with it. Curves, and every page on a narrow screen, are
+  // as high as their content
+  const old = frames[name], frame = old.cloneNode(false), data = $('part-' + part), [text, marker] = TEMPLATES[data.dataset.page];
+  const whole = data.dataset.page === 'curve_viewer.html';   // (a field of a 1D model is one too)
+  const at = text.indexOf(marker);
+  frame.style.height = old.offsetHeight + 'px';              // no jump while the next case loads
+  frame.srcdoc = (text.slice(0, at) + data.textContent + text.slice(at + marker.length))
+    .replace('<html lang="en">', '<html lang="en" class="embedded" data-theme="' + theme() + '">');
+  frame.onload = () => {
+    tellTheme(frame);
+    const app = frame.contentDocument.querySelector('.app');
+    const fit = () => { frame.style.height = whole || frame.clientWidth <= 820 ? app.offsetHeight + 'px' : ''; };
+    new frame.contentWindow.ResizeObserver(fit).observe(app);
+    frame.contentWindow.addEventListener('resize', fit);
+    fit();
+  };
+  old.replaceWith(frame); frames[name] = frame;
+}
+const pick = $('case');
+function showCase(index) {
+  pick.selectedIndex = index;
+  $('previous').disabled = index === 0; $('next').disabled = index === pick.options.length - 1;
+  show('view', pick.value);
+}
+if (pick) {
+  pick.onchange = () => showCase(pick.selectedIndex);
+  $('previous').onclick = () => showCase(pick.selectedIndex - 1);
+  $('next').onclick = () => showCase(pick.selectedIndex + 1);
+  showCase(pick.selectedIndex);                             // a reloaded page keeps the choice of its form
+} else if (frames.view) show('view', frames.view.dataset.part);
+if (frames.curves) show('curves', frames.curves.dataset.part);
+})();
+</script>
+</body>
+</html>

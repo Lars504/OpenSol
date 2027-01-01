@@ -1,5 +1,5 @@
-"""Element mesh store and model estimates for the browser (the mesh form's estimate texts; the shared
-app_state.mesh_store.ElementMeshStore that gui.mesh_preview wraps for Qt).
+"""Element mesh store and model estimates for the browser (the mesh form's estimate texts; the
+app_state.mesh_store.ElementMeshStore).
 
 Routes (register):
   GET  /api/estimates          estimates_json(document): every mesh's estimate (and its colour), the memory estimate
@@ -14,15 +14,15 @@ Routes (register):
                                undoable 'all' edit (the mesh form's 'Override memory warning' tick box).
   GET  /api/mesh/adapted       the last mesh refinement run's refined meshes (summary 'convergence' of the last study):
                                {level, level_text ('' without), meshes [the names the canvas field view draws for
-                               'Show mesh' (scene_api)], can_keep (gui.results_convergence: Keep adapted mesh)}
+                               'Show mesh' (scene_api)], can_keep (offers Keep adapted mesh)}
   POST /api/mesh/keep_adapted  {} -> {names}: 'Keep adapted mesh' (document.keep_adapted_meshes, one undoable edit;
                                400 when the last run has none or a refined mesh is gone)
-The store (app.mesh_store, also drawn by scene_api's mesh view) is driven like gui.mesh_preview: its worker calls are
-pump calls (callbacks under doc_lock, dropped after a document replace), built / build_failed / study_finished /
-study_failed of current jobs reach it through app.on_event hooks (which take doc_lock), its auto-preview timer is a
-threading.Timer that runs under doc_lock. Its signals go out as SSE: mesh_store {mesh} (drawings / preview state
-changed), notice {text} (a preview finished / failed), log {level, message} (Build mesh results and stage times).
-Element counts reach the document only through the store (set_element_counts), as in the Qt GUI.
+The store (app.mesh_store, also drawn by scene_api's mesh view): its worker calls are pump calls (callbacks under
+doc_lock, dropped after a document replace), built / build_failed / study_finished / study_failed of current jobs reach
+it through app.on_event hooks (which take doc_lock), its auto-preview timer is a threading.Timer that runs under
+doc_lock. Its signals go out as SSE: mesh_store {mesh} (drawings / preview state changed), notice {text} (a preview
+finished / failed), log {level, message} (Build mesh results and stage times). Element counts reach the document only
+through the store (set_element_counts).
 """
 import threading
 
@@ -68,8 +68,8 @@ def register(app):
 
 
 class _AutoPreviewTimer:
-    """The store's auto-preview timer (QTimer single shot of gui.mesh_preview): start() restarts the wait, the store's
-    run_auto_previews runs under doc_lock on the timer thread."""
+    """The store's auto-preview timer (single shot): start() restarts the wait, the store's run_auto_previews runs under
+    doc_lock on the timer thread."""
 
     def __init__(self, app):
         self._app = app
@@ -93,11 +93,11 @@ class _AutoPreviewTimer:
 
 
 def _on_current(app, data, handler, reads_session):
-    """Hook thread: a worker event of the current document's job reaches the store under doc_lock (gui.mesh_preview:
-    bridge.event_is_current). `current` is the broadcast's; the hook runs later, so a New / Open in between is checked
-    again under doc_lock: handlers that read the session (reads_session: on_built / on_study_finished /
-    on_study_failed act on the pump's results_spec) skip while it is a replaced document's (WorkerJobs.results_stale;
-    a session the new document built since is its own, so acting on it is right). on_build_failed reads no session:
+    """Hook thread: a worker event of the current document's job reaches the store under doc_lock. `current` is the
+    broadcast's; the hook runs later, so a New / Open in between is checked again under doc_lock: handlers that read the
+    session (reads_session: on_built / on_study_finished / on_study_failed act on the pump's results_spec) skip while it
+    is a replaced document's (WorkerJobs.results_stale; a session the new document built since is its own, so acting on
+    it is right). on_build_failed reads no session:
     its kept counts are keyed by mesh inputs (set_element_counts applies them only to a mesh with those inputs)."""
     if isinstance(data, dict) and data.get('current') is False:
         return
@@ -332,7 +332,7 @@ def _get_adapted(app, _req):
 
 
 def _post_keep_adapted(app, _req):
-    """gui.results_convergence._keep_adapted_meshes."""
+    """Put the last run's refined meshes into the model (document.keep_adapted_meshes)."""
     report = _convergence_report(app)[0]
     if report is None:
         raise ValueError('Keep adapted mesh: the last run was no mesh refinement study')

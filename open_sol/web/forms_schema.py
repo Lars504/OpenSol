@@ -1,10 +1,10 @@
-"""Declarative settings forms of the browser GUI (Qt-free mirror of gui.settings_panel's `_build_node` forms):
+"""Declarative settings forms of the browser GUI:
 GET /api/forms/node?path=<json> describes the form of one tree node, POST /api/forms/edit {path, edit, args} applies
 one field edit of it through the document's mutate functions, POST /api/forms/check {path, key, text} checks
 uncommitted text (protocol: web.forms_core). This module holds the routes and the model, parameter, geometry,
 selection, physics, feature, coupling, solver, study and estimation builders; forms_mesh, forms_material and
 forms_results the others. Texts, rules and edits come from app_state (node_forms, study_form, estimation, mesh_form,
-material_form, result_settings), shared with the Qt forms."""
+material_form, result_settings)."""
 from functools import partial
 
 from ..app_state.document import ESTIMATION_NODE, PHYSICS_NODE
@@ -67,9 +67,9 @@ from .forms_core import (Form, check_text, choice_field, edit_value, names_field
                          reply_of, selection_field)
 
 _SELECTION_KIND_TEXTS = dict(SELECTION_KIND_LABELS)
-# form-only Params (the Qt forms use spin boxes / line edits with these ranges)
+# form-only Params
 _PHYSICS_EVERY = Param('every', 'int', 1, label='Step every', unit='1', min=1, max=MAX_EVERY, tip=PHYSICS_EVERY_TIP)
-_COUPLING_EVERY_PLACEHOLDER = 'Automatic'   # the Qt spin box's special text at 0
+_COUPLING_EVERY_PLACEHOLDER = 'Automatic'   # text of an empty field (0)
 _PARAMETER_EXPRESSION = Param('expression', 'float', None, tip=PARAMETER_COLUMN_TIPS[1])
 _PARAMETER_NAME = Param('name', 'str', '', tip=PARAMETER_COLUMN_TIPS[0])
 _PARAMETER_DESCRIPTION = Param('description', 'str', '', optional=True, tip=PARAMETER_COLUMN_TIPS[3])
@@ -545,7 +545,7 @@ def _build_study(form):
 
 
 def _stored_cuts_field(form, fields):
-    """'axis, position; ...' text of StudySpec.stored_cuts (gui.forms.StoredCutsEdit)."""
+    """'axis, position; ...' text of StudySpec.stored_cuts."""
     cuts = form.spec.study.stored_cuts
     text = stored_cuts_text(cuts)
     problem, info = stored_cuts_check(STORED_CUTS, text, form.ctx)
@@ -587,7 +587,7 @@ def _sweep_section(form, spec):
     for param in SWEEP_FORM_PARAMS:
         field = param_field(param, values[param.name], form.ctx, f'sweep.{param.name}')
         if param.name != 'spacing' and not sweep_row_enabled(sweep, param.name):
-            field.update(enabled=False, issue=None)   # unused by this spacing (Qt greys the row out)
+            field.update(enabled=False, issue=None)   # unused by this spacing
         form.add(fields, field, set_attribute(param.name) if field.get('enabled', True) else None, param,
                  ctx=form.ctx)
     form.note(fields, 'sweep.preview', sweep_preview(sweep, form.ctx.parameters))

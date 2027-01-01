@@ -1,7 +1,7 @@
-"""File and folder rules both GUIs share (Qt gui.helpers / main_window / app, browser web.run_api / windows_api /
-app): the Save run folder (a new folder name in a 'Save in' folder; never silently into an existing non-empty folder:
-Overwrite or the next free name), the default run folder name, and Duplicate in new window's model copy (a file in
-window_copy_directory() that only the new process reads, then deletes)."""
+"""File and folder rules of the GUI (web.run_api / windows_api / app): the Save run folder (a new folder name in a 'Save
+in' folder; never silently into an existing non-empty folder: Overwrite or the next free name), the default run folder
+name, and Duplicate in new window's model copy (a file in window_copy_directory() that only the new process reads, then
+deletes)."""
 import contextlib
 import os
 import re

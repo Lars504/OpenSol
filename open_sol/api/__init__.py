@@ -1,4 +1,4 @@
-"""Headless interface for agents and scripts (no Qt): describe, load / save, check, run, selftest, Results,
+"""Headless interface for agents and scripts: describe, load / save, check, run, selftest, Results,
 export_layout / import_layout (fab files), check_layout (their design rules), read_process_stack /
 write_process_stack, layout_cell_model / simulate_cell (the S matrix of a KLayout / gdsfactory cell),
 layout_lines_model (the line parameters of its interconnect), load_circuit / save_circuit / check_circuit /

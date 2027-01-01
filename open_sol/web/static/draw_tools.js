@@ -180,8 +180,8 @@
   }
 
   async function commit() {
-    // add the shape (the clicks only, no pointer; one undoable edit); back to the Select tool as the Qt canvas does,
-    // the new object selected (its settings show: heights, sheet type)
+    // add the shape (the clicks only, no pointer; one undoable edit); back to the Select tool, the new object selected
+    // (its settings show: heights, sheet type)
     const tool = current();
     if (!tool || D.busy) return;
     const body = shapeBody(false);

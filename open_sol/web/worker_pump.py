@@ -1,8 +1,8 @@
 """The browser GUI's adapter of model.worker.BackendWorker: a pump thread drains its events and latest-value slots
 (progress, live output, GPU memory) every 30 ms and publishes them as SSE events. The job rules (tracking,
-generations, pause / stop, the bridge state, call callbacks, latest-value order) are app_state.worker_jobs.WorkerJobs,
-shared with the Qt GUI's WorkerBridge; every poll and every public call holds the server lock, so the pump, the
-document and the request threads never interleave."""
+generations, pause / stop, the bridge state, call callbacks, latest-value order) are app_state.worker_jobs.WorkerJobs;
+every poll and every public call holds the server lock, so the pump, the document and the request threads never
+interleave."""
 import sys
 import threading
 import traceback
@@ -62,10 +62,7 @@ class WorkerPump(WorkerJobs):
         except Exception:
             self._report_exception()
 
-    def _error_argument(self, event):
-        return event
-
-    def _emit_state(self, busy_changed, paused_changed):
+    def _emit_state(self):
         self._publish('run_state', self.run_state())
 
     def _emit_log(self, level, message):

@@ -1,5 +1,5 @@
 """Local HTTP server of the browser GUI: one ModelDocument and one BackendWorker per process (one browser window = one
-server process, as one Qt window = one process); the browser is a thin view, every decision is made here.
+server process); the browser is a thin view, every decision is made here.
 
 Threading: request threads (ThreadingHTTPServer), the worker pump thread (worker_pump.WorkerPump) and the backend
 worker thread. Every document access and every pump call holds `app.doc_lock` (one RLock: the document is not
@@ -55,17 +55,17 @@ Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imp
       hold (NaN), -> 500 + an `error` SSE event.
   app.document (ModelDocument): every access under `with app.doc_lock:` (an RLock; document signal handlers run
       under it).
-  app.worker_call(fn, *args, timeout=None): runs fn(session, *args) on the worker like WorkerBridge.call, blocks,
+  app.worker_call(fn, *args, timeout=None): runs fn(session, *args) on the worker like WorkerJobs.call, blocks,
       returns its result or raises WorkerCallError (message + worker traceback); TimeoutError after timeout s.
       Never call it while holding doc_lock (RuntimeError: the pump needs the lock to deliver the result).
   app.broadcast(event_type, data_dict); app.store_array(ndarray) -> id (served at /array/<id>, LRU-bounded); a `log`
       broadcast outside the hook thread is published from it (in order with the lines hooks log for earlier events).
-  app.bridge_state: results_spec, last_build_summary, last_study_summary (WorkerBridge's meaning and clearing rules):
+  app.bridge_state: results_spec, last_build_summary, last_study_summary (meaning and clearing rules: WorkerJobs):
       the raw worker state, also a replaced model's session. Views read app.results_bridge() instead (results_api's
       _bridge_snapshot: {results_spec, last_build_summary, last_study_summary, busy}, None-s while the session is a
       replaced model's; callable under doc_lock).
   app.build_issues: (revision, [Issue]) of the last build (run_api): /api/state lists them with the document's issues
-      while document.revision == revision (MainWindow._refresh_validation).
+      while document.revision == revision.
   app.job_request: (document revision, document path) at the last build / compute request (set under doc_lock with
       the submit; run_api's build issues and Save run model file).
   app.document_generation: int bumped (under doc_lock) on every document replace (new / open; the ModelDocument
@@ -128,11 +128,11 @@ KEEPALIVE_SECONDS = 15.0
 SSE_WRITE_TIMEOUT_SECONDS = 60.0            # an SSE client not reading for this long is dropped
 IDLE_CONNECTION_SECONDS = 300.0             # keep-alive connections without a request for this long are closed
 CLIENT_QUEUE_SIZE = 4000                    # SSE messages a slow client may lag behind before it is dropped
-JOB_LOG_MAX_LINES = 100_000                 # as gui.main_window._JOB_LOG_MAX_LINES (View in browser / run log)
+JOB_LOG_MAX_LINES = 100_000                 # run log of Save run and of the field pages
 JOB_LOG_REPLAY_LINES = 5000                 # job_log lines sent to a connecting page (its Messages view keeps 5000)
 _JOB_LOG_EVENTS = {'log': 'level', 'error': None}   # broadcast types recorded in app.job_log (None: level 'error')
 # broadcast types published from the hook thread when broadcast elsewhere: a hook's own log lines (RunFollower's sweep /
-# build / study lines) then stay in worker event order with the worker's log events, as the Qt Messages view shows them
+# build / study lines) then stay in worker event order with the worker's log events
 _HOOK_ORDERED_EVENTS = frozenset({'log'})
 MAX_BODY_BYTES = 64 * 1024 ** 2
 # user errors of a request: a message for the user, no traceback (app_state.defaults.USER_ERRORS + the file errors of
@@ -266,15 +266,15 @@ class WebApp:
         self._hook_queue = queue.Queue()  # (fn | None: publish, event_type, data, job) for the hook thread; None stops it
         self._hook_thread = threading.Thread(target=self._hook_loop, name='open_sol-web-hooks', daemon=True)
         self._hook_thread.start()
-        # (clock 'HH:MM:SS', level, message) of the messages since the last build / compute start (MainWindow._job_log)
+        # (clock 'HH:MM:SS', level, message) of the messages since the last build / compute start
         self.job_log = collections.deque(maxlen=JOB_LOG_MAX_LINES)
         # bumped on every document replace (new / open); compare, never `is document`. Starts at a random value: a
         # page reconnecting to a restarted server sees a new generation (its view choices belong to the old model)
         self.document_generation = secrets.randbelow(2 ** 31)
         self.instance = secrets.token_hex(8)   # /api/state `instance`: a page reconnecting to another process reloads
         self.build_issues = (None, [])    # (revision, [Issue]) of the last build: run_api sets it
-        # (document revision, document path) at the last build / compute request, set under doc_lock with the submit
-        # (MainWindow._requested_revision / _job_model_file): run_api's build issues and Save run model file
+        # (document revision, document path) at the last build / compute request, set under doc_lock with the submit:
+        # run_api's build issues and Save run model file
         self.job_request = (None, None)
         with self.doc_lock:
             self.document = ModelDocument(self.registry)   # web.app shows the first example
@@ -282,7 +282,7 @@ class WebApp:
                 try:
                     self.document.open(model_path)
                 except (OSError, ValueError, KeyError) as exc:
-                    message = empty_start_text(f'Could not open {model_path}: {error_message(exc)}')   # as gui.app
+                    message = empty_start_text(f'Could not open {model_path}: {error_message(exc)}')
                     self.startup_errors.append(message)
                     sys.stderr.write(message + '\n')
             self.pump = WorkerPump(self.doc_lock, self.broadcast, self.arrays, on_memory=self._on_memory,
@@ -474,8 +474,8 @@ class WebApp:
             }, self.arrays)
 
     def _issues(self) -> list:
-        """The document's issues plus the last build's while the document is at its revision, errors first
-        (MainWindow._refresh_validation); under doc_lock."""
+        """The document's issues plus the last build's while the document is at its revision, errors first; under
+        doc_lock."""
         issues = list(self.document.issues())
         revision, build_issues = self.build_issues
         if revision is not None and revision == self.document.revision:
@@ -618,8 +618,8 @@ class WebApp:
             self.document.new_model()
 
     def _cmd_open(self, file):
-        """Open a model file; a failure is refused with Qt's text, and a file that does not exist leaves the recent
-        files (gui.main_window._open_path). Returns the status text."""
+        """Open a model file; a failure is refused with its text, and a file that does not exist leaves the recent
+        files. Returns the status text."""
         file = os.path.abspath(os.path.expanduser(_text(file, 'file')))
         try:
             with self.doc_lock:
@@ -634,8 +634,7 @@ class WebApp:
 
     def _cmd_open_example(self, file):
         """Untitled copy of an examples/ model (`file`: an entry of GET /api/examples). Save asks for a name, never
-        overwrites the example; recorded as a recent file, which Open recent reopens the same way (_cmd_open_recent,
-        gui.main_window._open_example_copy)."""
+        overwrites the example; recorded as a recent file, which Open recent reopens the same way (_cmd_open_recent)."""
         return self._open_example_copy(model_view.example_path(_text(file, 'file')))
 
     def _cmd_open_recent(self, file):
@@ -656,7 +655,7 @@ class WebApp:
         return f'Opened example {path} as an untitled model (Save As keeps your changes)'
 
     def _cmd_save(self, file=None):
-        """Save (file: Save As); returns the status text (gui.main_window._save_to)."""
+        """Save (file: Save As); returns the status text."""
         with self.doc_lock:
             target = os.path.abspath(os.path.expanduser(_text(file, 'file'))) if file else self.document.path
             if target is None:
@@ -670,19 +669,19 @@ class WebApp:
         return f'Saved {path} (results are not saved with the model: File > Save run)'
 
     def _remember_model_file(self, path):
-        """Recent files and the model folder after Open / Save (gui.main_window); outside doc_lock (file lock)."""
+        """Recent files and the model folder after Open / Save; outside doc_lock (file lock)."""
         self.app_settings.add_recent_file(path)
         self.app_settings.remember_directory(path, 'model')
 
     def _cmd_build(self):
         with self.doc_lock:
-            self.job_log.clear()          # MainWindow._start_job: the log of this job only
+            self.job_log.clear()          # the log of this job only
             self.pump.build(self.document.spec)
             self.job_request = (self.document.revision, self.document.path)
 
     def _cmd_compute(self, timing='basic'):
-        """Validate first (errors: refused), then run the study with the GUI-only run features (main_window._compute);
-        timing: how closely the run is timed (core.run_times.LEVELS; the results are the same at each)."""
+        """Validate first (errors: refused), then run the study with the GUI-only run features; timing: how closely the
+        run is timed (core.run_times.LEVELS; the results are the same at each)."""
         timing = checked_level(timing)
         with self.doc_lock:
             errors = [issue for issue in self.document.issues() if issue.level == 'error']

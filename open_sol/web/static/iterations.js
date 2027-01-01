@@ -1,4 +1,4 @@
-/* open_sol web GUI: the Results tab 'Iterations' (a results.js tab plugin: OS.resultsTab), live convergence plots of
+/* open_sol GUI: the Results tab 'Iterations' (a results.js tab plugin: OS.resultsTab), live convergence plots of
    the worker's core.iteration_log. Every text, number and colour comes from GET /api/iterations
    (web/iterations_api.py over app_state.results_iterations); this file only lays out one block per recorded loop
    (title, method note, status, the OSPlot of the latest solve with the previous solve and the tolerance level, the

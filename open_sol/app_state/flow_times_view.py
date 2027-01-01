@@ -1,8 +1,7 @@
 """Texts and tables of the measured times in the solve flow (model.flow_times), as app_state.flow_view and flow_story show
-them in both GUIs: the time of a box and its share of the wall time, the boxes by time, the phases of a box beside their
-estimate, the passes of a sweep, the function tables of a run with timing 'functions' and what the solvers recorded.
-HTML: every name of the model or of a function escaped; bars (span.bar) show in the browser only, the numbers beside
-them say the same. Qt-free."""
+them: the time of a box and its share of the wall time, the boxes by time, the phases of a box beside their estimate,
+the passes of a sweep, the function tables of a run with timing 'functions' and what the solvers recorded. HTML: every
+name of the model or of a function escaped; the numbers beside the bars (span.bar) say the same."""
 import html
 from dataclasses import replace
 

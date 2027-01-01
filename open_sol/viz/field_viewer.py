@@ -25,7 +25,7 @@ import numpy as np
 
 from .common import time_unit
 from .mode_player import _b64, length_scale
-from .page_common import FIGURE_MATERIALS, OUTER_FACES, figure_rules, figure_settings, render_page, write_page
+from .page_common import FIGURE_MATERIALS, OUTER_FACES, PageParts, figure_rules, figure_settings, write_data_page
 
 TEMPLATE_FILE = 'field_viewer.html'
 DATA_MARKER = '/*__FIELD_DATA__*/null'
@@ -848,16 +848,16 @@ def _revolution_data(revolution, layers, mirrors, scale):
 
 
 # ---- flow particles (in-plane vectors of 2D maps) ----
-def _flow_shape(extent, n_frames, n_layers, source_shape):
+def _flow_shape(extent, n_frames, n_layers, source_shape, max_bytes):
     """(gu, gv) samples of a layer's uniform flow grid: FLOW_MAX_SIDE along the longer side of extent, fewer when every
-    frame and layer would pass FLOW_MAX_BYTES (int16 x, y), never finer than the source raster, at least
+    frame and layer would pass max_bytes (int16 x, y), never finer than the source raster, at least
     FLOW_MIN_SIDE."""
     u0, u1, v0, v1 = extent
     width, height = u1 - u0, v1 - v0
     if not (width > 0 and height > 0):
         raise ValueError(f'flow vectors need a layer extent with area, got {extent}')
     ratio = min(width, height) / max(width, height)
-    budget = math.sqrt(FLOW_MAX_BYTES / (4.0 * n_frames * n_layers * ratio))
+    budget = math.sqrt(max_bytes / (4.0 * n_frames * n_layers * ratio))
     side = int(max(FLOW_MIN_SIDE, min(FLOW_MAX_SIDE, max(source_shape), budget)))
     short = max(2, int(round(side * ratio)))
     return (side, short) if width >= height else (short, side)
@@ -908,7 +908,7 @@ def _uniform_flow(vectors, extent, shape):
     return out.reshape(gu, gv, 2)
 
 
-def _flow_data(frames, flow, scale):
+def _flow_data(frames, flow, scale, max_bytes=FLOW_MAX_BYTES):
     """(page JSON of the flow, per frame {'flow': [b64 per layer], 'flow_max': float}) of the layers' ViewerVectors:
     each layer's vectors on a uniform grid over its extent (`_uniform_flow`), int16 codes of x, y over +-the frame's
     largest magnitude (-32768 = no flow), interleaved and stored row by row along v (texture rows); the page's
@@ -923,7 +923,7 @@ def _flow_data(frames, flow, scale):
     if any(layer.vectors is None or layer.plane is not None for layer in first):
         raise ValueError('flow vectors need every layer to be a 2D map (plane None) carrying ViewerVectors')
     extents = [_layer_extent(layer) for layer in first]
-    shapes = [_flow_shape(extent, len(frames), len(first), np.shape(layer.vectors.x))
+    shapes = [_flow_shape(extent, len(frames), len(first), np.shape(layer.vectors.x), max_bytes)
               for extent, layer in zip(extents, first)]
     packed, peak, magnitudes_seen = [], 0.0, []
     for frame in frames:
@@ -1102,7 +1102,7 @@ def viewer_data(frames, quantity, title='', subtitle='', frame_kind='labelled', 
     mirrors [ViewerMirror] the planes the page can unfold across (a Mirror button; grid layers ending on one get a
     sample row on it). plan None: frames are thinned and grid layers strided here (plan_frames over max_bytes /
     max_frames); a plan: frames already follow it (picked and strided by the caller). The subtitle names any
-    thinning or stride. figure: the page's Plot settings (`figure_settings` keys) it opens with, over the ones the
+    thinning or stride; flow vectors take at most a quarter of max_bytes beside it. figure: the page's Plot settings (`figure_settings` keys) it opens with, over the ones the
     browser tab remembers. flow: ViewerFlow naming the ViewerVectors every layer carries (2D maps only; flow particles,
     their mirror images follow ViewerMirror.flow_sign), None without vectors. Layers with a phasor partner (`ViewerLayer.quadrature`, all or none; a signed quantity,
     labelled frames): the page animates values cos(wt) + quadrature sin(wt), each frame quantised over -+ its largest
@@ -1133,7 +1133,7 @@ def viewer_data(frames, quantity, title='', subtitle='', frame_kind='labelled', 
     if geometry is not None and geometry.box is not None:
         span = max(span, *(float(size) for size in geometry.box))
     scale, unit = length_scale(span or 1.0)
-    flow_page, flow_frames = _flow_data(frames, flow, scale)
+    flow_page, flow_frames = _flow_data(frames, flow, scale, min(FLOW_MAX_BYTES, max_bytes // 4))
     if revolution is not None and frames[0].volume is not None:
         raise ValueError('a revolution turns a 2D map: a page with a volume has none')
     revolution_entry = _revolution_data(revolution, first, mirrors, scale)
@@ -1269,11 +1269,12 @@ def _phasor_range(layers):
     return None if largest == -math.inf else (-largest, largest)
 
 
-def render_html(data):
-    """The page text with data embedded (page_common.render_page)."""
-    return render_page(TEMPLATE_FILE, DATA_MARKER, data)
-
-
 def write_field_viewer(path, frames, quantity, **options) -> str:
-    """Write the viewer page (arguments of `viewer_data`); returns the path (.html added when missing)."""
-    return write_page(path, render_html(viewer_data(frames, quantity, **options)))
+    """Write the viewer page (arguments of `viewer_data`); returns the path (.html added when missing). A PageParts
+    as path sets max_bytes by its part_bytes and the case of the page."""
+    if not isinstance(path, PageParts):
+        return write_data_page(path, TEMPLATE_FILE, DATA_MARKER, viewer_data(frames, quantity, **options))
+    if path.part_bytes is not None:
+        options.setdefault('max_bytes', min(path.part_bytes, MAX_BYTES))
+    data = {**viewer_data(frames, quantity, **options), 'case': path.case}
+    return write_data_page(path, TEMPLATE_FILE, DATA_MARKER, data)

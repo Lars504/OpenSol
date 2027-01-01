@@ -1,6 +1,6 @@
-"""Texts of the results views both GUIs share (Qt gui.results* / gui.helpers, browser web.results_api): display
-labels, durations, study and build summaries, the out-of-date banner causes, the running sweep value / mesh
-refinement level lines, the physics and field choice labels and the Parity sectors table."""
+"""Texts of the results views (web.results_api): display labels, durations, study and build summaries, the out-of-date
+banner causes, the running sweep value / mesh refinement level lines, the physics and field choice labels and the Parity
+sectors table."""
 import math
 import numbers
 

@@ -1,6 +1,6 @@
-"""Qt-free rules of the result settings forms both GUIs share (gui.result_settings_form aliases them, web.forms_schema
-describes its forms with them): derived value, analytic curve and derived curve Params, tips and form descriptions,
-the result group intros and the edits as document.mutate apply functions (section 'results')."""
+"""Rules of the result settings forms (web.forms_schema describes its forms with them): derived value, analytic curve
+and derived curve Params, tips and form descriptions, the result group intros and the edits as document.mutate apply
+functions (section 'results')."""
 from dataclasses import replace
 
 from ..model.analytic import (CURVE_RESULT_KINDS, CURVE_TARGETS, CURVE_VARIABLES, DEGREE_FIT_OPERATIONS,
@@ -358,9 +358,9 @@ def interface_names(spec) -> list:
 
 
 def derived_form(document, name) -> dict:
-    """Description of a derived value's form (both GUIs build it from this): source entries, the interface and point
-    drop-downs (None when not shown), the value Params, the expression names its context accepts, the hint texts,
-    the evaluation mesh name (None: not shown) and whether the selection picker is shown."""
+    """Description of a derived value's form: source entries, the interface and point drop-downs (None when not shown),
+    the value Params, the expression names its context accepts, the hint texts, the evaluation mesh name (None: not
+    shown) and whether the selection picker is shown."""
     spec, registry = document.spec, document.registry
     derived = spec.derived_value(name)
     sources = document.result_features(DERIVED_RESULT_KINDS)
@@ -512,11 +512,6 @@ def derived_curve_hint(document) -> str:
 
 
 # ---- edits: apply(spec) functions of document.mutate (section 'results') ----
-DERIVED_REBUILDING = frozenset({'operation', 'degree'})   # the fitted-quantity choices follow them
-CURVE_REBUILDING = frozenset({'series'})                  # the timeseries variables follow the series ('fft')
-DERIVED_CURVE_REBUILDING = frozenset({'inputs'})          # the input aliases are the expression's names
-
-
 def derived_attribute_edit(name, attribute, value):
     """apply setting one derived value field; an operation change resets fit / degree to suit it."""
     if attribute == 'expression' and value is not None and not isinstance(value, str):

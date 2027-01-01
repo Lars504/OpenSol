@@ -1,11 +1,11 @@
-"""Model-canvas editing rules both GUIs share (Qt `gui.canvas_interaction`, browser `web.scene_api` + canvas.js): the
-canvas tools and Add object kinds, the editable ROI of the current object (target, handles, read-back with the
-half-pixel keep and `to_si` rounding, cell-centre nudge, expression lock), the draw tools' shapes (rubber band
-preview, line snap, polygon close, layer heights), the click on the select tool and the line profile's default line.
+"""Model-canvas editing rules (`web.scene_api`, canvas.js): the canvas tools and Add object kinds, the editable ROI of
+the current object (target, handles, read-back with the half-pixel keep and `to_si` rounding, cell-centre nudge,
+expression lock), the draw tools' shapes (rubber band preview, line snap, polygon close, layer heights), the click on
+the select tool and the line profile's default line.
 
-Coordinates: `scene` values are in scene units (metres / model.scale, the Qt canvas' plot units); `pixel` is the
-length of one screen pixel in scene units (Qt: `viewPixelSize()`; the browser sends metres per CSS pixel, divided by
-the scale). numpy only; `model` is a canvas_model.EvaluatedModel."""
+Coordinates: `scene` values are in scene units (metres / model.scale); `pixel` is the length of one screen pixel in
+scene units (the browser sends metres per CSS pixel, divided by the scale). numpy only; `model` is a
+canvas_model.EvaluatedModel."""
 import math
 from functools import partial
 
@@ -155,7 +155,7 @@ def roi_target(spec, node, model, mode):
 
 
 def roi_geometry(shape, scale) -> dict:
-    """ROI handles of a shape in units of `scale` metres (Qt: model.scale; the browser: 1.0 = metres): rectangle
+    """ROI handles of a shape in units of `scale` metres (the browser takes 1.0 = metres): rectangle
     {x0, y0, x1, y1}, circle {cx, cy, r}, ellipse {cx, cy, a, b, angle [deg]}, polygon {points}, line {x0, y0, x1,
     y1}, point {x, y}."""
     values = shape.values
@@ -385,10 +385,10 @@ def select_at(document, model, x, y, pixel, control=False, shift=False):
 
 # ---- Edit > Delete node ----
 def delete_target(document):
-    """What Edit > Delete node removes with the model tree or the canvas focused (both GUIs): (operation, label) with
-    `operation()` the one undoable edit (the selected objects of a multi-selection, the current named node; the
-    parameter estimation node switches estimation off) and `label` the prefix of its refusal, or (None, message) when
-    nothing can be deleted (the message for the status bar)."""
+    """What Edit > Delete node removes with the model tree or the canvas focused: (operation, label) with `operation()`
+    the one undoable edit (the selected objects of a multi-selection, the current named node; the parameter estimation
+    node switches estimation off) and `label` the prefix of its refusal, or (None, message) when nothing can be deleted
+    (the message for the status bar)."""
     group = list(document.geometry_group)
     if group:
         return partial(document.delete_geometry, group), f'Delete {", ".join(group)}'

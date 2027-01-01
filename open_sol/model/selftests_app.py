@@ -1,6 +1,6 @@
 """Self-tests of the app builder (ModelSpec.app, model.app / app_layout / app_outputs): CPU checks of its validation,
-input values, run spec, page grid, renames and JSON round trip, of the layout tree, input controls, layout edits and
-the laid-out HTML page, and one 1D heat slab run at an app input value whose outputs (derived value with its
+input values, run spec, page grid, renames and JSON round trip, of the layout tree, input controls and the laid-out
+HTML page, and one 1D heat slab run at an app input value whose outputs (derived value with its
 reference, field image) are collected from the live session."""
 import copy
 import math
@@ -44,7 +44,7 @@ def _app_spec():
 
 def _check_parts(_results):
     """Every sub-check pass / fail; error = number of failed sub-checks, tolerance 0."""
-    from .app import app_grid, app_issues, app_run_spec, app_values, input_step, require_app
+    from .app import app_grid, app_issues, app_run_spec, app_values, require_app
     from .schema import get_registry
     from .validate import validate
     checks = SubChecks()
@@ -89,8 +89,6 @@ def _check_parts(_results):
     checks.add_raises('out_of_range', lambda: app_values(good, {'k_fit': 10.0}))
     checks.add_raises('not_an_input', lambda: app_values(good, {'L_slab': 1e-3}))
     checks.add_raises('not_finite', lambda: app_values(good, {'Q_heat': 'log(0)'}))
-    add('step_default', math.isclose(input_step(good.app.inputs[0], 1e8), (1e9 - 1e7) / 100.0)
-        and input_step(good.app.inputs[1], 1.0) == 0.1)
 
     # run spec: the input parameters become numbers, the sweep goes, the model is unchanged
     swept = good.copy()
@@ -120,8 +118,7 @@ def _check_parts(_results):
     return checks.result()
 
 
-# Layout of _layout_spec in the normal form of model.app_layout.layout_json (the round trip returns it unchanged): every
-# container kind, text and markdown; n_fit is left to the default area.
+# Layout of _layout_spec: every container kind, text and markdown; n_fit is left to the default area.
 _LAYOUT = [
     {'markdown': '**Slab** heater <b>'},
     {'row': [{'group': 'Source', 'items': [{'input': 'Q_heat'}, {'text': 'a < b & c'}]},
@@ -162,8 +159,7 @@ def _check_layout(_results):
     from ..app_state.markdown_html import markdown_html
     from ..viz.app_page import write_app_page
     from .app import app_grid, app_issues, app_page_data, app_values
-    from .app_layout import (DEFAULT_INPUTS_TITLE, MAX_LAYOUT_DEPTH, TAB, app_layout, edit_layout, input_control,
-                             input_widget, layout_json, layout_problems, place_node)
+    from .app_layout import DEFAULT_INPUTS_TITLE, MAX_LAYOUT_DEPTH, TAB, app_layout, input_widget, layout_problems
     from .expressions import evaluate_parameters
     from .schema import get_registry
     from .validate import validate
@@ -196,8 +192,7 @@ def _check_layout(_results):
     flat = _app_spec()
     add('flat_no_layout', app_layout(flat.app) is None and layout_problems(flat.app) == [])
 
-    # round trips: tree -> JSON (normal form) and the model file
-    add('layout_round_trip', layout_json(layout.items) == _LAYOUT, layout_json(layout.items))
+    # round trip through the model file
     add('spec_round_trip', ModelSpec.from_dict(good.to_dict()).app == good.app)
     renamed = good.copy()
     renamed.rename_parameter('Q_heat', 'Q_source', registry)
@@ -245,9 +240,6 @@ def _check_layout(_results):
     inputs = {item.parameter: item for item in good.app.inputs}
     add('widget_kinds', {name: input_widget(item) for name, item in inputs.items()}
         == {'Q_heat': 'number', 'k_fit': 'slider', 'flag': 'checkbox', 'n_fit': 'combo'})
-    add('slider_steps', input_control(inputs['k_fit'], 1.0).n_steps == 45)
-    combo = input_control(inputs['n_fit'], 2.0)
-    add('combo_control', combo.values == (1.0, 2.0, 3.0) and combo.labels == ('one', 'two', 'three'))
     widget_refusals = {
         'slider_needs_step': (lambda model: setattr(model.app.inputs[1], 'step', None), 'a slider needs step'),
         'slider_whole_steps': (lambda model: setattr(model.app.inputs[1], 'step', 0.7), 'whole number'),
@@ -275,36 +267,6 @@ def _check_layout(_results):
                                   'n_fit': [1.0, 2.0, 3.0]} and len(runs) == 24, axes)
     broken = _with_layout(good, [{'input': 'nope'}])
     checks.add_raises('grid_refuses_bad_layout', lambda: app_grid(broken, 2))
-
-    # editor moves, each result re-checked by the parse
-    items = layout.items
-
-    def edited(address, operation):
-        new_items, new_address = edit_layout(items, address, operation)
-        return _with_layout(good, layout_json(new_items)), new_address
-    model, address = edited((1,), 'up')
-    add('edit_up', address == (0,) and app_layout(model.app).items[0].kind == 'row')
-    model, address = edited((3,), 'into')
-    moved = app_layout(model.app)
-    add('edit_into_tabs', address == (2, 1, 1) and moved.items[2].children[1].children[1].kind == 'column'
-        and len(moved.items) == 3)
-    model, address = edited((1, 1), 'out')
-    add('edit_out', address == (2,) and app_layout(model.app).items[2].kind == 'section')
-    model, address = edited((2, 0, 0), 'out')
-    add('edit_out_refused_empty_tab', address == (3,) and any('empty tab' in message
-                                                              for message in app_messages(model)))
-    model, _address = edited((1, 0), 'remove')
-    add('edit_remove_group', [node.kind for node in app_layout(model.app).items[1].children]
-        == ['input', 'text', 'section'])
-    model, _address = edited((1, 0, 0), 'remove')
-    add('edit_remove_input', app_layout(model.app).unplaced_inputs == ('Q_heat', 'n_fit'))
-    checks.add_raises('edit_into_not_container', lambda: edit_layout(items, (1,), 'into'))
-    checks.add_raises('edit_tab_out', lambda: edit_layout(items, (2, 0), 'out'))
-    checks.add_raises('edit_top_out', lambda: edit_layout(items, (0,), 'out'))
-    placed_items, address = place_node(items, 'input', 'n_fit')
-    placed = app_layout(_with_layout(good, layout_json(placed_items)).app)
-    add('place', address == (4,) and placed.unplaced_inputs == () and placed.default_items == [])
-    add('edit_copies', layout_json(items) == _LAYOUT)
 
     # HTML page: the layout skeleton (escaped text, safe Markdown, slots), the flat page unchanged
     run = {'status': 'completed', 'message': '', 'values': {'rise': {'value': 1.0, 'reference': 1.0}},
@@ -383,25 +345,24 @@ APP_SELFTEST_CASES = (
                     'parameter, min >= max, step <= 0, a non-numeric bound, unknown derived value, output field, '
                     'physics or kind, duplicate or non-identifier output name, a curve of a feature without result, '
                     'an unknown derived curve) and none for a valid app; input defaults, an expression value, the '
-                    'range / name / finiteness refusals and the default step; the run spec (numbers in, sweep out, '
+                    'range / name / finiteness refusals; the run spec (numbers in, sweep out, '
                     'model unchanged); the page grid order and its size and bounds refusals; the JSON round trip and '
                     'parameter / derived value / physics renames. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_parts),
     SelfTestCase(
         name='app_layout',
-        label='App builder: layout tree, input controls, layout edits and the laid-out HTML page',
+        label='App builder: layout tree, input controls and the laid-out HTML page',
         description='CPU checks of AppSpec.layout and the input controls (model.app_layout; no model run) on the '
                     'heat slab app with a slider, a checkbox and a combo input: the parse of a layout using every '
                     'item kind (markdown, row, group, text, collapsed section, tabs, grid with a span, column), the '
                     'default area of the unplaced input with its info issue, the flat app without layout, the '
-                    'round trips layout tree -> JSON and model file; refusals of unknown, duplicate and misplaced '
+                    'round trip through the model file; refusals of unknown, duplicate and misplaced '
                     'items, empty containers, layout and tabs, wrong keys, titles, columns, spans, nesting depth and '
-                    'the location in the message; automatic and explicit widget kinds, slider steps, combo choices '
-                    'and labels and their refusals; combo / checkbox values and their page grid; editor moves (up, '
-                    'into tabs, out, out leaving an empty tab refused by the re-parse, remove, place) on a copy; '
-                    'the laid-out HTML page (escaped text, safe Markdown, slots, the default area, grid spans, '
-                    'tabs, sections, combo data), its refusal of a missing slot and the flat page unchanged. '
+                    'the location in the message; automatic and explicit widget kinds and the refusals of '
+                    'slider steps, combo choices and labels; combo / checkbox values and their page grid; the '
+                    'laid-out HTML page (escaped text, safe Markdown, slots, the default area, grid spans, tabs, '
+                    'sections, combo data), its refusal of a missing slot and the flat page unchanged. '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_layout),

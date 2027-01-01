@@ -1,6 +1,6 @@
 """Host field containers of the Session reads (FieldData, LineProfile, VolumeData) and the cut-plane axis names;
 model.session re-exports them. Also the phasor-partner rule of the phase animations (phasor_partner, phase_animates:
-the View in browser pages of api.pages and the web canvas animation, one rule)."""
+the field pages of api.pages and the canvas animation, one rule)."""
 from dataclasses import dataclass, replace
 
 import numpy as np

@@ -1,7 +1,5 @@
-"""Texts of the model canvas, shared by both GUIs (Qt `gui.canvas.ModelCanvas`, browser `web.scene_api`): titles,
-banner, legend lines of the geometry / mesh views, the mesh badge, the cursor readouts and the element-mesh status.
-Plain text unless the name says html (the Qt canvas escapes plain lines into its rich-text legend; the browser sets
-them as text). Qt-free; the wording of the Qt canvas is the reference."""
+"""Texts of the model canvas (`web.scene_api`): titles, banner, legend lines of the geometry / mesh views, the mesh
+badge, the cursor readouts and the element-mesh status. Plain text unless the name says html."""
 import html
 import math
 
@@ -21,7 +19,7 @@ FIELD_VIEW_HINT = 'Hover for values; Results panel: colormap, snapshots, line pr
 NO_FIELD_TEXT = 'No field to show yet: build / compute, then pick a field in the Results panel.'
 SIDE_CUT_LEGEND = 'The field is a side cut of the earlier 3D model: no outlines (build / compute again).'
 
-# tooltips of the canvas controls (plain text; Qt wraps them with forms.rich_tooltip)
+# tooltips of the canvas controls (plain text)
 VIEW_TIP = ('3D models: Top shows one layer of the stack (or every footprint) and is where shapes are drawn and '
             'moved. Front and Side show the vertical cut through the model at the chosen y or x: select and highlight '
             'there; z faces can be clicked. Showing a result field, it chooses the cut plane of the Results panel.')

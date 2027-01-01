@@ -1,5 +1,5 @@
 """The curves and tables of a run as web pages: `curve_page_names` lists them, `write_curve_page` writes one
-(viz.curve_viewer). Used by ResultsPages.export_html; every function takes the Results and works on a live, a closed and a
+(viz.curve_viewer), `page_plots` gives them together for the page of the whole run (run_page). Used by ResultsPages.export_html; every function takes the Results and works on a live, a closed and a
 loaded one."""
 import numpy as np
 
@@ -7,6 +7,7 @@ from ..core.sparameters import has_sparameters, sparameters_from_result
 from ..model.analytic import (FAR_FIELD_DB_FLOOR, FAR_FIELD_SERIES, feature_curve, numeric_table_columns,
                               result_curves, sweep_derived_xy, sweep_overlay_xy, sweep_series_choices,
                               sweep_table_xy, sweep_value_curve, table_xy)
+from ..model.expressions import error_message
 from ..model.parameter_study import table_rows
 from ..viz.common import normalised_db
 from ..viz.curve_viewer import CurvePlot, write_curve_viewer
@@ -58,6 +59,44 @@ def write_curve_page(results, path, what, title='', figure=None, sweep_index=Non
     if not plots:
         raise ValueError(f'{what!r} holds no curve and no table{results._outcome_text()}')
     return write_curve_viewer(path, plots, title=title or results._page_title('') or source, subtitle=f'{source} (open_sol)', figure=figure)
+
+
+def page_plots(results) -> tuple:
+    """(CurvePlots of everything curve_page_names lists but sweep_derived and the table of a parameter study, [text of
+    what failed]): derived curves first, tables last."""
+    names = curve_page_names(results)
+    for name in ('sweep_derived', 'parameter_study'):
+        names.pop(name, None)
+    derived = [name for name in names if name.startswith('derived_')]
+    last = [name for name, kind in names.items() if kind == 'table']
+    plots, failed = [], []
+    for name in dict.fromkeys([*derived, *(name for name in names if name not in last), *last]):
+        try:
+            plots += _plots(results, name)
+        except Exception as exc:       # one result must not cost the page
+            failed.append(f'{name}: {error_message(exc)}')
+    return [plot for plot in plots if not _is_one_sample(plot)], failed
+
+
+def _is_one_sample(plot) -> bool:
+    """True for a curve of a single sample (a probe of a stationary run): a number, no curve."""
+    return plot.result['kind'] == 'xy' and not plot.curves and np.size(plot.result['x']) < 2 and all(
+        np.size(x) < 2 for x in (plot.result.get('series_x') or {}).values())
+
+
+def sweep_derived_plots(sweep, units=None) -> list:
+    """The derived values of a sweep table over the swept parameter, those of one unit ({name: unit}) on one plot each
+    when they differ; without units all on one."""
+    found = {}
+    for name, values in sweep['derived'].items():
+        found.setdefault((units or {}).get(name, ''), {})[name] = values
+    plots = []
+    for unit, derived in found.items():
+        xy = {**sweep_derived_xy(sweep['parameter'], sweep['values'], derived, in_order=bool(sweep.get('continued'))),
+              'y_label': 'Derived value', 'series_units': dict.fromkeys(derived, unit)}
+        words = 'Derived values' if len(found) == 1 else ', '.join(derived)
+        plots.append(CurvePlot(f"{words} vs {sweep['parameter']}", xy, warnings=_failures(sweep)))
+    return plots
 
 
 def write_line_field_page(results, path, key, title='', figure=None) -> str:
@@ -119,10 +158,7 @@ def _plots(results, what) -> list:
         return [CurvePlot('Runs of the parameter study', table, warnings=_texts(report.get('warnings')))] + [
             CurvePlot(f'Spread of {name}', xy) for name, xy in results._spread_plots()]
     if what == 'sweep_derived':
-        sweep = summary['sweep']
-        xy = {**sweep_derived_xy(sweep['parameter'], sweep['values'], sweep['derived'],
-                                 in_order=bool(sweep.get('continued'))), 'y_label': 'Derived value'}
-        return [CurvePlot(f"Derived values vs {sweep['parameter']}", xy, warnings=_failures(sweep))]
+        return sweep_derived_plots(summary['sweep'])
     if what == 'derived_series':
         return [CurvePlot('Derived values along the study', summary['derived_series'])]
     if what.startswith('sweep_series_') and summary.get('sweep'):

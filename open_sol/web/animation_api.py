@@ -1,7 +1,6 @@
-"""Animation of the model canvas's shown field and its movie export (the Qt "View in browser" field viewer's Play /
-Record, on the canvas: the movie is what canvas.js draws, Figure style, colour bar, scale bar or axes and title
-included). The field is the canvas field view's (`app.scene_field`, posted by POST /api/scene/field with its results
-query); two kinds:
+"""Animation of the model canvas's shown field and its movie export (Play / Record as in the field pages, on the canvas:
+the movie is what canvas.js draws, Figure style, colour bar, scale bar or axes and title included). The field is the
+canvas field view's (`app.scene_field`, posted by POST /api/scene/field with its results query); two kinds:
   'replay'  the stored snapshots of that field (the Field tab's Play: app.read_results_frames, session snapshots or
             the query's kept sweep value's) on its cut plane, unfolded when its query unfolds (per frame, never every
             unfolded copy held); one colour range over every (unfolded) frame (frames_range).

@@ -1,8 +1,7 @@
-"""Server half of the browser Results panel's curve views (gui.plot_view.ResultPlotView and the tab hooks of
-gui.results / results_spectra / results_sweep): the session's feature results fetched once per build / study, the live
-probe series, sweep / refinement progress and stored derived values tracked from the pump events, and each view request
-({view, choices..., compared}) turned into plots of unit groups, series, analytic overlays and compared curves as
-stored float64 arrays. Every rule is app_state's (results_plots / results_tabs / results_field / results_text);
+"""Server half of the browser Results panel's curve views: the session's feature results fetched once per build / study,
+the live probe series, sweep / refinement progress and stored derived values tracked from the pump events, and each view
+request ({view, choices..., compared}) turned into plots of unit groups, series, analytic overlays and compared curves
+as stored float64 arrays. Every rule is app_state's (results_plots / results_tabs / results_field / results_text);
 results_api routes the requests."""
 import collections
 import copy
@@ -58,10 +57,10 @@ def _results_and_parameters(session, keys):
 
 # ---- state kept from the pump events ----
 class ResultsState:
-    """Per-server results state (the ResultsPanel attributes the Qt GUI keeps between signals): the fetched feature
-    results of the current session, live probe series, the running sweep's partial table and progress line, the mesh
-    refinement level, the derived values of the last run / Evaluate and the last live frames. Events come on the
-    server's hook thread; a document replace (app.document_generation) resets everything."""
+    """Per-server results state: the fetched feature results of the current session, live probe series, the running
+    sweep's partial table and progress line, the mesh refinement level, the derived values of the last run / Evaluate
+    and the last live frames. Events come on the server's hook thread; a document replace (app.document_generation)
+    resets everything."""
 
     def __init__(self, app):
         self._app = app
@@ -69,7 +68,7 @@ class ResultsState:
         self._fetch_lock = threading.Lock()
         self._generation = None
         # (build summary, study summary) of the last finished run whose session closed (a sweep whose last value
-        # failed): the bridge drops that summary with its results_spec, gui ResultsPanel keeps it (sweep table, kept
+        # failed): the bridge drops that summary with its results_spec, the views keep it (sweep table, kept
         # values, convergence / estimation reports). Valid while the bridge holds that build. Under app.doc_lock.
         self.closed_study = None
         self._reset()
@@ -232,8 +231,7 @@ class ResultsState:
             return dict(self.results)
 
     def curve_parameters(self, bridge, document_spec):
-        """Parameters of the session when fetched, else those of the study summary / last build (gui
-        ResultsPanel._curve_parameters)."""
+        """Parameters of the session when fetched, else those of the study summary / last build."""
         with self.lock:
             if self.parameters is not None:
                 return dict(self.parameters)
@@ -248,7 +246,7 @@ class ResultsState:
             return self.live_series.get(key)
 
     def probe_spectrum(self, key, result, remove_mean):
-        """probe_spectrum of a probe, cached per (result, sample count, remove-mean) (gui _probe_spectrum)."""
+        """probe_spectrum of a probe, cached per (result, sample count, remove-mean)."""
         from ..viz.common import probe_spectrum
         sample_count = np.size(result['values'])
         with self.lock:
@@ -281,7 +279,7 @@ def tab_keys(build, wavelength_xy_keys):
 # ---- views ----
 @dataclasses.dataclass
 class View:
-    """One curve view's plots and hooks (gui ResultPlotView options)."""
+    """One curve view's plots and hooks."""
     plots: list
     overlays: object = None          # (name, xy) -> ([line dicts], [error dicts])
     markers: object = None           # (name, xy, series) -> bool
@@ -318,7 +316,7 @@ def _series_colors(xy):
 
 
 def _keys(request, available):
-    """(physics, feature) keys of the selected 'keys' (all when none is selected, as an empty Qt list selection)."""
+    """(physics, feature) keys of the selected 'keys' (all when none is selected)."""
     chosen = [key for key in request.get('keys') or [] if key in available]
     return [split_key(key) for key in (chosen or available)]
 
@@ -554,7 +552,7 @@ def _parameter_study_view(context, request):
 
 def _fetched(context, fetch_key, read):
     """read() once per (fetch key, build, study): the Line profile's session read (an expression edit redraws from
-    it, as the Qt tab's _profile_fetched); fetch_key None: always read."""
+    it); fetch_key None: always read."""
     state, build, study = context.state, context.build, context.study
     with state.lock:
         cached = state.profile_fetched

@@ -237,7 +237,7 @@ def background_medium(fem, faces, omega) -> tuple:
     return float(omega) / C0 * math.sqrt(eps_r * mu_r), float(ETA0) * math.sqrt(mu_r / eps_r), eps_r, mu_r
 
 
-def _port_incident_power(fem, column_label, omega) -> float:
+def port_incident_power(fem, column_label, omega) -> float:
     """Incident power [W] of the drawn port behind S column `column_label`: 1 W (power waves), NaN for an evanescent
     wave-port mode (normalised to |N| / 2 = 1: a field amplitude, no power, so gain / efficiency are undefined)."""
     for term in fem.boundary_terms:
@@ -324,7 +324,7 @@ class FarField3D(DrivenMonitor3D):
         else:
             labels = solve.scattering.labels
             own = labels.index(label)
-            port_power = _port_incident_power(fem, label, omega)
+            port_power = port_incident_power(fem, label, omega)
             incident = unfold * port_power
             accepted = unfold * (port_power - float(abs(solve.scattering.s[own, own]) ** 2))
         far = float(np.sum(intensity * self._weights))

@@ -25,7 +25,7 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 
 ## Registry, start models, describe (`schema`, `describe*`)
 - Models to start from are files in `examples/`, never code. `describe_goals.START_EXAMPLES` is the one list of those
-  shown first (Start here of both GUIs, `describe examples`); the first of them opens at a first start. A model only a
+  shown first (Start here of the GUI, `describe examples`); the first of them opens at a first start. A model only a
   self-test needs is a plain builder in that selftests module.
 - `describe()` must be deterministic: sorted sets, declared order, floats '%.6g', ASCII, no addresses or timestamps.
 - Its hand-written tables are checked (`_table_problems` names the one a new key misses). Not checked: a new nested spec
@@ -39,7 +39,7 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - A line of the results notes that starts with the name of a command, summary key or function is a part of its own
   (`describe results.summary_json.build`, `describe Results.field`): start new lines so (`describe_search._NOTE_PART`).
 - describe shows a long description or help text as a list, an item per sentence and a sub-item per part between
-  semicolons (`_listed_text`): give each column or setting its own part. The GUIs show the text as it is written.
+  semicolons (`_listed_text`): give each column or setting its own part. The GUI shows the text as it is written.
 - The description of a feature with a result names the series, columns or extra keys as they are spelled in the dict.
 - A new kind of entry in `describe._reference` is found by a search only after an `_add_*` line in
   `describe_search._entries`. `SYNONYMS` holds only words that no text has; `SENSES` those that mean something else
@@ -141,7 +141,7 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - An error raised only because an optional package or program is missing here sets `Issue.missing_package`: selftest
   examples_validate then lists the file as not checked instead of failing.
 - No refusal on estimated element counts: before the element mesh is built, a memory or solver-size refusal is a warning
-  with `Issue.awaits_mesh`, so the GUIs let Compute through.
+  with `Issue.awaits_mesh`, so the GUI lets Compute through.
   - A type's callback just returns its size error. `_Validator._awaiting_mesh` asks it again on the smallest counts and
     downgrades what vanishes, so the text may vary with the counts in digits only, and the counts come from
     `vctx.mesh` / `vctx.meshes`.
@@ -1001,15 +1001,12 @@ Masks and paint order:
 - `selftests_analytic` checks calculus, fits and windows on synthetic results: keep it in step with analytic.
 
 ## Apps (`ModelSpec.app`; `app`, `app_layout`, `app_outputs`)
-- `app` and `app_layout` stay light (expressions, schema, spec at module level), because the GUI thread calls them.
-  Outputs of a run are read only by `app_outputs.collect_app_outputs`, on the thread of the session.
+- `app` and `app_layout` stay light (expressions, schema, spec at module level). Outputs of a run are read only by
+  `app_outputs.collect_app_outputs`, on the thread of the session.
 - A run of an app is `app_run_spec` (inputs become numbers, no sweep); the user's model is never changed.
 - A value that fails is NaN and an error entry, never silent: front ends report `errors` (CLI exit 1).
-- `app_layout` is the one parse of `AppSpec.layout`; renderers never read the JSON. A new item kind is a
-  `_Parser.node` branch, a `_node_json` entry, a text in `LAYOUT_HELP` and one branch in each renderer (gui.app_form,
-  viz.app_page).
+- `app_layout` is the one parse of `AppSpec.layout`; the page never reads the JSON. A new item kind is a `_Parser.node`
+  branch, a text in `LAYOUT_HELP` and a branch in `viz.app_page`.
 - Unplaced inputs and outputs go to the default area with an info issue, never dropped.
 - Without `widget` an input is a combo (with choices) or a number: never guess a checkbox, so that flat apps keep their
   meaning.
-- `edit_layout` and `place_node` change a copy and check nothing: the caller parses the result and refuses an invalid
-  one.

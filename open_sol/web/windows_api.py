@@ -1,7 +1,6 @@
-"""Other windows and Quit of the browser GUI (gui.main_window: launch_window, New window / Open in new window /
-Duplicate in new window, closeEvent). One browser window = one server process, as one Qt window = one process: its own
-document, worker, GPU session and graphics card memory budget (gpu_memory.set_budget is per process), so computing in
-two windows at once shares the card (file_rules.WINDOW_TIP).
+"""Other windows and Quit of the browser GUI (New window / Open in new window / Duplicate in new window). One browser
+window = one server process: its own document, worker, GPU session and graphics card memory budget
+(gpu_memory.set_budget is per process), so computing in two windows at once shares the card (file_rules.WINDOW_TIP).
 
 A new window is `python -m open_sol.web [model | --copy ... | --new-window] --no-browser --host <this host> --port 0
 [--window-log <its output file>]` (the package root first on its PYTHONPATH, as launch_window): it registers itself in
@@ -17,12 +16,12 @@ Routes:
                                     file `path`, also a recent file; duplicate: this model with its unsaved edits as
                                     an untitled copy, through file_rules.write_window_copy); refused (400,
                                     WindowStartError) when it does not start, with the end of its output, or when the
-                                    copy cannot be written (the page shows Qt's '<title> failed' dialog)
+                                    copy cannot be written (the page shows the '<title> failed' dialog)
   GET  /api/about                   {title, html, whats_this_tip}: Help > About (app_state.defaults.about_html)
                                     and the What's this tip
   POST /api/shutdown {force}        Quit: stop the job, wait for the worker (SSE `shutdown` {state: 'waiting' |
                                     'stopped', text}), then stop the server (web.app exits); force: end the process
-                                    at once (unsaved changes are lost), as Qt's Force quit.
+                                    at once (unsaved changes are lost).
 """
 import contextlib
 import os
@@ -179,7 +178,7 @@ def _reap(app):
 
 # ---- quit ----
 def _close(app):
-    """Stop the job, wait for the worker to stop (polling, as Qt's _WorkerWaitDialog), then stop the HTTP server."""
+    """Stop the job, wait for the worker to stop (polling), then stop the HTTP server."""
     with app.doc_lock:
         app.pump.stop()
     if not app.pump.shutdown(timeout=_WORKER_POLL_S):

@@ -1,32 +1,28 @@
 # open_sol/app_state — conventions & gotchas
 
-The model document and every rule, text and edit both GUIs share (Qt: `gui`, browser: `web`). Read "Read always", then
+The model document and every rule, text and edit of the GUI; `open_sol/web` draws them. Read "Read always", then
 the sections of the files you touch (`grep '^#'`). What a module offers is in its header; here is only what spans files.
 
 ## Read always
-- Headless: no PySide6 and no gui / web / api import (contracts `qt_only_in_gui`, `app_state_headless`). A front-end
-  need (a timer, a dialog, QSettings) becomes a hook the front end sets or a call it makes.
-- Code both GUIs need lives here, never as a copy in a front end. `gui` modules re-export it under their old names, so
-  new code never goes into a re-exporting module (gui/document, gui/examples).
+- Headless: no web / api import (contract `app_state_headless`). A front-end need (a timer, a dialog, a settings file)
+  becomes a hook the front end sets or a call it makes.
+- Rules and texts of the GUI live here, never in `web` or in JavaScript.
 - Reading session data for the result views (snapshot reads, sweep plots, derived-value texts) is not front-end state:
   it lives in `model.session` / `model.result_views`.
-- The Qt behaviour is the reference for a shared rule. A change here changes both GUIs.
-- Return plain floats, tuples and numpy arrays, never Qt symbols or pens. The front end maps style names (gui.canvas
-  `_PG_SYMBOLS` / `_GLYPH_PEN_STYLES`, canvas.js).
+- Return plain floats, tuples and numpy arrays; canvas.js maps the style names.
 - Mirrored in JavaScript, change both: `canvas_draw_shapes.snap_pick` / `grid_step` (draw_tools.js),
   `results_plots.axis_tick_strings` / `tick_places` (plot.js).
-- The front-end thread (Qt GUI thread, server request threads) calls only spec / schema / expressions, numpy geometry,
-  validate, `model.estimates`, io, the registry and `gpu_memory.format_bytes`. Everything that touches cupy
-  or a Session goes through the worker (`call(fn)`; a cupy array in the returned value fails the task).
+- The server's request threads call only spec / schema / expressions, numpy geometry, validate, `model.estimates`, io,
+  the registry and `gpu_memory.format_bytes`. Everything that touches cupy or a Session goes through the worker
+  (`call(fn)`; a cupy array in the returned value fails the task).
 
 ## Document and signals (document.py, signals.py)
 - Signals are synchronous: handlers run inside the document call that emits, on the caller's thread.
 - A raising handler goes to `sys.excepthook` and the rest still run, so a front end must install a hook that shows it.
-- Handlers are strong references. A view or window that can go away before the document must `disconnect` them.
-- The document has no lock: one thread (Qt), or one lock around every call (server). Handlers run under that lock, so
-  they must not block on it or on the client.
-- Not re-entrant: an edit from a signal handler raises RuntimeError. Defer it until the emitting call has returned (Qt:
-  `QTimer.singleShot(0)`).
+- Handlers are strong references and cannot be disconnected: connect only what lives as long as the document.
+- The document has no lock: the server holds one around every call. Handlers run under that lock, so they must not block
+  on it or on the client.
+- Not re-entrant: an edit from a signal handler raises RuntimeError. Defer it until the emitting call has returned.
 - Never cache `spec`: undo, redo, `set_spec` and a failed mutate replace it. Change it only inside `mutate`; never
   modify `spec_dict()` (shared, serialised once per edit).
 - mutate functions look their nodes up by name, never through a kept object.
@@ -52,14 +48,14 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
 - Node paths are tuples: `('model',)`, `(kind, name)`, `('feature', physics, name)`. Use the node constants and helpers
   of document.py, never a local copy.
 - Node tables: a new node kind needs an entry in every table at the top of document.py, in `spec_renames` and
-  `delete_node`, in `tree.tree_nodes` / `node_actions`, a form builder in both GUIs (web: `_BUILDERS` / `BUILDERS`) and
+  `delete_node`, in `tree.tree_nodes` / `node_actions`, a form builder in web (`_BUILDERS` / `BUILDERS`) and
   an icon in app.js `TREE_ICONS`.
 - Group nodes (`RESULT_GROUP_NODES`, `COMPUTED_RESULTS_NODE`, `MESHES_NODE`, `PHYSICS_NODE`, `ESTIMATION_NODE`,
   ('derived_plot', plot)) are no spec items: no rename, move or delete. Exceptions: renaming a derived_plot sets the
   plot of its curves; Delete on `ESTIMATION_NODE` switches the estimation off (it exists only while the study has one).
 - Match issues to nodes only through `document.issue_node_path`: validation reports estimation issues on ('study',)
   with messages starting 'estimation'.
-- Menu contents, reasons for greyed entries, labels and tooltips are tree.py's; both front ends only draw them. Only the
+- Menu contents, reasons for greyed entries, labels and tooltips are tree.py's; the front end only draws them. Only the
   physics present restrict Add physics: `add_physics` switches 2D <-> 3D in the same edit when the type needs it.
 
 ## Forms (form_text, node_forms, study_form, mesh_form, material_form, result_settings, estimation, parameter_study)
@@ -68,8 +64,6 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
   beyond setting one value is a function here, never a front-end mutate function (`set_mesh_mode` fills in automatic
   sizes, `domain_edit` picks section 'all' when faces change).
 - Edits return `apply` or `(section, apply, label)`: see each docstring.
-- Qt rebuilds a form only for the keys in the `*_REBUILDING` flags; a Param that changes a form's structure joins them.
-  The web forms rebuild on every change, so a missing flag shows only in Qt.
 - The switch-on blockers (`study_form.adaptation_blocker`, `estimation.estimation_blocker`,
   `parameter_study.parameter_study_blocker`) repeat rules of `model.validate`: a new refusal there goes into the blocker
   too.
@@ -88,8 +82,8 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
   physics that used it.
 - Views draw element meshes from `store.drawing(mesh)`, which is None once the model would give another mesh: never show
   stale elements. 'Show mesh' over a field takes `store.built_drawing`, the mesh the field lives on.
-- `ElementMeshStore` runs on the document's thread only. Its bridge is WorkerBridge or WorkerPump: a failure callback
-  gets a message or a TaskFailed, so read `getattr(error, 'message', error)`.
+- `ElementMeshStore` runs on the document's thread only. Its bridge is the WorkerPump: a failure callback gets
+  the TaskFailed.
 - `canvas_texts.element_mesh_status` may start an automatic preview: call it only from a view that is shown.
 - Mesh refinement: `results_spec` stays the submitted spec (level 0 meshes). The last level's meshes exist only in
   summary 'convergence' adapted_meshes, so code that shows the results' meshes takes them from
@@ -102,9 +96,8 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
   per-axis widths.
 
 ## Worker jobs (worker_jobs.py)
-- `WorkerJobs` holds every job rule of both GUIs (generations, pause / stop, bridge state, callbacks). A rule change
-  goes there, never into one front end; a front end only implements the `_on_*` / `_emit_*` hooks.
-- It is a mixin without `__init__`, because WorkerBridge is also a QObject: call `_setup_jobs`.
+- `WorkerJobs` holds every job rule of the GUI (generations, pause / stop, bridge state, callbacks); `web.worker_pump`
+  only implements its `_emit_*` hooks.
 - Callbacks of `call` are dropped once the document is replaced, unless `keep_if_replaced` (Save run and the field page:
   they act on the run they captured).
 - Bridge state (`results_spec`, `last_build_summary`, `last_study_summary`) says whether a session or finished run
@@ -118,8 +111,8 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
 - The view follows the tree only (`canvas_model.selection_view` over NODE_VIEWS). A canvas pick, another node, a new
   field or a tool pick never switches it: canvas picks select with `on_canvas=True`. "Show this view" requests select
   `view_node`.
-- A tool works in its own view only (`canvas_edit.tool_view` / `tool_refusal`); the front ends list only the shown
-  view's tools.
+- A tool works in its own view only (`canvas_edit.tool_view` / `tool_refusal`); the front end lists only the
+  shown view's tools.
 - When the view refits is `canvas_model.fit_state` alone: a mode switch, a new field or another sweep value never
   refits.
 - `canvas_model.evaluate` leaves the canvas' own state to the caller: keep `model.layer` as the edited layer unless
@@ -145,7 +138,7 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
 - Colours, colour maps and drawing helpers are imported where they live (`canvas_scene`, viz `DARK_CMAPS`,
   `viz.common`), never copied.
 
-### Drawing and editing geometry (canvas_draw_shapes, canvas_transform; browser only)
+### Drawing and editing geometry (canvas_draw_shapes, canvas_transform)
 - `canvas_transform` keeps parameter expressions by folding offsets, factors and quarter turns into them; anything it
   cannot fold is refused with a reason (`TransformRefused`), never replaced by a number.
 - Booleans and arrays take over the entity lists of their inputs (`_hand_over`): the bare name of a consumed object
@@ -172,21 +165,20 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
   ('λ = 1000 nm', 'solve 1') keeps it.
 
 ## Run texts, files, examples (run_status, file_rules, examples, markdown_html)
-- `run_status.RunStatus` makes every run text of both GUIs; the front ends feed it events and show `snapshot()`. Times
-  come from its injected clock, never time.time().
+- `run_status.RunStatus` makes every run text; the front end feeds it events and shows `snapshot()`. Times come from its
+  injected clock, never time.time().
 - One window = one process with its own document, worker, GPU budget, element-mesh and ordering caches: two windows
   computing at once can run the later one out of memory.
 - Save run never enters an existing folder (`file_rules.check_run_folder`).
 - An example always opens as an untitled copy, also from Open recent (`examples.is_example_file`), so Save never
   overwrites it.
-- Kept between starts: only what the user asked for (Qt: recent models; browser: also theme and windows). A new setting
-  stays in memory unless the user asks.
-- The examples menu exists twice, `examples_menu_tree` and gui `MainWindow._populate_examples_menu`: change both
-  together with examples/README.md "Naming". The catalog reads raw JSON only, never load_model / validate.
-- `markdown_html` escapes first, and a lone '~' stays a tilde (descriptions write '~0.3 %'); Qt needs its own fix
-  (gui sub file).
+- Kept between starts: only what the user asked for (recent models, theme, windows). A new setting stays in memory
+  unless the user asks.
+- Change the examples menu (`examples_menu_tree`) together with examples/README.md "Naming". The catalog reads raw JSON
+  only, never load_model / validate.
+- `markdown_html` escapes first, and a lone '~' stays a tilde (descriptions write '~0.3 %').
 
-## Layout export and import (layout_export, layout_import; browser only)
+## Layout export and import (layout_export, layout_import)
 - The field list is both the dialog and the check of the answers: a new option is one field entry plus its argument.
 - `import_arguments` ignores the per-layer rows when a process stack file is given, and `layers` is None then (no
   `check_imported`). `save_stack` goes through the same function so that both refuse alike.
@@ -203,12 +195,10 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
 - `math_markup` renders only the TeX subset of the `core.solve_method` docstring and raises on anything else. Extend the
   subset there and in both renderers, never pass raw TeX through. Keep its Chromium workarounds (comments at the code)
   when you change the output.
-- Qt has no MathML: it shows `tex_to_plain` and no pictures. In `flow_view`'s details HTML never put a table right after
-  a list (Qt draws it over the list's text): put text or a heading between.
 - Diagrams: no ids and no `url(#...)`, because many SVGs share one page; colours only through the page's CSS variables;
   numbers from the context or the params, never guessed; a name is registered once across the family modules.
 
-## Compare runs (run_compare; browser only)
+## Compare runs (run_compare)
 - Every per-run list has a slot for each run, in run order (NO_VALUE, an all-NaN curve, None), or columns and curve
   colours shift.
 - A new spec section or item kind needs its entry in `_flatten`, else its changes go unlisted without a word.

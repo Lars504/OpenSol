@@ -19,7 +19,7 @@ from .spec import DomainSpec, GeometrySpec, MaterialSpec, ModelSpec, RESERVED_EN
 SLICES_HINT = 'give slices'   # the advice of messages that need the slices= option (a GUI puts its own words there)
 OFFSET_HINT = 'give offset'   # ... the offset= option
 OUTSIDE_NOTE = (f'the imported shapes reach outside the simulated region (x / y from 0 to its size): {OFFSET_HINT} to '
-                'move them')   # the GUIs leave it out of Messages: their canvas notes geometry outside the region
+                'move them')   # the GUI leaves it out of Messages: its canvas notes geometry outside the region
 DEFAULT_MARGIN = 0.1   # new models: margin on every side, a fraction of the layout's largest extent
 _VERTICAL = 1e-9       # |normal z| / |normal| of a wall face (float32 STL coordinates keep walls exact)
 

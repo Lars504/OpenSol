@@ -1,6 +1,6 @@
 """Mesh colours and texts naming the mesh of a physics, coupling or mesh node (which mesh a physics uses must always be
-clear) and the memory line of an estimate: Qt-free, shared by both GUIs (gui.helpers re-exports them; the model tree,
-mesh form, canvas, results). The *_html texts are rich text both GUIs show as HTML (names escaped)."""
+clear) and the memory line of an estimate (shown by the model tree, mesh form, canvas and results). The *_html texts
+are HTML (names escaped)."""
 import html
 
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH

@@ -13,7 +13,7 @@ Field: {key, label, kind, value, text, html, choices: [{value, label, tip, disab
 enabled, reason, issue, readback, placeholder, single, swatch, level, action, suggestions, ...}; kind 'number' | 'expression' |
 'list' | 'table' | 'text' | 'markdown' | 'choice' | 'bool' | 'names' | 'selection' | 'readonly' | 'note' | 'button'
 | 'grid'. Number-like, list, table and text fields are committed as text (args {key, text}) and parsed here by their
-Param kind (as gui.forms' editors parse them) or the field's own parse function; the others as JSON values (args
+Param kind or the field's own parse function; the others as JSON values (args
 {key, value}). A 'button' commits its `value` (action 'file': the path the browser's file dialog picked, `file`
 {kind, title, filter} its options; 'selection': the row ids ticked in the grid named by `grid`; 'show_results': shows
 the Results panel and commits nothing; 'show_panel': shows the panel `panel` (e.g. 'flow') and commits nothing; 'node_menu': opens the tree context menu of
@@ -22,12 +22,13 @@ node `path` under the button and commits nothing); a disabled one carries its `r
 field are offered while typing (any text is accepted). A 'grid' holds rows of cell fields ({id, cells}) committed like
 any field; its `columns` [{label, tip, max_chars}] are as wide as their longest text up to `max_chars` characters, a
 column with max_chars null takes the remaining width. `hover` of a 'readonly' field leads its tooltip (in a grid cell it
-replaces the tip). A check_value problem never blocks the commit (as in the Qt forms: the value is stored and shown in red); a
-parse problem does (ValueError -> 400). An edit reply may carry a `note` (an edit side effect the Qt GUI reports in
-its status bar). `search` (a hint text) of a 'choice' opens its list
-under a search box over labels and tips; a choice with `prompt` ('Choose a …') is left out of that list. `stacked` puts the label above an editor across the whole row (always for 'markdown' and 'table'
-fields: long texts never sit in the value column). `help` is a Param's full help text (What's This, Shift+F1; Qt setWhatsThis). POST /api/forms/check {path, key, text} answers {issue, readback} of uncommitted text (the red mark
-and value read-back while typing)."""
+replaces the tip). A check_value problem never blocks the commit (the value is stored and shown in red); a parse problem
+does (ValueError -> 400). An edit reply may carry a `note` (an edit side effect the page shows in its status bar).
+`search` (a hint text) of a 'choice' opens its list under a search box over labels and tips; a choice with `prompt`
+('Choose a …') is left out of that list. `stacked` puts the label above an editor across the whole row (always for
+'markdown' and 'table' fields: long texts never sit in the value column). `help` is a Param's full help text (What's
+This, Shift+F1). POST /api/forms/check {path, key, text} answers {issue, readback} of uncommitted text (the red mark and
+value read-back while typing)."""
 import json
 import math
 from dataclasses import dataclass
@@ -83,7 +84,7 @@ def parse_text(param, field_kind, text):
         return parse_number_or_text(stripped, integer=param is not None and param.kind == 'int')
     if field_kind in ('text', 'markdown'):
         return None if (not stripped and param is not None and param.optional and param.kind == 'str') else text
-    if field_kind == 'table':   # gui.forms.TableEdit
+    if field_kind == 'table':
         rows = parse_table(text)
         return None if param is not None and param.optional and not rows else rows
     if field_kind == 'list':
@@ -95,8 +96,8 @@ def parse_text(param, field_kind, text):
 
 
 def plain_number(optional=False, integer=False, minimum=None, maximum=None, none_text=''):
-    """parse(text) of a plain number editor (gui.forms.NumberEdit / IntSpinBox: no expressions); empty -> None when
-    optional (none_text: what an empty field means, e.g. 'No limit')."""
+    """parse(text) of a plain number editor (no expressions); empty -> None when optional (none_text: what an empty
+    field means, e.g. 'No limit')."""
     def parse(text):
         stripped = text.strip()
         if not stripped or (none_text and stripped == none_text):
@@ -321,8 +322,8 @@ def param_field(param, raw, ctx, key, disabled=None) -> dict:
 
 
 def choice_field(key, label, entries, value, tip='', item_tips=None, disabled=None) -> dict:
-    """'choice' field of (value, label) entries (gui.forms.ValueComboBox): a value not among them is shown first in red
-    ('not available'), entries with a disabled reason are greyed out (the current one keeps its reason as the issue)."""
+    """'choice' field of (value, label) entries: a value not among them is shown first in red ('not available'), entries
+    with a disabled reason are greyed out (the current one keeps its reason as the issue)."""
     item_tips, disabled = item_tips or {}, disabled or {}
     choices = [{'value': entry_value, 'label': entry_label, 'tip': item_tips.get(entry_value),
                 'disabled': disabled.get(entry_value)} for entry_value, entry_label in entries]
@@ -339,7 +340,7 @@ def choice_field(key, label, entries, value, tip='', item_tips=None, disabled=No
 
 
 def names_field(key, label, entries, checked, tip='', single=False, kind='names') -> dict:
-    """Check list of (value, label, tip) entries (gui.forms.CheckList); checked names not among them in red."""
+    """Check list of (value, label, tip) entries; checked names not among them in red."""
     checked = [name for name in (checked or []) if isinstance(name, str)]
     listed = {entry[0] for entry in entries}
     missing = [name for name in checked if name not in listed]
@@ -350,8 +351,8 @@ def names_field(key, label, entries, checked, tip='', single=False, kind='names'
 
 
 def selection_field(spec, key, label, kind, selected, single=False, tip='', **entry_options) -> dict:
-    """'selection' check list of form_text.selection_entries (gui.forms.SelectionPicker); hovering an entry
-    highlights it in the model view (OS.highlight), domains filled (hover_fill); empty_text: shown without entries."""
+    """'selection' check list of form_text.selection_entries; hovering an entry highlights it in the model view
+    (OS.highlight), domains filled (hover_fill); empty_text: shown without entries."""
     entries = selection_entries(spec, kind, **entry_options)
     return {**names_field(key, label, entries, selected, tip=tip, single=single, kind='selection'),
             'hover_fill': kind == 'domain', 'empty_text': EMPTY_SELECTION_HINTS[kind]}

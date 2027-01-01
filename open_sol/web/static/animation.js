@@ -1,4 +1,4 @@
-/* Animation player of the model canvas's field view (the Qt "View in browser" field viewer's Play / Record, here on
+/* Animation player of the model canvas's field view (Play / Record as in the field pages, here on
    the canvas, so a movie is exactly what the canvas draws: the canvas_plot_style Figure style, scale bar or axes,
    colour bar, outlines, the title naming each frame). The frames are the server's (open_sol/web/animation_api.py):
    GET /api/animation/choices (what the shown field offers: 'replay' its stored snapshots, 'phase' one period of a

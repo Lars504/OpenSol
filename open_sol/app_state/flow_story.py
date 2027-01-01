@@ -1,10 +1,10 @@
-"""The reading path of the browser's solve flow (web.flow_api, static/flow.js): the run of a model told as numbered
-cards in run order, for a reader who knows the equations but not the names of the methods. Each card is one thing
-that happens (a model-level box, a physics' set-up with the equations it solves, a step of its solve method, a box
-without a method) with its equation (MathML, app_state.math_markup), what its symbols mean, a small picture
-(app_state.flow_diagrams, labelled with this model's numbers), the method's name as a small aside whose terms
-(core.solve_method.TERMS) unfold below, and what it costs: the graphics card and processor memory held during it,
-what it creates, its time, estimated and, after a run, measured (a run with run times:
+"""The reading path of the solve flow (web.flow_api, static/flow.js): the run of a model told as numbered cards in run
+order, for a reader who knows the equations but not the names of the methods. Each card is one thing that happens (a
+model-level box, a physics' set-up with the equations it solves, a step of its solve method, a box without a method)
+with its equation (MathML, app_state.math_markup), what its symbols mean, a small picture (app_state.flow_diagrams,
+labelled with this model's numbers), the method's name as a small aside whose terms (core.solve_method.TERMS) unfold
+below, and what it costs: the graphics card and processor memory held during it, what it creates, its time, estimated
+and, after a run, measured (a run with run times:
 per box, app_state.flow_times_view). A card names the chart boxes it belongs to
 (clicking one shows the other). The chart and the bookkeeping details stay app_state.flow_view's.
 
@@ -12,7 +12,7 @@ Live run (running_boxes): the run status (app_state.run_status.RunStatus.flow_st
 study's progress stage name) is mapped to the boxes at work: the build boxes while building, the boxes of the study
 stage running (PROGRESS_STAGES: progress stage name -> model.solve_flow FlowStage title(s)); an unknown progress stage
 raises ValueError (a new study stage needs its entry here; the solve_flow_teaching selftest checks every stage
-constant of the study modules). Qt-free; every model text escaped here."""
+constant of the study modules). Every model text is escaped here."""
 import html
 import re
 

@@ -1,5 +1,5 @@
-"""CAD-style shape tools of the model canvas (browser draw palette; Qt not wired yet): the tool catalogue, the objects a
-tool's points make, typed points, snap candidates and the snap pick (mirrored in web static/draw_tools.js).
+"""CAD-style shape tools of the model canvas (draw palette): the tool catalogue, the objects a tool's points make, typed
+points, snap candidates and the snap pick (mirrored in web static/draw_tools.js).
 
 Points arrive in metres with an `exact` flag each (snapped to an object or typed: kept as sent; else rounded by
 canvas_edit.to_si at the screen pixel). `pixel` is one screen pixel in scene units, as in canvas_edit."""

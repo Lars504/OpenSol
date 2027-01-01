@@ -38,6 +38,7 @@ from .common import (_apply_backend, _as_spec, _dft_intensity_stack, _dft_max_in
                      _host_field_record, _issue_record, _log_line, _model_file, apply_parameters)
 from .field_pictures import beside_texts, picture_record, run_pictures, shown_cuts
 from .results import _LIVE_RESULTS, Results
+from .run_page import write_results_page
 
 _LIVE_RESULTS_WARNING_PATTERN = r'\d+ earlier Results still hold a GPU session'   # start of _live_results_warning
 # study summary keys copied into summary.json when the study set them (optimization, thermal_noise, mode_analysis,
@@ -102,7 +103,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     thread, one call at a time); parameters {name: expression} and backend ('auto' | 'gpu' | 'cpu':
     solver_defaults.backend) override the model (kept in model.json); snapshots False stores only the final state
     (StudyType.final_state_settings, not kept in model.json). html True
-    (<out_dir>/<name>.html) or a path: writes the web page of Results.export_html() while the run is live; an
+    (<out_dir>/<name>.html) or a path: writes the web page of the whole run (run_page), also of a failed one; an
     eigenfrequency run without a mode_shapes feature gets one (schema.with_gui_run_features, kept in model.json). With
     out_dir it always writes summary.json + log.txt (a failed report write: status 'failed'). timing is the level of
     summary 'run_times' (where the time went): 'basic', 'split' (waits for the graphics card at every timed part:
@@ -1114,25 +1115,26 @@ def _render_figures(results, collector):
 
 
 def _write_web_page(results, collector, html):
-    """run(html=): the default page of a live run (Results.export_html without what) to the path html, True:
-    <out_dir>/<Results.page_file_name>; listed in summary files.pages. A failure is logged, not raised."""
+    """run(html=): the page of the run (api.run_page, Results.export_html without what), also of a failed one, to the path
+    html, True: <out_dir>/<Results.page_file_name>; listed in summary files.pages. What the page shows coarser or not at
+    all is logged, and a failure is, not raised."""
     data = results._data
-    if not results.is_live:
-        collector.add_line('warning', 'web page not written: the run has no results')
-    elif html is True and results.out_dir is None:
+    if html is True and results.out_dir is None:
         collector.add_line('warning', 'web page not written: html=True needs out_dir (or give a path)')
     else:
         try:
-            what = results.default_page()
-            path = Path(results.out_dir) / results.page_file_name(what) if html is True else Path(html)
+            path = Path(results.out_dir) / results.page_file_name() if html is True else Path(html)
             path.parent.mkdir(parents=True, exist_ok=True)      # the run directory is made by the save after this
-            written = Path(results.export_html(path, what))
+            written, told = write_results_page(results, path)
         except Exception as exc:   # a page must not cost the report
             collector.add_line('warning', f'web page not written: {_error_text(exc)}')
         else:
+            written = Path(written)
             inside = results.out_dir is not None and written.parent.resolve() == Path(results.out_dir).resolve()
             data.page_files.append(written.name if inside else str(written.resolve()))
-            collector.add_line('info', f'web page of {what}: {written}')
+            for level, text in told:
+                collector.add_line(level, f'web page: {text}')
+            collector.add_line('info', f'web page: {written}')
     data.summary['warnings'] = list(collector.warnings)
 
 

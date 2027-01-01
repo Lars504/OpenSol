@@ -1,10 +1,9 @@
-"""Examples menu catalog both GUIs share: one entry per <repo>/examples subfolder (a physics area, 2D / 3D / axisymmetric
-together); model files read only for title, description, domain and physics types (no load, no validation); thread
-safe (the web server's request threads share one catalog). Each entry carries its space (EXAMPLE_SPACES) and its
-physics type group, the menu's two levels below the folder. Menu path and title convention: examples/README.md
-"Naming" (change both together). examples_menu_tree is the menu as JSON (the browser GUI; the Qt GUI builds the same
-tree in MainWindow._populate_examples_menu); above the folders stands the group of first models (START_EXAMPLES)."""
-import html
+"""Examples menu catalog: one entry per <repo>/examples subfolder (a physics area, 2D / 3D / axisymmetric together);
+model files read only for title, description, domain and physics types (no load, no validation); thread safe (the web
+server's request threads share one catalog). Each entry carries its space (EXAMPLE_SPACES) and its physics type group,
+the menu's two levels below the folder. Menu path and title convention: examples/README.md "Naming" (change both
+together). examples_menu_tree is the menu as JSON; above the folders stands the group of first models
+(START_EXAMPLES)."""
 import json
 import os
 import re
@@ -68,7 +67,7 @@ _MARKDOWN_EMPHASIS = re.compile(r'(\*\*|__|\*|`)(?=\S)(.+?)(?<=\S)\1')
 
 def markdown_plain_text(text):
     """Plain text of inline Markdown (links -> their text; emphasis and code markers dropped): a regex approximation
-    for summaries. The Qt GUI's tooltips pass gui.forms.markdown_plain_text (Qt's renderer) instead."""
+    for summaries."""
     text = _MARKDOWN_LINK.sub(r'\1', text)
     return _MARKDOWN_EMPHASIS.sub(r'\2', text)
 
@@ -128,31 +127,17 @@ class ExampleModel:
     space: str
     description: str = ''     # the file's description (stripped)
 
-    def summary_lines(self, plain_text=markdown_plain_text, width=80, max_lines=2) -> list:
-        """The description's summary (_summary_paragraph, through `plain_text`) as at most max_lines lines of `width`
-        characters, the last cut at a word with ' …' when more text follows."""
-        lines = textwrap.wrap(' '.join(plain_text(_summary_paragraph(self.description)).split()), width)
+    def summary(self, width=80, max_lines=2) -> str:
+        """The menu's tooltip: the description's summary (_summary_paragraph as plain text) as at most max_lines lines
+        of `width` characters, the last cut at a word with ' …' when more text follows."""
+        lines = textwrap.wrap(' '.join(markdown_plain_text(_summary_paragraph(self.description)).split()), width)
         if len(lines) > max_lines:
             last = lines[max_lines - 1]
             if len(last) + 2 > width:
                 cut = last.rfind(' ', 0, width - 1)
                 last = last[:cut if cut > 0 else width - 2]
             lines = lines[:max_lines - 1] + [last + ' …']
-        return lines
-
-    def summary(self, width=80, max_lines=2) -> str:
-        """summary_lines joined by '\\n' (plain text, path not included): the browser menu's tooltip."""
-        return '\n'.join(self.summary_lines(width=width, max_lines=max_lines))
-
-    def tooltip(self, plain_text=str, width=80, max_lines=2):
-        """Rich-text tooltip (Qt menu): summary_lines, then the relative path in small grey type. The lines are broken
-        here, not by Qt (its rich-text tooltips wrap at a width of their own)."""
-        lines = self.summary_lines(plain_text, width, max_lines)
-        blocks = []
-        if lines:
-            blocks.append('<p style="white-space: pre;">' + '<br>'.join(html.escape(line) for line in lines) + '</p>')
-        blocks.append(f'<p style="color: gray; font-size: small;">{html.escape(self.relative_path)}</p>')
-        return ''.join(blocks)
+        return '\n'.join(lines)
 
 
 class ExampleCatalog:
@@ -278,8 +263,7 @@ class ExampleCatalog:
         return ExampleModel(path, self._relative(path), title, group, len(type_names), space, description), ''
 
 
-# ---- the menu as JSON (browser GUI): the tree MainWindow._populate_examples_menu builds in Qt ----
-
+# ---- the menu as JSON ----
 def _menu(label, children, tooltip=''):
     return {'kind': 'menu', 'label': label, 'tooltip': tooltip, 'children': children}
 
@@ -292,7 +276,7 @@ def _example_node(example):
 
 def _example_spaces(examples):
     """A submenu per space present (EXAMPLE_SPACES order, even a single one), inside it the examples, folded into a
-    submenu per physics type group when there are several (MainWindow._add_example_spaces / _add_example_groups)."""
+    submenu per physics type group when there are several."""
     nodes = []
     for space, tooltip in EXAMPLE_SPACES.items():
         in_space = [example for example in examples if example.space == space]
@@ -310,9 +294,8 @@ def _example_spaces(examples):
 
 
 def example_folder_nodes(catalog, folder_name) -> tuple:
-    """(menu nodes of one example folder, [{file, reason}] newly unreadable) as
-    MainWindow._populate_example_folder_menu: single-physics spaces, then a separator and a Multiphysics submenu (the
-    multiphysics folder: its spaces directly)."""
+    """(menu nodes of one example folder, [{file, reason}] newly unreadable): single-physics spaces, then a separator
+    and a Multiphysics submenu (the multiphysics folder: its spaces directly)."""
     examples, newly_unreadable = catalog.scan(folder_name)
     if folder_name == MULTIPHYSICS_FOLDER:
         nodes = _example_spaces(examples)

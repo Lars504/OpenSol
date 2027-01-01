@@ -1,7 +1,6 @@
-"""Qt-free rules of the node settings forms both GUIs share (gui.settings_panel / mesh_form import them, web.forms_schema
-describes its forms with them): node titles, tips, the domain Params, Param rewrites (prism axes, feature channels and
-space units, coupling field / slot drop-downs, physics settings shown) and the edits behind the domain and mesh mode
-fields."""
+"""Rules of the node settings forms (web.forms_schema describes its forms with them): node titles, tips, the domain
+Params, Param rewrites (prism axes, feature channels and space units, coupling field / slot drop-downs, physics settings
+shown) and the edits behind the domain and mesh mode fields."""
 from dataclasses import replace
 
 from ..model.definition_helpers import DISCRETIZATION_SETTING
@@ -601,11 +600,6 @@ def model_counts(spec) -> list:
               (len(spec.physics), 'physics'), (len(spec.couplings), 'coupling'),
               (len(spec.derived_values), 'derived value'))
     return [(count, f"{noun}{'' if count == 1 or noun == 'physics' else 's'}") for count, noun in counts]
-
-
-def model_counts_text(spec) -> str:
-    """'3 parameters, 1 geometry object, ...' of the Model form."""
-    return ', '.join(f'{count} {noun}' for count, noun in model_counts(spec))
 
 
 def expression_help_text() -> str:

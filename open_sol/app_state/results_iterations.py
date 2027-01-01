@@ -1,7 +1,7 @@
-"""Iterations result view both GUIs can share (browser web.iterations_api; the Qt GUI shows none yet): the
-core.iteration_log snapshot of a run turned into plot groups for a first-time user, one per recorded loop (its title in
-plain words with the method as a side note, the latest and previous solve, the tolerance, the solves of a repeated
-loop) plus a short reading of each curve (how fast it falls, flattening, growing). Qt-free; plain Python lists."""
+"""Iterations result view (web.iterations_api): the core.iteration_log snapshot of a run turned into plot groups for a
+first-time user, one per recorded loop (its title in plain words with the method as a side note, the latest and previous
+solve, the tolerance, the solves of a repeated loop) plus a short reading of each curve (how fast it falls, flattening,
+growing). Plain Python lists."""
 import math
 
 from .results_plots import REFERENCE_COLOR, SERIES_COLORS
