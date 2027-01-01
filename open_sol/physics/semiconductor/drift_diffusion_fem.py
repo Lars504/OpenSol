@@ -348,6 +348,45 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         counts = self._face_sum_of(weight)
         return np.where(counts > 0.0, self._face_sum_of(normal * weight) / np.maximum(counts, 1.0), 0.0)
 
+    # --- field of a site (surface_states: field-assisted release of bulk traps) --------------------
+
+    def site_field_faces(self, sites):
+        """DriftDiffusionCore.site_field_faces on elements: (sites, faces of the semiconductor elements around them, and
+        per such face the vectors w (dim, faces) [1/m] of its lower / upper site): grad psi of a site, the mean of its
+        semiconductor elements weighted with their volume, is the sum over its faces of w V_T (u_hi - u_lo) (a constant
+        psi has no gradient, so the differences to the neighbours are enough)."""
+        touched = np.zeros(self.n_cells, dtype=bool)
+        touched[sites] = True
+        around = np.flatnonzero(self.semiconductor_elements & touched[self.element_sites].any(axis=1))
+        corner_sites, edges = self.element_sites[around], self.element_faces[around]
+        volume = self.lumped[around].sum(axis=1)
+        total = np.bincount(corner_sites.ravel(), np.repeat(volume, self._corners), self.n_cells)
+        faces, position = np.unique(edges, return_inverse=True)
+        position = position.ravel()
+        first, second = np.array(self._local_edge_nodes).T
+        first_is_lo = (corner_sites[:, first] == self.face_lo[edges])[:, :, None]
+        weighted = volume[:, None, None] * self.gradients[around]   # |K| grad phi of the corners
+        of_hi = np.where(first_is_lo, weighted[:, second], weighted[:, first])
+        of_lo = np.where(first_is_lo, weighted[:, first], weighted[:, second])
+        vectors = [np.stack([np.bincount(position, part[:, :, axis].ravel(), faces.size)
+                             for axis in range(part.shape[2])]) for part in (of_hi, -of_lo)]
+        return sites, faces, vectors[0] / total[self.face_lo[faces]], vectors[1] / total[self.face_hi[faces]]
+
+    def site_field(self, data, u):
+        """(gradient (dim, sites of the mesh), |grad psi| [V/m] per site) of site_field_faces data."""
+        sites, faces, at_lo, at_hi = data
+        lo, hi = self.face_lo[faces], self.face_hi[faces]
+        step = self.vt * (u[hi] - u[lo])
+        gradient = np.stack([np.bincount(lo, lower * step, self.n_cells) + np.bincount(hi, upper * step, self.n_cells)
+                             for lower, upper in zip(at_lo, at_hi)])
+        return gradient, np.sqrt(np.sum(gradient[:, sites] ** 2, axis=0))
+
+    def _along_field(self, data, gradient):
+        """DriftDiffusionCore._along_field of the element means."""
+        _, faces, at_lo, at_hi = data
+        return tuple(self.vt * np.einsum('df,df->f', gradient[:, side[faces]], vectors)
+                     for side, vectors in ((self.face_lo, at_lo), (self.face_hi, at_hi)))
+
     # --- element-based field generation ---------------------------------------------------
 
     def _element_incidence(self, chosen):

@@ -29,6 +29,10 @@ _KEPT_ARRAYS, _WORK_ARRAYS = 14, 20
 _LIGHT_ARRAYS = 4      # photon rates kept, added emission at work
 _RELEASE_ARRAYS = 14   # slope and limit kept; field, lowering, gain, factor, added emission, slopes and their sums
 _HISTORY_ARRAYS = 8    # transient: occupation and rate of three points, two stage sums
+# field release, per site of the mesh at work: gradient (+ the dimensions), |E| twice, 3 slopes by |E| twice; per
+# face: the kept data of site_field_faces (grid: face, axis, two weights; elements: face, two vectors) and at work the
+# step of u and two projections (the slopes per face are block values: FIELD_RELEASE_COO_PER_FACE)
+_FIELD_ARRAYS_PER_SITE, _FIELD_KEPT_ON_GRID, _FIELD_WORK_PER_FACE = 8, 4, 3
 TRAP_NUMPY_CALLS = 90   # of Traps.evaluate per Newton iteration, every feature in one pass
 FIELD_RELEASE_COO_PER_FACE = 12   # drift_diffusion._FIELD_RELEASE_BLOCKS: no new CSR entry
 
@@ -119,8 +123,6 @@ def _validate(vctx, physics_spec, feature_spec, values):
                                                  or values['field_release']):
         issues.extend(_density_of_states_issues(vctx, path))
     if values['field_release']:
-        if vctx.mesh is not None and vctx.mesh.kind != TENSOR_MESH:
-            error('field-assisted release (field_release) works on rectangular cells only')
         if vctx.study_type == FREQUENCY_RESPONSE_STUDY:
             error('a frequency_response study has no field-assisted release: switch field_release off, or use '
                   "time_stepping 'transient' with a small voltage step")
@@ -167,8 +169,16 @@ def _memory(values, n_selected_cells, mesh, context):
     arrays += bool(values['field_release']) * _RELEASE_ARRAYS
     arrays += is_transient(settings, context.spec.study.type) * _HISTORY_ARRAYS
     entries = _levels(values, settings['temperature']) * sites
-    return MemoryEstimate.from_items(host_items=[('trap levels of the cells (float64)',
-                                                  arrays * FLOAT64_BYTES * entries)])
+    items = [('trap levels of the cells (float64)', arrays * FLOAT64_BYTES * entries)]
+    if values['field_release']:
+        dimensions = 3 if context.spec.is_3d else 2
+        if mesh.kind == TENSOR_MESH:
+            faces, kept = dimensions * sites, _FIELD_KEPT_ON_GRID
+        else:
+            faces, kept = math.ceil(sites * mesh.n_edges / mesh.n_nodes), 1 + 2 * dimensions
+        items.append(('field at the traps (float64)', FLOAT64_BYTES * (
+            (dimensions + _FIELD_ARRAYS_PER_SITE) * sites + (kept + _FIELD_WORK_PER_FACE) * faces)))
+    return MemoryEstimate.from_items(host_items=items)
 
 
 def trap_field_items(physics_spec, cells) -> list:
@@ -282,8 +292,10 @@ BULK_TRAP_FEATURE = FeatureType(
         Param('field_release', 'bool', False, label='Field helps the release',
               help='Poole-Frenkel: the thermal emission of electrons from donors and of holes from acceptors (the '
                    'carrier leaves an opposite charge) x exp(beta sqrt(F) / kT), beta = sqrt(q / (pi eps0 '
-                   'optical_permittivity)), at most down to the band edge. Rectangular cells; not in '
-                   'frequency_response; a trap in a built-in field then keeps a small exchange at zero bias.',
+                   'optical_permittivity)), at most down to the band edge. F: on rectangular cells from the '
+                   'central difference of V, on triangles and tetrahedra the mean field of the semiconductor elements '
+                   'around the node. Not in frequency_response; a trap in a built-in field then keeps a small exchange '
+                   'at zero bias.',
               tip='A strong electric field lowers the barrier that holds a carrier in its trap. It acts on traps that '
                   'are charged when the carrier has left: electrons in donors, holes in acceptors.'),
         Param('optical_permittivity', 'float', None, optional=True, label='Optical permittivity', unit='1', min=1.0,

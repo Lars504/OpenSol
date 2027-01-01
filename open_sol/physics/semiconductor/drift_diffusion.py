@@ -1826,19 +1826,25 @@ class DriftDiffusionCore:
 
     def site_field_slopes(self, data, u, per_field):
         """(d value_lo / du_hi, d value_hi / du_hi) per face of the mesh (..., faces) for values of the sites with the
-        given derivatives (..., sites) by |grad psi|; d / du_lo is the negative. d|E| / du_hi of a face = (gradient_axis /
-        |E|) V_T / (length x faces of that axis at the site); 0 at E = 0."""
-        sites, faces, axis, inverse_lo, inverse_hi = data
+        given derivatives (..., sites) by |grad psi|; d / du_lo is the negative. d|E| / du_hi of a face = grad psi .
+        (d grad psi / du_hi) / |E|; 0 at E = 0."""
+        sites, faces = data[:2]
         gradient, field = self.site_field(data, u)
         per_cell = np.zeros((*per_field.shape[:-1], self.n_cells))
         per_cell[..., sites] = np.where(field > 0.0, per_field / np.where(field > 0.0, field, 1.0), 0.0)
-        lo, hi, base = self.face_lo[faces], self.face_hi[faces], self.vt / self.face_field_length[faces]
         slopes = []
-        for side, inverse in ((lo, inverse_lo), (hi, inverse_hi)):
+        for side, along in zip((self.face_lo[faces], self.face_hi[faces]), self._along_field(data, gradient)):
             full = np.zeros((*per_field.shape[:-1], self.face_lo.size))
-            full[..., faces] = per_cell[..., side] * (gradient[axis, side] * base * inverse)
+            full[..., faces] = per_cell[..., side] * along
             slopes.append(full)
         return tuple(slopes)
+
+    def _along_field(self, data, gradient):
+        """grad psi . (d grad psi / du_hi) at the lower and at the upper site of the faces of site_field_faces data."""
+        _, faces, axis, inverse_lo, inverse_hi = data
+        base = self.vt / self.face_field_length[faces]
+        return (gradient[axis, self.face_lo[faces]] * base * inverse_lo,
+                gradient[axis, self.face_hi[faces]] * base * inverse_hi)
 
     def trap_tunneling_enhancement(self, u):
         """(sites, Gamma_n, Gamma_p) of trap_assisted_tunneling: the lifetimes there are tau / (1 + Gamma)."""

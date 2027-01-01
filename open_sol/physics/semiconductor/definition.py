@@ -763,7 +763,8 @@ def _newton_system(mesh, context) -> _NewtonSystem:
     nodes, edges = int(mesh.n_nodes), int(mesh.n_edges)
     types = {feature.type for feature in context.physics_spec.features if feature.enabled}
     element_field = bool(types & {'impact_ionization', 'band_to_band_tunneling'})   # _ELEMENT_FIELD_BLOCKS
-    coo = ((_COO_ENTRIES_PER_EDGE + element_field * _ELEMENT_FIELD_COO_PER_EDGE) * edges
+    coo = ((_COO_ENTRIES_PER_EDGE + element_field * _ELEMENT_FIELD_COO_PER_EDGE
+            + releases_by_field(context.physics_spec) * FIELD_RELEASE_COO_PER_FACE) * edges
            + (_COO_ENTRIES_PER_NODE + element_field * _ELEMENT_FIELD_COO_PER_NODE) * nodes)
     csr = ((_CSR_ENTRIES_PER_EDGE + element_field * _ELEMENT_FIELD_CSR_PER_EDGE) * edges
            + _CSR_ENTRIES_PER_NODE * nodes)

@@ -68,10 +68,10 @@ def _check_jacobian(results_by_name):
         errors[f'occupation_{name}'] = float(np.max(np.abs(charge - dynamic)) / np.max(np.abs(charge)))
         tolerances[f'occupation_{name}'] = 1e-9
 
-        # out of equilibrium: light on traps, and on cells a release that the field speeds up
+        # out of equilibrium: light on traps and a release that the field speeds up (the triangles have no band edges)
         system.add_surface_feature(BULK_TRAPS, 'lit', np.ones(size, dtype=bool), False, _bulk_values(
             photon_rate_n=np.full(size, 1e8), photon_rate_p=np.full(size, 3e7),
-            release_permittivity=5.0 if name == 'cells' else None))
+            release_permittivity=None if name == 'triangles' else 5.0))
         system._finish_inputs()
         traps = system.surfaces.traps
         state, carriers = _test_state(system), np.tile([False, True, True], system.n_cells)
@@ -173,12 +173,12 @@ SURFACE_STATES_SELFTEST_CASES = (
         name='semiconductor_surface_states_jacobian',
         label='Drift-diffusion: surfaces, Jacobian and detailed balance',
         description=('Fixed charge, surface recombination and an amphoteric trap band on the outer boundary and '
-                     'bulk_traps (a Gaussian of donors; a level under light, on the cells with field release) in small '
-                     'heterojunctions (2 x 4 cells and tetrahedra with Fermi-Dirac statistics and incomplete '
-                     'ionisation, triangles with Boltzmann): coupled and Poisson Jacobians against central differences '
-                     '(1e-5), steady and in a transient stage, no net capture in equilibrium and the Fermi occupation '
-                     'there (1e-9), and the boundary area (1e-9; 2 % on the jittered tetrahedra); the largest error '
-                     'over its own tolerance, mapped onto 1e-9.'),
+                     'bulk_traps (a Gaussian of donors; a level under light, on cells and tetrahedra with field '
+                     'release) in small heterojunctions (2 x 4 cells and tetrahedra with Fermi-Dirac statistics and '
+                     'incomplete ionisation, triangles with Boltzmann): coupled and Poisson Jacobians against central '
+                     'differences (1e-5), steady and in a transient stage, no net capture in equilibrium and the Fermi '
+                     'occupation there (1e-9), and the boundary area (1e-9; 2 % on the jittered tetrahedra); the '
+                     'largest error over its own tolerance, mapped onto 1e-9.'),
         specs=lambda: {}, check=_check_jacobian),
     SelfTestCase(
         name='semiconductor_interface_trap_response',

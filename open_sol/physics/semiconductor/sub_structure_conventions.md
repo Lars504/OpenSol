@@ -82,8 +82,10 @@ A term left out of one of these places gives a wrong result or a broken balance,
   as in the electric types: a new volume charge joins it in `outputs` of both core classes. Interface charge and
   interface traps are charge per area and stay out (scalar `trapped_charge_<feature>`). `core.scale` leaves the trap
   density out: the error control of the transient adds it, else an undoped insulator with traps takes tiny steps.
-- Field release needs the field of a site (`site_field_faces`), which only tensor meshes have. It acts on a trap that the
-  carrier leaves charged (electrons from donors, holes from acceptors); geiger_mode, noise and AC refuse it.
+- Field of a site (`site_field_faces`, `site_field`, `site_field_slopes`): grids take the face gradient, triangles and
+  tetrahedra the volume mean of the semiconductor elements; its derivatives fit blocks per face, no new matrix entry.
+- Field release acts on a trap that the carrier leaves charged (electrons from donors, holes from acceptors);
+  geiger_mode, noise and AC refuse it.
 - Schottky contacts: the image force and the field emission are exact functions of the field at the contact face
   (`SchottkyBarriers.field_factors`), each thermionic direction with its own factor: the image force on both (no current in
   equilibrium), field emission on the flux that leaves the metal alone. Only tunneling_mass is lagged.

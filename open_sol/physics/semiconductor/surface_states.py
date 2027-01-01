@@ -409,9 +409,6 @@ class SurfaceStates:
                    / volumes[sites] for rate in (values.get('photon_rate_n'), values.get('photon_rate_p'))]
         release = np.zeros(sites.size)
         if values.get('release_permittivity') is not None:
-            if not core.supports_field_generation:
-                raise ValueError(f"{core.label()}: bulk_traps '{feature.name}': field-assisted release runs on tensor "
-                                 'meshes only (the field of a site is the mean of its faces)')
             if not (core.absolute_bands or core.models.needs_densities_of_states):
                 raise RuntimeError(f"{core.label()}: field-assisted release needs absolute_bands before set_inputs")
             release = release_slope(values['release_permittivity']) / (
