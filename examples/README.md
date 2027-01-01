@@ -247,7 +247,7 @@ films' rows above.
 
 | Model | What it shows |
 |---|---|
-| [mechanics/phononic_hexagonal_bands.json](mechanics/phononic_hexagonal_bands.json) | Band diagram of a silicon sheet with a hexagonal lattice of round holes, from one cell with Bloch phases and a shifted periodic pair (solid_mechanics, eigenfrequency). No reference. |
+| [mechanics/phononic_hexagonal_bands.json](mechanics/phononic_hexagonal_bands.json) | Band diagram of a silicon sheet with a hexagonal lattice of round holes, from one cell with Bloch phases and a shifted periodic pair (solid_mechanics, eigenfrequency). Bands 2 and 3 pair at K by symmetry; a coarse path mistakes a crossing for a gap. |
 | [mechanics/phononic_nanobeam_cell_3d.json](mechanics/phononic_nanobeam_cell_3d.json) | Band diagram of a silicon nanobeam with wings, from one cell in 3D: no vibration between about 2.9 and 3.4 GHz (solid_mechanics_3d, eigenfrequency). No reference. |
 
 | Script | What it shows |
@@ -265,8 +265,8 @@ films' rows above.
 | Model | What it shows |
 |---|---|
 | [multiphysics/ring_resonator_heating.json](multiphysics/ring_resonator_heating.json) | How much a lithium niobate ring warms up by the light it absorbs, how fast, and how far its resonance moves (heat + em_modes). No reference. |
-| [multiphysics/self_heating_diode.json](multiphysics/self_heating_diode.json) | A silicon diode on buried oxide that heats itself: drift_diffusion and heat coupled both ways. No reference. |
-| [multiphysics/silicon_ring_breathing_g0.json](multiphysics/silicon_ring_breathing_g0.json) | Vacuum coupling rate g0 between the light in a silicon ring and the breathing vibration of its cross-section (em_modes + solid_mechanics, optomechanics study). No reference. |
+| [multiphysics/self_heating_diode.json](multiphysics/self_heating_diode.json) | A silicon diode on buried oxide that heats itself: drift_diffusion and heat coupled both ways. Heat = terminal power; mean warming against the thermal resistance of the oxide. |
+| [multiphysics/silicon_ring_breathing_g0.json](multiphysics/silicon_ring_breathing_g0.json) | Vacuum coupling rate g0 between the light in a silicon ring and the breathing vibration of its cross-section (em_modes + solid_mechanics, optomechanics study). Breathing frequency against the thin-strip formula; the Brillouin gain beside a published measurement. |
 | [multiphysics/surface_wave_comb.json](multiphysics/surface_wave_comb.json) | Comb electrodes on lithium niobate launch a surface acoustic wave (electrostatics + elastic_waves, piezoelectric both ways); probes time it against the published velocity. |
 | [multiphysics/waveguide_thermal_noise.json](multiphysics/waveguide_thermal_noise.json) | Light scattered back in a silicon strip waveguide by the temperature fluctuations of the glass and the silicon (em_modes + heat, thermal_noise study). No reference. |
 
