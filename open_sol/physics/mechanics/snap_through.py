@@ -234,7 +234,7 @@ class SnapThrough:
 
     # ---- states ----
     _STATE = ('_u', '_v', '_history', '_shown_history', '_deformation', '_cauchy', '_rise', '_swollen',
-              '_at_reference')
+              '_at_reference', '_axial_values')
 
     def _static_state(self) -> dict:
         """The committed state: arrays by reference (none is written in place), the contacts copied."""

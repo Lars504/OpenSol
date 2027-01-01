@@ -3026,6 +3026,11 @@ def _spec_notes():
             'Peak over time: {"name": "T_peak", "expression": "heat_T", "selection": ["chip"], "operation": "max", '
             '"over_time": "max"} is the largest temperature of the chip over every time step; the log and summary.json '
             'derived_extremes give its time and place.',
+            'Change over the last cycle (period P, run of length T_end) of an average: "e1" = the solid_average with '
+            'operation last, "e0" = the same source, expression "values", operation at, at "T_end - P", then '
+            '"per_cycle" = "e1 - e0" with operation expression.',
+            'Bow (warpage) of an edge: u_y at three points of it (operation at), then "u_mid - (u_left + u_right)/2" '
+            'with operation expression; over the run in derived_series.',
             'Peak fields at sharp edges: the maximum there grows with every finer mesh. {"name": "E_hot", '
             '"expression": "em_e_abs", "selection": ["oxide"], "operation": "exceeded_level", "exceeded_size": '
             '"(10*nm)**2"} is the field that 100 nm^2 of the oxide exceed at most, which settles with the mesh.',

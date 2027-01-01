@@ -689,6 +689,9 @@ Masks and paint order:
 - Stages (`time_stages`): whoever needs the steps or the length of a time-dependent run takes the resolved settings:
   'duration' there is the sum of the stages (`Param.derives`), steps are `planned_steps` / `step_duration`, never
   duration / time_step of the raw settings.
+- Corners in time (`time_corners`): `interpolate` and `temperature_cycle` of `core.piecewise_linear` tell their corners.
+  A solver that divides its steps there takes `feature_corners` and sets `PhysicsType.meets_corners`; the others get an
+  info where a corner falls inside a step. A new waveform function of expressions joins PIECEWISE_LINEAR.
 - Derived series at t0: only `session.ScalarNotReported` is quiet there. A solver without a value yet leaves the key out
   of `scalars()`; a NaN or another exception is reported as a failure.
 

@@ -54,6 +54,7 @@ from .solver_hooks import (AbsorptionReporter, BiasedSolver, EigenProgressSolver
                            WarmStartSolver, hook_names)
 from .switches import switches_of
 from .run_extremes import RunExtremes, followed_values
+from .time_corners import corner_issues
 from .time_stages import STAGES_PARAM, Stage, plan_stages, stage_issues
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
 
@@ -2992,7 +2993,8 @@ def register(registry):
                     'derived_series), not only at the end; over_time of a derived value gives its largest or smallest '
                     'value over every step. stages: parts of the run with their own time step and output interval.',
         params=_TIME_DEPENDENT_PARAMS, requires_time_stepping=True, run=_run_time_dependent,
-        validate=_with_parity_sectors(stage_issues), time_counts=_time_dependent_counts,
+        validate=_with_parity_sectors(lambda vctx, values: [*stage_issues(vctx, values), *corner_issues(vctx, values)]),
+        time_counts=_time_dependent_counts,
         final_state_settings={'output_interval': 0.0, 'n_snapshots': 1}))
     registry.register_study(StudyType(
         STATIONARY_STUDY, 'Stationary',
