@@ -212,6 +212,17 @@ sigma_dc(|E|) of the three currents types, eps_dc(|E|) of electrostatics and ele
   source dirty, not the operator.
 - Terminal matrices leave the Seebeck, motional and pyroelectric loads out; the columns are the operator's.
 
+## Impressed currents, photovoltaic current, photoconductivity (photovoltaic.py, definition_photovoltaic.py)
+- `ImpressedCurrents` serves the static and the transient currents and knows no solver. A new drive is a `CurrentDrive`;
+  a new light source writes through `LIGHT_SLOT`, which overwrites (one source per physics).
+- J and terminal currents are the total sigma E + J_i; q_joule stays sigma E^2, and the work of J_i on E is an input of
+  the energy balance. A new consumer of the current reads the published J, never sigma E.
+- s I changes the operator: the transient keeps a host per light level (`_lit_host`, `LIT_HOSTS`) and G of s I once per
+  light. Code that caches by host keys on `host.revision`, and reads the conductivity of the host, not of the materials.
+- Light switches are breakpoints like voltage steps: a new waveform of a drive joins `_sources` of the definition.
+- I is the intensity inside the material, n eps0 c |E|^2 / 2 (absorbed power density = alpha I), because photovoltaic
+  and absorption coefficients are measured with plane waves.
+
 ## Pyroelectric effect and electrostriction (pyroelectric.py, electrostriction.py)
 - The temperature change is host float64: float32 T cannot resolve mK.
 - The field `P` stays the ferroelectric part. Held charges and terminal currents include p dT.

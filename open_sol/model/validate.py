@@ -2177,7 +2177,7 @@ class _Validator:
         if study_type is not None:
             background = study_type.background_study
             for physics, physics_type, _ in self.physics_entries:
-                supported_studies = physics_type.supported_studies
+                supported_studies = (*physics_type.supported_studies, *physics_type.solved_once_studies)
                 if study.type in supported_studies or (background and background in supported_studies):
                     continue
                 supported = ', '.join(supported_studies) or 'none'

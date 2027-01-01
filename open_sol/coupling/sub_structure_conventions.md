@@ -213,4 +213,5 @@ Reference index n0 (`physics/em/index_reference.py`):
 - An index coupling whose three shifts differ on an isotropic material needs `target_material_arrays=('eps_xx',
   'eps_yy')`: em_fdtd_3d allocates them on demand.
 - Pockels: `field_component` picks the field of r / r_ii only; the tensor columns always use every component the source
-  has.
+  has. The source may be any type of `definitions_pockels.SOURCE_TYPES` that publishes element E; an em_modes target of
+  a time_dependent study is solved once, so the change shows in its index_shift feature alone.

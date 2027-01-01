@@ -575,6 +575,11 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
 - The memory estimate books the first pass of a resonance search; `eigenfrequency.widest_search` counts what the last
   widening adds (`check` states it) and mirrors what `eigen_passes` keeps alive: change both.
 
+- In `SOLVED_ONCE_STUDIES` (stationary, time_dependent) the modes are solved at the first step and kept: couplings read
+  them as light (`mode_perturbation.mode_intensity`), and index couplings show only in `index_shift`. A new writer of a
+  permittivity must pass `inject_source` or `materials_changed`, which count `permittivity_writes`.
+- `mode_intensity` reads the materials of the solve: take it before an index coupling has written.
+
 ## em_modes on triangles (`fem_modes`, `solvers/modes_fem`)
 - ModePhysics and FEMModePhysics share `modes_2d._ModeStudyMixin`, and FEMMode has the attributes that `mode_overlap`
   reads: a change there keeps both working. n_group is Hellmann-Feynman here and tracked on Yee.

@@ -37,6 +37,7 @@ from .memory_estimates import (cross_section_row_entries, fem_modes_polished, mo
 from .mode_dispersion import (DEFAULT_DISPERSION_STEP, DISPERSION_STEP_CONSEQUENCE, DISPERSION_STEP_LIMITS,
                               DISPERSION_STEP_MULTIPLES, DISPERSION_STEP_SOFT_LIMITS, ring_dispersion_result)
 from .mode_methods import DETACHED_FACTORISATIONS_ITEM, FEM_MODE_ASSEMBLY_ITEM, MODE_ASSEMBLY_ITEM
+from .definition_mode_shift import INDEX_SHIFT, SOLVED_ONCE_STUDIES, solved_once_issues
 from .nonlinear_overlap import RING_CRYSTALS, VOIGT_NAMES, shg_overlap_result, voigt_tensor
 from .renderer import ModeRenderer
 from .roughness_loss import (AUTOCORRELATIONS, BEND_CONSEQUENCE, BEND_MESSAGE, WALL_SETS, roughness_loss_bytes,
@@ -764,6 +765,7 @@ _FEATURES = (
                 summary='Turns the selected domains into a perfect metal, following the mesh cells. Use it for '
                         'idealised metal walls or hollow metal waveguides.',
                 apply=apply_pec, memory_estimate=pec_memory_estimate(0), grids=BOTH_GRIDS),
+    INDEX_SHIFT,   # definition_mode_shift
     modes_loss_budget_feature(),
     cavity_drive_feature('modes'),
     quantum_readout_feature('modes'),
@@ -797,6 +799,9 @@ _DESCRIPTION = (
     'equals 1 W only to discretisation order and misses any PML share); state fields e_intensity and sz. No absorbed '
     'power: not an em_heat_joule source. Studies: mode_analysis (one solve at the wavelength setting after any '
     'background heat / current solve, one snapshot per mode), frequency_domain (one solve per wavelength). '
+    'In a stationary or time_dependent study beside other physics the modes are solved once, with the index at the '
+    'start: their light drives em_modes_currents_light, and the feature index_shift follows their index to first '
+    'order. '
     'heat_em_thermo_optic rewrites eps_zz, eps_xx, eps_yy. xy is a cross-section, so em_modes cannot share a model '
     'with em_fdtd_* / em_fdfd_* (validation error), except em_fdfd_ez / _hz as the k_z = 0 illumination in a '
     'thermal_noise study. Triangles mesh: finite elements of the discretization setting (Lee-Sun-Cendes mixed form, '
@@ -828,6 +833,7 @@ def _create(ctx, physics_spec, settings_values):
                              bend_model=settings_values['bend_model'],
                              shifted_solver=ctx.solvers(physics_spec.name).get('shifted'),
                              dispersion_step=_dispersion_step(settings_values))
+    solver.solves_in_step = ctx.study_type in SOLVED_ONCE_STUDIES
     write_dispersive_materials(ctx, physics_spec, solver, MODE_PERMITTIVITY_ARRAYS)
     return solver
 
@@ -1003,6 +1009,7 @@ def _validate_physics(vctx, physics_spec, settings_values):
     issues.extend(_bloch_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_triangle_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_gyration_issues(vctx, settings_values, path))
+    issues.extend(solved_once_issues(vctx, physics_spec, path))
     return issues
 
 
@@ -1155,6 +1162,7 @@ EM_MODES = PhysicsType(
     output_fields=tuple(ModeRenderer.field_infos.values()),
     source_slots=source_slot_docs(MODE_PERMITTIVITY_SLOTS),
     supported_studies=(MODE_ANALYSIS_STUDY, FREQUENCY_DOMAIN_STUDY, THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES),
+    solved_once_studies=SOLVED_ONCE_STUDIES,
     default_study={'type': MODE_ANALYSIS_STUDY},
     uses_dispersion=True,
     counts_undamped_poles=True,
