@@ -12,6 +12,8 @@ MAX_DERIVATIVE_NODES nodes."""
 import ast
 import math
 
+from ..core.conduction_laws import CONDUCTION_LAWS
+from ..core.constants import ELEMENTARY_CHARGE, K_B
 from .expressions import COMPLEX_FUNCTION_NAMES, ExpressionError
 
 MAX_DERIVATIVE_NODES = 20_000
@@ -20,7 +22,7 @@ MAX_DERIVATIVE_NODES = 20_000
 DERIVATIVE_RULES = frozenset({
     'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'sinh', 'cosh', 'tanh', 'exp', 'log', 'log10', 'sqrt',
     'abs', 'min', 'max', 'where', 'floor', 'ceil', 'sign', 'pow', 'hypot', 'j0', 'j1', 'y0', 'y1', 'i0', 'i1', 'k0',
-    'k1', 'erf', 'erfc'})
+    'k1', 'erf', 'erfc', *CONDUCTION_LAWS})
 NOT_DIFFERENTIABLE = COMPLEX_FUNCTION_NAMES
 _PIECEWISE_CONSTANT = frozenset({'floor', 'ceil', 'sign'})
 _TWO_OVER_SQRT_PI = 2.0 / math.sqrt(math.pi)
@@ -304,8 +306,35 @@ class _Differentiator:
         if name == 'hypot':
             a, b = args
             return div(add(mul(a, self.derivative(a)), mul(b, self.derivative(b))), node)
+        if name in CONDUCTION_LAWS:
+            return self._conduction_law(name, args, node)
         a = args[0]
         return mul(self._outer(name, a, node), self.derivative(a))
+
+    def _conduction_law(self, name, args, node) -> ast.expr:
+        """Law x its logarithmic derivative (core.conduction_laws) by the field and the temperature; its coefficients
+        must not depend on the name."""
+        states = 1 if name == 'field_grading_factor' else 2
+        if any(self.depends(argument) for argument in args[states:]):
+            raise ExpressionError(f"cannot differentiate {name}() with respect to '{self.name}' by its coefficients "
+                                  f'(in {_text(node)}): only its field and temperature may depend on it')
+        field = args[0]
+        one, magnitude = constant(1.0), call('abs', field)
+        if name == 'field_grading_factor':   # n / |E| (1 / (1 + (E_s / |E|)^n) - 1 / (1 + (E_u / |E|)^n))
+            first, second = (div(one, add(one, power(div(value, magnitude), args[2]))) for value in (args[1], args[3]))
+            by_field, by_temperature = mul(div(args[2], magnitude), sub(first, second)), None
+        elif name == 'exponential_factor':
+            by_field, by_temperature = args[2], args[3]
+        else:   # B (coth(B |E|) - 1 / (B |E|)), W / (k T^2)
+            x = call('abs', mul(args[3], field))
+            by_field = mul(call('abs', args[3]), call(
+                'where', _compare(x, ast.Lt(), constant(0.01)), div(x, constant(3.0)),
+                sub(div(one, call('tanh', x)), div(one, x))))
+            by_temperature = div(mul(args[2], constant(ELEMENTARY_CHARGE / K_B)), power(args[1], constant(2.0)))
+        slope = mul(mul(by_field, call('sign', field)), self.derivative(field))
+        if by_temperature is not None:
+            slope = add(slope, mul(by_temperature, self.derivative(args[1])))
+        return mul(node, slope)
 
     @staticmethod
     def _outer(name, a, node) -> ast.expr:

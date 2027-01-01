@@ -59,15 +59,11 @@ def _line_load(name, line, force):
 
 
 def _solved(spec):
-    """The solver after a static solve on the cpu; the session is closed."""
+    """The solver after a static solve on the cpu; the session stays open: the checks go on with the solver."""
     from ...model.builder import build
-    session = build(spec, log=lambda level, message: None)
-    try:
-        solver = session.sim.physics[_PHYSICS]
-        solver.step(0.0, math.inf)
-        return solver
-    finally:
-        session.close()
+    solver = build(spec, log=lambda level, message: None).sim.physics[_PHYSICS]
+    solver.step(0.0, math.inf)
+    return solver
 
 
 def _nodes_on(solver, line):

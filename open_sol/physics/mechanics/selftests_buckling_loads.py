@@ -19,14 +19,15 @@ _YOUNGS, _ALPHA = float32_value(200e9), float32_value(1.25e-5)
 
 
 def _buckled(spec, sources=None):
-    """(solver, first load factor) of a buckling solve on the cpu; sources: {slot: value} of a coupled input."""
+    """(BucklingSolve, first load factor) on the cpu; sources: {slot: value} of a coupled input."""
     from ...model.builder import build
     session = build(spec, log=lambda level, message: None)
     try:
         solver, = session.sim.physics.values()
         for name, value in (sources or {}).items():
             solver.inject_source(name, np.full(solver.domain.materials.youngs_modulus.shape, value))
-        return solver, solver.solve_buckling(1).modes[0].load_factor
+        solve = solver.solve_buckling(1)
+        return solve, solve.modes[0].load_factor
     finally:
         session.close()
 
@@ -147,12 +148,12 @@ def _check_lines(results_by_name):
     table = results.result('line', 'factors')
     checks.add_relative('table', table['rows'][0][1], 0.6, _LINE_TOLERANCE)
     checks.add('table names the constant loads', table.get('constant_loads') is True, table.get('constant_loads'))
-    solver, _ = _buckled(_column(_beam, 24, _FORCE))
-    checks.add('mode text', 'constant ones stay' in solver.buckling_solve.modes[0].text()
-               and 'constant ones stay' in solver.buckling_solve.summary(), solver.buckling_solve.summary())
-    solver, _ = _buckled(_column(_beam, 24, None))
-    checks.add('text without constant loads', 'constant' not in solver.buckling_solve.summary()
-               and 'constant_loads' not in solver.buckling_solve.info, solver.buckling_solve.summary())
+    solve, _ = _buckled(_column(_beam, 24, _FORCE))
+    checks.add('mode text', 'constant ones stay' in solve.modes[0].text() and 'constant ones stay' in solve.summary(),
+               solve.summary())
+    solve, _ = _buckled(_column(_beam, 24, None))
+    checks.add('text without constant loads', 'constant' not in solve.summary() and 'constant_loads' not in solve.info,
+               solve.summary())
     _check_estimates(checks, 'frame', _column(_frame, 24, _FORCE))
     # validation: every load constant, a switch another study does not read
     errors = _issues(_column(_beam, 24, _FORCE, scaled=None), 'error')
