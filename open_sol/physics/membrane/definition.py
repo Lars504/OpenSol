@@ -37,6 +37,7 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZAT
                                          static_state_kept, study_frequencies, superlu_sized, validate_points_inside)
 from ...model.definition_periodic import (lattice_images, periodic_shift_issues, periodic_shift_of,
                                           periodic_shift_param)
+from ...model.expressions import ExpressionError
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, NONLINEAR_VIBRATION_STUDY,
                              TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType, SolverRole,
@@ -54,7 +55,8 @@ from ...solvers.solve_steps import STIFFNESS_MASS_PENCIL, frequency_sweep_steps,
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BENDING_LOSS_ARRAY, BETA_ARRAY, COUPLED_TENSION_SLOTS, FILM_BENDING_ARRAY,
                         LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
-                        OPTIONAL_MEMBRANE_SCHEMA, POISSON_ARRAY, REMOVED_MATERIAL_PROPERTIES, SHEET_MODULUS_ARRAY)
+                        OPTIONAL_MEMBRANE_SCHEMA, POISSON_ARRAY, REMOVED_MATERIAL_PROPERTIES, SHEET_MODULUS_ARRAY,
+                        STRETCHING_LOSS_ARRAY, WIDTH_ARRAY)
 from .definition_sparameters import SPARAMETERS_FEATURE, sparameter_host_items, sparameter_modes
 from .definition_steady_states import (PORT_EFFECTS, PROBE_EFFECTS, STEADY_STATES_FEATURE, steady_state_issues, steady_state_memory,
                                        steady_state_work)
@@ -66,6 +68,7 @@ from .beam_spot import BEAM_SPOT_COLUMNS, SPOT_RESOLUTION_ELEMENTS, BeamSpotCoup
 from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE, PLATE_PENALTY
 from .bending_check import judge_bytes
 from .bending_loss import LAYER_REFUSE, LAYER_WARN, LOW_TENSION_SHARE, SLACK_LOSS_REFUSE
+from .resonance_rows import CLAMP_FORCE, CLAMP_Q, TOTAL_Q, clamp_columns, extent_columns
 from .ports import HELD_PORT_ADVICE, HELD_PORT_CONSEQUENCE, PORT_UNIFORM_RTOL, port_result, unfolded_modes
 from .renderer import MEMBRANE_FIELD_INFOS, STATE_FIELD_NAMES, shown_label
 from .selftests import RECTANGLE_DESCRIPTION, RECTANGLE_LABEL, rectangle_modes_spec
@@ -187,8 +190,19 @@ def _periodic_params():
     return (*periodic, *bloch, periodic_shift_param())
 
 
+_BEFORE_RELEASE_PARAM = Param(
+    'tension_before_release', 'bool', False, label='Tension before release',
+    help='1D models with ribbon_width only: the tension of the materials is that of the film on its substrate, sigma_0 h '
+         '(equal along x and y; 1.14 GPa x 20 nm = 22.8 N/m), and the ribbon is then released: free to contract across its '
+         'width, held along x at its ends. Its force is the same along the whole length, F = int (T_xx - nu T_yy) / (E h) '
+         'dx / int dx / (E h b), with E h = sheet_youngs_modulus and nu = plate_poisson_ratio (both needed) and b the '
+         'width; a ribbon of one width keeps sigma_0 (1 - nu). Off: the tension of each part is that of the released '
+         'ribbon. 2D: solve the release with solid_mechanics and the coupling solid_membrane_tension.',
+    tip='Only for ribbons in a 1D model: enter the tension the film had on its substrate, and the tension left after '
+        'etching it free is worked out from the widths.\n\nOff: the tension entered is that of the finished ribbon.')
+
 _SETTINGS = (_DISCRETIZATION_PARAM, _TARGET_FREQUENCY_PARAM, _AXIAL_WAVENUMBER_PARAM, *_pml_params(),
-             *_periodic_params(), *TRANSIENT_PARAMS)
+             *_periodic_params(), *TRANSIENT_PARAMS, _BEFORE_RELEASE_PARAM)
 
 
 def _pml_faces(settings_values) -> tuple:
@@ -314,7 +328,9 @@ _MATERIAL_PROPERTIES = (
                        'modal_mass, duffing_k3 = 4 U4 (U4 the stretching energy of the mode at 1 m peak; a complex mode '
                        'of a film with ports or losses: 32 / 3 of its average over one period) and '
                        'amplitude_frequency_coefficient kappa = 3 k3 / (8 k): f(a) = f0 (1 + kappa a^2) at peak '
-                       'amplitude a (Duffing backbone, hardening; the first term only). time_dependent: the full force '
+                       'amplitude a (Duffing backbone, hardening; the first term only), and warns where the film is stretched '
+                       'too fast to slide along itself at once (twice f not far below its in-plane resonances; the '
+                       'film of an absorbing ring left out). time_dependent: the full force '
                        'enters every step. nonlinear_vibration: every steady state under one drive. frequency_response '
                        'stays linear.',
                        'In-plane stiffness of the film that makes large vibrations stiffen (tension rises with '
@@ -366,8 +382,9 @@ _MATERIAL_PROPERTIES = (
                        'every study but time_dependent (hysteretic loss: refused). Every solution is checked for curvature that is '
                        'not resolved (warning with the element size needed) or that a uniform tilt already causes, as a '
                        'tension that is not in equilibrium on the mesh does (warning; an error when it dominates). Left out: loss in a PML ring and '
-                       'outside a film port, the kink under a point force (1D: under every inner force), and the loss of the '
-                       'stretching itself at large amplitude (nonlinear_vibration: the resting tension sets the edge layer).',
+                       'outside a film port, the kink under a point force (1D: under every inner force); at large amplitude '
+                       'the resting tension sets the edge layer, and the loss of the stretching itself is '
+                       'stretching_loss_factor.',
                        'Loss factor of the material itself. It acts only where the film bends, so the quality factor of '
                        'a tensioned film is much higher than 1 over it.\n\nNeeds a bending stiffness: of a film or of a '
                        'plate. Empty means none.', _ACTIVE_FILM_CONSEQUENCE),
@@ -380,6 +397,34 @@ _MATERIAL_PROPERTIES = (
                        'anywhere in the model.',
                        'Bending stiffness that sets how much of the material loss the film feels: Young modulus times '
                        'thickness cubed over 12 (1 - Poisson ratio squared).\n\nIt changes nothing but the loss.'),
+    _material_property('ribbon_width', 'Ribbon width', 'm', 0.0,
+                       '1D models only: width b of a ribbon or string cut from the film, a number per material or an '
+                       'expression of x (a taper; one value per cell, its centre). Every other property stays that of the film '
+                       '(tension T = stress x thickness, areal_density, stiffnesses); b multiplies them all, and the loads '
+                       '(pressure, forces per m of width), so that energies, modal_mass and duffing_k3 are those of the ribbon '
+                       'itself, no longer per m of width. A uniform b changes no frequency, Q or motion. The force b T must '
+                       'be the same along the ribbon (1 % is allowed, its mean is used; more is an error): give the part '
+                       'twice as wide half the tension, or let tension_before_release find it. The film may contract across '
+                       'the ribbon: the stretching takes E h, not E h / (1 - nu^2), and the bending stiffness of a ribbon '
+                       'narrow against its waves is E h^3 / 12 (only the edge layer at a clamp keeps the 1 / (1 - nu^2)). '
+                       'Set it on the whole film. Good for '
+                       'ribbons long against their width and gentle changes of width: at a step the edge of the wide part '
+                       'beside the narrow one is slack in truth, which a 1D model does not hold: the loss is '
+                       'higher (a 3 : 1 step within 2 um of a 1 to 3 um wide ribbon: Q 10 % lower, a sharp one 3 x).',
+                       'Width of a ribbon or string in a 1D model; it may change along the length.\n\nEmpty: a film that is '
+                       'uniform across, with results per metre of width.'),
+    _material_property('stretching_loss_factor', 'Stretching loss factor', '1', 0.0,
+                       'Loss factor eta_s of sheet_youngs_modulus, E h (1 + j eta_s), for the stretching at twice the frequency '
+                       'of a large vibration: the steady part of the tension rise loses nothing. Q then falls with the '
+                       'amplitude a: 1 / Q = 1 / Q_0 + amplitude_loss_coefficient a^2, a column the resonance_table adds (first '
+                       'order in eta_s, relaxed film of any shape and several materials; one eta_s everywhere and a mode '
+                       'without loss of its own: (2 / 3) eta_s amplitude_frequency_coefficient). nonlinear_vibration holds the '
+                       'same loss in every state. It is the loss of the material under even stretch, no other property '
+                       'stands in for it: where the whole thickness loses alike it equals bending_loss_factor, where thin '
+                       'surface layers lose it is a third of that (bending strains the surfaces three times as much, '
+                       'by the energy). Unset = 0. Refused in time_dependent (hysteretic).',
+                       'Loss of the film material when a large vibration stretches it, which lowers the quality factor as the '
+                       'amplitude grows.\n\nNeeds the sheet Young modulus. Empty means none.', _ACTIVE_FILM_CONSEQUENCE),
 )
 
 _SLOT_DOCS = {
@@ -403,6 +448,13 @@ def _apply_clamped(ctx, solver, feature_spec, values, selection):
         if ctx.domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f"clamped '{feature_spec.name}': a 1D membrane is clamped at its ends x_lo / x_hi only")
         solver.clamp_edges(ctx.boundary_edges(selection.objects))
+    if values.get('mobility') is not None:   # clamped_line has none
+        places = [(name, {'face': name}) for name in selection.outer_faces]
+        places += [(name, {'edges': ctx.boundary_edges([name])}) for name in selection.objects]
+        for name, place in places:
+            solver.add_clamp_mobility(feature_spec.name if len(places) == 1 else f'{feature_spec.name}_{name}',
+                                      lambda frequency: values['mobility'].evaluate({**ctx.parameters, 'f': frequency}),
+                                      **place)
     return None
 
 
@@ -678,6 +730,7 @@ LOSS_RATE_COLUMN = 'loss_rate_'   # + port name: resonance_table column [rad/s] 
 INTERNAL_LOSS = 'internal'        # the same for the loss inside the film (loss_factor, PML): no port may take the name
 _DUFFING_COLUMNS = ('modal_mass', 'duffing_k3', 'amplitude_frequency_coefficient')
 _DUFFING_UNITS = ('kg', 'N/m^3', '1/m^2')
+AMPLITUDE_LOSS_COLUMN = 'amplitude_loss_coefficient'   # [1/m^2], after them with a stretching_loss_factor
 
 
 def _apply_resonance_table(ctx, solver, feature_spec, values, selection):
@@ -734,7 +787,8 @@ def _loss_rate_columns(solve) -> tuple:
 
 def _resonance_table_result(session, solver, monitor, feature_spec, options):
     """fem resonance_table plus the GAS_TABLE_COLUMNS totals of the evaluated squeeze films (triangles) and, with ports,
-    the loss rate through each port and inside the film (_loss_rate_columns); with a bending loss DILUTION_COLUMN."""
+    the loss rate through each port and inside the film (_loss_rate_columns); with a bending loss DILUTION_COLUMN,
+    with a loss of the stretching AMPLITUDE_LOSS_COLUMN; clamp loss and extent of the modes (resonance_rows)."""
     if solver.eigen_solve is None:
         raise ValueError(f"resonance_table '{feature_spec.name}': not solved yet (run an eigenfrequency study)")
     result = resonance_table(solver.eigen_solve, solver.selected_resonance)
@@ -742,7 +796,7 @@ def _resonance_table_result(session, solver, monitor, feature_spec, options):
     if duffing is not None and len(duffing) == len(result['rows']):
         result['columns'] = result['columns'] + list(_DUFFING_COLUMNS)
         result['units'] = result['units'] + list(_DUFFING_UNITS)
-        result['rows'] = [row + extra for row, extra in zip(result['rows'], duffing)]
+        result['rows'] = [row + extra[:3] for row, extra in zip(result['rows'], duffing)]
         planes = solver.mirror_planes()
         if planes:
             result['notes'] = [*result.get('notes', ()), 'modal_mass and duffing_k3 are those of the whole film: x 2 '
@@ -762,6 +816,15 @@ def _resonance_table_result(session, solver, monitor, feature_spec, options):
         result['columns'] = result['columns'] + [DILUTION_COLUMN]
         result['units'] = result['units'] + ['1']
         result['rows'] = [row + [factor] for row, factor in zip(result['rows'], dilution, strict=True)]
+    if duffing and len(duffing[0]) > 3:
+        result['columns'] = result['columns'] + [AMPLITUDE_LOSS_COLUMN]
+        result['units'] = result['units'] + ['1/m^2']
+        result['rows'] = [row + extra[3:] for row, extra in zip(result['rows'], duffing, strict=True)]
+    for found in (clamp_columns(solver), extent_columns(solver)):
+        if found is not None:
+            names, units, rows = found
+            result['columns'], result['units'] = result['columns'] + names, result['units'] + units
+            result['rows'] = [row + extra for row, extra in zip(result['rows'], rows, strict=True)]
     return result
 
 
@@ -853,6 +916,34 @@ def _validate_boundary_feature(vctx, physics_spec, feature_spec, values):
                                            'the other faces or objects inside the cell'))
     if feature_spec.type == 'symmetry':
         issues.extend(_symmetry_overlap_issues(vctx, physics_spec, feature_spec, faces, path))
+    if values.get('mobility') is not None:
+        issues.extend(_mobility_issues(vctx, physics_spec, settings_values, values['mobility'], on_pml, path))
+    return issues
+
+
+def _mobility_issues(vctx, physics_spec, settings_values, mobility, on_pml, path) -> list:
+    """The mobility of a clamped feature: where it has no meaning, where nobody reads it, a value that is no mobility."""
+    issues = []
+    if vctx.spec.dimensions == 1 and not _materials_setting(vctx, WIDTH_ARRAY):
+        issues.append(Issue('error', path, f'mobility in a 1D model needs {WIDTH_ARRAY} on the film: without it the film is '
+                                           'endless along y and its force on the clamp too'))
+    if _periodic_axes(settings_values):
+        issues.append(Issue('error', path, 'mobility in a Bloch cell: the clamps of all cells move one support together; '
+                                           'take a model without periodic faces'))
+    if on_pml:
+        issues.append(Issue('error', path, f"mobility on the PML face(s) {', '.join(on_pml)}: no film is clamped there"))
+    if vctx.study_type != EIGENFREQUENCY_STUDY or not _enabled_features(physics_spec, 'resonance_table'):
+        issues.append(Issue('warning', path, 'mobility does nothing here: only the resonance_table of an eigenfrequency study '
+                                             'lists the loss into the clamps'))
+    frequency = settings_values.get('target_frequency') or 0.0
+    if frequency > 0.0 or 'f' not in mobility.names:
+        try:
+            value = float(mobility.evaluate({**vctx.parameters, 'f': frequency}))
+        except (ExpressionError, ArithmeticError, TypeError, ValueError) as error:
+            return [*issues, Issue('error', path, f'mobility at {frequency:.6g} Hz: {error}')]
+        if not 0.0 <= value < math.inf:
+            issues.append(Issue('error', path, f'mobility is {value:.4g} m/(s N) at {frequency:.6g} Hz: it must be >= 0 (the '
+                                               'real part, with the sign for which the support takes power)'))
     return issues
 
 
@@ -1297,6 +1388,7 @@ def _validate_membrane(vctx, physics_spec, settings_values):
     issues.extend(transient_issues(vctx, physics_spec, settings_values, path, pml, _periodic_axes(settings_values),
                                    one_d))
     issues.extend(_stretching_issues(vctx, physics_spec, settings_values, path))
+    issues.extend(_ribbon_issues(vctx, settings_values, path, one_d))
     issues.extend(steady_state_issues(vctx, physics_spec, settings_values, path,
                                       _study_values(vctx.spec, vctx.registry, vctx.parameters)))
     issues.extend(_port_eigen_issues(vctx, physics_spec, path))
@@ -1329,6 +1421,9 @@ def _stretching_issues(vctx, physics_spec, settings_values, path) -> list:
     issues, stretches = [], False
     for material, properties, _ in selected_material_data(vctx.spec):
         if not evaluates_to(properties.get(SHEET_MODULUS_ARRAY), vctx.parameters, lambda value: value != 0.0):
+            if evaluates_to(properties.get(STRETCHING_LOSS_ARRAY), vctx.parameters, lambda value: value != 0.0):
+                issues.append(Issue('error', ('material', material.name), f'{STRETCHING_LOSS_ARRAY} is the loss of '
+                                    f'{SHEET_MODULUS_ARRAY}, which this material does not set'))
             continue
         stretches = True
         if properties.get(POISSON_ARRAY) is None:
@@ -1349,6 +1444,33 @@ def _stretching_issues(vctx, physics_spec, settings_values, path) -> list:
                                           'resonance_table), nonlinear_vibration and time_dependent studies; the '
                                           'frequency_response study stays linear: for the steady states of a strong '
                                           f'drive run a {NONLINEAR_VIBRATION_STUDY} study'))
+    return issues
+
+
+def _ribbon_issues(vctx, settings_values, path, one_d) -> list:
+    """ribbon_width and tension_before_release: 1D models without an axial wavenumber, the width on the whole film, the
+    release with the elastic constants."""
+    released = settings_values.get('tension_before_release')
+    widths = _materials_setting(vctx, WIDTH_ARRAY)
+    if not widths:
+        return [Issue('error', path, f'tension_before_release works out the release of a ribbon: set {WIDTH_ARRAY} on its '
+                                     'materials (1D models; in 2D solve it with solid_mechanics and '
+                                     'solid_membrane_tension)')] if released else []
+    issues = []
+    if not one_d:
+        issues.append(Issue('error', ('material', widths[0]), f'{WIDTH_ARRAY} is the width of a ribbon in a 1D model; a 2D '
+                                                              'model draws it'))
+    if settings_values.get('axial_wavenumber'):
+        issues.append(Issue('error', path, f'{WIDTH_ARRAY} with an axial_wavenumber: a wave along y has no ribbon of a width'))
+    for material, properties, _ in selected_material_data(vctx.spec):
+        if not evaluates_to(properties.get('areal_density'), vctx.parameters, lambda value: value > 0.0):
+            continue
+        material_path, width = ('material', material.name), properties.get(WIDTH_ARRAY)
+        if width is None or evaluates_to(width, vctx.parameters, lambda value: value <= 0.0) and not isinstance(width, str):
+            issues.append(Issue('error', material_path, f'{WIDTH_ARRAY} must be set and > 0 on the whole film'))
+        missing = [name for name in (SHEET_MODULUS_ARRAY, POISSON_ARRAY) if properties.get(name) is None]
+        if released and missing:
+            issues.append(Issue('error', material_path, f"tension_before_release needs {' and '.join(missing)}"))
     return issues
 
 
@@ -1460,7 +1582,8 @@ def _create(ctx, physics_spec, values):
                               lambda *bloch_k: solver.set_bloch_k(bloch_k), solver, f"physics '{physics_spec.name}'")
     else:
         from .solver_line import MembraneLinePhysics
-        solver = MembraneLinePhysics(ctx.domain, axial_wavenumber=values['axial_wavenumber'], **common)
+        solver = MembraneLinePhysics(ctx.domain, axial_wavenumber=values['axial_wavenumber'],
+                                     tension_before_release=values['tension_before_release'], **common)
     solver.material_masks = [(region.name, region.mask) for region in ctx.material_regions if region.mask is not None]
     solver.damping_check = reported_elsewhere()   # the soft ranges of the material params judge negative damping
     return solver
@@ -2312,7 +2435,8 @@ def _time_estimate(settings_values, mesh, context):
         ports = _port_resonance_time(settings_values, mesh, context, unknowns, nnz, host_factor, host_fill)
         stretching = ()
         if triangles and not cudss and context.material_sets(SHEET_MODULUS_ARRAY):   # duffing_rows (small on cuDSS)
-            solves = (3.0 if complex_pencil else 1.0) * float(context.count('resonances') or resonances)
+            lossy = context.material_sets(STRETCHING_LOSS_ARRAY)   # one loss factor everywhere: no solves of its own
+            solves = ((5.0 if lossy else 3.0) if complex_pencil else 2.0 if lossy else 1.0) * float(context.count('resonances') or resonances)
             stretching = (te.TimeEstimate((te.TimeItem(
                 'Duffing coefficients: in-plane factor and solves of the stretched film', 'solve', 1.0, 'exact',
                 (te.HostLU(2.0 * unknowns, dimensions=2, scale=host_factor),
@@ -2480,7 +2604,7 @@ _LINE_FORCE_PARAMS = (
 )
 _POINT_FORCE_PARAMS = (
     Param('force', 'float', 1e-6, label='Force', unit='N',
-          help='Positive along +w; 1D models: per unit length along y (N/m).',
+          help='Positive along +w; 1D models: per unit length along y (N/m), times ribbon_width where it is set.',
           tip='Out-of-plane force at the point.'),
     _PRESSURE_PARAMS[1],
     TIME_FUNCTION_PARAM,
@@ -2637,8 +2761,30 @@ _BEAM_SPOT_PARAMS = (
               'reflectivity and the cavity length.'),
 )
 
+_MOBILITY_PARAM = Param(
+    'mobility', 'expression', None, label='Mobility of the support', unit='m/(s N)', optional=True, variables=('f',),
+    help='Velocity of the support per transverse force of the film on it, both along z and in phase (the real part of the '
+         'complex mobility): a number, or an expression of the frequency f [Hz] of the mode, for a table interpolate(f, '
+         'f1, y1, f2, y2, ...). The film is solved with the clamp at rest; the mobility only gives the loss into the '
+         f"support, to first order, in the resonance_table: <clamp>{CLAMP_FORCE} [N per m of peak amplitude], the total force of the "
+         f'mode on the clamp, <clamp>{CLAMP_Q} = modal_mass omega^3 / (mobility {CLAMP_FORCE[1:]}^2), the Q of that loss alone, and '
+         f'{TOTAL_Q}, all clamps and q_factor together. <clamp> is the name of this feature, with _<face or object> when it '
+         'selects several: each is a clamp of its own, as is each separate place where the film ends on one; in a half model the force is '
+         'that of the whole clamp, and the Q counts its mirror image in. 0: a support '
+         'that does not move, for the forces alone. Of an endless plate of thickness h, density rho and bending stiffness D '
+         'far from its edges the mobility is 1 / (8 sqrt(D rho h)) at every frequency, as long as h is far below the '
+         'wavelength. From a frequency_response of the support (solid_mechanics, solid_mechanics_3d) under a force F on the '
+         'place of the clamp: -2 pi f Im(u) / F of its displacement u there (exp(+j omega t)). A clamp is one rigid '
+         'pad much smaller than the wavelengths in the support; that it tilts, and that waves from two clamps on one '
+         'support add up or cancel, is left out (a warning where the forces along a clamp cancel). Eigenfrequency study '
+         'with a resonance_table only, not in Bloch cells; in 1D with ribbon_width, which makes the force one in newtons.',
+    tip='How easily the support moves: its speed per newton of the force with which the film pulls on it up and down. '
+        'With it the resonance table lists the force of each vibration on this clamp and how much quality factor the '
+        'loss into the support costs.\n\nA number, or a formula of the frequency f. 0 lists the forces only. Empty: '
+        'nothing is listed.')
+
 _FEATURES = (
-    FeatureType('clamped', 'Clamped', 'boundary_condition', 'boundary',
+    FeatureType('clamped', 'Clamped', 'boundary_condition', 'boundary', params=(_MOBILITY_PARAM,),
                 summary='Holds the membrane edge still: the selected domain edges or outlines do not move (nor tilt, '
                         'for a plate).',
                 description='w = 0 on the selected outer faces (window edge) and object outlines (triangles; 1D: the '
@@ -2646,7 +2792,7 @@ _FEATURES = (
                             'weakly, Nitsche, on each side of an outline). Unheld edges are free (zero transverse force '
                             'and moment). With bending_loss_factor most of the loss sits here. '
                             'A clamp beats a line force on the same face; not on a periodic face. Line '
-                            'objects: clamped_line.',
+                            'objects: clamped_line. mobility: the loss into a support that gives way a little.',
                 apply=_apply_clamped, validate=_validate_boundary_feature, grids=_GRIDS),
     FeatureType('clamped_line', 'Clamped line', 'boundary_condition', 'line', object_kinds=('line',),
                 summary='Holds the membrane still along drawn lines inside it, such as a thin clamped wall or iris '
@@ -2760,7 +2906,7 @@ _FEATURES = (
                             'open_sol.circuit.KerrResonator.from_resonance_row(row, input_port, output_port) turns a row '
                             'with these columns into a bistable resonator: switching powers, S-parameters, pulses in '
                             'time, thermal noise (python -m open_sol describe KerrResonator). '
-                            'With ports the last columns are the '
+                            'With ports follow the '
                             f"energy decay rates [rad/s] {LOSS_RATE_COLUMN}<port> through each port (all its guide "
                             f"modes) and {LOSS_RATE_COLUMN}{INTERNAL_LOSS} (loss_factor, bending_loss_factor, any PML), whose sum is 2 "
                             'Im(omega) = 2 pi frequency / q_factor: rate = power / energy of the resonance, the '
@@ -2772,12 +2918,25 @@ _FEATURES = (
                             'of the shapes as listed: another combination of them divides over the ports differently. '
                             'A half model gives the rates of the '
                             'whole device. '
-                            f'With a bending_loss_factor the last column is {DILUTION_COLUMN}: the elastic energy of the '
+                            f'With a bending_loss_factor follows {DILUTION_COLUMN}: the elastic energy of the '
                             'resonance over the bending energy of the film that has this loss (its clamped edge layers '
                             'included; without the PML ring). It says how many times the tension dilutes the loss: Q of '
                             f'the bending loss alone = {DILUTION_COLUMN} / bending_loss_factor (several values: their mean '
                             f'weighted by the bending energy), and 1 / Q = loss_factor + bending_loss_factor / '
-                            f'{DILUTION_COLUMN} + the share of the ports.',
+                            f'{DILUTION_COLUMN} + the share of the ports. '
+                            f'With a stretching_loss_factor follows {AMPLITUDE_LOSS_COLUMN} [1/m^2]: at peak amplitude a '
+                            f'1 / Q = 1 / q_factor + {AMPLITUDE_LOSS_COLUMN} a^2 (see that material property). '
+                            f"With a mobility on clamped features follow <clamp>{CLAMP_FORCE}, <clamp>{CLAMP_Q} of each and "
+                            f'{TOTAL_Q} (see that parameter). '
+                            'The last columns tell how localised a mode is: participation_length [m] (1D) or '
+                            'participation_area [m^2] (2D) = (int e)^2 / int e^2 of its kinetic energy e per length or '
+                            'area, the length or area itself for a mode spread evenly over it (2/3 of the length of an even '
+                            'string, 4/9 of the area of an even rectangle), of the whole film as modal_mass; centre_x '
+                            '(and centre_y) [m], the centre of e in the drawn part. The defect mode of a phononic '
+                            "crystal without drawing a domain: a derived value of this table with operation 'at_min' and "
+                            "by 'participation_length' (or '_area') takes the row of the most localised mode, in a sweep at "
+                            "every value; with by e.g. 'participation_length + 10 * abs(centre_x - 2e-3)' not one that sits "
+                            'at an edge. To keep to one mode by its shape: follow_resonance of the study.',
                 apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_resonance_table,
                 grids=_GRIDS, result_studies=(EIGENFREQUENCY_STUDY,)),
     FeatureType('beam_spot_coupling', 'Beam-spot coupling', 'monitor', None, params=_BEAM_SPOT_PARAMS,
@@ -2931,7 +3090,7 @@ _DESCRIPTION = (
     'pressure load. Waves travel at c = sqrt(T / '
     'rho_s). 2D models on triangles (complex Lagrange P2 / P1; with D the C0 interior penalty plate form on P2, clamps '
     'holding dw/dn = 0 weakly); 1D models on line elements over the cells (Hermite cubic with D): a string / plate '
-    'strip, or the cross-section of a guide along y with axial_wavenumber. An element with no tension, areal_density or '
+    'strip, a ribbon whose width varies (ribbon_width), or the cross-section of a guide along y with axial_wavenumber. An element with no tension, areal_density or '
     'bending_stiffness is a hole (its outline a free edge); edges are free unless held. eigenfrequency: resonances by '
     "shift-invert (role 'eigen'; factorization 'auto': cudss on the gpu backend on triangles with nvmath-python, "
     'superlu if cuDSS refuses the pencil, else host superlu); complex omega, Im > 0 decays, Q = Re omega / (2 Im omega) from the loss factor and the '
@@ -2951,7 +3110,7 @@ _SCALARS_HELP = ('time_dependent: kinetic_energy 1/2 v^T M v, strain_energy 1/2 
                  'eigenfrequency (selected resonance, 1 m peak) / frequency_response (latest frequency): cycle '
                  'averages kinetic_energy 1/4 omega^2 w^H M w, strain_energy 1/4 Re w^H K w, total_energy, and '
                  'effective_mass w^H M w / max |w|^2 [kg]; NaN where a study does not define a value. 1D models per m '
-                 'along y.')
+                 'along y (with ribbon_width: of the ribbon).')
 
 _UNSET_VALUES = (UnsetValue(
     'loss', ('loss_factor',),

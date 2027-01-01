@@ -29,6 +29,7 @@ class SteadyStateReport:
     level_unit: str
     notes: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    stretching_losses: tuple = ()   # [W] per row (SteadyState.stretching_loss)
     without_power: tuple = ()    # columns of port modes below their cut-off in the whole run
 
     def summary(self) -> str:
@@ -205,6 +206,7 @@ def _report(physics, system, result, options, sizes) -> SteadyStateReport:
     report = SteadyStateReport(columns, units, rows, np.array([state.fold for state in states]),
                                np.array([state.stable for state in states], dtype=bool), solutions,
                                np.array([state.omega for state in states]), {}, '', level_unit)
+    report.stretching_losses = tuple(state.stretching_loss for state in states)
     report.without_power = _silent_modes(report, ports, guided)
     _add_texts(report, result, over_drive, in_watts, unit_powers, options)
     return report

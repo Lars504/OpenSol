@@ -11,6 +11,10 @@ LineHarmonicSystem: fem.harmonic.HarmonicSystemBase on a line."""
 # clamped ends hold w and w', simply supported ends w only, symmetry ends w' only. The plate energy D (W''^2 + 2 (1 -
 # nu) k_y^2 W'^2 + k_y^4 W^2 - 2 nu k_y^2 W W'') keeps the Poisson coupling as -nu D k_y^2 (C + C^T), C = int phi
 # phi'' (as plate_ports.PlateStrip), so free ends and hole edges get M = -D (W'' - nu k_y^2 W) = 0.
+# A ribbon of width b(x) (material ribbon_width) is the same line with everything multiplied by b per cell: b T, b rho_s,
+# b D, b E h (uniaxial: it may contract) and the loads, so its energies, masses and forces are those of the ribbon itself and
+# a uniform width changes no frequency, Q or motion. Its force b T is one number per piece of film (equilibrium): checked,
+# or found from the stress before the release (tension_before_release).
 from dataclasses import dataclass, fields
 
 import numpy as np
@@ -24,13 +28,17 @@ from ...fem.harmonic import (HarmonicCondition, HarmonicEigenPencil, HarmonicSys
 from ...fem.line_fem import (active_dofs, assemble_line_bending, assemble_line_load, assemble_line_mass,
                              assemble_line_matrix, assemble_line_stiffness, assemble_point_load, dof_points, end_dofs, evaluate_line,
                              line_dofs, line_evaluation_matrix)
+from ...fem.quadrature import gauss_line
 from .bending_loss import assemble_line_bending_loss
+from .materials import POISSON_ARRAY, SHEET_MODULUS_ARRAY, WIDTH_ARRAY
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, MembraneLineRenderer
 from .solver_common import MembraneBase, complex_amplitude
 from .tension_field import tension_field
 
 LINE_FACES = ('x_lo', 'x_hi')
 _CLAMPED = HarmonicCondition('dirichlet', 0.0)
+_SHAPE_DEGREE = 12   # |w|^4 of a Hermite cubic
+_FORCE_RTOL = 1e-2   # width x tension of a ribbon may vary by this much (rounded inputs); more is no equilibrium
 
 
 def _point_matrix(positions, values, size):
@@ -219,7 +227,7 @@ class MembraneLinePhysics(MembraneBase):
     _valid_faces = LINE_FACES
 
     def __init__(self, domain, *, linear_solver=None, eigen_solver=None, target_frequency=0.0,
-                 discretization='quadratic', axial_wavenumber=0.0, dynamics=None):
+                 discretization='quadratic', axial_wavenumber=0.0, tension_before_release=False, dynamics=None):
         coordinates = getattr(domain, 'coordinates', None)
         if domain.grid_kind != TENSOR_MESH or not getattr(coordinates, 'line', False):
             raise ValueError('membrane: MembraneLinePhysics needs a 1D model (DomainSpec size_y null); a 2D model '
@@ -227,6 +235,7 @@ class MembraneLinePhysics(MembraneBase):
         if not np.isfinite(float(axial_wavenumber)):
             raise ValueError(f'membrane: axial_wavenumber must be finite, got {axial_wavenumber!r}')
         self.axial_wavenumber = float(axial_wavenumber)
+        self.tension_before_release = bool(tension_before_release)   # the materials' tension is that of the unreleased film
         if dynamics is not None and self.axial_wavenumber != 0.0:
             raise ValueError('membrane: axial_wavenumber is a frequency-domain guide setting; the time domain takes 0')
         super().__init__(domain, linear_solver=linear_solver, eigen_solver=eigen_solver,
@@ -282,8 +291,22 @@ class MembraneLinePhysics(MembraneBase):
     def _film_dofs(self, system) -> np.ndarray:
         return system.dofs.element_dofs[system.active_elements()]
 
+    def _end_position(self, face) -> float:
+        return float(self.line_dofs.edges[0 if face == 'x_lo' else -1])
+
     def _face_dofs(self, system, face) -> np.ndarray:
         return end_dofs(system.dofs, face)
+
+    def _pad_pieces(self, system, pad) -> list:
+        return [end_dofs(system.dofs, pad.face)]
+
+    def _shape_samples(self, system, fields):
+        t, weights = gauss_line(_SHAPE_DEGREE)
+        cells = np.flatnonzero(system.active_elements())
+        edges, widths = (np.asarray(values, dtype=np.float64) for values in (self.line_dofs.edges, self.line_dofs.widths))
+        x = (edges[cells, None] + widths[cells, None] * t).ravel()
+        yield ((line_evaluation_matrix(self.line_dofs, x) @ np.stack(fields, axis=1)).T, (widths[cells, None] * weights).ravel(),
+               np.repeat(self._read_coefficients().density[cells], t.size), x[:, None])
 
     def _new_stretching(self, system, elements, modulus, poisson):
         """LineStretching of every run of stretching cells: held along x where it ends on a held or mirror end of the
@@ -292,12 +315,102 @@ class MembraneLinePhysics(MembraneBase):
         if self.axial_wavenumber != 0.0:
             raise ValueError(f'{self._label()}: sheet_youngs_modulus with an axial_wavenumber: the stretching of a wave '
                              'along the guide is not solved in a 1D cross-section')
+        return LineStretching(self.line_dofs, system.global_ids[system.pencil.free], system.dof_scale, modulus, poisson,
+                              self._pieces(elements), self._read_coefficients().density, self._stretching_loss())
+
+    def _pieces(self, elements) -> list:
+        """[(first cell, last cell + 1, held along x at both ends)] of the runs of the bool cells."""
         kept = self._face_clamps | self._face_supports | self._face_symmetries
         steps = np.diff(np.concatenate(([0], elements.astype(np.int8), [0])))
-        pieces = [(int(first), int(last), (first == 0 and 'x_lo' in kept) and (last == elements.size and 'x_hi' in kept))
-                  for first, last in zip(np.flatnonzero(steps == 1), np.flatnonzero(steps == -1))]
-        return LineStretching(self.line_dofs, system.global_ids[system.pencil.free], system.dof_scale, modulus, poisson,
-                              pieces)
+        return [(int(first), int(last), (first == 0 and 'x_lo' in kept) and (last == elements.size and 'x_hi' in kept))
+                for first, last in zip(np.flatnonzero(steps == 1), np.flatnonzero(steps == -1))]
+
+    # --- ribbon (material ribbon_width) -----------------------------------------------
+    def _ribbon(self, width, tension, coupled, density, bending, film_bending, poisson) -> tuple:
+        label = self._label()
+        film = (density > 0.0) | (tension[0] != 0.0) | (bending > 0.0)
+        if (width < 0.0).any() or not np.all(np.isfinite(width)) or (film & (width == 0.0)).any():
+            bad = np.flatnonzero(~np.isfinite(width) | (width < 0.0) | (film & (width == 0.0)))
+            raise ValueError(f'{label}: {WIDTH_ARRAY} must be > 0 on the whole film; it is not {self._places_text(bad)}')
+        if self.axial_wavenumber != 0.0:
+            raise ValueError(f'{label}: {WIDTH_ARRAY} with an axial_wavenumber: a wave along y has no ribbon of a width')
+        if any(np.any(values != 0.0) for values in coupled):
+            raise ValueError(f'{label}: {WIDTH_ARRAY} with a coupled tension: the solid of a 1D model knows no widths, so '
+                             'its stress is not that of the ribbon; set the tension of the material')
+        strain, modulus = self._film_strain(tension, poisson) if self.tension_before_release else (None, None)
+        force = np.zeros(width.size)
+        for first, last, held in self._pieces(film):
+            cells = slice(first, last)
+            lengths = np.asarray(self.line_dofs.widths, dtype=np.float64)[cells]
+            if strain is not None:
+                if not held and not (bending[cells] > 0.0).all():
+                    raise ValueError(f'{label}: tension_before_release: the ribbon {self._places_text(np.array([first]))} '
+                                     'is not held at both ends, so the release leaves it without tension; hold it, or '
+                                     'set bending_stiffness')
+                # free to contract: the strain of the film on its substrate, spread over the compliances in series
+                force[cells] = (np.sum(strain[cells] * lengths) / np.sum(lengths / (modulus * width)[cells]) if held else 0.0)
+                continue
+            pulls = (width * tension[0])[cells]
+            force[cells] = np.average(pulls, weights=lengths)
+            if np.ptp(pulls) > _FORCE_RTOL * np.abs(pulls).max():
+                low, high = first + int(np.argmin(pulls)), first + int(np.argmax(pulls))
+                raise ValueError(
+                    f'{label}: the force {WIDTH_ARRAY} x tension must be the same along the whole ribbon, but it runs from '
+                    f'{pulls.min():.4g} N {self._places_text(np.array([low]))} to {pulls.max():.4g} N '
+                    f'{self._places_text(np.array([high]))}: a part that is twice as wide has half the tension. Or give the '
+                    'tension before the release (stress of the film on its substrate x thickness) with the setting '
+                    'tension_before_release')
+        self._widths = width
+        zero = np.zeros(width.size)   # free sides: no tension across the ribbon
+        return [force, zero, zero], density * width, bending * width, film_bending * width
+
+    def _film_strain(self, tension, poisson) -> tuple:
+        """Per cell (strain along x [1], E h [N/m]) of the film on its substrate under these tension components; (0, 1) off
+        the stretching film (tension_before_release)."""
+        materials = self.domain.materials
+        present = set(materials.property_names())
+        if SHEET_MODULUS_ARRAY not in present or POISSON_ARRAY not in present:
+            raise ValueError(f'{self._label()}: tension_before_release needs {SHEET_MODULUS_ARRAY} and {POISSON_ARRAY}')
+        modulus = self._host_array(getattr(materials, SHEET_MODULUS_ARRAY))
+        pulled = tension[0] - poisson * tension[1]
+        bare = np.flatnonzero(~(modulus > 0.0) & (pulled != 0.0))
+        if bare.size:
+            raise ValueError(f'{self._label()}: tension_before_release needs {SHEET_MODULUS_ARRAY} > 0 on the whole film; '
+                             f'it is not {self._places_text(bare)}')
+        modulus = np.where(modulus > 0.0, modulus, 1.0)
+        return pulled / modulus, modulus
+
+    @property
+    def _tension_unit(self) -> str:
+        return 'N/m' if self._widths is None else 'N (tension x width)'
+
+    def _display_values(self, component) -> np.ndarray:
+        values = super()._display_values(component)   # those of the film, not times its width
+        if self._widths is None:
+            return values
+        return np.divide(values, self._widths, out=np.zeros_like(values), where=self._widths > 0.0)
+
+    def _load_width(self, x=None):
+        """Width [m] per cell, or at x the mean of the cells on both sides; 1 without a ribbon (loads are per m along y)."""
+        self._read_coefficients()
+        if self._widths is None:
+            return 1.0
+        if x is None:
+            return self._widths
+        edges = np.asarray(self.line_dofs.edges, dtype=np.float64)
+        reach = 1e-9 * self.line_dofs.length
+        sides = np.searchsorted(edges, [x - reach, x + reach], side='right') - 1
+        return float(self._widths[np.clip(sides, 0, self._widths.size - 1)].mean())
+
+    def materials_changed(self, names) -> None:
+        super().materials_changed(names)
+        if WIDTH_ARRAY in names:
+            self._discard_system()   # the loads hold the width
+
+    def _discard_system(self) -> None:
+        super()._discard_system()
+        if self.tension_before_release:   # the holds of the ends enter the release
+            self._coefficients_dirty = True
 
     def _element_measures(self, system) -> np.ndarray:
         """Cell widths [m] x 1 m along y (a 1D model is per m of width)."""
@@ -318,13 +431,14 @@ class MembraneLinePhysics(MembraneBase):
             if face in self._face_clamps or face in self._face_supports:
                 system.set_face_condition(face, _CLAMPED)
             elif face in self._face_forces:
-                system.set_face_condition(face, HarmonicCondition('neumann', self._face_forces[face]))
+                system.set_face_condition(face, HarmonicCondition('neumann', self._face_forces[face]
+                                                                  * self._load_width(self._end_position(face))))
             slope_held = face in self._face_clamps or face in self._face_symmetries
             if slope_held and self.line_family == 'hermite':
                 system.add_boundary_condition(end_dofs(system.dofs, face, value=False, slope=True), _CLAMPED)
         for x, force in self._point_forces:
-            system.add_point_load((x,), force)
-        pressure = self._total_pressure()
+            system.add_point_load((x,), force * self._load_width(x))
+        pressure = self._total_pressure() * self._load_width()
         if np.any(pressure != 0.0):
             system.set_source(pressure)
         return system
@@ -491,13 +605,16 @@ class MembraneLinePhysics(MembraneBase):
             if kind == 'pressure':
                 pressure += payload[0]
             elif kind == 'point':
-                points.append((np.asarray(payload[0], dtype=np.float64), complex(payload[1])))
+                points.append((np.asarray(payload[0], dtype=np.float64),
+                               complex(payload[1]) * self._load_width(float(payload[0][0]))))
             elif kind == 'face':
                 if payload[0] not in held:
                     positions, _ = system_positions(system.global_ids, system.face_entities(payload[0]))
-                    load[positions] += payload[1] * system.dof_scale[system.global_ids[positions]]
+                    load[positions] += (payload[1] * self._load_width(self._end_position(payload[0]))
+                                        * system.dof_scale[system.global_ids[positions]])
             else:
                 raise RuntimeError(f'{self._label()}: unknown load kind {kind!r} on a line')
+        pressure = pressure * self._load_width()
         saved = (system.source, system.point_loads)
         system.source, system.point_loads = (pressure if np.any(pressure != 0.0) else None), points
         try:

@@ -13,7 +13,7 @@ from ...model.geometry import expand_entities
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, refusal_issue
 from ...solvers.device_matrices import device_matrix_bytes
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
-from .materials import BENDING_ARRAY, BENDING_LOSS_ARRAY, LOSS_ARRAY, SHEET_MODULUS_ARRAY
+from .materials import BENDING_ARRAY, BENDING_LOSS_ARRAY, LOSS_ARRAY, SHEET_MODULUS_ARRAY, STRETCHING_LOSS_ARRAY
 from .transient import (DEFAULT_ABSORBING_REFLECTION, ENERGY_QUANTITIES, ENVELOPES, INITIAL_STATES,
                         PLATE_PORT_CONSEQUENCE, SERIES_INITIAL_ROWS, TIME_INTEGRATIONS, Envelope, MembraneDynamics,
                         TimeDomainPort)
@@ -314,7 +314,7 @@ def transient_issues(vctx, physics_spec, settings_values, path, pml_faces, perio
                                     f'{TIME_DEPENDENT_STUDY} study; the {vctx.study_type} study ignores it'))
         return issues
     for _, properties, _ in selected_material_data(vctx.spec):
-        for name in (LOSS_ARRAY, BENDING_LOSS_ARRAY):
+        for name in (LOSS_ARRAY, BENDING_LOSS_ARRAY, STRETCHING_LOSS_ARRAY):
             value = properties.get(name)
             if value is not None and not evaluates_to(value, vctx.parameters, lambda number: number == 0.0):
                 remedy = ('' if name == LOSS_ARRAY else ', at rayleigh_alpha = 2 pi f / Q with the f and Q of the '
@@ -392,12 +392,12 @@ def _fitted_step_issues(ports, settings_values, path) -> list:
 
 # ---- estimates ----
 def stretching_operator_bytes(dofs, triangles) -> int:
-    """Host arrays of stretching.py: P2 triangles (dofs / 2 elements): 18 local dofs with an index and a CSR entry each, 24
-    values at the points and 14 constants per element, the in-plane matrix on two unknowns per dof (whole and
+    """Host arrays of stretching.py: P2 triangles (dofs / 2 elements): 18 local dofs with an index and a CSR entry each, 30
+    values at the points (weight, material, loss factor) and 14 constants per element, the in-plane matrix on two unknowns per dof (whole and
     condensed); a line: a few CSR entries."""
     if not triangles:
         return int(FLOAT64_CSR_ENTRY_BYTES * 40 * dofs)
-    return int((18 * (8 + FLOAT64_CSR_ENTRY_BYTES) + 38 * FLOAT64_BYTES) * dofs // 2
+    return int((18 * (8 + FLOAT64_CSR_ENTRY_BYTES) + 44 * FLOAT64_BYTES) * dofs // 2
                + 2 * FLOAT64_CSR_ENTRY_BYTES * 46 * dofs)
 
 

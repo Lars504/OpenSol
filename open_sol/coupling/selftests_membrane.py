@@ -1,6 +1,7 @@
 """Self-tests of solid_membrane_tension: a uniformly stressed plane-stress film whose exact
 tension sets the anisotropic modes of the clamped membrane rectangle (plus the coupling's validation refusals), the
-Mauranyapin M-E1 perforated cell <sigma> / sigma_0 = 0.7186 and its Bloch band against c_eff = sqrt(<N> / <rho_s>);
+Mauranyapin M-E1 perforated cell <sigma> / sigma_0 = 0.7186 and its Bloch band against c_eff = sqrt(<N> / <rho_s>),
+and the bending loss of a ribbon with slanted free edges against the 1D ribbon_width model;
 eigenfrequency studies with solved_physics ['membrane']."""
 import math
 
@@ -281,6 +282,53 @@ def _check_band(results_by_name):
     return scaled_worst_result(errors, tolerances, **details)
 
 
+
+# ---- membrane_tapered_ribbon: a 200 um ribbon of 50 nm film, 6 um wide at one end and 2 um at the other (straight slanted
+# free edges), released from a biaxial stress between its held ends. 2D: plane-stress solid -> tension -> plate with the
+# loss of the material; 1D: ribbon_width with tension_before_release (force F = T0 (1 - nu) L / int dx / b) and the D of a
+# ribbon free to curl, E h^3 / 12. Simply supported ends: no clamped layer, so the whole loss is that of the gentle curvature
+# of the mode, 5e4 times diluted, and a tension that is out of balance on the mesh at the slanted edges shows: with one
+# value of the tension per element Q is 6.3 % low. Measured: frequency 8e-4 (the held ends keep the ribbon from contracting
+# there), Q 1.4e-3.
+_TAPER_LENGTH, _TAPER_WIDTHS = 200e-6, (6e-6, 2e-6)   # m
+_TAPER_MESH_H, _TAPER_CELLS = 1e-6, 200
+_TAPER_ELASTIC, _TAPER_LOSS = (250e9, 0.23), 1e-4
+_TAPER_TOLERANCES = {'frequency': 2e-3, 'q_factor': 5e-3}
+
+
+def _taper_specs():
+    (youngs_modulus, poisson_ratio), (wide, narrow) = _TAPER_ELASTIC, _TAPER_WIDTHS
+    rigidity = youngs_modulus * _STRIP_FILM ** 3 / 12.0
+    film = {'areal_density': _STRIP_AREAL_DENSITY, 'plate_poisson_ratio': poisson_ratio, 'bending_loss_factor': _TAPER_LOSS}
+    solid = {'youngs_modulus': youngs_modulus, 'poisson_ratio': poisson_ratio, 'initial_stress_xx': _STRIP_PRESTRESS,
+             'initial_stress_yy': _STRIP_PRESTRESS, 'bending_stiffness': rigidity / (1.0 - poisson_ratio ** 2)}
+    side = 0.5 * (wide - narrow)
+    outline = GeometrySpec('ribbon', 'polygon', {'points': [[0.0, 0.0], [_TAPER_LENGTH, side],
+                                                            [_TAPER_LENGTH, side + narrow], [0.0, wide]]})
+    drawn = _film_model('Self-test: tapered ribbon, plate under the stress of a solid', (_TAPER_LENGTH, wide), _TAPER_MESH_H,
+                        [MaterialSpec('film', properties={**film, **solid}, selection=['ribbon'])],
+                        [FeatureSpec('ends', 'fixed', ['x_lo', 'x_hi'])], {'thickness': _STRIP_FILM}, {}, 1, [outline])
+    drawn.derived_values = []
+    ends = [FeatureSpec('ends', 'simply_supported', ['x_lo', 'x_hi']), FeatureSpec(_TABLE, 'resonance_table')]
+    drawn.physics[1].features = ends
+    line = {'tension': _STRIP_FILM * _STRIP_PRESTRESS, 'sheet_youngs_modulus': youngs_modulus * _STRIP_FILM,
+            'bending_stiffness': rigidity, 'ribbon_width': f'{wide!r} - {(wide - narrow) / _TAPER_LENGTH!r} * x'}
+    return {'drawn': drawn, 'line': ModelSpec(
+        title='Self-test: tapered ribbon on a line', domain=DomainSpec(size_x=_TAPER_LENGTH, size_y=None),
+        materials=[MaterialSpec('film', properties={**film, **line}, selection=['all'])],
+        physics=[PhysicsSpec(_MEMBRANE, _MEMBRANE_TYPE, settings={'tension_before_release': True}, features=ends)],
+        meshes=[MeshSpec(mode='uniform', dx=_TAPER_LENGTH / _TAPER_CELLS)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))}
+
+
+def _check_taper(results_by_name):
+    """Frequency and Q of the lowest mode, drawn ribbon against line."""
+    rows = {name: results.rows(f'{_MEMBRANE}.{_TABLE}')[0] for name, results in results_by_name.items()}
+    errors = {name: abs(rows['drawn'][name] / rows['line'][name] - 1.0) for name in _TAPER_TOLERANCES}
+    return scaled_worst_result(errors, _TAPER_TOLERANCES, rows=rows)
+
+
 MEMBRANE_TENSION_CASES = (
     SelfTestCase(
         name='membrane_film_tension_uniform',
@@ -313,4 +361,14 @@ MEMBRANE_TENSION_CASES = (
                      f'against the target {_BAND_REFERENCE_SPEED:g} m/s within {_BAND_REFERENCE_TOLERANCE:g} '
                      '(mauranyapin2021 E1). measured = error in tolerance units, tolerance 1.'),
         specs=_band_specs, check=_check_band),
+    SelfTestCase(
+        name='membrane_tapered_ribbon',
+        label='Coupling: diluted loss of a tapered ribbon, solid tension and plate in 2D vs ribbon_width in 1D',
+        description=('A 200 um ribbon (50 nm film, E 250 GPa, nu 0.23, 1 GPa before the release) tapering from 6 to 2 um '
+                     'with simply supported ends: the lowest mode of the plate under the relaxed stress of a plane-stress '
+                     'solid (P2, 1 um) against the line with ribbon_width and tension_before_release: frequency within '
+                     f"{_TAPER_TOLERANCES['frequency']:g}, Q of the bending loss (5e4 times diluted) within "
+                     f"{_TAPER_TOLERANCES['q_factor']:g}; a tension out of balance at the slanted free edges costs 6 % of "
+                     'Q. measured = error in tolerance units, tolerance 1.'),
+        specs=_taper_specs, check=_check_taper),
 )

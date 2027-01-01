@@ -18,6 +18,13 @@ stiffness of a given N; FilmStretching on triangles (in-plane finite elements), 
 # Duffing oscillator q = Re(Q exp(j omega t)), <k3 q^4 / 4> = 3 / 32 k3 |Q|^4, so k3 = 32 / 3 <U4>(W at 1 m peak); a real
 # W has e0 = e2 = e / 2, <U4> = 3 / 8 U4 and k3 = 4 U4 again. Harmonics above the first in w are left out.
 #
+# Loss of the stretching (stretching_loss_factor eta_s): the strain at 2 omega sees A (1 + j eta_s), the steady one A. To first
+# order in eta_s N2 gains j N'', N'' = eta_s N2 relaxed once more (loss_tension; eta_s N2 itself where eta_s is uniform: it
+# is in equilibrium). Lost per cycle of w: 2 pi int eta_s e2 : A : conj e2 = 2 pi Re int N'' : conj eps2, so 1 / Q = 2 Re int
+# N'' : conj eps2 / k at 1 m peak x a^2; uniform eta_s and a real mode: eta_s k3 / (4 k) = (2 / 3) eta_s kappa.
+# In-plane inertia, left out: with the density the in-plane matrix is K - 4 omega^2 M at 2 omega, which to first order takes
+# 4 omega^2 int rho_s |u2|^2 off int N2 : conj eps2, so omega^2 int rho_s |u2|^2 off <U4> (harmonic_terms: how much is missed).
+#
 # Quadrature: grad w of a P2 film is linear on a straight element, eps quadratic, so rules of degree 4 are exact for
 # N : eps and for the force. Arrays at the points are (rows, points): rows xx, yy, xy of N and of the strain (g = 2
 # e_xy), x, y of gradients; a line has one row. The points lie on the elements whose w stretches the film; the rest of
@@ -44,15 +51,27 @@ STRETCHING_DEGREE = 4              # triangle rule: N : eps and N : (grad w x gr
 _LINE_DEGREE = 4                   # Gauss rule per cell: w'^2 of a Hermite cubic
 _CONDENSED_FILL = 40               # L + U entries per eliminated in-plane unknown (SuperLU: 80 to 140 at 1e4 to 6e4)
 _RESIDUAL_LIMIT = 1e-6             # relative residual of the first in-plane solve above this: a mechanism, refused
+INERTIA_WARN = 0.05                # share of <U4> that the in-plane inertia would take (harmonic_terms) above which to warn
+INERTIA_CONSEQUENCE = ('the frequency shift and the loss of large motion are wrong by about this much, by far more next to an '
+                       'in-plane resonance; frequencies and Q factors of small motion are not touched')
 _RANK_TOLERANCE = 1e-9             # singular values of the holds below this x the largest: a free rigid motion
+
+
+def inertia_text(modes) -> str:
+    """The warning about in-plane motion that is not slow: modes with their shares (solver_common._modes_text)."""
+    return ('the film is stretched at twice the frequency of the vibration, too fast for it to slide along itself at once, as '
+            f'the stretching assumes: twice the frequency is not far below its in-plane resonances. To first order the '
+            f'share in brackets is missing from the stretching of {modes}')
 
 
 class StretchingBase:
     """The parts both dimensions share (module header). A subclass gives weights (points,) [m^2; a line: m x 1 m],
-    gradient(vector), _integrated(flux), _relaxed(strain) -> N for a real or complex strain (rows, points) and
-    _gradient_matrix() (host CSR (rows x points, free dofs))."""
+    gradient(vector), _integrated(flux), _relax(strain) -> (N, in-plane displacement) for a real or complex strain (rows,
+    points), loss_tension(N), _in_plane_mass(strain, N, displacement) and _gradient_matrix() (host CSR (rows x points, free
+    dofs)). lossy: the stretching has a loss."""
 
     gradient_rows = 1
+    lossy = False
 
     def __init__(self, weights):
         self.xp = np
@@ -79,6 +98,18 @@ class StretchingBase:
         raise NotImplementedError
 
     def _gradient_matrix(self):
+        raise NotImplementedError
+
+    def _relaxed(self, strain):
+        """N of a strain whose in-plane displacement has relaxed."""
+        return self._relax(strain)[0]
+
+    def loss_tension(self, tension):
+        """The part of N2 in quadrature, N'' (module header), of N2 at the points."""
+        raise NotImplementedError
+
+    def _in_plane_mass(self, strain, tension, displacement) -> float:
+        """int rho_s |u|^2 [kg m^2 per the strain's unit squared] of a relaxed in-plane displacement."""
         raise NotImplementedError
 
     def _products(self, first, second):
@@ -131,15 +162,28 @@ class StretchingBase:
         double = 0.25 * self._products(gradient, gradient)
         n0, n2 = self._relaxed(steady), self._relaxed(double)
         energy = 0.5 * self._paired(n0, steady) + 0.25 * self._paired(n2, double.conj()).real
+        if self.lossy:
+            n2 = n2 + 1j * self.loss_tension(n2)
         flux = self._flux(n0, gradient) + 0.5 * self._flux(n2, gradient.conj())
         return self._integrated(flux), energy, (n0, n2)
 
-    def duffing_k3(self, shape) -> float:
-        """k3 [N/m^3] of a mode shape scaled to 1 m peak (free-dof system values; real or complex)."""
-        shape = self.xp.asarray(shape)
-        if self.xp.iscomplexobj(shape) and bool(self.xp.any(shape.imag != 0.0)):
-            return 32.0 / 3.0 * float(self.first_harmonic(shape)[1])
-        return 4.0 * float(self.evaluate(shape.real)[1])
+    def harmonic_terms(self, vector) -> tuple:
+        """(<U4> [J], Re int N'' : conj eps2 [J], int rho_s |u2|^2 [kg m^2]) of the complex or real amplitude W [m]: for a
+        mode of stiffness k at 1 m peak k3 = 32 / 3 <U4>, 1 / Q of the stretching = 2 x the second / k x a^2, and the
+        in-plane inertia would take omega^2 x the third off <U4>."""
+        vector = self.xp.asarray(vector)
+        real = not self.xp.iscomplexobj(vector) or not bool(self.xp.any(vector.imag != 0.0))
+        gradient = self.gradient(vector.real if real else vector)
+        double = 0.25 * self._products(gradient, gradient)
+        n2, displacement = self._relax(double)
+        pair = float(self._paired(n2, double.conj()).real)
+        if real:                                   # eps0 = eps2
+            energy = 0.75 * pair
+        else:
+            steady = 0.25 * self._products(gradient, gradient.conj()).real
+            energy = 0.5 * float(self._paired(self._relaxed(steady), steady)) + 0.25 * pair
+        lost = float(self._paired(self.loss_tension(n2), double.conj()).real) if self.lossy else 0.0
+        return energy, lost, self._in_plane_mass(double, n2, displacement)
 
     # ---- operators ----
     def tension_stiffness(self, tension):
@@ -162,11 +206,12 @@ class FilmStretching(StretchingBase):
     where grad w stretches it (the window; the absorbing ring only carries the tension on). dofs: the system's w map,
     free: its free dofs. held: mesh edges with u = v = 0; mirrors: mesh edges with the normal component 0 alone. Every
     other edge is free of traction. factorize(matrix) -> a real symmetric positive definite factor with solve_host (and
-    solve on the device)."""
+    solve on the device). density [kg/m^2] and loss (loss factor of the stretching) per mesh element."""
 
     gradient_rows = 2
 
-    def __init__(self, dofs, free, elements, modulus, poisson, source, held, mirrors, factorize, label='membrane'):
+    def __init__(self, dofs, free, elements, modulus, poisson, source, held, mirrors, factorize, density, loss,
+                 label='membrane'):
         from ...fem.dofs import lagrange_dofs
         from ...fem.elasticity import assemble_elastic_stiffness
         self.label = label
@@ -200,10 +245,17 @@ class FilmStretching(StretchingBase):
         self._material_host = self._elements.material()
         self._material = self._material_host
         self._gradient_host = None
+        self._density = density
+        values = np.unique(loss[elements & source])
+        self.lossy = bool(np.any(values != 0.0))
+        # one number where it is uniform (N'' needs no solve then), else per point
+        self._loss_host = float(values[0]) if values.size == 1 else self._elements.at_points(loss)
+        self._loss = self._loss_host
 
     def place(self, xp) -> None:
         super().place(xp)
         self._material = xp.asarray(self._material_host)
+        self._loss = self._loss_host if isinstance(self._loss_host, float) else xp.asarray(self._loss_host)
         self._elements.place(xp)
 
     def gradient(self, vector):
@@ -233,16 +285,29 @@ class FilmStretching(StretchingBase):
         c11, c12, c33 = self._material
         return self.xp.stack((c11 * strain[0] + c12 * strain[1], c12 * strain[0] + c11 * strain[1], c33 * strain[2]))
 
-    def _relaxed(self, strain):
-        """N of a strain whose in-plane displacement has relaxed: e = strain + sym grad u with int N : sym grad v = 0."""
+    def _relax(self, strain) -> tuple:
+        """(N, -u) of a strain whose in-plane displacement u has relaxed: e = strain + sym grad u with int N : sym grad v = 0."""
         if self.xp.iscomplexobj(strain):   # the operators are real
-            return self._relaxed(strain.real) + 1j * self._relaxed(strain.imag)
+            (real, moved), (imaginary, moved_too) = self._relax(strain.real), self._relax(strain.imag)
+            return real + 1j * imaginary, moved + 1j * moved_too
+        return self._balanced(self._stress(strain))
+
+    def _balanced(self, stress) -> tuple:
+        """(stress - A : sym grad v, v) in equilibrium."""
         self.n_evaluations += 1
-        stress = self._stress(strain)
+        displacement = self._elements.in_plane_load(stress)
         if not self.n_in_plane:            # every in-plane dof held
-            return stress
-        displacement = self._solve(self._elements.in_plane_load(stress))
-        return stress - self._stress(self._elements.in_plane_strain(displacement))
+            return stress, displacement
+        displacement = self._solve(displacement)
+        return stress - self._stress(self._elements.in_plane_strain(displacement)), displacement
+
+    def loss_tension(self, tension):
+        if isinstance(self._loss, float):
+            return self._loss * tension
+        return _by_parts(lambda part: self._balanced(self._loss * part)[0], tension)
+
+    def _in_plane_mass(self, strain, tension, displacement) -> float:
+        return self._elements.in_plane_mass(displacement, self._density)
 
     def _condensed(self):
         """In-plane matrix of the unknowns of the film with source, the rest eliminated."""
@@ -298,9 +363,10 @@ class LineStretching(StretchingBase):
     """The stretching string / strip of a 1D model (per 1 m along y): the tension increase N is constant along each piece of
     film, N = c int 1/2 w'^2 dx with c = 1 / int dx / C (the compliances of the cells in series), C = Y / (1 - nu^2) per
     cell (no strain along y); 0 in a piece with a free end. pieces: [(first cell, last cell + 1, held at both ends)];
-    scale: physical = system x scale per line dof; free_full: line dof of each free system dof."""
+    scale: physical = system x scale per line dof; free_full: line dof of each free system dof; density [kg/m^2] and loss (loss
+    factor of the stretching) per cell."""
 
-    def __init__(self, dofs, free_full, scale, modulus, poisson, pieces):
+    def __init__(self, dofs, free_full, scale, modulus, poisson, pieces, density, loss):
         import scipy.sparse
         from ...fem.line_fem import line_evaluation_matrix
         from ...fem.quadrature import gauss_line
@@ -314,10 +380,16 @@ class LineStretching(StretchingBase):
         self._gradient, self._gradient_t = self._gradient_host, self._gradient_host.T.tocsr()
         piece = np.concatenate([np.full(last - first, index) for index, (first, last, _) in enumerate(pieces)])
         with np.errstate(divide='ignore'):
-            compliance = np.bincount(piece, weights=widths * (1.0 - poisson[cells] ** 2) / modulus[cells])
+            compliances = (1.0 - poisson[cells] ** 2) / modulus[cells]
+            compliance = np.bincount(piece, weights=widths * compliances)
         stiffness = np.where([held for _, _, held in pieces], 1.0 / compliance, 0.0)
         self._piece_host = np.repeat(piece, len(nodes))
         self._stiffness_host = stiffness
+        # the cells in series share N: the loss of a piece is the mean weighted by their compliance
+        self._loss_host = (stiffness * np.bincount(piece, weights=widths * compliances * loss[cells]))[self._piece_host]
+        self.lossy = bool(np.any(self._loss_host != 0.0))
+        self._loss = self._loss_host
+        self._cells = (piece, widths, compliances, density[cells], stiffness > 0.0)
         # (pieces, points) sums and their spread back over the points, each c_s weights
         rows = np.arange(self._piece_host.size)
         self._sum_host = scipy.sparse.csr_matrix((self._weights_host, (self._piece_host, rows)),
@@ -328,6 +400,7 @@ class LineStretching(StretchingBase):
     def place(self, xp) -> None:
         super().place(xp)
         self._piece, self._piece_stiffness = xp.asarray(self._piece_host), xp.asarray(self._stiffness_host)
+        self._loss = xp.asarray(self._loss_host)
         operators = (self._sum_host, self._gradient_host, self._gradient_host.T.tocsr())
         self._sum, self._gradient, self._gradient_t = (operators if xp is np
                                                        else [_device_csr(matrix) for matrix in operators])
@@ -341,9 +414,25 @@ class LineStretching(StretchingBase):
     def _gradient_matrix(self):
         return self._gradient_host
 
-    def _relaxed(self, strain):
+    def _relax(self, strain) -> tuple:
         self.n_evaluations += 1
-        return (self._piece_stiffness * _product(self._sum, strain[0]))[self._piece][None]
+        return (self._piece_stiffness * _product(self._sum, strain[0]))[self._piece][None], None
+
+    def loss_tension(self, tension):
+        return self._loss * tension
+
+    def _in_plane_mass(self, strain, tension, displacement) -> float:
+        """From u' = N / C - strain, u linear in a cell; pieces that are not held carry no N: left out."""
+        piece, widths, compliances, density, held = self._cells
+        extra = self.xp.asarray(np.repeat(compliances, len(strain[0]) // len(piece))) * tension[0] - strain[0]
+        extra = extra * self.weights
+        extra = np.asarray(extra.get() if hasattr(extra, 'get') else extra).reshape(len(piece), -1).sum(axis=1)
+        upper = np.cumsum(extra)                                      # u at the upper end of each cell, 0 at the piece's start
+        first = np.searchsorted(piece, np.arange(len(held)))
+        upper -= (upper - extra)[first][piece]
+        lower = upper - extra
+        squares = (np.abs(lower) ** 2 + np.abs(upper) ** 2 + np.real(lower * np.conj(upper))) / 3.0
+        return float(np.sum(squares * density * widths * held[piece]))
 
 
 # ---- products on triangles ----
@@ -402,6 +491,10 @@ class _Triangles:
     def material(self) -> np.ndarray:
         return np.concatenate([np.tile(group.material, group.n_points) for group in self.groups], axis=1)
 
+    def at_points(self, values) -> np.ndarray:
+        """Values per mesh element at the points."""
+        return np.concatenate([np.tile(values[group.elements], group.n_points) for group in self.groups])
+
     def gradient_matrix(self):
         """Host CSR (2 points, free dofs) of gradient()."""
         import scipy.sparse
@@ -449,6 +542,11 @@ class _Triangles:
                  for group, part in zip(self.groups, self._split(stress))]
         return self._sum_u @ self.xp.concatenate(loads)
 
+    def in_plane_mass(self, unknowns, density) -> float:
+        """int density |u|^2 over the elements with source."""
+        unknowns = self._extended(unknowns)
+        return sum(group.in_plane_mass(unknowns, density) for group in self.groups)
+
     # ---- the two halves of a force ----
     def stretch(self, w) -> tuple:
         """(in-plane load of A : eps, what relaxed_force needs again) of a real deflection."""
@@ -480,8 +578,9 @@ class _TriangleGroup:
         from ...fem.elements import barycentric, curved_elements, element_geometry, lagrange_basis, physical_gradients
         geometry = element_geometry(in_plane.mesh, elements, rule.points, in_plane.geometry_order)
         self.n_points, self.n_elements, self.n_nodes = len(rule.weights), len(elements), len(w_index)
-        self.material = material
+        self.material, self.elements = material, elements
         self.w_index = w_index
+        self._basis = lagrange_basis(in_plane.order, rule.points)[0]                        # (q, n)
         self.curved = bool(in_plane.geometry_order == 2 and curved_elements(in_plane.mesh, elements[:1])[0])
         if self.curved:
             gradients = physical_gradients(lagrange_basis(in_plane.order, rule.points)[1], geometry.inverse)
@@ -557,6 +656,14 @@ class _TriangleGroup:
             local = local * self.u_share
         slopes = self.slopes(local)                                                   # (d / dx or dy, u or v, k, m)
         return self.xp.stack((slopes[0, 0], slopes[1, 1], slopes[1, 0] + slopes[0, 1]))
+
+    def in_plane_mass(self, unknowns, density) -> float:
+        local = unknowns[self.u_at]
+        if self.u_share is not None:
+            local = local * self.u_share
+        values = self.xp.asarray(self._basis) @ local                                 # (u or v, q, m)
+        weights = self.xp.asarray(self.point_weights() * density[self.elements])
+        return float(((self.xp.abs(values) ** 2).sum(axis=0) * weights).sum())
 
     def in_plane_load(self, stress):
         """(2, n, m) local loads of a stress x scale (3, q, m)."""
