@@ -29,6 +29,7 @@ from .stress_measures import STRESS_MEASURES_2D, STRESS_MEASURES_3D
 
 INITIAL_VALUES, STATIC_EQUILIBRIUM = 'initial_values', 'static_equilibrium'
 INITIAL_STATES = (INITIAL_VALUES, STATIC_EQUILIBRIUM)   # = structural_dynamics.INITIAL_STATES
+JUMP_SHARE = 0.5             # of the largest initial speed: a change of velocity within one element that is a jump
 SUDDEN_SHARE = 1e-6          # of an input one step later: a smaller start value is round-off of its time function
 SUDDEN_TEMPERATURE = 1e-3    # [K] a smaller start value is round-off of the single-precision temperature field
 SUDDEN_STRAIN = 1e-9         # the same of a swelling strain
@@ -229,6 +230,40 @@ class NonlinearState(PointHolds):
         self._solved, self.time = True, start
         self.n_solves += 1
         self._record_probes(start, False)
+
+    def _tell_velocity_jump(self) -> None:
+        """One line when the initial velocity jumps within an element and rayleigh_beta meets it: there the damping
+        stress beta rho c^2 dv / h outweighs that of the impact itself, rho c dv / 2, where beta c / h > 1 / 2."""
+        beta = self.rayleigh[1]
+        if not self._initial_values or not beta > 0.0:
+            return
+        dofs = self._solid_dofs()
+        corners = dofs.element_dofs[:, :self.system.components + 1]
+        speeds = self._v.reshape(-1, self.system.components)
+        points = np.asarray(dofs.dof_points(), dtype=np.float64)
+        change, size = (np.linalg.norm(np.ptp(values[corners], axis=1), axis=1) for values in (speeds, points))
+        largest = float(np.linalg.norm(speeds, axis=1).max(initial=0.0))
+        if not change.max(initial=0.0) > JUMP_SHARE * largest:
+            return
+        rows = getattr(dofs, 'elements', None)   # 2D: the map of the solid elements alone
+        density, modulus = self._density, self._assembler.element_means(self._reference_moduli()[:, 0, 0])
+        if rows is not None:
+            density, modulus = density[rows], modulus[rows]
+        sizes = np.maximum(density, 0.0) * modulus   # (rho c)^2
+        stress = beta * modulus * change / size
+        found = (change > JUMP_SHARE * largest) & (stress > 0.5 * np.sqrt(sizes) * change) & (sizes > 0.0)
+        if not found.any():
+            return
+        worst = int(np.argmax(np.where(found, stress, 0.0)))
+        place = ', '.join(f'{value:.4g}' for value in points[corners[worst]].mean(axis=0))
+        model_check_of(self.domain).warn(
+            f'{self._label()}: the initial velocity jumps by {change[worst]:.3g} m/s within one element near ({place}) '
+            'm, between material that moves and material at rest (or a support)',
+            f'rayleigh_beta resists this jump at once with about {stress[worst]:.3g} Pa, a value that grows as the '
+            'mesh is refined, which takes energy out and throws the first steps (they are cut, above all with '
+            'contact). Set rayleigh_beta to 0 and damp the vibrations with generalized_alpha (rho_infinity below 1), '
+            'let the velocity change over several elements (an expression of the coordinates), or start at rest and '
+            'speed the part up by a short push', key=(self.name, 'velocity jump'))
 
     def _tell_sudden_start(self, start, end) -> None:
         """One line when inputs that are already there at the start hit a body at rest: nothing for those that begin at

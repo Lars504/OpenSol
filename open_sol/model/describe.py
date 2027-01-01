@@ -2199,9 +2199,10 @@ _RESULTS_NOTES = (
         'kills the run: show tells). A run that fails completely (invalid model, failed '
         "build, failed study: status 'failed') then raises RunError with .errors and the closed .results; 'partial' "
         "(failed sweep values), 'timeout' and 'cancelled' return: look at Results.status and Results.warnings first. "
-        "raise_on_failure=True raises for 'partial' too, False never (with out_dir a failed run returns with status "
-        "'failed'). Without out_dir a failed build raises its own exception (ModelError with .issues), a failed study "
-        'RunError(message, traceback, warnings), whatever raise_on_failure is; the text of a RunError ends with the '
+        "raise_on_failure=True raises for 'partial' too, False never for a failed study: its Results "
+        "come back with status 'failed', summary()['message'] and what was computed until then, with and without "
+        'out_dir. An invalid model or a failed build returns its report so only with out_dir; without, it raises its '
+        'own exception (ModelError with .issues), whatever raise_on_failure is. The text of a RunError ends with the '
         'warnings before the failure. Every failure whose only reason is too little free memory (host or GPU, refused '
         'by an estimate or run out) is also an open_sol.NotEnoughMemoryError (ModelMemoryError, RunMemoryError; a '
         "Python MemoryError too) with where ('host' | 'gpu'), needed_bytes (at least), available_bytes and total_bytes "

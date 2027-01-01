@@ -57,6 +57,12 @@ class ContactSearchStale(Exception):
     rigid sphere (the owner cuts the increment, whose start searches again)."""
 
 
+class ContactCrowded(ValueError):
+    """A contact node has more candidates at the searched state than its row holds; the pair's candidates are then of no
+    state, so it has to be searched again. At a converged state the settings of the pair are wrong; at a predicted one
+    the prediction may be (nonlinear_solid._refresh_contacts)."""
+
+
 def edge_basis(order, points) -> tuple:
     """(values (q, r), d / dxi (q, r), d2 / dxi2 (q, r)) of the 1D Lagrange basis on xi (any shape (q,)) in [0, 1],
     nodes (end 0, end 1[, midpoint])."""
