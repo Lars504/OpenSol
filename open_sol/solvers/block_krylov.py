@@ -18,31 +18,33 @@ from .host_direct import is_host_direct_factor
 #
 # The search (rows as in _HostKrylovSchur, whose Schur ordering and restart it takes): A V_p = V_{p+b} H with the block
 # row of H as residual, expanded b vectors at a time:
-#  - the start: the caller's vector with a random share and b - 1 seeded random ones, zero where the caller's is zero
-#    (rows outside the problem). Runs repeat digit by digit: nothing here is chosen from a clock (the machine profile
-#    is a file);
+#  - the start: S times the caller's vector with a random share and b - 1 seeded random ones, zero where the caller's is
+#    zero (rows outside the problem), and S again on the random vectors of a probe. All rows are then in the range of S,
+#    without the rough part of a random vector, on which K is 1e10 x the eigenvalue: what the search drops (a passed
+#    residual, the rounding between H and its symmetric part) would otherwise be that much larger in K x. Runs repeat
+#    digit by digit: nothing here is chosen from a clock (the machine profile is a file);
 #  - tests while the basis grows (_next_test), so it seldom fills and restarts;
 #  - the inner product: mass_product given, the map is S = (K - sigma M)^-1 M of a real symmetric / Hermitian pencil and
-#    the rows are M-orthonormal, in which S is self-adjoint: Ritz pairs by eigh, real rows of a real pencil. The Ritz
-#    vectors returned are S x / theta (read off the decomposition, no solve): in the range of S also where M is
-#    singular (a massless potential);
+#    the rows are M-orthonormal, in which S is self-adjoint: Ritz pairs by eigh, real rows of a real pencil;
+#  - the vectors returned are S x / theta (read off the decomposition, no solve: _purify): in the range of S also where
+#    M is singular (a massless potential);
 #  - the test itself (_limits). ARPACK asks |b y| <= tolerance max(eps^(2/3), |theta|): eps^(2/3) = 4e-11 is a number,
 #    theta of an elastic pencil is 1e-20 s^2, so there it passes any pair. Here that floor is relative to the largest
-#    theta. A tolerance above rounding counts only where the basis is full and the search would restart (when ARPACK
-#    tests); with rows left it goes on to rounding, for a few solves. The error of an eigenvalue is
-#    |theta error| / theta^2 = tolerance |lambda - sigma|, so a linewidth is wrong by the tolerance x |lambda - sigma| /
-#    Im lambda, about the tolerance x Q, and nothing here knows Q;
+#    theta. What a caller feels is a pair's own equation: |K x - lambda M x| / |lambda M x| is about |b y| / |theta| for
+#    x = S x / theta, whatever the size of K. A tolerance above rounding counts only where the basis is full and the
+#    search would restart (when ARPACK tests); with rows left it goes on to rounding, for a few solves. The error of an
+#    eigenvalue is |theta error| / theta^2 = tolerance |lambda - sigma|, so a linewidth is wrong by the tolerance x
+#    |lambda - sigma| / Im lambda, about the tolerance x Q, and nothing here knows Q;
 #  - two bounds of rounding end the search earlier: eps |theta_1|, the error of the decomposition itself, and for a
-#    self-adjoint S an eigenvalue error |b y|^2 / gap <= eps |theta| with a vector error |b y| / gap <= 1.5e-8
-#    (sqrt(eps min(|theta|, gap) gap) meets both). gap: to the nearest theta farther than
-#    |b y| and sqrt(eps) |theta|. Closer ones are a cluster (copies of a degenerate pair, split by the rounding of the
-#    solves), whose Ritz values share the bound of its outer gap;
+#    self-adjoint S an eigenvalue error |b y|^2 / gap <= eps |theta|, with |b y| <= OWN_RESIDUAL |theta|. gap: to the
+#    nearest theta farther than |b y| and sqrt(eps) |theta|. Closer ones are a cluster (copies of a degenerate pair,
+#    split by the rounding of the solves), whose Ritz values share the bound of its outer gap;
 #  - complex symmetric K, M (symmetric_mass): the same bound for the quotient x^T M S x / x^T M x, which replaces the
 #    Ritz value of an answer (read off the residual, no solve). x^T M x can be small beside |x| |M x|: the bound is
 #    tightened by that ratio (_spread).
-#  - the first of them is relative to the 2-norm of a whole vector. A general map on vectors whose parts have different
-#    units (u, omega u) loses the digits of the small part there: such a caller searches the scaled map
-#    (arpack_shift_invert.field_sizes). An M-orthonormal search has no such units.
+#  - sizes: a general map is searched in the 2-norm of its vectors, which means nothing where edge and node values, u
+#    and omega u, or elements of very different size stand side by side: the small part loses its digits. Callers pass
+#    the sizes of their unknowns (arpack_shift_invert.mass_sizes, field_sizes). An M-orthonormal search has no units.
 # Ritz values of a general map come from the ordered Schur form, never from eig(H): LAPACK's balancing ruins the vectors
 # of a decaying H (Watkins 2006; residuals 1e-3 in place of 1e-7 on a 3D light search).
 #
@@ -71,14 +73,12 @@ COLUMN_SHARE = {'superlu': (0.30, 0.40), 'mumps': (0.15, 0.26), 'pardiso': (0.20
 CACHED_FACTOR_BYTES = 64 * 2 ** 20        # a smaller factor sits in the processor's cache: reading it costs less
 PROBE_SHARE = 1e-2         # a probe that had to restart: the residual at which its best theta outside is known
 BASIS_MARGIN = 1.25        # basis rows / expected applications
+OWN_RESIDUAL = 1e-11       # |K x - lambda M x| / |lambda M x| that a self-adjoint search may leave
 WORK_BLOCKS = 7            # blocks alive beside the basis: product, turned rows, three of M rows, a solve's two copies
 NEGLIGIBLE_THETA = 1e-10   # algebraic order: |theta| / |theta_1| below which a pair needs no accuracy (a null space)
 _EPS = float(np.finfo(np.float64).eps)
 _CLUSTER = math.sqrt(_EPS)   # relative distance of values taken for copies of one
 _PURIFIED = 1e-3           # |S x - theta x| / |theta| up to which S x / theta replaces x
-_VECTOR_RESIDUAL = 1e-11
-_HIDDEN = 1e-13            # eps |theta_1| / |theta| from which on a pair is refined (_refined)
-_BESIDE = 1e-9             # its shift, relative to theta: more than copies are apart, less than other values
 _ORTHOGONAL_PASSES = 6
 _KEPT_SHARE = 0.5          # |w after|^2 / |w before|^2 of a last projection
 _INDEPENDENT = 0.1         # smallest eigenvalue of the scaled Gram matrix that needs no further pass
@@ -584,35 +584,15 @@ class BlockKrylovSchur(_HostKrylovSchur):
             cluster = np.maximum(estimates, _CLUSTER * sizes)
             gap = np.min(np.where(apart > cluster[:, None], apart, largest), axis=1)
             limits = np.maximum(limits, np.minimum(np.sqrt(eps * np.minimum(sizes, gap) * gap / self._spread),
-                                                   _VECTOR_RESIDUAL * sizes))
+                                                   OWN_RESIDUAL * sizes))
         if self.algebraic:   # the null space of the operator beside too few positive theta
             limits[sizes <= NEGLIGIBLE_THETA * largest] = NEGLIGIBLE_THETA * largest
         return limits
 
     def _pairs(self, values, turned, ritz):
         """(theta, vectors) of the Ritz pairs `ritz`."""
-        values, coefficients = self._refined(values, turned @ ritz)
+        coefficients = turned @ ritz
         return values, self._purify(self._vectors(coefficients), values, self._coupling(self.size) @ coefficients)
-
-    def _refined(self, values, coefficients) -> tuple:
-        """(theta, basis coefficients) of a general map after one step of inverse iteration on H, where eps |theta_1|,
-        the rounding of LAPACK's Schur form, counts beside a theta (a mode next to the shift). The rows of H are as
-        graded as its thetas, and elimination with pivots keeps the digits of the small ones."""
-        sizes = np.abs(values)
-        largest = float(np.max(np.abs(self._values), initial=0.0))
-        chosen = np.flatnonzero((_EPS * largest > _HIDDEN * sizes) & (sizes > NEGLIGIBLE_THETA * largest))
-        if self.mass_product is not None or not chosen.size:
-            return values, coefficients
-        projected = self.hessenberg[:self.size, :self.size]
-        scale = 1.0 / np.maximum(np.max(np.abs(projected), axis=1), np.finfo(np.float64).tiny)
-        values, coefficients = np.array(values, dtype=np.complex128), np.array(coefficients, dtype=np.complex128)
-        for index in chosen:   # beside theta: its copies are magnified alike, each answer keeps its own mixture
-            shifted = projected - values[index] * (1.0 + _BESIDE) * np.eye(self.size)
-            found = np.linalg.solve(scale[:, None] * shifted, scale * coefficients[:, index])
-            found /= np.linalg.norm(found)
-            coefficients[:, index] = found
-            values[index] = np.vdot(found, projected @ found)
-        return values, coefficients
 
     def _purify(self, vectors, values, tails):
         """S x / theta = x + Q^T tail / theta in place of the Ritz vectors x (module header), Q the residual rows, where
@@ -629,7 +609,7 @@ class BlockKrylovSchur(_HostKrylovSchur):
         where a small x^T M x asks for a smaller residual (_spread, the next test tells)."""
         if self.symmetric_mass is None:
             return self._pairs(values, turned, ritz)
-        values, coefficients = self._refined(values, turned @ ritz)
+        coefficients = turned @ ritz
         vectors, tails = self._vectors(coefficients), self._coupling(self.size) @ coefficients
         weighted = self.symmetric_mass(vectors)
         products = np.sum(vectors * weighted, axis=0)
