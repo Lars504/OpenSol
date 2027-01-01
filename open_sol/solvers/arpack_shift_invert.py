@@ -522,6 +522,25 @@ def field_sizes(matvec, fields, start) -> np.ndarray:
     return np.sqrt(sizes)[fields]
 
 
+def mass_sizes(mass, stiffness=None):
+    """(n,) sizes of the unknowns for a search of a general map (K - sigma M)^-1 M: |M_ii|^-1/2, so that the 2-norm of
+    its vectors is the one of M (edge and node values, translations and rotations, elements of very different size);
+    massless unknowns by |K_ii| on the same scale. None where M has no diagonal entry. mass: scipy sparse or (n,)."""
+    def diagonal(matrix):
+        return np.abs(matrix.diagonal() if hasattr(matrix, 'tocsr') else np.asarray(matrix))
+    weights = diagonal(mass)
+    massive = weights > 0.0
+    if not massive.any():
+        return None
+    if not massive.all():
+        replaced = np.zeros_like(weights) if stiffness is None else diagonal(stiffness)
+        both = massive & (replaced > 0.0)
+        scale = float(np.median(weights[both] / replaced[both])) if both.any() else 0.0
+        weights = np.where(massive, weights, scale * replaced)
+        weights[weights <= 0.0] = float(np.median(weights[massive]))
+    return 1.0 / np.sqrt(weights)
+
+
 def device_arnoldi_fits(n_unknowns, basis_size, host_matvec=False) -> bool:
     """True when eigs runs the device Krylov-Schur for a basis of basis_size (CPU, estimators too): n_unknowns >=
     DEVICE_ARNOLDI_MIN_RATIO x (basis + 1), around a host matvec also n (basis + 1) >= HOST_MATVEC_DEVICE_MIN_ENTRIES."""
@@ -1131,7 +1150,8 @@ class ArpackShiftInvertSolver:
                 kind = 'complex symmetric' if symmetric else 'general'
                 theta, vectors, search, converged = self._block_search(
                     self._block_for(factor, n_unknowns, n_wanted, kind, True), apply_block, n_unknowns, n_wanted,
-                    start_vector, kind=kind, symmetric_mass=symmetric_mass if symmetric else None)
+                    start_vector, kind=kind, symmetric_mass=symmetric_mass if symmetric else None,
+                    sizes=mass_sizes(pencil.mass, pencil.diagonals[0]))
                 applications = n_unknowns if search is None else search.applications
         except CudssAccuracyError as exc:   # a refreshed factor's deferred check missed in its first solve
             release_factor(factor)
@@ -1159,7 +1179,7 @@ class ArpackShiftInvertSolver:
 
     @timed(SEARCH)
     def eigs(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0, max_restarts=MAX_RESTARTS,
-             default_basis=0, device_matvec=None, real=False, single_basis=False):
+             default_basis=0, device_matvec=None, real=False, single_basis=False, sizes=None):
         """(theta, host vectors, operator applications, converged) of the n_wanted largest-|theta| eigenpairs of the
         linear map `matvec` (numpy complex128, n_unknowns), every copy of a degenerate one included, tolerance =
         max(node, tolerance_floor), at most max_restarts restarts, basis = the node's subspace_size, else default_basis,
@@ -1169,7 +1189,8 @@ class ArpackShiftInvertSolver:
         (matvec real -> real, start_vector real): real rows on the host (one real solve per application instead of two);
         the device path stays complex (matvec then gets complex vectors). single_basis: the
         device Krylov-Schur keeps a complex64 basis (eigs_device; the host ignores it), refused (ValueError) on every
-        path when the tolerance is below SINGLE_BASIS_MIN_TOLERANCE."""
+        path when the tolerance is below SINGLE_BASIS_MIN_TOLERANCE. sizes (host searches): of the unknowns
+        (mass_sizes, field_sizes), the search measures its vectors divided by them."""
         _check_single_basis(single_basis, max(self.tolerance, float(tolerance_floor)))
         basis_size = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size, default_basis)
         if ((device_matvec is not None or self.device_arnoldi)
@@ -1180,7 +1201,7 @@ class ArpackShiftInvertSolver:
                 matvec_on_host=device_matvec is None, single_basis=single_basis)
             return theta, vectors, applications, converged
         return self._host_eigs(matvec, n_unknowns, n_wanted, start_vector, tolerance_floor, max_restarts,
-                               default_basis, real=real)
+                               default_basis, real=real, sizes=sizes)
 
     @timed(SEARCH)
     def eigs_resumable(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0,
@@ -1205,14 +1226,14 @@ class ArpackShiftInvertSolver:
         return theta, vectors, applications, converged, None
 
     def _host_eigs(self, matvec, n_unknowns, n_wanted, start_vector, tolerance_floor, max_restarts, default_basis,
-                   real=False):
+                   real=False, sizes=None):
         """eigs on the host: the search of block_krylov, one vector at a time in a basis of arnoldi_basis_size (real:
         real rows)."""
         from . import block_krylov
         block = 1 if block_krylov.block_search_fits(n_wanted, 1, n_unknowns) else 0
         theta, vectors, search, converged = self._block_search(
             block, block_krylov.one_by_one(matvec), n_unknowns, n_wanted, start_vector, tolerance_floor, max_restarts,
-            default_basis, dtype=np.float64 if real else np.complex128, spare=False)
+            default_basis, dtype=np.float64 if real else np.complex128, spare=False, sizes=sizes)
         return theta, vectors, n_unknowns if search is None else search.applications, converged
 
     @timed(SEARCH)
@@ -1255,12 +1276,13 @@ class ArpackShiftInvertSolver:
     @timed(SEARCH)
     def eigs_host(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0,
                   max_restarts=MAX_RESTARTS, default_basis=0, resume=None, reserve_basis=0, judge=None, factor=None,
-                  block_matvec=None):
+                  block_matvec=None, sizes=None):
         """eigs_device on the host (block_krylov, numpy matvec): the same 5-tuple, so a widening resumes the last
         decomposition (state None: a tiny problem, solved as a dense matrix).
         judge: a judge of solvers/wanted_pairs decides at every restart instead of the tolerance and keeps the pairs
         (theta and vectors None here; ValueError below that size). block_matvec, factor: matvec of several vectors, host
-        (n, b) -> (n, b), and the factor it solves with: solved together where that is cheaper."""
+        (n, b) -> (n, b), and the factor it solves with: solved together where that is cheaper. sizes: as eigs (the same
+        ones on a resume; not with a judge)."""
         if judge is None:
             from . import block_krylov
             if resume is not None and not block_krylov.block_search_fits(n_wanted, resume.block, n_unknowns):
@@ -1270,7 +1292,7 @@ class ArpackShiftInvertSolver:
                 factor if block_matvec is not None else None, n_unknowns, n_wanted, complex_values=True)
             theta, vectors, search, converged = self._block_search(
                 block, block_krylov.one_by_one(matvec) if block_matvec is None else block_matvec, n_unknowns, n_wanted,
-                start_vector, tolerance_floor, max_restarts, default_basis, resume=resume)
+                start_vector, tolerance_floor, max_restarts, default_basis, resume=resume, sizes=sizes)
             applications = n_unknowns if search is None else search.applications - before
             return theta, vectors, applications, converged, search
         basis_size = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size, default_basis)
@@ -1307,9 +1329,9 @@ class ArpackShiftInvertSolver:
 
     def _block_search(self, block, apply_block, n_unknowns, n_wanted, start_vector, tolerance_floor=0.0,
                       max_restarts=MAX_RESTARTS, default_basis=0, resume=None, mass_product=None, dtype=np.complex128,
-                      kind='general', spare=True, **options):
+                      kind='general', spare=True, sizes=None, **options):
         """(theta, host vectors, the search, converged) of a block_krylov.BlockKrylovSchur, counted; block 0: of the
-        dense matrix, no search."""
+        dense matrix, no search. sizes: of the unknowns of a general map (eigs)."""
         from . import block_krylov
         start = time.perf_counter()
         search, before = resume, 0 if resume is None else resume.applications
@@ -1333,7 +1355,7 @@ class ArpackShiftInvertSolver:
                     search = block_krylov.BlockKrylovSchur(
                         apply_block, n_unknowns, n_wanted, block, basis_size,
                         max(self.tolerance, float(tolerance_floor)), start_vector, mass_product=mass_product,
-                        dtype=dtype, **options)
+                        dtype=dtype, sizes=sizes, **options)
                 else:
                     search.widen(n_wanted, basis_size)
                 theta, vectors, converged = search.run(int(max_restarts))

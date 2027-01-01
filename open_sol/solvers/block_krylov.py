@@ -75,6 +75,7 @@ WORK_BLOCKS = 7            # blocks alive beside the basis: product, turned rows
 NEGLIGIBLE_THETA = 1e-10   # algebraic order: |theta| / |theta_1| below which a pair needs no accuracy (a null space)
 _EPS = float(np.finfo(np.float64).eps)
 _CLUSTER = math.sqrt(_EPS)   # relative distance of values taken for copies of one
+_PURIFIED = 1e-3           # |S x - theta x| / |theta| up to which S x / theta replaces x
 _ORTHOGONAL_PASSES = 6
 _KEPT_SHARE = 0.5          # |w after|^2 / |w before|^2 of a last projection
 _INDEPENDENT = 0.1         # smallest eigenvalue of the scaled Gram matrix that needs no further pass
@@ -241,7 +242,20 @@ class BlockKrylovSchur(_HostKrylovSchur):
     that goes on for more pairs (widen)."""
 
     def __init__(self, apply_block, n_unknowns, n_wanted, block, basis_size, tolerance, start_vector,
-                 mass_product=None, dtype=np.complex128, symmetric_mass=None, algebraic=False, takes_rows=False):
+                 mass_product=None, dtype=np.complex128, symmetric_mass=None, algebraic=False, takes_rows=False,
+                 sizes=None):
+        if sizes is not None:   # the search of D^-1 S D, D = sizes, whose mass is D M D
+            if mass_product is not None:
+                raise ValueError('a self-adjoint search measures its vectors by M: no sizes')
+            sizes, inner, inner_mass = np.asarray(sizes, dtype=np.float64)[:, None], apply_block, symmetric_mass
+
+            def apply_block(rows):
+                return inner(sizes * rows) / sizes
+            if inner_mass is not None:
+                def symmetric_mass(rows):
+                    return sizes * inner_mass(sizes * rows)
+            start_vector = None if start_vector is None else np.asarray(start_vector).reshape(-1) / sizes[:, 0]
+        self.sizes = sizes
         self.apply_block, self.mass_product, self.symmetric_mass = apply_block, mass_product, symmetric_mass
         self.n_unknowns, self.block, self.dtype = int(n_unknowns), int(block), np.dtype(dtype)
         self.algebraic, self.takes_rows = bool(algebraic), bool(takes_rows) or mass_product is None
@@ -256,6 +270,7 @@ class BlockKrylovSchur(_HostKrylovSchur):
         self._random = np.random.default_rng(_BREAKDOWN_SEED)
         self.basis = self.hessenberg = None
         self._mass_blocks = []   # [(first row, M x rows)] of the last two blocks, with a mass_product
+        self._dropped = []       # [(block rows, their coefficients of the leading columns)]: residuals of a _probe
         self._held = np.ones(self.n_unknowns, dtype=bool)
         self._spread = 1.0       # largest |x| |M x| / |x^T M x| of the answer (symmetric_mass)
         self.widen(n_wanted, basis_size)
@@ -373,7 +388,9 @@ class BlockKrylovSchur(_HostKrylovSchur):
         if self.mass_product is None:   # its leading columns are the `keep` largest in any order: the wanted ones first
             schur, turned, _ = self._sorted_schur(self.n_wanted)
         self.keep = first = self._leading if self.mass_product is None else self.n_wanted
+        residual = self.basis[self.size:self.size + self.block].copy(), (self._coupling(self.size) @ turned)[:, :first]
         self._truncate(schur, turned, np.zeros((self.block, turned.shape[1])))
+        self._dropped.append(residual)   # no part of the search any more, but of S x (_purify)
         self.keep, self._mass_blocks = keep, []
         self._append(self._random_rows(self.block) * self._held, first)
         self._locked = values
@@ -521,6 +538,7 @@ class BlockKrylovSchur(_HostKrylovSchur):
         keep = self.keep
         if self.mass_product is None:
             self.keep = self._leading
+        self._dropped = [(rows, coefficients[:, :self.keep]) for rows, coefficients in self._residuals(unitary)[1:]]
         super()._truncate(schur, unitary, residual_row)
         self.keep = keep
 
@@ -560,23 +578,40 @@ class BlockKrylovSchur(_HostKrylovSchur):
             limits[sizes <= NEGLIGIBLE_THETA * largest] = NEGLIGIBLE_THETA * largest
         return limits
 
+    def _residuals(self, coefficients) -> list:
+        """[(block rows R, C)] with S x - theta x = sum R^T C for the Ritz vectors x = V coefficients: of the
+        decomposition, then of the pairs locked by each _probe. A self-adjoint search takes theta from a symmetric H,
+        which holds the part of R inside the basis already."""
+        parts = [(self.basis[self.size:self.size + self.block], self._coupling(self.size) @ coefficients)]
+        for rows, locked in self._dropped:
+            if self.mass_product is not None:
+                basis = self.basis[:self.size]
+                rows = rows - np.conj(np.conj(self._products(rows)) @ basis.T) @ basis
+            parts.append((rows, locked @ coefficients[:locked.shape[1]]))
+        return parts
+
     def _pairs(self, values, turned, ritz):
         """(theta, vectors) of the Ritz pairs `ritz`."""
         coefficients = turned @ ritz
-        vectors = self._vectors(coefficients)
-        if self.mass_product is not None:   # S x / theta
-            large = np.abs(values) > NEGLIGIBLE_THETA * float(np.max(np.abs(values), initial=0.0))
-            coupling = self._coupling(self.size) @ coefficients[:, large] / values[large]
-            for start, stop in _column_chunks(self.n_unknowns, self.size):
-                vectors[start:stop, large] += self.basis[self.size:self.size + self.block, start:stop].T @ coupling
-        return values, vectors
+        return values, self._purify(self._vectors(coefficients), values, self._residuals(coefficients))
+
+    def _purify(self, vectors, values, residuals):
+        """S x / theta in place of the Ritz vectors x (module header), where the residual is small beside theta."""
+        sizes = np.maximum(np.abs(values), np.finfo(np.float64).tiny)
+        small = sum(np.linalg.norm(coefficients, axis=0) for _, coefficients in residuals) <= _PURIFIED * sizes
+        scale = np.where(small, 1.0 / np.where(small, values, 1.0), 0.0)
+        for start, stop in _column_chunks(self.n_unknowns, self.size):
+            for rows, coefficients in residuals:
+                vectors[start:stop] += rows[:, start:stop].T @ (coefficients * scale)
+        return vectors if self.sizes is None else np.multiply(vectors, self.sizes, out=vectors)
 
     def _answer(self, values, turned, ritz, estimates):
         """The pairs that all passed the test; with a symmetric_mass the quotients x^T M S x / x^T M x as theta, or None
         where a small x^T M x asks for a smaller residual (_spread, the next test tells)."""
-        values, vectors = self._pairs(values, turned, ritz)
         if self.symmetric_mass is None:
-            return values, vectors
+            return self._pairs(values, turned, ritz)
+        coefficients = turned @ ritz
+        vectors, residuals = self._vectors(coefficients), self._residuals(coefficients)
         weighted = self.symmetric_mass(vectors)
         products = np.sum(vectors * weighted, axis=0)
         spread = float(np.max(np.linalg.norm(vectors, axis=0) * np.linalg.norm(weighted, axis=0)
@@ -585,8 +620,8 @@ class BlockKrylovSchur(_HostKrylovSchur):
             self._spread = 2.0 * spread   # its next vectors differ a little
             if not np.all(estimates <= self._limits(self._values, values, estimates)):
                 return None
-        tail = self.basis[self.size:self.size + self.block].T @ (self._coupling(self.size) @ (turned @ ritz))
-        return values + np.sum(weighted * tail, axis=0) / products, vectors
+        quotients = values + sum(np.sum((rows @ weighted) * shares, axis=0) for rows, shares in residuals) / products
+        return quotients, self._purify(vectors, values, residuals)
 
     def _vectors(self, coefficients):
         coefficient_rows = np.ascontiguousarray(coefficients.T)
