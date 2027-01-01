@@ -40,12 +40,7 @@ NONLINEAR_OPTICS_GOALS = GoalTable(
           'light both ways. `flux_monitor` of the harmonic channel on each side gives the harmonic power, `mode_monitor` '
           'there its share in each diffraction order. `surface_chi2` is for metals, `sheet_nonlinearity` for 2D '
           'materials. In 3D a cell with periodic ports cannot generate harmonics yet.',
-<<<<<<< HEAD
           ('em/second_harmonic_metasurface', 'em/analytic_nlfd_surface_chi2_grazing', 'em/analytic_nlfd_sheet_shg_thg')),
-=======
-          ('em/second_harmonic_metasurface', 'em/analytic_nlfd_surface_chi2_grazing',
-           'em/analytic_nlfd_sheet_shg_thg')),
->>>>>>> wt/tplphys
      Goal('shg_design', 'Find the shape or the poling that makes the most second harmonic (inverse design)',
           (GoalStep(_PLANAR, (OPTIMIZATION_STUDY,),
                     ('harmonic_channel', 'chi2_medium', 'line_source', 'adjoint_objective', 'design_region',
