@@ -52,6 +52,7 @@ from .definition_magnetostatics import external_field_mirror_issues, mirror_plan
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_unset import AC_UNSET_VALUES
+from .definition_windings import winding_feature
 from .definition_winding_capacitance import (WINDING_CAPACITANCE, WINDING_CAPACITANCE_FEATURE,
                                              WINDING_CAPACITANCE_MATRIX, WINDING_CAPACITANCE_MATRIX_FEATURE,
                                              WINDING_CAPACITANCE_SCALARS_HELP, winding_capacitance_scalar_names)
@@ -1359,6 +1360,7 @@ MAGNETIC_AC_3D_FEATURES = (
     external_circuit_feature(_DEVICE_FEATURES, _GRIDS, analyses=('harmonic',)),
     core_loss_feature(_GRIDS, False, 'W', 'time averages in W'),
     impedance_matrix_feature(_GRIDS, False),
+    winding_feature(_GRIDS, False),
     WINDING_CAPACITANCE,
     WINDING_CAPACITANCE_MATRIX,
     laminated_core_feature(_GRIDS, three_d=True),

@@ -202,7 +202,7 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
             self._hall = hall if hall.active else None
         self.carrier_n = self.vt * self._face_sum_of(self._carrier_weights(self.mobility_n, 0))
         self.carrier_p = self.vt * self._face_sum_of(self._carrier_weights(self.mobility_p, 1))
-        self.bound_charge = self._polarization_charge()
+        self.bound_charge = self._polarization_charge(materials)
         # field_dependent_mobility: a node saturates when every semiconductor element at it has the feature (values:
         # their means); mu0 = c / (V_T sum of the edge weights), E = V_T |du| / edge length
         inputs = self.saturation_inputs[:, elements]
@@ -242,13 +242,16 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
             if active:
                 raise ValueError(f'{self.label()}: {name} takes one mobility, not {reason}')
 
-    def _polarization_charge(self):
-        """Bound charge [C/m] per site of the element polarisation P, sum over K of |K| P . grad phi_i (weak -div P: its
-        sum is 0, the sheet charge P . n lies on the nodes where P ends), or None without one.
-        compensated_polarization: a surface charge cancels P . n on every edge of the polar elements without a polar
-        element behind it (|K| P . grad phi_k more on both nodes of an edge opposite node k). Planar meshes."""
+    def _polarization_charge(self, materials):
+        """Bound charge [C/m; C] per site of the element polarisation P (stress + pyroelectric), sum over K of |K| P .
+        grad phi_i (weak -div P: its sum is 0, the sheet charge P . n lies on the nodes where P ends), or None without
+        one. compensated_polarization, of the stress part (planar meshes): a surface charge cancels P . n on
+        every edge of the polar elements without a polar element behind it (|K| P . grad phi_k more on both nodes of an edge opposite node k)."""
+        rising = self._pyroelectric_polarization(materials, self.gradients.shape[2])
+        thermal = None if rising is None else self._site_sum(self.lumped.sum(axis=1)[:, None] * np.einsum(
+            'mc,mkc->mk', rising[:, self.elements].T, self.gradients))
         if self.polarization is None:
-            return None
+            return thermal
         vector = self.polarization[:, self.elements].T
         area = self.lumped.sum(axis=1)
         local = area[:, None] * np.einsum('mc,mkc->mk', vector, self.gradients)
@@ -259,7 +262,7 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
             local = local.copy()
             for edge, nodes in enumerate(self._local_edge_nodes):
                 local[:, nodes] += ends[:, edge, None]
-        return self._site_sum(local)
+        return self._site_sum(local) + (0.0 if thermal is None else thermal)
 
     def element_heat(self, site_heat):
         """Heat density [W/m^3] per mesh element of heat_power's site values [W/m; W]: each site's heat spread over the
@@ -296,6 +299,12 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
             member |= (own == 1) & (np.bincount(facets.ravel(), minlength=count) == 1) & ~self._mirrored_facets(nodes)
         sites = nodes[member].ravel()
         return sites, np.full(sites.size, -1), areas[member].ravel(), np.ones(sites.size)
+
+    def _feature_volumes(self, mask, values=None):
+        """DriftDiffusionCore._feature_volumes with the lumped shares of the selected semiconductor elements."""
+        selected = np.asarray(mask, dtype=bool)[self.elements] & self.semiconductor_elements
+        shares = self.lumped if values is None else self.lumped * values[self.elements][:, None]
+        return self._site_sum(np.where(selected[:, None], shares, 0.0))
 
     def _element_facets(self):
         """(facet per (element, opposite corner), (facets, corners - 1) sites, P1 area shares): the mesh edges here."""
@@ -338,6 +347,45 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         weight = np.broadcast_to(self.semiconductor_elements[:, None], normal.shape).astype(np.float64)
         counts = self._face_sum_of(weight)
         return np.where(counts > 0.0, self._face_sum_of(normal * weight) / np.maximum(counts, 1.0), 0.0)
+
+    # --- field of a site (surface_states: field-assisted release of bulk traps) --------------------
+
+    def site_field_faces(self, sites):
+        """DriftDiffusionCore.site_field_faces on elements: (sites, faces of the semiconductor elements around them, and
+        per such face the vectors w (dim, faces) [1/m] of its lower / upper site): grad psi of a site, the mean of its
+        semiconductor elements weighted with their volume, is the sum over its faces of w V_T (u_hi - u_lo) (a constant
+        psi has no gradient, so the differences to the neighbours are enough)."""
+        touched = np.zeros(self.n_cells, dtype=bool)
+        touched[sites] = True
+        around = np.flatnonzero(self.semiconductor_elements & touched[self.element_sites].any(axis=1))
+        corner_sites, edges = self.element_sites[around], self.element_faces[around]
+        volume = self.lumped[around].sum(axis=1)
+        total = np.bincount(corner_sites.ravel(), np.repeat(volume, self._corners), self.n_cells)
+        faces, position = np.unique(edges, return_inverse=True)
+        position = position.ravel()
+        first, second = np.array(self._local_edge_nodes).T
+        first_is_lo = (corner_sites[:, first] == self.face_lo[edges])[:, :, None]
+        weighted = volume[:, None, None] * self.gradients[around]   # |K| grad phi of the corners
+        of_hi = np.where(first_is_lo, weighted[:, second], weighted[:, first])
+        of_lo = np.where(first_is_lo, weighted[:, first], weighted[:, second])
+        vectors = [np.stack([np.bincount(position, part[:, :, axis].ravel(), faces.size)
+                             for axis in range(part.shape[2])]) for part in (of_hi, -of_lo)]
+        return sites, faces, vectors[0] / total[self.face_lo[faces]], vectors[1] / total[self.face_hi[faces]]
+
+    def site_field(self, data, u):
+        """(gradient (dim, sites of the mesh), |grad psi| [V/m] per site) of site_field_faces data."""
+        sites, faces, at_lo, at_hi = data
+        lo, hi = self.face_lo[faces], self.face_hi[faces]
+        step = self.vt * (u[hi] - u[lo])
+        gradient = np.stack([np.bincount(lo, lower * step, self.n_cells) + np.bincount(hi, upper * step, self.n_cells)
+                             for lower, upper in zip(at_lo, at_hi)])
+        return gradient, np.sqrt(np.sum(gradient[:, sites] ** 2, axis=0))
+
+    def _along_field(self, data, gradient):
+        """DriftDiffusionCore._along_field of the element means."""
+        _, faces, at_lo, at_hi = data
+        return tuple(self.vt * np.einsum('df,df->f', gradient[:, side[faces]], vectors)
+                     for side, vectors in ((self.face_lo, at_lo), (self.face_hi, at_hi)))
 
     # --- element-based field generation ---------------------------------------------------
 
@@ -533,10 +581,10 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         for name in NODAL_OUTPUTS:
             nodal[name] = np.zeros(mesh.n_points)
             nodal[name][self.nodes] = site_values[name]
-        if self.geiger is not None:
-            for name, values in self.geiger.report.fields().items():
-                nodal[name] = np.zeros(mesh.n_points)
-                nodal[name][self.nodes] = values
+        more = {**({} if self.geiger is None else self.geiger.report.fields()), **self.bulk_trap_fields()}
+        for name, values in more.items():
+            nodal[name] = np.zeros(mesh.n_points)
+            nodal[name][self.nodes] = values
 
         sites, semiconductor = self.element_sites, self.semiconductor_elements
         field = -np.einsum('mk,mkc->mc', psi[sites], self.gradients)
@@ -570,9 +618,14 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         # element R = lumped-weighted mean of the node rates: its integral is the sum the continuity rows use
         recombination = np.where(semiconductor, (lumped * rate[sites]).sum(axis=1) / lumped.sum(axis=1), 0.0)
         # space charge: the element's own doping + the node means of P - N and of the ionisation deficit (N_D+ - N_A-)
-        # - (N_D - N_A) (0 with full ionisation)
+        # - (N_D - N_A) (0 with full ionisation), by the lumped shares: its integral is the charge of the Poisson rows
         node_charge = site_values['charge_density'] - self.doping
-        element_density = np.where(semiconductor, node_charge[sites].mean(axis=1), 0.0)
+        share = lumped / lumped.sum(axis=1)[:, None]
+        element_density = np.where(semiconductor, (share * node_charge[sites]).sum(axis=1), 0.0)
+        if self.bulk_trap_features:   # the traps of a feature in its own elements alone
+            for feature, _, charge in self.surfaces.bulk_charges(self, self.trap_occupation):
+                element_density += np.where(semiconductor & feature.mask[self.elements],
+                                            (share * charge[sites]).sum(axis=1) / ELEMENTARY_CHARGE, 0.0)
         doping = np.where(semiconductor, self.element_doping[0, self.elements] - self.element_doping[1, self.elements],
                           0.0)
         local = {'net_doping': doping, 'space_charge': ELEMENTARY_CHARGE * (element_density + doping),

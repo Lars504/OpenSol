@@ -49,7 +49,7 @@ _REJECT_FLOOR = 0.1          # smallest shrink factor of a rejected step
 _NEWTON_SHRINK = 0.25        # step factor after a Newton failure
 _MIN_STEP_FRACTION = 1e-9    # the run fails below this fraction of max_step
 _LAND_FRACTION = 1e-9        # a step within this fraction of the target lands on it
-_AUTO_DENSITY_FRACTION = 1e-6   # absolute_density 0: this fraction of the core's scale (largest doping or n_i)
+_AUTO_DENSITY_FRACTION = 1e-6   # absolute_density 0: this fraction of core.scale or of the trap density
 _PREDICTED_SHARE = 0.5       # Newton iterations from the extrapolated guess before the step retries from the last state
 
 
@@ -138,7 +138,7 @@ class _Point:
     carrier_reactions: tuple = None   # (electron, hole) carrier-row reactions per contact (scaled)
     rate: np.ndarray = None
     reaction_rate: np.ndarray = None
-    traps: np.ndarray = None          # interface traps: occupation per entry and its rate [1/s] (surface_states)
+    traps: np.ndarray = None          # traps: occupation per entry and its rate [1/s] (surface_states)
     trap_rate: np.ndarray = None
 
 
@@ -242,7 +242,7 @@ class TransientIntegrator:
         if core.surfaces is not None and core.surfaces.traps is not None:
             occupation = core.trap_occupation   # the converged state's: a restart does not fill the traps
             if occupation is None or occupation.size != core.surfaces.traps.sites.size:
-                raise RuntimeError(f'{core.label()}: the interface traps changed during a transient (another surface or '
+                raise RuntimeError(f'{core.label()}: the traps changed during a transient (another selection or '
                                    'number of levels); start it again')
             self.history[-1].traps = occupation.copy()
         self.dt = None
@@ -475,7 +475,7 @@ class TransientIntegrator:
             return None
         point = self._point(t, state, scaled_generation, np.array(voltages, dtype=np.float64))
         if traps is not None:
-            point.traps = traps.occupation(core, state[:, 1], state[:, 2],
+            point.traps = traps.occupation(core, state[:, 0], state[:, 1], state[:, 2],
                                            core._carrier_terms(state[:, 1], state[:, 2]), (c, trap_history))
             point.trap_rate = c * point.traps + trap_history
         point.rate = c * point.stored + history
@@ -556,7 +556,7 @@ class TransientIntegrator:
 
     def _error(self, point, order, dt) -> float:
         """Weighted max-norm local error of the carriers of `point` (one step of dt from the latest point; BDF of
-        `order`) and of the occupation of its interface traps."""
+        `order`) and of the occupation of its traps."""
         carriers = self._local_error(lambda entry: entry.state[:, 1:], point, order, dt)
         error = self._norm(carriers, point.state, self.history[-1].state)
         if point.traps is not None:
@@ -598,7 +598,8 @@ class TransientIntegrator:
         """max over the free carrier unknowns of |error| / (tolerance max(|x_new|, |x_old|) + absolute) (scaled)."""
         core = self.core
         absolute = (self.absolute_density if self.absolute_density > 0.0
-                    else _AUTO_DENSITY_FRACTION * core.scale) / core.scale
+                    else _AUTO_DENSITY_FRACTION * max([core.scale] + [float(np.max(feature.values['density'])) for feature
+                                                                      in core.bulk_trap_features])) / core.scale
         weight = (self.tolerance * np.maximum(np.abs(new_state[:, 1:]), np.abs(old_state[:, 1:]))
                   + self.tolerance * absolute)
         ratio = np.where(self._free, np.abs(error) / weight, 0.0)

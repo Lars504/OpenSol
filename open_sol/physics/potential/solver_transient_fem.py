@@ -178,6 +178,7 @@ from ...fem.assembly3d import assemble_lagrange_gradient_load_3d
 from ...fem.corner_fields import flux_load
 from ...fem.diffusion import ReducedSplit
 from ...fem.indicators import lagrange_at
+from ...fem.mesh import one_sided
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
@@ -197,7 +198,10 @@ from .photovoltaic import LIGHT_ARRAYS, LIGHT_INTENSITY_SLOT, CurrentDrive, Impr
 from .piezoresistive import RESISTIVITY_CHANGE_SLOT, strained_conductivity
 from .pyroelectric import (PYROELECTRIC_ARRAYS, TEMPERATURE_RISE_SLOT, PyroelectricDrive, TemperatureChange,
                            checked_polarisation, checked_rise, copied_point, polarisation_rate, pyroelectric_vector)
+from .renderer import SPACE_CHARGE_FIELD_INFOS
 from .solver import SEEBECK_ARRAY, SEEBECK_SLOT
+from .space_charge import (ELECTRODE_KIND, INTERFACE_KIND, OPEN_KIND, SPACE_CHARGE_FIELDS, Displacement,
+                           SpaceChargeHost, SpaceChargeParts, facet_pairs)
 from .field_law_transient import TransientFieldLaws
 from .fields_ac import AC_OPERATOR_ARRAYS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, FERRO_MODELS,
@@ -391,7 +395,7 @@ class _Operator:
 
 
 class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, OpenBoundaryHost, ContactLayerHost,
-                                   ShellHost, DispersionHost, MovingMeshHost, PhysicsSolver):
+                                   ShellHost, DispersionHost, MovingMeshHost, SpaceChargeHost, PhysicsSolver):
     """Time-domain electric currents (conduction + displacement) on a fem.domain.TriangleDomain (planar per
     `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (straight tetrahedra): module header.
     Model mirror planes: solver_ac_fem.MirrorHost."""
@@ -707,6 +711,44 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
             D += pyroelectric.polarisation
         return tuple(D[:, index] for index in range(len(axes))), tuple(E[:, index] for index in range(len(axes)))
 
+    # --- free charge (space_charge.py) ------------------------------------------
+    def _space_charge_state(self) -> Displacement:
+        """D of the latest state, 0 before the first step."""
+        if self._host is None or not self._started:
+            zero = np.zeros((self.window.size, self.dimensions))
+            return Displacement(zero, self.values, zero)
+        return Displacement(np.stack(self.displacement_fields()[0], axis=1), self.values, self._host.permittivity)
+
+    def _space_charge_dofs(self):
+        return self.dofs
+
+    def _space_charge_face(self, face) -> np.ndarray:
+        return self._window_side(face)
+
+    def _space_charge_key(self) -> tuple:
+        return (self.dofs,)
+
+    def _space_charge_scale(self) -> float:
+        return self.scale * self.window_mirror_factor
+
+    def _space_charge_per_depth(self) -> bool:
+        return False   # planar 2D: x thickness
+
+    def _space_charge_parts(self, parts, names) -> SpaceChargeParts:
+        """Grounds, terminals, films, shells and boundary currents are surfaces."""
+        elements, off = self.window.copy(), self._layer_elements()
+        surfaces = [(ELECTRODE_KIND, name, facets) for name, facets in self._electrode_facets]
+        if off is not None:
+            surfaces.append((OPEN_KIND, 'infinite elements',
+                             np.flatnonzero(one_sided(facet_pairs(self.domain.mesh), off))))
+            elements &= ~off
+        surfaces += [(INTERFACE_KIND, f"contact layer '{layer.name}'", layer.facets) for layer in self.contact_layers]
+        surfaces += [(INTERFACE_KIND, f"shell '{shell.name}'", shell.facets) for shell in self.current_shells]
+        cuts = tuple(source.region.facets for source in self.sources if source.region.facets is not None)
+        joined, ties = self._joined_faces()
+        return SpaceChargeParts(self.dofs, elements, parts, names, tuple(surfaces), cuts, self._outer_names(), joined,
+                                ties, self.axisymmetric)
+
     def state(self) -> dict:
         """The per-element fields (published on this read) plus the conductivity / permittivity arrays of the run's
         axes."""
@@ -764,8 +806,10 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         def label():
             return f't = {self.time:.4g} s, step {self.n_steps}'
         if self.dimensions == 3:
-            return LagrangeSampleRenderer(self, RENDERER_NAME, CURRENTS_TRANSIENT_3D_FIELD_INFOS, label)
-        return FEMFieldRenderer(self, RENDERER_NAME, CURRENTS_TRANSIENT_FIELD_INFOS, label)
+            return LagrangeSampleRenderer(self, RENDERER_NAME,
+                                          {**CURRENTS_TRANSIENT_3D_FIELD_INFOS, **SPACE_CHARGE_FIELD_INFOS}, label)
+        return FEMFieldRenderer(self, RENDERER_NAME,
+                                {**CURRENTS_TRANSIENT_FIELD_INFOS, **SPACE_CHARGE_FIELD_INFOS}, label)
 
     # --- properties and records ------------------------------------------------
     @property
@@ -1209,6 +1253,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         if component in self._element_values:
             self._publish()
             return self.element_map, self._element_values[component]
+        if component in SPACE_CHARGE_FIELDS:
+            return self.element_map, self.space_charge_field(component)
         if component in self.material_schema:
             self._publish()   # a field law stores its solved values with the fields
             return self.element_map, np.asarray(to_host(getattr(self.domain.materials, component)),
@@ -1271,6 +1317,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         if self._host is None and state.get('geometry') is not None:
             self._ensure_host()   # the saved charge is taken over as a defect against a host
         self._restore_geometry(state.get('geometry'))
+        self._drop_space_charge()
         self._started = state['started']
         self.values = state['values'].copy()
         self._rate = state['rate'].copy()
@@ -2439,6 +2486,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         for name, value in point.items():
             series.setdefault(name, []).append(float(value))
         self._fields_dirty = True
+        self._drop_space_charge()
 
     # --- internals: post-processing ------------------------------------------------------
     def _rules(self, dofs=None) -> ElementRuleCache:

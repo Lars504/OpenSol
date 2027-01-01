@@ -18,6 +18,8 @@ from ...core.model_check import model_check_of
 from ...core.solver_base import SUB_STEPS, PhysicsSolver, quasi_static_step
 from ...solvers.direct_estimates import diffusion_size_issue, size_issue
 from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS, SparseDirectSolver
+from ..potential.pyroelectric import PYROELECTRIC_ARRAYS
+from .bulk_traps import BULK_TRAPS, INTRINSIC_LEVEL, photon_flux, trap_field_names
 from .carrier_models import OPTIONAL_ARRAY_DEFAULTS, OPTIONAL_ARRAYS, CarrierModels
 from .circuit_drive import CircuitDrive
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
@@ -49,6 +51,7 @@ SEMICONDUCTOR_PROPERTY_ARRAYS = {
     'radiative_recombination': ('radiative_recombination',),
     **{name: (name,) for name in OPTIONAL_ARRAYS},   # carrier-model arrays (optional_material_schema)
     **{name: (name,) for name in STRESS_ARRAYS},   # read by the coupling solid_semiconductor_stress alone
+    **{name: (name,) for name in PYROELECTRIC_ARRAYS},   # read with the feature pyroelectric_polarization
 }
 # optional_material_schema of drift_diffusion: array -> (default, trigger properties); allocated only when a material sets
 # it. Densities of states default 0 and band gaps 0 (rejected where the models read them: carrier_models.band_parameters);
@@ -56,6 +59,7 @@ SEMICONDUCTOR_PROPERTY_ARRAYS = {
 # law coefficients the 'unset' values thermal_models.check_law_values rejects.
 OPTIONAL_SEMICONDUCTOR_SCHEMA = {name: (OPTIONAL_ARRAY_DEFAULTS.get(name, 0.0), (name,)) for name in OPTIONAL_ARRAYS}
 GENERATION_SLOT = 'generation'
+PYROELECTRIC_FEATURE = 'pyroelectric_polarization'
 LATTICE_TEMPERATURE_SLOT = 'lattice_temperature'   # [K], absolute (heat T); no state field, None until written
 DEFAULT_MAXIMUM_TEMPERATURE = 1000.0   # K: a coupled lattice temperature above it raises (thermal runaway)
 # scalars of temperature_laws: the hottest semiconductor cell, the heat of the last solve or step, sum(I V)
@@ -77,7 +81,8 @@ GEIGER_SCALARS = {'ionization_integral_': 'ionization_integral', 'trigger_probab
                   'dark_count_rate_': 'dark_count_rate', 'light_count_rate_': 'light_count_rate',
                   'detection_probability_': 'detection_probability', 'breakdown_voltage_': 'breakdown_voltage'}
 # scalars <prefix><surface feature> per feature type (surface_states): q x pairs per second; trapped charge, q x captures
-SURFACE_SCALARS = {SURFACE_RECOMBINATION: ('surface_current_',), INTERFACE_TRAPS: ('trapped_charge_', 'trap_current_')}
+SURFACE_SCALARS = {SURFACE_RECOMBINATION: ('surface_current_',), INTERFACE_TRAPS: ('trapped_charge_', 'trap_current_'),
+                   BULK_TRAPS: ('trapped_charge_', 'trap_current_')}
 SOLVED_FIELDS = tuple(name for name in SEMICONDUCTOR_FIELD_INFOS if not name.startswith('generation'))
 SOLVED_FIELDS_3D = SOLVED_FIELDS + tuple(SEMICONDUCTOR_3D_FIELD_INFOS)
 TIME_STEPPING_MODES = ('quasi_static', 'transient')
@@ -277,6 +282,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.noise_terminals = []         # contact / gate names whose current noise a sweep solves (request_noise)
         # per add_doping: [flat window mask, donors, acceptors, (N_D, N_A) window arrays] (host; set_doping)
         self._doping_parts = []
+        self._trap_waveforms = []   # (bulk_traps SurfaceFeature, transient.Waveform of its light)
         self._surfaces = []   # surface_states.SurfaceFeature per add_surface
         self.n_solves = 0
         self.fields = None
@@ -351,14 +357,15 @@ class DriftDiffusionPhysics(PhysicsSolver):
         return COMPONENTS + (0 if self.quantum_model is None else len(self.quantum_model.suffixes))
 
     def materials_changed(self, names) -> None:
-        if not (set(self.material_schema).isdisjoint(names) and set(OPTIONAL_ARRAYS).isdisjoint(names)):
+        if not set(self._material_names()).isdisjoint(names):
             self._dirty = True
 
     def _material_names(self) -> tuple:
         """MaterialGrid arrays the system reads: the schema + the allocated optional carrier-model arrays
         (carrier_models.OPTIONAL_ARRAYS; carrier_models.band_parameters raises for a required one that is missing)."""
         allocated = set(self.domain.materials.property_names())
-        return tuple(self.material_schema) + tuple(name for name in OPTIONAL_ARRAYS if name in allocated)
+        optional = OPTIONAL_ARRAYS + (PYROELECTRIC_ARRAYS if self.system.pyroelectric_features else ())
+        return tuple(self.material_schema) + tuple(name for name in optional if name in allocated)
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """quasi_static: inputs (waveforms) at t, then solve when an input changed since the last solve (always at the
@@ -527,6 +534,36 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._dirty = True
         return len(self._surfaces) - 1
 
+    def add_bulk_traps(self, name, mask, values, light=None) -> int:
+        """Traps in the volume of the semiconductor under mask (surface_states.SurfaceFeature values of bulk_traps);
+        light: (photo-ionisation cross sections sigma_n, sigma_p [m^2] (None: 0), intensity [W/m^2] (scalar or full-grid
+        array), vacuum wavelength [m], transient.Waveform of a factor of the intensity); returns the handle for
+        set_surface. A level measured from a band edge and field-assisted release read N_c, N_v of the material."""
+        values = dict(values)
+        system = self.system
+        if light is not None:
+            sigma_n, sigma_p, intensity, wavelength, waveform = light
+            flux = photon_flux(self._host_window_values(intensity), float(wavelength))
+            flux = np.broadcast_to(flux, self.window_shape).ravel()
+            for key, sigma in (('photon_rate_n', sigma_n), ('photon_rate_p', sigma_p)):
+                values[key] = None if sigma is None else float(sigma) * flux
+        if values['level_reference'] != INTRINSIC_LEVEL or values.get('release_permittivity') is not None:
+            system.absolute_bands = True
+        handle = self.add_surface(BULK_TRAPS, name, mask, False, values)
+        if light is not None:
+            self._surfaces[handle].light = waveform(self.time)
+            if waveform.varies:
+                self._trap_waveforms.append((self._surfaces[handle], waveform))
+        self._add_result_fields(trap_field_names(len(system.bulk_trap_features)))
+        return handle
+
+    def add_pyroelectric_polarization(self, mask, reference_temperature) -> None:
+        """P = p (T - reference_temperature [K]) in the cells under mask, p the material arrays pyroelectric_x / _y / _z
+        on the model axes, T the coupled lattice temperature (none: the setting temperature)."""
+        self.system.pyroelectric_features.append((self._host_window_mask(mask, PYROELECTRIC_FEATURE).ravel(),
+                                                  float(reference_temperature)))
+        self._dirty = True
+
     def set_surface(self, handle, **values) -> None:
         """New values of an add_surface handle (a reused sweep build; None keeps the build value)."""
         self._surfaces[handle].values.update({name: value for name, value in values.items() if value is not None})
@@ -577,14 +614,16 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.system.geiger = GeigerMode(self._host_window_mask(mask, 'geiger_mode').ravel(), model, coefficients,
                                         terminal)
         self.geiger_name, self.photon_rate = name, photon_rate
-        self._add_trigger_fields()
+        self._add_result_fields(TRIGGER_FIELD_INFOS)
         self._dirty = True
         return name
 
-    def _add_trigger_fields(self) -> None:
-        for field in TRIGGER_FIELD_INFOS:
-            self.fields[field] = self.xp.zeros(self.grid_shape, dtype=DTYPE)
-            self._pml_copies += edge_extension_views_3d(self.fields[field], self.window)
+    def _add_result_fields(self, names) -> None:
+        """Allocate the output fields `names` of a feature (those that are there stay)."""
+        for field in names:
+            if field not in self.fields:
+                self.fields[field] = self.xp.zeros(self.grid_shape, dtype=DTYPE)
+                self._pml_copies += edge_extension_views_3d(self.fields[field], self.window)
 
     def geiger_report(self) -> dict:
         """GEIGER_SCALARS values and the dark counts by origin (dark_<origin>) of the last solve, the unfolded
@@ -671,15 +710,18 @@ class DriftDiffusionPhysics(PhysicsSolver):
 
     def add_schottky_contact(self, name, mask, voltage, barrier_height, richardson_n, richardson_p,
                              image_force_lowering=False, tunneling_mass=None, tunneling_length=3e-8,
-                             ac_voltage=0.0, waveform=None, circuit=False) -> ContactRegion:
+                             ac_voltage=0.0, waveform=None, circuit=False, image_permittivity=None,
+                             field_emission_mass_n=None, field_emission_mass_p=None) -> ContactRegion:
         """A Schottky contact on the semiconductor cells under mask: held at the metal equilibrium of the barrier
         height [eV] shifted by `voltage` [V], thermionic emission (Richardson constants [A/(m^2 K^2)]) on its faces to
-        free cells, optional image-force lowering and thermionic-field emission (tunneling_mass m* / m_0, None = off;
-        path tunneling_length [m]); a ContactRegion like an ohmic contact (currents, voltage follow-up, AC drive,
+        free cells, optional image-force lowering (image_permittivity, None: the static one), Fowler-Nordheim field
+        emission (field_emission_mass_n / _p m* / m_0, None = off) and thermionic-field emission (tunneling_mass, None =
+        off; path tunneling_length [m]); a ContactRegion like an ohmic contact (currents, voltage follow-up, AC drive,
         transient waveform, circuit)."""
         region = self.add_ohmic_contact(name, mask, voltage, ac_voltage, waveform, circuit)
         self.system.set_schottky(region.index, barrier_height, richardson_n, richardson_p, image_force_lowering,
-                                 tunneling_mass, tunneling_length)
+                                 tunneling_mass, tunneling_length, image_permittivity, field_emission_mass_n,
+                                 field_emission_mass_p)
         return region
 
     def set_nonlocal_tunneling(self, mask, axis, reduced_mass, prefactor_scale=1.0, max_length=2e-8) -> None:
@@ -1066,8 +1108,38 @@ class DriftDiffusionPhysics(PhysicsSolver):
         """Quasi-static inputs at t: waveform voltages and generation (a change marks the next step for a solve)."""
         voltages = self._set_held_voltages(t)
         generation = self._apply_generation(t)
-        if voltages or generation:
+        light = self._set_trap_light(t)
+        if voltages or generation or light:
             self._dirty = True
+
+    def _set_trap_light(self, t) -> bool:
+        """The light factors of the bulk traps at t (the next solve ramps to them); True when one changed."""
+        changed = False
+        for feature, waveform in self._trap_waveforms:
+            value = float(waveform(t))
+            changed = changed or value != feature.light
+            feature.light = value
+        return changed
+
+    def _before_stage(self, t) -> None:
+        """TransientIntegrator.before_stage: the lattice temperature and the light on the traps of time t."""
+        if self.temperature_laws:
+            self._apply_ramp(t)
+        if self._set_trap_light(t):
+            self.system.apply_trap_light()
+
+    def _solve_start(self) -> None:
+        """The stationary state a transient starts from; bulk traps with a given initial filling hold it there, catch
+        and release nothing, and are set free by the first step."""
+        system = self.system
+        system.hold_trap_filling = any(feature.values.get('filling') is not None
+                                       for feature in system.bulk_trap_features)
+        if system.hold_trap_filling:   # another charge: no continuation from an earlier run
+            system.forget_converged_state()
+        try:
+            self._solve()
+        finally:
+            system.hold_trap_filling = False
 
     def _transient_inputs(self, t):
         """(voltages [V], physical generation per site [1/(m^3 s)]) at t (TransientIntegrator.inputs)."""
@@ -1090,7 +1162,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
 
     def _transient_breakpoints(self) -> tuple:
         waveforms = [waveform for waveform in self.contact_waveforms + self.gate_waveforms if waveform is not None]
-        waveforms += [waveform for _, waveform in self._generation_waveforms]
+        waveforms += [waveform for _, waveform in self._generation_waveforms + self._trap_waveforms]
         return tuple(point for waveform in waveforms for point in waveform.breakpoints())
 
     def solve_start(self, t) -> None:
@@ -1110,16 +1182,16 @@ class DriftDiffusionPhysics(PhysicsSolver):
             system.circuit_drive.time = float(t_start)   # the sources' values there, as the waveforms
         self._apply_waveforms(t_start)
         self.time = t_start
-        self._solve()
+        self._solve_start()
         self._prepare_transient_inputs()
         self.integrator = TransientIntegrator(
             system, self._transient_inputs, self.time_scheme, self.time_tolerance, self.absolute_density,
             self.initial_time_step, self.time_step, self._transient_breakpoints())
         self.integrator.on_step = self._after_transient_step
-        if self.temperature_laws:
-            self.integrator.before_stage = self._apply_ramp
-            if system.site_temperature is not None:
-                system.held_scale = system.scale
+        if self.temperature_laws or self._trap_waveforms:
+            self.integrator.before_stage = self._before_stage
+        if self.temperature_laws and system.site_temperature is not None:
+            system.held_scale = system.scale
         self._temperature_time = self._heat_start = self._heat_time = t_start
         self._heat_energy = self._heat_power = None
         self.integrator.start(t_start)

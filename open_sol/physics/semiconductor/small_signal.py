@@ -14,7 +14,7 @@ AC voltages are the circuit's phasors."""
 # Generation: a modulation dG of the pair generation puts +V dG on both free carrier rows. Circuit: the solution is x =
 # x_0 + sum_k V_k x_k, x_0 for the prescribed drives (driven terminals at 0) and x_k for 1 V on driven terminal k, so
 # the device is I = I_0 + Y V at its driven terminals; the circuit linearised at the operating point closes it for V.
-# Interface traps (surface_states): N j omega df = dU_n - dU_p eliminated per frequency, so the site blocks of J at their
+# Traps (surface_states): N j omega df = dU_n - dU_p eliminated per frequency, so the site blocks of J at their
 # sites change with omega (their stationary values are in J).
 # Noise (noise.py): the sensitivities of the terminal currents need one transposed solve per terminal and no drive.
 # Laser (core.light): the photon row c x + (S / s + j omega / v_g) sigma = 0 borders it (sigma = ds / s, column b;
@@ -60,8 +60,10 @@ class SmallSignalAnalysis:
         frozen = [name for name, _ in core._lagged_terms() if name != 'surface_mobility']   # misses d mu / d E_perp
         if frozen:
             raise ValueError(f"{core.label()}: the small-signal analysis has no derivative of the lagged terms "
-                             f"({', '.join(frozen)}): disable them (image force and tunnelling mass of a "
-                             'schottky_contact)')
+                             f"({', '.join(frozen)}): disable them (of a schottky_contact its tunneling_mass)")
+        if core._field_release():   # the field columns of a trap that answers with a delay
+            raise ValueError(f'{core.label()}: the small-signal analysis has no field-assisted release of bulk_traps: '
+                             "switch field_release off, or use time_stepping 'transient' with a small voltage step")
         state = core._require_state()
         generation = core.converged_state()['generation'] / core.scale
         layout = core.newton_layout
@@ -72,6 +74,7 @@ class SmallSignalAnalysis:
         pinned = core.pinned_unknowns.ravel()
         self.pattern = core._pattern(layout, components, pinned)
         self.jacobian = self.pattern.csr_values(values)
+        self.unknown_scale = core.unknown_scale(state)   # of the factored columns, None: 1
         # reactions of the held rows need their own (unreplaced) Jacobian rows: the same values on the unpinned pattern
         reaction = _PinnedPattern(core._site_graph(), layout, components, np.zeros_like(pinned))   # not cached
         self.reaction_values = np.bincount(reaction.slots, values, reaction.nnz + 1)[:reaction.nnz]
@@ -137,12 +140,12 @@ class SmallSignalAnalysis:
         self.factorizations = 0
 
     def _prepare_traps(self, state, terms) -> None:
-        """CSR slots of the interface traps' site blocks (rows psi, n, p x columns n, p) and their stationary values."""
+        """CSR slots of the traps' site blocks (rows psi, n, p x columns n, p) and their stationary values."""
         core = self.core
         self._traps = None if core.surfaces is None else core.surfaces.traps
         if self._traps is None:
             return
-        self._trap_state = (state[:, 1], state[:, 2], terms)
+        self._trap_state = (state[:, 0], state[:, 1], state[:, 2], terms)
         components, base = core.components, self._traps.cells * core.components
         keys = self.pattern.slot_rows.astype(np.int64) * self.pattern.size + self.pattern.indices
         order = np.argsort(keys, kind='stable')
@@ -150,16 +153,16 @@ class SmallSignalAnalysis:
                            for column in (1, 2)])
         self._trap_slots = order[np.searchsorted(keys, wanted, sorter=order)]
         if components < COMPONENTS or not np.array_equal(keys[self._trap_slots], wanted):
-            raise RuntimeError(f'{core.label()}: small-signal pattern without the site blocks of the interface traps')
+            raise RuntimeError(f'{core.label()}: small-signal pattern without the site blocks of the traps')
         self._trap_dc = self._trap_blocks(None)
 
     def _trap_blocks(self, omega):
-        """(6, cells) Jacobian values of the interface traps at omega [1/s] (None: stationary) on _trap_slots."""
-        core, (n, p, terms) = self.core, self._trap_state
+        """(6, cells) Jacobian values of the traps at omega [1/s] (None: stationary) on _trap_slots."""
+        core, (u, n, p, terms) = self.core, self._trap_state
         time = None if omega is None else (1j * omega, -1j * omega * core.trap_occupation)
-        _, _, _, charge, slope_n, slope_p = self._traps.evaluate(core, n, p, terms, time)
+        _, _, _, charge, slope_n, slope_p = self._traps.evaluate(core, u, n, p, terms, time)
         volume = core.cell_area[self._traps.cells]
-        return np.stack([-charge[0], -charge[1], *(volume * value for value in (*slope_n, *slope_p))])
+        return np.stack([-charge[0], -charge[1], *(volume * value for value in (*slope_n[:2], *slope_p[:2]))])
 
     def release(self) -> None:
         """Free the kept complex factor."""
@@ -179,6 +182,8 @@ class SmallSignalAnalysis:
         data[self.storage_slots] += 1j * omega * self.storage
         if self._traps is not None:
             data[self._trap_slots] += self._trap_blocks(omega) - self._trap_dc
+        if self.unknown_scale is not None:
+            data *= self.unknown_scale[pattern.indices]
         row_norm = np.add.reduceat(np.abs(data), pattern.indptr[:-1])
         row_norm = np.where(row_norm > 0.0, row_norm, 1.0)
         data /= row_norm[pattern.slot_rows]
@@ -206,6 +211,8 @@ class SmallSignalAnalysis:
                 image = (np.bincount(pattern.slot_rows, product.real, solution.size)
                          + 1j * np.bincount(pattern.slot_rows, product.imag, solution.size))
                 solution = solution + self._factor.solve_host(rhs / row_norm - image)
+            if self.unknown_scale is not None:
+                solution = solution * self.unknown_scale
             if border is not None:
                 solution, sigma = border.correct(solution)
                 solution = np.append(solution, sigma)

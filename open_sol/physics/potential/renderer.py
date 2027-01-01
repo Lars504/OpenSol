@@ -6,6 +6,7 @@ from ...core.renderer import FieldInfo, PhysicsRenderer, polar_field_infos
 from ...model.schema import OPTIMIZATION_STUDY
 from .electrolyte import ION_CONCENTRATION_FIELDS
 from .mhd import CURRENT_Z_FIELD, FORCE_FIELDS, FORCE_FIELDS_3D
+from .space_charge import SURFACE_FIELD, VOLUME_FIELD
 
 _ION_CONCENTRATION_INFOS = {   # computed on demand from V (PotentialPhysics.ion_concentration), not in state()
     name: FieldInfo(name, f'Ion concentration, species {index}', unit='mol/L', cmap='viridis')
@@ -36,6 +37,13 @@ THREE_D_FIELD_INFOS = {
                          parity='polar_z'),
         'eps_dc_zz': FieldInfo('eps_dc_zz', 'DC relative permittivity zz', unit='1', cmap='YlOrBr')},
 }
+
+# Free charge of the element-mesh solvers (space_charge.py), computed when read: output fields, no state() entries
+SPACE_CHARGE_FIELD_INFOS = {
+    VOLUME_FIELD: FieldInfo(VOLUME_FIELD, 'Space charge density', unit='C/m^3', signed=True, cmap='RdBu_r',
+                            parity='scalar'),
+    SURFACE_FIELD: FieldInfo(SURFACE_FIELD, 'Surface charge beside interfaces and faces', unit='C/m^2', signed=True,
+                             cmap='RdBu_r', parity='scalar')}
 
 # Fields of a tensor-grid electric_currents with a motional drive (MHD couplings, PotentialPhysics.motional): the
 # force density beside J_z (THREE_D_FIELD_INFOS['currents']['J_z'], the out-of-plane current in 2D)

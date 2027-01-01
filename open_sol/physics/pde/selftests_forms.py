@@ -59,7 +59,8 @@ DERIVATIVE_CASES = (
     'min(u, 0.6, 2*u)', 'max(u, 0.6)', 'where(u > 0.5, u**2, -u)', 'floor(3*u)*u', 'ceil(u)', 'sign(u - 0.5)*u',
     'pow(u, 2.5)', 'u**u', '2**u', 'u**-1.5', 'u % 0.25', 'u // 0.25', 'hypot(u, 0.3)', 'j0(u)', 'j1(u)', 'y0(u)',
     'y1(u)', 'i0(u)', 'i1(u)', 'k0(u)', 'k1(u)', 'erf(u)', 'erfc(u)', '1/(1 + u**2)', '(u - 1)/(u + 2)',
-    '-u**3 + 4*u', 'u*sin(u)/exp(u)')
+    '-u**3 + 4*u', 'u*sin(u)/exp(u)', 'hopping_factor(u, 300 + 20*u, 0.1, 3, 0.2, 310)',
+    'exponential_factor(u, 2*u, 0.5, 0.3, 0.1, 0.2)', 'field_grading_factor(u, 0.4, 3, 0.8)')
 # (name, expected message fragment, call kind, arguments): malformed forms and refusals
 _MALFORMED = (
     ('two_tests', 'multiplies two test functions', 'weak', 'u*test(u)*test(u)'),

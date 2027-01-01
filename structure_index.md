@@ -8,48 +8,48 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 60-77
 - open_sol/app_state/: lines 79-132
 - open_sol/circuit/: lines 134-148
-- open_sol/core/: lines 150-239
-- open_sol/coupling/: lines 241-320
-- open_sol/fem/: lines 322-437
-- open_sol/gui/: lines 439-475
-- open_sol/io/: lines 477-486
-- open_sol/laser/: lines 488-495
-- open_sol/materials/: lines 497-566
-- open_sol/mesh_study/: lines 568-578
-- open_sol/method_compare/: lines 580-589
-- open_sol/model/: lines 591-759
-- open_sol/photonic_circuit/: lines 761-780
-- open_sol/photonic_link/: lines 782-796
-- open_sol/physics/: lines 798-802
-- open_sol/physics/acoustics/: lines 804-857
-- open_sol/physics/ale/: lines 859-865
-- open_sol/physics/em/: lines 867-1032
-- open_sol/physics/em/solvers/: lines 1034-1058
-- open_sol/physics/em3d/: lines 1060-1159
-- open_sol/physics/eme/: lines 1161-1182
-- open_sol/physics/fluid/: lines 1184-1215
-- open_sol/physics/heat/: lines 1217-1261
-- open_sol/physics/magnetic/: lines 1263-1429
-- open_sol/physics/mechanics/: lines 1431-1725
-- open_sol/physics/membrane/: lines 1727-1763
-- open_sol/physics/migration/: lines 1765-1773
-- open_sol/physics/moisture/: lines 1775-1783
-- open_sol/physics/nlfd/: lines 1785-1821
-- open_sol/physics/particles/: lines 1823-1831
-- open_sol/physics/pde/: lines 1833-1845
-- open_sol/physics/potential/: lines 1847-1942
-- open_sol/physics/semiconductor/: lines 1944-2016
-- open_sol/physics/species/: lines 2018-2027
-- open_sol/physics/superfluid/: lines 2029-2159
-- open_sol/plane_wave/: lines 2161-2167
-- open_sol/quantum/: lines 2169-2186
-- open_sol/quantum_well/: lines 2188-2195
-- open_sol/rcwa/: lines 2197-2206
-- open_sol/solvers/: lines 2208-2238
-- open_sol/thin_film/: lines 2240-2246
-- open_sol/times_report/: lines 2248-2256
-- open_sol/viz/: lines 2258-2277
-- open_sol/web/: lines 2279-2318
+- open_sol/core/: lines 150-240
+- open_sol/coupling/: lines 242-321
+- open_sol/fem/: lines 323-438
+- open_sol/gui/: lines 440-476
+- open_sol/io/: lines 478-487
+- open_sol/laser/: lines 489-496
+- open_sol/materials/: lines 498-567
+- open_sol/mesh_study/: lines 569-579
+- open_sol/method_compare/: lines 581-590
+- open_sol/model/: lines 592-760
+- open_sol/photonic_circuit/: lines 762-781
+- open_sol/photonic_link/: lines 783-797
+- open_sol/physics/: lines 799-803
+- open_sol/physics/acoustics/: lines 805-858
+- open_sol/physics/ale/: lines 860-866
+- open_sol/physics/em/: lines 868-1033
+- open_sol/physics/em/solvers/: lines 1035-1059
+- open_sol/physics/em3d/: lines 1061-1160
+- open_sol/physics/eme/: lines 1162-1183
+- open_sol/physics/fluid/: lines 1185-1216
+- open_sol/physics/heat/: lines 1218-1262
+- open_sol/physics/magnetic/: lines 1264-1433
+- open_sol/physics/mechanics/: lines 1435-1729
+- open_sol/physics/membrane/: lines 1731-1767
+- open_sol/physics/migration/: lines 1769-1777
+- open_sol/physics/moisture/: lines 1779-1787
+- open_sol/physics/nlfd/: lines 1789-1825
+- open_sol/physics/particles/: lines 1827-1835
+- open_sol/physics/pde/: lines 1837-1849
+- open_sol/physics/potential/: lines 1851-1948
+- open_sol/physics/semiconductor/: lines 1950-2025
+- open_sol/physics/species/: lines 2027-2036
+- open_sol/physics/superfluid/: lines 2038-2168
+- open_sol/plane_wave/: lines 2170-2176
+- open_sol/quantum/: lines 2178-2195
+- open_sol/quantum_well/: lines 2197-2204
+- open_sol/rcwa/: lines 2206-2215
+- open_sol/solvers/: lines 2217-2247
+- open_sol/thin_film/: lines 2249-2255
+- open_sol/times_report/: lines 2257-2265
+- open_sol/viz/: lines 2267-2286
+- open_sol/web/: lines 2288-2327
 
 ## open_sol/
 
@@ -163,6 +163,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `circuit_netlist.py`: SPICE-like netlist parser of the external circuits (numpy only, no MNA): elements, .model cards (validated by core.circuit_devices.make_model), .param, .subckt definitions flattened at parse time, IC= on C / L
 - `circuit_sources.py`: Independent-source waveforms of the external circuits (numpy only): SourceSpec (DC value, AC phasor and at most one transient waveform SIN / PWL / PULSE / PWM) with vectorized values and corner times (breakpoints) a stepper lands on, ...
 - `circuit_transient.py`: Standalone circuit analyses on core.circuit_mna.CircuitSystem (numpy only): operating_point (DC or at a time), ac_sweep (small-signal at the operating point, batched over frequency) and simulate_transient (adaptive implicit time stepping ...
+- `conduction_laws.py`: Conductivity laws of insulators as dimensionless factors on one measured value, 1 at the reference field and temperature: hopping_factor, exponential_factor, field_grading_factor, called by these names in material expressions ...
 - `constants.py`: Physical constants (C0, EPS0, MU0, ETA0, PLANCK, HBAR, K_B, ELEMENTARY_CHARGE, N_A, FARADAY, GAS_CONSTANT, STEFAN_BOLTZMANN, ELECTRON_MASS, PROTON_MASS, ATOMIC_MASS_UNIT), the float32 DTYPE, the domain face names FACES / FACES_3D with ...
 - `cut_cells.py`: Exact boundary geometry of the conformal options from a point-membership test inside(x, y) -> bool (segment_* / rectangle_free_areas: any dimension, inside(x, y, z) in 3D): crossing fractions along segments, free (outside) fractions of ...
 - `damped_iteration.py`: Damped fixed-point / Newton loop shared by the nonlinear DiffusionSystem loops (electrostatics Poisson-Boltzmann, magnetic B-H Picard), optionally Anderson-accelerated
@@ -1306,6 +1307,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_vibration3d.py`: Model-layer definition of the 'magnetostrictive_vibration_3d' physics type (solver_vibration3d
 - `definition_waveforms.py`: Waveform Params of the time-domain magnetic types (magnetic_fields_transient, _3d): waveform_params (the shared vocabulary of every coil, conductor and face drive), waveform_issues (validation) and waveform_from_values (-> the solver-side ...
 - `definition_winding_capacitance.py`: FeatureTypes 'winding_capacitance' and 'winding_capacitance_matrix' of magnetic_fields_ac_3d: the capacitance between the turns of a coil, from its geometry and wire data, across the coil's terminals, and the capacitance matrix between the ...
+- `definition_windings.py`: FeatureTypes 'winding' (coils in series and in parallel paths, with the current they carry over one period; magnetic_fields_ac and _3d, read by impedance_matrix and harmonic_losses) and 'harmonic_losses' (the losses of those currents; ...
 - `displacement.py`: Displacement current of the magnetic A types (setting displacement_current of magnetic_fields_ac, _ac_3d, magnetic_fields_transient and _transient_3d): the setting name, the validation limits, the solvers' permittivity reads and the ...
 - `edge_exterior3d.py`: Unbounded air beyond window faces of the edge-element A formulation (magnetic_fields_ac_3d and magnetic_fields_transient_3d, feature bem_exterior): EdgeExterior3D holds the dense Laplace block of fem.bem_coupling on the scalar trace ...
 - `fields.py`: Magnetic field sets: MagneticFields2D (A, B, H, w_mag, currents), MagneticFields3D (phi_m, B, H) and the AC phasor MagneticFieldsAC2D.
@@ -1320,6 +1322,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `h_saturation.py`: Saturable (nonlinear, isotropic, anhysteretic) permeability of both H formulations (h_formulation.py, h_formulation3d.py): the magnetic term of the per-step functional over the saturating window elements, evaluated at the points of a rule ...
 - `harmonic_analysis.py`: Harmonic analysis of time-domain results (magnetic_fields_transient, _3d; plain numpy, no model imports): Fourier amplitude and phase per harmonic over whole periods of step samples (harmonic_table for recorded series), RunningHarmonics ...
 - `harmonic_balance.py`: Harmonic-balance numerics of the periodic steady state (periodic_fem.py; plain numpy, no model imports): drive spectra of the waveforms.Waveform kinds and of the external circuits' sources (core.circuit_sources.SourceSpec: SIN, PULSE, PWM ...
+- `harmonic_losses.py`: Losses of periodic winding currents in a linear magnetic model (HarmonicLosses; numpy only): the currents' Fourier orders k f drive the time-harmonic solver one by one, the time averages of different orders add up
 - `homogenization.py`: Frequency-domain homogenization of fine conductor structures for the magnetic solvers (host numpy, scipy.special inside functions; phasors exp(+j omega t), mu = mu' - j mu''): litz / stranded bundles of round strands (proximity ...
 - `hysteresis.py`: Jiles-Atherton hysteresis with B as the input (the inverse model of Lederer et al., IEEE Trans
 - `hysteresis3d.py`: Jiles-Atherton hysteresis of magnetic_fields_transient_3d (solver_transient_fem3d.py): hysteresis.JilesAtherton (model 'component') or vector_hysteresis.VectorJilesAtherton (model 'vector', the physics setting hysteresis_model) with three ...
@@ -1427,6 +1430,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vibration_system3d.py`: Monolithic magneto-elastic system of magnetostrictive_vibration_3d on affine tetrahedra: the displacement u (vector Lagrange P1 / P2) and the magnetic vector potential A (Nedelec first kind, degree 1 / 2), coupled through one ...
 - `waveforms.py`: Unit drive waveforms f(t) of the time-domain magnetic types (magnetic_fields_transient, _3d): Waveform (sine, step, sum of sines, free expression of t; a DC offset on the periodic kinds and a smooth ramped start on every kind) and ...
 - `winding_capacitance.py`: Winding capacitance of 3D coils (features winding_capacitance and winding_capacitance_matrix of magnetic_fields_ac_3d): the capacitance C = 2 W / V^2 a winding shows at its terminals, W the electric energy at the terminal voltage V, as a ...
+- `windings.py`: Windings made of several coils (numpy only): the connection of coils in series and in parallel paths, the winding impedance matrix from the coil matrix and the leakage of winding pairs, and the fields of given coil currents with their loss ...
 
 ## open_sol/physics/mechanics/
 
@@ -1866,6 +1870,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_photovoltaic.py`: Model-layer pieces of impressed currents and light (photovoltaic.py) shared by the definitions of electric_currents and electric_currents_transient: the material properties, the slot text, the impressed_current and light_intensity ...
 - `definition_pyroelectric.py`: Model-layer pieces of the pyroelectric polarisation P = p dT (pyroelectric.py) shared by the definitions of electrostatics and electric_currents_transient: the slot texts, the temperature_change features, the material validation, the ...
 - `definition_shells.py`: The 'current_shell' feature of electric_currents, electrostatics, electric_currents_ac and electric_currents_transient on triangles and tetrahedra: a thin conducting / dielectric shell (or a stack of layers) on the selected boundaries ...
+- `definition_space_charge.py`: Model-layer pieces of the free charge (space_charge.py) shared by the definitions of electrostatics, electric_currents and electric_currents_transient: the space_charge table and the surface_charge_profile curve, their texts, validation ...
 - `definition_terminals.py`: Terminal features of electric_currents / electrostatics (model layer, no cupy; definition.py wires them in): the drive choice of the voltage / terminal features (voltage | floating | charge in electrostatics, voltage | floating | current ...
 - `definition_transient.py`: Model-layer definition of the 'electric_currents_transient' physics type (electric currents in the time domain: conduction sigma_dc plus displacement eps0 eps_dc d/dt, the potential on triangles (planar / axisymmetric) or tetrahedra; ...
 - `definition_unset.py`: Material values the electrical types read and the user should hear of when they are unset (schema.UnsetValue).
@@ -1938,16 +1943,19 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `solver_fem.py`: Electric currents / electrostatics on a triangle mesh: FEMPotentialPhysics, P1 / P2 Lagrange V on the window (fem.diffusion), planar or axisymmetric (r, z); the PotentialPhysics field names, slots, held regions (floating / charge / current ...
 - `solver_fem3d.py`: Electric currents / electrostatics on a tetrahedron mesh (the 3D analogue of solver_fem.py): FEMPotentialPhysics3D, P1 / P2 Lagrange V on the window elements (fem.diffusion3d), diagonal sigma_dc / eps_dc tensors; the PotentialPhysics field ...
 - `solver_transient_fem.py`: Electric currents in the time domain (conduction plus displacement) on triangle (planar / axisymmetric) or tetrahedron meshes (PotentialTransientFEMPhysics): -div(sigma grad phi) - d/dt div(eps0 eps grad phi) = q by real Lagrange P1 / P2 ...
+- `space_charge.py`: Free charge of the electric physics on element meshes, rho = div D, as a volume density per element and a charge per area on surfaces: SpaceChargeMap (the fixed sums of one dof map) and SpaceChargeHost, the shared part of ...
 - `terminal_matrix.py`: Terminal (Maxwell) matrices of the DC potential solvers: the capacitance matrix of electrostatics, the conductance matrix of electric currents, over every held region in add order (voltage regions and floating / charge / current-driven ...
 - `terminal_network.py`: Dense algebra of terminal networks (numpy only, real or complex): the principal pivot transform between a hybrid matrix and the Maxwell (short-circuit) matrix, the mutual convention, the small Schur solve of the unit potentials of ...
 
 ## open_sol/physics/semiconductor/
 
 - `__init__.py`: Semiconductor package (drift_diffusion): re-exports DriftDiffusionPhysics, DriftDiffusionSystem, SemiconductorRenderer, the semiconductor schema and the contact / gate regions.
+- `bulk_traps.py`: Bulk traps of drift_diffusion (host numpy float64, no state): the energy levels of a trap distribution, the photon flux that empties traps and the field-assisted (Poole-Frenkel) release
 - `carrier_models.py`: Carrier and transport models of drift_diffusion (host numpy float64, no state): the band parameters per site (effective densities of states, band offsets, dopant ionisation; homojunction or heterostructure band edges), the Boltzmann / ...
 - `circuit_drive.py`: Contacts and gates of a drift-diffusion device driven by an external circuit (core.circuit.FieldCircuit, port_form 'admittance'): CircuitDrive closes the netlist with the nonlinear device linearised at its terminals and iterates until the ...
 - `couplings.py`: Transforms of the semiconductor <-> EM couplings (full grid, on the run backend): photogeneration G = eta q_abs / (hbar omega) from the absorbed optical power, and the free-carrier plasma-dispersion index change (E13 'index').
 - `definition.py`: Model-layer definition of the physics type 'drift_diffusion' (settings, doping / contact / gate / generation features, material vocabulary, validation, memory estimate) plus its template and selftests
+- `definition_bulk_traps.py`: Model-layer feature bulk_traps of drift_diffusion (bulk_traps, surface_states.Traps): parameters, validation and the counts of the estimates; imported by definition.py.
 - `definition_circuit.py`: Model-layer pieces of the external circuit of drift_diffusion (circuit_drive.CircuitDrive): the drive choice of the contacts and gates, the settings thickness and ac_generation_factor, the external_circuit and circuit_probe features, their ...
 - `definition_density_gradient.py`: Model-layer pieces of the density-gradient quantum correction of drift_diffusion (setting quantum_correction, density_gradient.py): the settings, the effective-mass material properties, their validation, the counts of the estimates and the ...
 - `definition_doping_profiles.py`: Model-layer feature doping_profile of drift_diffusion: implanted and diffused dopants from dose, range and heat treatment (doping_profiles), with its validation; imported by definition.py.
@@ -1957,6 +1965,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_interfaces.py`: Model-layer feature of the heterointerface transport of drift_diffusion (tensor meshes): thermionic_emission (Richardson-velocity flux across a band edge step instead of the graded-band Scharfetter-Gummel term); imported by definition.py.
 - `definition_light_emission.py`: Model-layer pieces of light emission in drift_diffusion (light_emission.LightEmission, travelling_light.TravellingLight): the light_emission feature (LED, optical amplifier or laser diode), the light_profile result along a 3D device, ...
 - `definition_noise.py`: Model-layer monitors of the drift_diffusion noise analysis (noise.py) in the frequency_response study: device_noise and dopant_spread with their validation, and the terminals whose noise the estimates count; imported by definition.py.
+- `definition_pyroelectric.py`: Model-layer feature pyroelectric_polarization of drift_diffusion (drift_diffusion._pyroelectric_polarization: P = p (T - T_ref) at the lattice temperature the carriers see); imported by definition.py.
 - `definition_quantum_well.py`: Model-layer pieces of quantum wells in drift_diffusion (quantum_well_layer): the quantum_well feature (layer data -> band data of the cells, gain and emission of a light_emission there), the results gain_spectrum and well_subbands, scalar ...
 - `definition_small_signal.py`: Model-layer pieces of the drift_diffusion small-signal (AC) analysis in the frequency_response study: the small_signal_admittance monitor feature, its validation, the memory / run-time items of the complex solves and their solve-method ...
 - `definition_stress_effects.py`: Model-layer pieces of the stress effects of drift_diffusion (laws: stress_effects; coupling: coupling/definitions_semiconductor_stress): the material constants, the source slots and the validation of constants nothing reads
@@ -2009,7 +2018,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `solver_fem.py`: drift_diffusion on a triangle mesh: FEMDriftDiffusionPhysics, the DriftDiffusionPhysics API over the box-method FEMDriftDiffusionSystem (P1 nodes of the window elements)
 - `solver_tet.py`: drift_diffusion on a tetrahedron mesh: TetDriftDiffusionPhysics, the FEMDriftDiffusionPhysics API over the box-method TetDriftDiffusionSystem (P1 nodes of the window elements, circumcentric dual)
 - `stress_effects.py`: Stress effects in transistors: the shifts of the band edges, the mobility tensor and the polarisation that a solid's stress state gives drift_diffusion on the same triangle mesh (laws and the transforms of coupling ...
-- `surface_states.py`: Surfaces of a drift-diffusion problem (host numpy float64): fixed interface charge, surface recombination and interface traps with their own occupation, on the sites next to an insulator or the outer boundary
+- `surface_states.py`: Surfaces and traps of a drift-diffusion problem (host numpy float64): fixed interface charge, surface recombination and interface traps with their own occupation, on the sites next to an insulator or the outer boundary, and bulk traps in ...
 - `thermal_models.py`: Lattice-temperature laws of drift_diffusion (host numpy float64, no state): the material values given at 300 K scaled to a lattice temperature (Varshni band gap, N_c, N_v ~ T^1.5, n_i(T), power-law mobility) and the reciprocal logarithmic ...
 - `transient.py`: Transient drift-diffusion on the Newton core (host numpy float64): the input waveforms of contacts, gates and generation (Waveform), and TransientIntegrator, carrier continuity dS/dt + F = 0 (S = DriftDiffusionCore.carrier_storage, the ...
 - `travelling_light.py`: Light that changes along a 3D drift-diffusion device: TravellingLight, a light_emission.LightEmission whose guided mode is a forward and a backward wave over the cell planes across the light axis (optical amplifier with an input power, ...
