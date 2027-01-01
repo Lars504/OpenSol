@@ -1,5 +1,5 @@
-"""Analytic H_z-polarisation EM self-tests (plane wave, Fresnel, dielectric and Drude Mie cylinders) and the
-'gold_nanodisk_hz' template; the plane-wave, Fresnel and Drude cylinder cases are polarisation-generic
+"""Analytic H_z-polarisation EM self-tests (plane wave, Fresnel, dielectric and Drude Mie cylinders); the
+plane-wave, Fresnel and Drude cylinder cases are polarisation-generic
 (`plane_wave_case`, `fresnel_case`, `mie_drude_cylinder_case`, also for E_z in selftests / selftests_backend). CPU only,
 every spec is built fresh on each call."""
 import math
@@ -10,7 +10,7 @@ from ...core.constants import C0
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, float_list, glass_half_space, vertical_line, worst_item
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           ParameterSpec, PhysicsSpec, RefinementSpec, StudySpec)
+                           PhysicsSpec, RefinementSpec, StudySpec)
 
 _PHYSICS_NAME = 'em'
 _PHYSICS_TYPE = 'em_fdtd_hz'
@@ -44,11 +44,10 @@ _PLANE_WAVE_STRIP = 0.04e-6       # m, y period (2 cells: the field is y-invaria
 
 # em_fresnel_transmission / em_hz_fresnel_transmission (+ _graded)
 # s: the pulse (ends at 19 fs) passes the flux line by ~40 fs; above the validation unit-slip limit 2 t0 + diagonal
-# n_max / C0 = 52.5 fs of the glass run. The 'fresnel_interface' template keeps _FRESNEL_TEMPLATE_DURATION.
+# n_max / C0 = 52.5 fs of the glass run.
 _FRESNEL_DURATION = 55e-15
-_FRESNEL_TEMPLATE_DURATION = 100e-15
 _FRESNEL_CELL = 20e-9             # m, the uniform cases: 22 cells per wavelength in the glass at 0.9 um
-_FRESNEL_FINE_CELL = 10e-9        # m, the template and the base cell of the graded cases
+_FRESNEL_FINE_CELL = 10e-9        # m, the base cell of the graded cases
 _GLASS_EPS_R = 4.0
 _GLASS_INDEX = math.sqrt(_GLASS_EPS_R)
 _FRESNEL_TRANSMISSION = 4.0 * _GLASS_INDEX / (1.0 + _GLASS_INDEX) ** 2   # 4 n1 n2 / (n1 + n2)^2 = 8/9 (n1 = 1)
@@ -149,11 +148,6 @@ _DRUDE_SCATTERING_TOLERANCE = 0.10              # relative, worst compared wavel
 _DRUDE_ABSORPTION_TOLERANCE = 0.15              # relative, worst compared wavelength
 _DRUDE_ENERGY_TOLERANCE = 0.04                  # relative
 
-GOLD_NANODISK_HZ_LABEL = 'Gold nanodisk (in-plane electric field)'
-GOLD_NANODISK_HZ_DESCRIPTION = ('EM (H_z polarisation): TFSF plane wave with in-plane E on a Drude gold disk (uniform '
-                                '2 nm mesh, 200 fs); near-field DFT of |E|^2 shows the particle plasmon, plus the '
-                                'far-field pattern, 400-900 nm.')
-
 
 # ---- specs ----
 def cw_duration(wavelength, periods):
@@ -182,9 +176,9 @@ def _plane_wave_spec(physics_type, polarization, run_name):
                         settings={'duration': cw_duration(_PLANE_WAVE_WAVELENGTH, _PLANE_WAVE_PERIODS)}))
 
 
-def _fresnel_reference_spec(physics_type, polarization, duration=_FRESNEL_TEMPLATE_DURATION, cell=_FRESNEL_FINE_CELL):
-    """Vacuum y-periodic strip: gaussian line source at x = 1 um, flux line at x = 3.5 um (0.9-1.1 um), run for
-    duration [s] on uniform cells of size cell [m]."""
+def _fresnel_reference_spec(physics_type, polarization, cell):
+    """Vacuum y-periodic strip: gaussian line source at x = 1 um, flux line at x = 3.5 um (0.9-1.1 um), uniform
+    cells of size cell [m]."""
     return ModelSpec(
         title=f"{_ANALYTIC_CASE_TEXT[polarization]['title']}Fresnel transmission: vacuum reference",
         domain=DomainSpec(size_x=5e-6, size_y=0.1e-6),
@@ -196,13 +190,13 @@ def _fresnel_reference_spec(physics_type, polarization, duration=_FRESNEL_TEMPLA
             FeatureSpec(_TRANSMITTED_FLUX, 'flux_monitor', ['flux_line'],
                         {'wavelength_start': 0.9e-6, 'wavelength_stop': 1.1e-6, 'n_wavelengths': 5})])],
         mesh=MeshSpec(mode='uniform', dx=cell),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _FRESNEL_DURATION}))
 
 
-def fresnel_device_spec(physics_type, polarization, duration=_FRESNEL_TEMPLATE_DURATION, cell=_FRESNEL_FINE_CELL):
+def _fresnel_device_spec(physics_type, polarization, cell):
     """The vacuum reference plus a glass (eps_r = 4) half-space from x = 2.5 um, which continues into the x_hi PML
-    through the clamped cell centres (E_z, default duration and cell: the 'fresnel_interface' template)."""
-    spec = _fresnel_reference_spec(physics_type, polarization, duration, cell)
+    through the clamped cell centres."""
+    spec = _fresnel_reference_spec(physics_type, polarization, cell)
     spec.title = f"{_ANALYTIC_CASE_TEXT[polarization]['title']}Fresnel transmission at a dielectric interface"
     half_space, glass = glass_half_space(2.5e-6, 5e-6, 0.1e-6, _GLASS_EPS_R)
     spec.geometry.append(half_space)
@@ -211,9 +205,9 @@ def fresnel_device_spec(physics_type, polarization, duration=_FRESNEL_TEMPLATE_D
 
 
 def _fresnel_specs(physics_type, polarization, cell):
-    """'reference' (vacuum) then 'device' (fresnel_device_spec): same source, flux line and cell, _FRESNEL_DURATION."""
-    return {'reference': _fresnel_reference_spec(physics_type, polarization, _FRESNEL_DURATION, cell),
-            'device': fresnel_device_spec(physics_type, polarization, _FRESNEL_DURATION, cell)}
+    """'reference' (vacuum) then 'device' (_fresnel_device_spec): same source, flux line and cell."""
+    return {'reference': _fresnel_reference_spec(physics_type, polarization, cell),
+            'device': _fresnel_device_spec(physics_type, polarization, cell)}
 
 
 def graded_interface_mesh(spec, interface_x, interface_cell=GRADED_INTERFACE_CELL):
@@ -339,30 +333,6 @@ def _drude_specs(physics_type, cell, duration):
                         outer_features + inner_features, materials=[metal], settings={'track_absorption': True},
                         derived_values=[absorbed_power])
     return {'reference': reference, 'device': device}
-
-
-def gold_nanodisk_hz_spec():
-    """Template 'gold_nanodisk_hz': the built-in gold_nanodisk model in H_z polarisation, run for 200 fs so the Drude
-    ring-down exp(-gamma t / 2) is down to ~4e-5."""
-    spectral = {'wavelength_start': 400e-9, 'wavelength_stop': 900e-9, 'n_wavelengths': 11}
-    return ModelSpec(
-        title='Gold nanodisk scattering (H_z polarisation)',
-        parameters=[ParameterSpec('r_disk', '50*nm', 'disk radius')],
-        domain=DomainSpec(size_x=1e-6, size_y=1e-6),
-        geometry=[GeometrySpec('disk', 'circle', {'cx': 0.5e-6, 'cy': 0.5e-6, 'r': 'r_disk'}),
-                  GeometrySpec('tfsf_box', 'rectangle', {'x0': 0.35e-6, 'y0': 0.35e-6, 'x1': 0.65e-6, 'y1': 0.65e-6}),
-                  GeometrySpec('near_field_box', 'rectangle',
-                               {'x0': 0.4e-6, 'y0': 0.4e-6, 'x1': 0.6e-6, 'y1': 0.6e-6}),
-                  GeometrySpec('far_field_box', 'rectangle',
-                               {'x0': 0.25e-6, 'y0': 0.25e-6, 'x1': 0.75e-6, 'y1': 0.75e-6})],
-        materials=[MaterialSpec('gold', library='gold', selection=['disk'])],
-        physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPE, features=[
-            FeatureSpec('plane_wave', 'plane_wave_tfsf', ['tfsf_box'],
-                        {'waveform': 'gaussian', 'wavelength': 550e-9, 'bandwidth': 0.8, 'amplitude': 1.0}),
-            FeatureSpec('near_field', 'dft_monitor', ['near_field_box'], dict(spectral)),
-            FeatureSpec('far_field', 'far_field', ['far_field_box'], dict(spectral, n_angles=360))])],
-        mesh=MeshSpec(mode='uniform', dx=2e-9),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 200e-15}))
 
 
 # ---- Bessel functions and the cylinder Mie series (CPU) ----

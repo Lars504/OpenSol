@@ -489,13 +489,13 @@ def _check_display_reduction(_results_by_name):
 
 
 def _check_session_display(_results_by_name):
-    """Session.display_field of the heated_slab template run on the CPU: peak / nearest / mean against the native
+    """Session.display_field of a heated slab run on the CPU: peak / nearest / mean against the native
     window values (error = failed sub-checks, tolerance 0)."""
     from ..viz.display_reduce import axis_plan, reduce_to_pixels
     from .field_data import analysis_data, display_data
     from .study import RunControl, StudyFailed, release_session, run_study
-    from .templates import make_template
-    spec = make_template('heated_slab')
+    from ..physics.heat.selftests import heated_slab_spec
+    spec = heated_slab_spec()
     spec.title = 'Self-test: display reduction of a live session'
     spec.solver_defaults.backend = 'cpu'
     events = []
@@ -705,7 +705,7 @@ DISPLAY_SELFTEST_CASES = (
     SelfTestCase(
         name='display_field_session',
         label='Display reduction: Session.display_field of a CPU run',
-        description='The heated_slab template (stationary heat, 100 x 10 cells) run on the CPU inside the check; '
+        description='A heated slab (stationary heat, 100 x 10 cells) run on the CPU inside the check; '
                     'display_field at 100 pixels: shape and DisplayReduction record (peak, cells per pixel), the '
                     'shown maximum equals the native maximum, nearest equals the removed pixel-centre sampling of '
                     'the native cells, mean equals display_reduce on the host copy (1e-6 relative, float32), and '

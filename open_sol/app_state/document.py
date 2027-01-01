@@ -30,7 +30,6 @@ from ..model.spec import (RESERVED_ENTITY_NAMES, AnalyticCurveSpec, CouplingSpec
                           ParameterSpec, PhysicsSpec, SelectionSpec, SolverSpec, StudySpec, SweepSpec)
 from ..model.study import sweep_value_spec
 from ..model.switches import SWITCH_FEATURE
-from ..model.templates import make_template
 from ..model.validate import memory_verdict, validate
 from ..solvers.roles import BACKENDS
 from .parameter_units import parameter_units
@@ -468,9 +467,9 @@ class ModelDocument(SpecEstimates):
         """Label of the edit redo would re-apply ('' when none or unlabelled)."""
         return self._redo_stack[-1][0] if self._redo_stack else ''
 
-    def new_model(self, template_key=None):
-        """Start an untitled model: empty, or the model.templates entry `template_key`."""
-        self.set_spec(make_template(template_key) if template_key is not None else ModelSpec(), path=None)
+    def new_model(self):
+        """Start an empty, untitled model."""
+        self.set_spec(ModelSpec(), path=None)
 
     def open(self, path):
         """Load a model file (io.model_io.load_model) and make it the document."""

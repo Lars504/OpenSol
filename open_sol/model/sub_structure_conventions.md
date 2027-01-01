@@ -23,9 +23,10 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - A stale exception or importer pattern in `CONTRACTS` fails the check: delete it with the code it excused.
 - Imports by `importlib.import_module` are invisible to the check.
 
-## Registry, templates, describe (`schema`, `templates`, `describe*`)
-- List templates by `templates.template_entries(registry)` and build one by `template_model(entry)` /
-  `make_template(key)`, which check the factory's return; never call `entry.factory()`.
+## Registry, start models, describe (`schema`, `describe*`)
+- Models to start from are files in `examples/`, never code. `describe_goals.START_EXAMPLES` is the one list of those
+  shown first (Start here of both GUIs, `describe examples`); the first of them opens at a first start. A model only a
+  self-test needs is a plain builder in that selftests module.
 - `describe()` must be deterministic: sorted sets, declared order, floats '%.6g', ASCII, no addresses or timestamps.
 - Its hand-written tables are checked (`_table_problems` names the one a new key misses). Not checked: a new nested spec
   dataclass also goes in `spec._NESTED_FIELDS`, by which load builds it and every assignment is checked.
@@ -46,16 +47,16 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   are names of other things ('tolerances', 'yield').
 - Which features belong together for a goal is a `GoalTable` a definition module registers (`register_goals`; chapter
   'goals', `describe_goals`). Names in its texts go in backticks: describe checks those against the parts of the goal. A
-  search with none of the `subjects` of a table ranks its goals behind the best other hit. `Goal.templates` and
-  `examples` are the models to start from; one whose physics and study fit none of the steps fails describe.
+  search with none of the `subjects` of a table ranks its goals behind the best other hit. `Goal.examples`
+  are the models to start from; one whose physics and study fit none of the steps fails describe.
 - Topics `mesh.<kind>` are cut from the mesh chapter: a note of `_mesh_section` names its kinds, a param tells them by
   its visible_if; what neither says (outer_dx, axes, size_points, ...) is in `describe._MESH_FIELD_KINDS`.
 - The Python tools (`describe_tools`) are read from the `__all__` and docstrings of the scripting packages by `ast`:
   never import them there. They have an index of their own and only add to an answer, so that they cannot displace a model
   feature. A new top-level package with an `__all__` goes into `SCRIPTING_PACKAGES` or `_PROGRAM_PACKAGES`. The first
   docstring sentence is what a search shows: say there what the tool is for, in the words of a user.
-- In a search 'template(s)' and 'example(s)' are no text to find: either asks for both kinds of models
-  (`_MODEL_WORDS`). Other kind words (`_KIND_WORDS`) only rank their kind higher, since they are also ordinary words.
+- In a search 'example(s)' is no text to find: it asks for the example models (`_MODEL_WORDS`). Other kind words
+  (`_KIND_WORDS`) only rank their kind higher, since they are also ordinary words.
 - `PhysicsType.automatic_results`: the result callback gets runtime and feature_spec None. A model feature of the same
   name wins. `FeatureType.listed` leaves one out of models it says nothing about (`Session.automatic_results`);
   sweeps keep those of kind 'table'. `describe_topics` and the 'features' of `describe` hold them too (key 'automatic').

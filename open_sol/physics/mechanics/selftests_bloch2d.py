@@ -2,8 +2,7 @@
 bulk bands of an all-periodic homogeneous cell against the folded sound lines (plane strain, a k = 0 cell with its
 rigid modes dropped, guided 2.5D with axial_wavenumber), the Rayleigh wave of a periodic half-space slab
 (fixed or elastic-PML bottom), Lamb waves of a free plate cell against the Rayleigh-Lamb equations, the YZ lithium
-niobate SAW (free and metallised surface), the validation rules and the 'solid_bloch_band_diagram' and
-'solid_bloch_hexagonal_bands' templates; definition registers them."""
+niobate SAW (free and metallised surface) and the validation rules; definition registers them."""
 import cmath
 import copy
 import math
@@ -17,7 +16,6 @@ from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, 
                            PhysicsSpec, StudySpec, SweepSpec)
 from .selftests import _elastic, _lame
 
-# definition imports this module for its template: the sibling selftests modules load inside the checks only
 UM = 1e-6
 _SOLID = 'solid'
 _SOLID_TYPE = 'solid_mechanics'   # = selftests.SOLID_TYPE_NAME
@@ -506,77 +504,6 @@ def _check_rules(_):
         errors[name] = 0.0 if passed else math.inf
         details[name] = found[:2]
     return scaled_worst_result(errors, {name: 1.0 for name in errors}, **details)
-
-
-# ---- template 'solid_bloch_band_diagram': a square phononic crystal of holes, bands over k_x ----
-BAND_DIAGRAM_LABEL = 'Phononic crystal band diagram (2D)'
-BAND_DIAGRAM_DESCRIPTION = (
-    'Solid mechanics (2D, plane strain) on a quadratic triangle mesh: one unit cell (a = 1 um) of a square lattice of '
-    'circular holes (radius 0.35 a) in silicon, periodic along x and y with bloch_kx = k_fraction pi / a swept over '
-    '0-1 (Gamma-X) and bloch_ky 0; an eigenfrequency study per k lists the 8 bands nearest 1 GHz (resonance_table; '
-    'the target > 0 drops the two rigid translations at Gamma). The bands per k form the in-plane band diagram; gaps '
-    'between them are the phononic band gaps of the lattice.')
-_TEMPLATE_PERIOD = 1e-6
-_TEMPLATE_RADIUS = 0.35e-6
-_TEMPLATE_K_FRACTIONS = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
-_TEMPLATE_TARGET = 1e9
-_TEMPLATE_BANDS = 8
-
-
-def solid_bloch_band_diagram_spec():
-    """Template 'solid_bloch_band_diagram': square lattice of holes in silicon, k sweep along x, eigenfrequency study."""
-    centre = 0.5 * _TEMPLATE_PERIOD
-    settings = {'discretization': 'quadratic', 'periodic_x': True, 'periodic_y': True,
-                'bloch_kx': 'k_fraction * pi / a', 'target_frequency': _TEMPLATE_TARGET}
-    return ModelSpec(
-        title=BAND_DIAGRAM_LABEL,
-        parameters=[ParameterSpec('a', _TEMPLATE_PERIOD, 'lattice constant [m]'),
-                    ParameterSpec('k_fraction', _TEMPLATE_K_FRACTIONS[-1],
-                                  'Bloch kx in units of pi / a (Gamma-X: 0-1)')],
-        domain=DomainSpec(size_x=_TEMPLATE_PERIOD, size_y=_TEMPLATE_PERIOD),
-        geometry=[GeometrySpec('hole', 'circle', {'cx': centre, 'cy': centre, 'r': _TEMPLATE_RADIUS})],
-        materials=[MaterialSpec('silicon', properties={**_elastic(169e9, 0.28, rho=2329.0),
-                                                       'mechanical_loss_factor': 0.0}, selection=['all']),
-                   MaterialSpec('hole_void', properties={'youngs_modulus': 0.0}, selection=['hole'])],
-        physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings=settings,
-                             features=[FeatureSpec(_TABLE, 'resonance_table')])],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.1e-6)],
-        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _TEMPLATE_BANDS},
-                        sweep=SweepSpec('k_fraction', list(_TEMPLATE_K_FRACTIONS), reuse_build=True)))
-
-
-# ---- template 'solid_bloch_hexagonal_bands': one primitive cell of a hexagonal crystal, Gamma-M-K-Gamma ----
-HEXAGONAL_BANDS_LABEL = 'Hexagonal phononic crystal band diagram (2D)'
-HEXAGONAL_BANDS_DESCRIPTION = (
-    'Solid mechanics (2D, plane strain) on a quadratic triangle mesh: one primitive cell of a hexagonal lattice '
-    '(a = 1 um) of circular holes (radius 0.4 a) in silicon, drawn on the rectangle a x sqrt(3) / 2 a with '
-    'periodic_shift = a / 2: no doubled cell, no folded bands. The swept parameter k_path runs along Gamma (0) - M (1) '
-    '- K (2) - Gamma (3), with M = (0, 2 pi / (sqrt(3) a)) and K = (2 pi / (3 a), 2 pi / (sqrt(3) a)); an '
-    'eigenfrequency study per k lists the 6 bands nearest 1 GHz (resonance_table; the target > 0 drops the two rigid '
-    'translations at Gamma). At K the symmetry of the lattice joins bands in pairs (Dirac points).')
-_HEXAGONAL_K_PATH = (0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
-
-
-def solid_bloch_hexagonal_bands_spec():
-    """Template 'solid_bloch_hexagonal_bands': hexagonal lattice of holes in silicon, k along Gamma-M-K-Gamma."""
-    settings = {'discretization': 'quadratic', 'periodic_x': True, 'periodic_y': True, 'periodic_shift': '0.5 * a',
-                'bloch_kx': '2 * pi / (3 * a) * max(0, min(k_path - 1, 3 - k_path))',
-                'bloch_ky': '2 * pi / (sqrt(3) * a) * min(k_path, 1, 3 - k_path)',
-                'target_frequency': _TEMPLATE_TARGET}
-    return ModelSpec(
-        title=HEXAGONAL_BANDS_LABEL,
-        parameters=[ParameterSpec('a', _TEMPLATE_PERIOD, 'lattice constant [m]'),
-                    ParameterSpec('k_path', 2.0, 'Bloch vector: 0 Gamma, 1 M, 2 K, 3 Gamma, straight in between')],
-        domain=DomainSpec(size_x='a', size_y='0.5 * sqrt(3) * a'),
-        geometry=[GeometrySpec('hole', 'circle', {'cx': '0.5 * a', 'cy': '0.25 * sqrt(3) * a', 'r': '0.4 * a'})],
-        materials=[MaterialSpec('silicon', properties={**_elastic(169e9, 0.28, rho=2329.0),
-                                                       'mechanical_loss_factor': 0.0}, selection=['all']),
-                   MaterialSpec('hole_void', properties={'youngs_modulus': 0.0}, selection=['hole'])],
-        physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings=settings,
-                             features=[FeatureSpec(_TABLE, 'resonance_table')])],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.1e-6)],
-        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 6},
-                        sweep=SweepSpec('k_path', list(_HEXAGONAL_K_PATH), reuse_build=True)))
 
 
 BLOCH_2D_CASES = (

@@ -675,7 +675,7 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
 - Driven SuperLU factors keep the pivots on the diagonal (`host_fdfd.diagonal_pivot_factorization`): with the threshold
   0.1 of sparse_direct a curl-curl operator swaps rows from about 20 cells per wavelength on, 70x the time and 9x the
   memory. Row swaps come back only when a probe solve misses the accuracy. The eigen search still factorises through
-  sparse_direct (microdisk template: 2x the entries).
+  sparse_direct (a microdisk: 2x the entries).
 - Not yet: a measured crossover of line_block and SuperLU, line-block port mode solves.
 - On triangles (`fem_bor`, `solvers/fdfd_bor_fem`): eigenfrequency only. Compare with Yee far from the PML only, whose
   outer edges differ (pmc and pec). Keep quadratic elements: linear ones lock in the axis layer at m = 0 and |m| = 1.

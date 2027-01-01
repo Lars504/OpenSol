@@ -1,6 +1,6 @@
 """Model-run self-test of the eigenfrequency study on em_fdfd_ez / em_fdfd_hz (PEC rectangular cavity: discrete
-closed-form resonances, lossless and with a uniform sigma_e, resonance field shape; also on a line_block linear node)
-and the 'disk_resonator_eigenmodes' template; no physics imports."""
+closed-form resonances, lossless and with a uniform sigma_e, resonance field shape; also on a line_block linear node);
+no physics imports."""
 import cmath
 import math
 
@@ -10,8 +10,8 @@ from ...core.constants import C0, EPS0
 from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (SubChecks, float_list, solver_role, sorted_relative_error,
                                        tolerance_units_result)
-from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           ParameterSpec, PhysicsSpec, SolverSpec, StudySpec, SweepSpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
+                           PhysicsSpec, SolverSpec, StudySpec, SweepSpec)
 from .selftests_fdfd import cpu_specs
 
 _PHYSICS = 'em'
@@ -29,7 +29,6 @@ _Q_COLUMN = 4
 # ~1.5366 um, then ez (1, 1) and (3, 1), hz (3, 0) and (1, 1). With a uniform sigma_e the frozen permittivity eps_t =
 # 1 - j sigma_e / (omega_t eps0) gives omega = C0 K / sqrt(eps_t) exactly (Q ~ omega_t eps0 / sigma_e ~ 1080), which pins
 # the sign of Im omega and the Q formula.
-_CELL = 20e-9                                  # m, the disk_resonator_eigenmodes template
 _CAVITY_CELL = 40e-9                           # m
 _TARGET_WAVELENGTH = 1.55e-6                   # m, the wavelength setting
 _N_RESONANCES = 3
@@ -50,40 +49,6 @@ _LINE_BLOCK_TOLERANCES = {'double': (_OMEGA_TOLERANCE, _Q_TOLERANCE), 'mixed': (
 _LINE_BLOCK_CELL = 80e-9
 _LINE_BLOCK_RUN_CELLS = {'ez': (26, 16), 'ez_lossy': (26, 16)}
 _LINE_BLOCK_RUNS = {'double': ('ez', 'ez_lossy'), 'mixed': ('ez_lossy',)}
-
-# 'disk_resonator_eigenmodes' template: the disk of the FDTD 'disk_resonator' template (silicon eps_r 12.11, r = 1 um,
-# 4 x 4 um CPML box, 20 nm mesh: (200 + 30)^2 = 52,900 unknowns), solved for its whispering-gallery modes near 1.55 um
-# (azimuthal order ~12, free spectral range ~0.1 um); each mode comes as a cos / sin pair split by the staircase.
-DISK_EIGENMODES_LABEL = 'Disk resonator eigenmodes'
-DISK_EIGENMODES_DESCRIPTION = (
-    'EM FDFD (E_z), eigenfrequency study: the whispering-gallery resonances of a silicon disk (eps_r 12.11, radius '
-    'r_disk = 1 um) in air nearest 1.55 um (6 resonances; each mode is a near-degenerate pair on the staircase disk), '
-    'with wavelength, Q and field shape per resonance; derived lambda_1 and Q_1 of the nearest one. The same modes as '
-    'the FDTD disk_resonator template (ring-down), without a source or a long run.')
-DISK_EIGENMODES_SUMMARY = ('Finds the resonances of a silicon disk in air near 1550 nm directly, without a light pulse: '
-                           'wavelength, quality factor and field pattern of each mode circling along the rim.')
-_DISK_RADIUS = 1e-6                            # m
-_DISK_DOMAIN = 4e-6                            # m, square
-_DISK_EPS_R = 12.11
-
-
-def disk_resonator_eigenmodes_spec():
-    """Template 'disk_resonator_eigenmodes': silicon disk in a CPML box, em_fdfd_ez eigenfrequency study near 1.55 um
-    with a resonance table and the nearest resonance's wavelength / Q as derived values."""
-    centre = 0.5 * _DISK_DOMAIN
-    return ModelSpec(
-        title=DISK_EIGENMODES_LABEL,
-        parameters=[ParameterSpec('r_disk', _DISK_RADIUS, 'disk radius [m]')],
-        domain=DomainSpec(size_x=_DISK_DOMAIN, size_y=_DISK_DOMAIN),
-        geometry=[GeometrySpec('disk', 'circle', {'cx': centre, 'cy': centre, 'r': 'r_disk'})],
-        materials=[MaterialSpec('silicon_disk', properties={'eps_r': _DISK_EPS_R, 'sigma_e': 0.0}, selection=['disk'])],
-        physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_ez', settings={'wavelength': _TARGET_WAVELENGTH},
-                             features=[FeatureSpec(_TABLE, 'resonance_table')])],
-        mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type=_STUDY, settings={'n_resonances': 6}),
-        derived_values=[DerivedValueSpec('lambda_1', 'wavelength', operation='at', source=f'{_PHYSICS}.{_TABLE}', at=0),
-                        DerivedValueSpec('Q_1', 'q_factor', operation='at', source=f'{_PHYSICS}.{_TABLE}', at=0)])
-
 
 def _cavity_spec(polarization, cells, sigma_e, cell=_CAVITY_CELL):
     """em_fdfd_<polarization> in a PEC box of `cells` cells of size `cell` (vacuum, or uniform sigma_e) with a

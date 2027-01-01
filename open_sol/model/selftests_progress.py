@@ -8,8 +8,10 @@ knows the host items of the cpu backend, and a derived series is quiet about val
 import threading
 import time
 
-from .schema import SelfTestCase
-from .selftest_helpers import SubChecks, no_runs
+from .schema import TIME_DEPENDENT_STUDY, SelfTestCase
+from .selftest_helpers import SubChecks, cpu_defaults, no_runs
+from .spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                   StudySpec)
 
 _PAUSE_SECONDS = 0.2   # twice the 0.1 s bound of the run clock
 
@@ -47,12 +49,18 @@ def _clock_checks(add):
 
 
 def _run_checks(add):
-    """The transient_heat_sink template on the CPU, paused for _PAUSE_SECONDS after its first stepping Progress."""
+    """Heat in time in a small block on the CPU, paused for _PAUSE_SECONDS after its first stepping Progress."""
     from .study import Progress, RunControl, StudyFailed, StudyFinished, release_session, run_study
-    from .templates import make_template
-    spec = make_template('transient_heat_sink')
-    spec.title = 'Self-test: progress across a pause'
-    spec.solver_defaults.backend = 'cpu'
+    spec = ModelSpec(
+        title='Self-test: progress across a pause', domain=DomainSpec(size_x=2e-3, size_y=1e-3),
+        geometry=[GeometrySpec('probe_point', 'point', {'x': 1e-3, 'y': 0.9e-3})],
+        materials=[MaterialSpec('silicon', library='silicon', selection=['all'])],
+        physics=[PhysicsSpec('heat', 'heat', settings={'time_mode': 'transient', 'time_step': 1e-4}, features=[
+            FeatureSpec('source', 'heat_source', ['all'], {'Q': 1e9}),
+            FeatureSpec('heat_sink', 'temperature', ['y_lo'], {'temperature': 293.15}),
+            FeatureSpec('probe', 'temperature_probe', ['probe_point'])])],
+        meshes=[MeshSpec(mode='uniform', dx=20e-6)], solver_defaults=cpu_defaults(),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 0.05, 'output_interval': 0.01}))
     control = RunControl(live_results=False)
     events, paused = [], []
 
@@ -235,7 +243,7 @@ def _start_point_checks(add):
             self.domain, self.parameters, self.features = SimpleNamespace(dimensions=2), {}, {}
             self._scalar_names = {'heat_Q': ('heat', 'Q'), 'heat_never': ('heat', 'never')}
             self.snapshots, self.keep_solutions, self.closed = [], False, False
-            self._parent = self._field_reads = self._plane_reads = None
+            self._parent = self._field_reads = self._plane_reads = self._time_within_step = None
 
         def available_fields(self):
             return [('heat', SimpleNamespace(name='T'))]
@@ -379,8 +387,8 @@ def _check_kept_warnings(checks):
     """A film around a disk on a post that the model cannot know as a solid: the check warns of the film between
     them, and so do the exceptions of a run that fails later, in its study or in its build."""
     from .. import api
-    from .spec import FeatureSpec
-    spec = api.template('superfluid_disk_resonator')
+    from ..physics.superfluid.selftests import coated_resonator_spec
+    spec = coated_resonator_spec()
     post = next(material for material in spec.materials if material.selection == ['post'])
     post.library, post.properties = None, {'eps_r': 4.0}
     said = f"the material '{post.name}' has no data of a solid"
@@ -410,12 +418,12 @@ def _check_ended_runs(_results_by_name):
     from pathlib import Path
 
     from .. import api
-    from .spec import FeatureSpec
+    from ..physics.superfluid.selftests import _disk_spec
     checks = SubChecks()
 
     def film(name, type_name, **params):
-        spec = api.template('superfluid_silica_disk')
-        spec.meshes[0].dx, spec.study.settings['n_resonances'] = 5e-6, 1   # no value is compared
+        spec = _disk_spec(1)
+        spec.meshes[0].dx = 5e-6   # no value is compared
         spec.physics[0].features.append(FeatureSpec(name, type_name, params=params))
         return spec
 
@@ -467,7 +475,7 @@ PROGRESS_SELFTEST_CASES = (
     SelfTestCase(
         name='ended_runs',
         label='Results of runs that failed or were stopped',
-        description='CPU, inside the check: the superfluid_silica_disk template with a vortex of 10000 quanta (its '
+        description='CPU, inside the check: a helium film on a disk with a vortex of 10000 quanta (its '
                     'eigenfrequency study refuses such a flow), and stopped by max_wall_time before its solve: '
                     'field(), result() and figure() of the live, closed and loaded Results raise with the cause (no '
                     'field of zeros), and no result is listed. Completed with an energy_history, which only a '
@@ -507,7 +515,7 @@ PROGRESS_SELFTEST_CASES = (
                     f'{_PAUSE_SECONDS:g} s in a worker thread advances < 0.1 s while the wall clock advances >= '
                     f'{_PAUSE_SECONDS:g} s '
                     '(resumed, and cancelled while paused), an unpaused checkpoint adds no paused time; the '
-                    f'transient_heat_sink template paused {_PAUSE_SECONDS:g} s after its first stepping Progress ends '
+                    f'heating of a small block paused {_PAUSE_SECONDS:g} s after its first stepping Progress ends '
                     f'with Progress.wall_elapsed >= {_PAUSE_SECONDS:g} s below '
                     'summary wall_time and ticks_per_second = tick / wall_elapsed (5 %), and warnings its results give '
                     'afterwards are in its log once; app_state RunStatus on a '

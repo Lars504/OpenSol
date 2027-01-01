@@ -1,5 +1,5 @@
 """Model-layer definitions of the potential physics types 'electric_currents' and 'electrostatics' (one factory:
-settings, features, material vocabulary, validation) plus their template and selftests. Loaded lazily by the
+settings, features, material vocabulary, validation) plus their selftests. Loaded lazily by the
 registry (physics/potential/__init__.py must not import it)."""
 import math
 from dataclasses import dataclass, replace
@@ -45,13 +45,11 @@ from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLT
                           charge_symmetric, debye_length, ionic_strength, screening_coefficient, stern_capacitance)
 from .renderer import (DESIGN_DENSITY_INFO, MHD_FIELD_INFOS_3D, SPACE_CHARGE_FIELD_INFOS, THREE_D_FIELD_INFOS,
                        CurrentsRenderer, ElectrostaticsRenderer)
-from .selftests import THERMO_OPTIC_HEATER_DESCRIPTION, THERMO_OPTIC_HEATER_LABEL, thermo_optic_heater_spec
 from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES,
-                     KINDS, NEWTON_MAX_STEP, CURRENTS_POCKELS_SCHEMA,
-                     OPTIONAL_POCKELS_SCHEMA, OPTIONAL_SEEBECK_SCHEMA, POCKELS_TENSOR_ARRAYS, POCKELS_Z_ARRAYS,
-                     POTENTIAL_PROPERTY_ARRAYS, SEEBECK_ARRAY, SEEBECK_COUPLING, SEEBECK_SLOT, STORED_ENERGY_SCALAR,
-                     TERMINAL_WAVEFORMS, ElectrolyteRegion, HeldRegion, PotentialPhysics, TerminalWaveform,
-                     held_face_bc)
+                     KINDS, NEWTON_MAX_STEP, CURRENTS_POCKELS_SCHEMA, OPTIONAL_POCKELS_SCHEMA, OPTIONAL_SEEBECK_SCHEMA,
+                     POCKELS_TENSOR_ARRAYS, POCKELS_Z_ARRAYS, POTENTIAL_PROPERTY_ARRAYS, SEEBECK_ARRAY,
+                     SEEBECK_COUPLING, SEEBECK_SLOT, STORED_ENERGY_SCALAR, TERMINAL_WAVEFORMS, ElectrolyteRegion,
+                     HeldRegion, PotentialPhysics, TerminalWaveform, held_face_bc)
 from .solver_3d import PotentialPhysics3D
 from .piezoresistive import (GAUGE_FACTOR_ARRAY, OPTIONAL_PIEZORESISTIVE_SCHEMA, PI_ARRAYS, PIEZORESISTIVE_ARRAYS,
                              PIEZORESISTIVE_COUPLING, RESISTIVITY_CHANGE_SLOT,
@@ -2246,16 +2244,11 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Both potential types, then the 'thermo_optic_heater' template, then the selftest loader; then
-    electric_currents_ac (definition_ac, which imports this module's sigma_dc / eps_dc Params),
-    electric_currents_transient and electrostatics_bem (definition_bem)."""
+    """Both potential types, then the selftest loader; then electric_currents_ac (definition_ac, which imports this
+    module's sigma_dc / eps_dc Params), electric_currents_transient and electrostatics_bem (definition_bem)."""
     from .definition_ac import register as register_ac
     registry.register_physics(ELECTRIC_CURRENTS)
     registry.register_physics(ELECTROSTATICS)
-    registry.register_template(
-        'thermo_optic_heater', THERMO_OPTIC_HEATER_LABEL, THERMO_OPTIC_HEATER_DESCRIPTION, thermo_optic_heater_spec,
-        summary='Electric heater beside a silicon waveguide: a current heats a gold strip, the heat raises the '
-                "waveguide's refractive index, and the guided light gains a phase of about 0.1 rad. Steady state.")
     registry.register_selftests(_selftest_cases)
     register_ac(registry)
     from .definition_transient import register as register_transient   # electric_currents_transient, after AC

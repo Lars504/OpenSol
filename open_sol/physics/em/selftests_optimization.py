@@ -1,6 +1,5 @@
 """Self-tests of the optimization study (C7): the design-density chain rule against finite differences (CPU) and a
-small em_fdfd_ez waveguide-gap design that must raise its transmission objective (model run); the
-waveguide_bend_optimization template."""
+small em_fdfd_ez waveguide-gap design that must raise its transmission objective (model run)."""
 import math
 
 import numpy as np
@@ -11,7 +10,7 @@ from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, 
                            StudySpec)
 from .selftests_adjoint import _ADJOINT_CELL, _ADJOINT_SLAB_Y
 from .selftests_fdfd import cpu_specs
-from .selftests_mode_ports import _SILICA_EPS_R, _SILICON_EPS_R, _SLAB_CELL, _SLAB_SIZE
+from .selftests_mode_ports import _SILICA_EPS_R, _SILICON_EPS_R, _SLAB_SIZE
 
 _PHYSICS_NAME = 'em'
 
@@ -47,26 +46,6 @@ _OBJECTIVE_FEATURE = 'transmission'
 _ROBUST_ITERATIONS = 3
 _ROBUST_BETA = 4.0
 _ROBUST_SHIFT = 0.15
-
-# waveguide_bend_optimization template: 3 x 3 um all-CPML box, uniform 20 nm mesh (window cell k spans [20 k, 20 (k +
-# 1)] nm: strip edges on cell faces, lines at cell centres). The 0.28 um silicon strip of the slab tests enters along +x
-# at y 1.46..1.74 um and leaves along +y at x 1.46..1.74 um; the 1.2 um square between them (x, y 1.0..2.2 um, 60 x 60
-# cells) is the design region. Source at x = 0.51 um, objective = mode 1 power toward +y at y = 2.61 um.
-BEND_LABEL = 'Waveguide bend optimization'
-BEND_DESCRIPTION = (
-    'EM FDFD (E_z) at 1.55 um, optimization study: a 0.28 um silicon strip in silica turns by 90 degrees inside a 1.2 x '
-    '1.2 um design region (density from silica to silicon, filter radius 80 nm, tanh projection reaching beta 8 by a '
-    'continuation over 3 stages: beta 2, 4, 8, at most 25 L-BFGS-B iterations each). Objective: the mode 1 power '
-    'leaving along +y (mode_power_positive). The design_density field is stored per iteration; the design_region '
-    'result shows J and the grayness versus iteration.')
-BEND_SUMMARY = ('Lets the optimiser shape a compact 90 degree bend between two silicon waveguides at 1550 nm: the '
-                'material of a small square is changed cell by cell to send the most light into the output waveguide.')
-_BEND_SIZE = 3.0e-6                # m, square domain
-_BEND_DESIGN = (1.0e-6, 2.2e-6)    # m, x and y range of the design square
-_BEND_STRIP = (1.46e-6, 1.74e-6)   # m, input strip y range = output strip x range
-_BEND_SOURCE_X = 0.51e-6           # m
-_BEND_OUTPUT_Y = 2.61e-6           # m
-
 
 def _graded_grid(rng, n_cells):
     """(centres, widths) float64 of n_cells cells of random width 16-24 nm from 0."""
@@ -236,38 +215,6 @@ def _check_gap(results_by_name):
                'density_range': [float(density.min()), float(density.max())],
                'optimization': results.summary().get('optimization')}
     return {'measured': ratio, 'expected': _REQUIRED_GAIN, 'error': error, 'tolerance': 0.0, 'details': details}
-
-
-def waveguide_bend_optimization_spec():
-    """Template 'waveguide_bend_optimization': em_fdfd_ez 90 degree bend design with beta continuation."""
-    design_lo, design_hi = _BEND_DESIGN
-    strip_lo, strip_hi = _BEND_STRIP
-    return ModelSpec(
-        title='Waveguide bend optimization (E_z, 1.55 um)',
-        domain=DomainSpec(size_x=_BEND_SIZE, size_y=_BEND_SIZE),
-        geometry=[GeometrySpec('input_strip', 'rectangle',
-                               {'x0': 0.0, 'y0': strip_lo, 'x1': design_lo, 'y1': strip_hi}),
-                  GeometrySpec('output_strip', 'rectangle',
-                               {'x0': strip_lo, 'y0': design_hi, 'x1': strip_hi, 'y1': _BEND_SIZE}),
-                  GeometrySpec('bend', 'rectangle', {'x0': design_lo, 'y0': design_lo, 'x1': design_hi,
-                                                     'y1': design_hi}),
-                  vertical_line('source_line', _BEND_SOURCE_X, 0.0, _BEND_SIZE),
-                  GeometrySpec('output_line', 'line', {'x0': 0.0, 'y0': _BEND_OUTPUT_Y, 'x1': _BEND_SIZE,
-                                                       'y1': _BEND_OUTPUT_Y})],
-        materials=[MaterialSpec('silica', library='silica', properties={'eps_r': _SILICA_EPS_R}, selection=['all']),
-                   MaterialSpec('silicon', library='silicon', properties={'eps_r': _SILICON_EPS_R},
-                                selection=['input_strip', 'output_strip'])],
-        physics=[PhysicsSpec(_PHYSICS_NAME, 'em_fdfd_ez', settings={'wavelength': _WAVELENGTH}, features=[
-            FeatureSpec('source', 'mode_source', ['source_line'],
-                        {'mode_number': 1, 'direction': 'positive', 'power': 1.0, 'phase': 0.0}),
-            FeatureSpec(_OBJECTIVE_FEATURE, 'adjoint_objective', ['output_line'],
-                        {'quantity': 'mode_power_positive', 'mode_number': 1, 'weight': 1.0}),
-            FeatureSpec(_DESIGN_FEATURE, 'design_region', ['bend'],
-                        {'eps_min': _SILICA_EPS_R, 'eps_max': _SILICON_EPS_R, 'initial_density': 0.5,
-                         'filter_radius': 80e-9, 'projection_beta': 8.0, 'projection_eta': 0.5})])],
-        mesh=MeshSpec(mode='uniform', dx=_SLAB_CELL),
-        study=StudySpec(type=OPTIMIZATION_STUDY, settings={'max_iterations': 25, 'tolerance': 1e-5,
-                                                           'continuation_stages': 3, 'beta_growth': 2.0}))
 
 
 OPTIMIZATION_SELFTEST_CASES = (

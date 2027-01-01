@@ -80,8 +80,8 @@ rules".
 
 ## Adding a coupling type (`definitions*.py`)
 - `definitions.register` finds each `definitions_<topic>.py` by name; its `register` returns early without its partners.
-  The order must not matter, so a check of another module's coupling type belongs in a template or a selftest.
-- A coupling or template with partners from another physics package registers here (root "Import rules"); a physics
+  The order must not matter, so a check of another module's coupling type belongs in a selftest.
+- A coupling with partners from another physics package registers here (root "Import rules"); a physics
   definition keeps only couplings with fixed endpoint names.
 - Couplings that hand over values element by element on one mesh share `definitions.one_mesh_issues`. The superfluid
   ones keep checks of their own (`definitions_superfluid._pair_issues`, `definitions_superfluid_motion`): a new shared

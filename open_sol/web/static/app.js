@@ -56,7 +56,7 @@
                              the plugin with unsaved changes); OS.leaving: the page is going (no unload question)
      OS.start()              called once by index.html
    Menus (gui.main_window._create_menus): File, Edit, Geometry, Study, View, Examples, Help, built when opened from
-   the server's lists (templates, recent files, examples, windows, canvas tools). Shortcuts as Qt, except the keys a
+   the server's lists (recent files, examples, windows, canvas tools). Shortcuts as Qt, except the keys a
    browser keeps for itself: New Alt+N (Ctrl+N), New window Alt+Shift+N (Ctrl+Shift+N), Duplicate in new window
    Alt+Shift+D, Quit Alt+Q (Ctrl+Q); Open Ctrl+O, Save Ctrl+S, Save As Ctrl+Shift+S, Undo Ctrl+Z, Redo Ctrl+Y /
    Ctrl+Shift+Z, Delete node Del (model tree or canvas focused), Build F7, Compute F8, What's this Shift+F1.
@@ -561,7 +561,7 @@ async function flushed(op, args) {
 const inTextField = (t) => t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
 
 function wireToolbar() {
-  $('btnNew').onclick = () => newModel(null);
+  $('btnNew').onclick = newModel;
   $('btnOpen').onclick = () => openDialog();
   $('btnSave').onclick = (e) => save(e.shiftKey);
   $('btnUndo').onclick = () => flushed('undo');
@@ -668,8 +668,8 @@ async function fileOp(op, args, failure) {
   return true;
 }
 
-async function newModel(template) {
-  if (await confirmDiscard()) fileOp('new', template ? { template } : {}, 'New model failed');
+async function newModel() {
+  if (await confirmDiscard()) fileOp('new', {}, 'New model failed');
 }
 
 async function openDialog() {
@@ -1162,20 +1162,9 @@ async function importLayout() {
 const SEP = { separator: true };
 const item = (label, runFn, opts = {}) => ({ label, run: runFn, enabled: opts.enabled ?? !!runFn, reason: opts.tip || '',
                                              key: opts.key || '', checked: opts.checked ?? null });
-let templatesCache = null;
-async function templateList() {
-  if (!templatesCache) {
-    const reply = await commandReply('list_templates');
-    if (!reply || !reply.ok) throw new Error(reply ? reply.error : 'list_templates failed');
-    templatesCache = reply.result;
-  }
-  return templatesCache;
-}
 
 async function fileMenu() {
-  const [templates, recent, windows] = await Promise.all([templateList(), getJSON('/api/recent'), getJSON('/api/windows')]);
-  const tpl = (t) => item(t.label, () => newModel(t.key), { tip: t.summary });
-  const builtin = templates.filter((t) => t.builtin).map(tpl), registered = templates.filter((t) => !t.builtin).map(tpl);
+  const [recent, windows] = await Promise.all([getJSON('/api/recent'), getJSON('/api/windows')]);
   const files = recent.files || [];
   const recentEntries = files.length
     ? [...files.map((path, i) => item(i < 9 ? `${i + 1} ${path}` : path, () => openRecent(path))), SEP,
@@ -1187,12 +1176,11 @@ async function fileMenu() {
   const saveRunState = (S.run && S.run.save_run) || { enabled: false, reason: '' };
   const tip = windows.window_tip;
   return [
-    item('New', () => newModel(null), { key: 'Alt+N', tip: 'Start a blank model' }),
-    { label: 'New from template', children: [...builtin, ...(builtin.length && registered.length ? [SEP] : []), ...registered] },
+    item('New', newModel, { key: 'Alt+N', tip: 'Start a blank model' }),
     item('Open…', openDialog, { key: 'Ctrl+O', tip: 'Open a model file' }),
     { label: 'Open recent', children: recentEntries },
     SEP,
-    item('New window', newWindow, { key: 'Alt+Shift+N', tip: `Open another open_sol window on the default template${tip}` }),
+    item('New window', newWindow, { key: 'Alt+Shift+N', tip: `Open another open_sol window on the first example${tip}` }),
     item('Open in new window…', openInNewWindow, { tip: `Open a model file in another window${tip}` }),
     item('Duplicate in new window', duplicateWindow, { key: 'Alt+Shift+D',
       tip: `Open a copy of this model, unsaved edits included, as an untitled model in another window${tip}` }),
@@ -1316,6 +1304,7 @@ async function examplesMenu() {
   const listed = [];   // every example once, with the menus it sits in
   const collect = (nodes, trail) => {
     for (const node of nodes || []) {
+      if (node.start) continue;   // the 'Start here' menu: its examples are in their folders too
       if (node.kind === 'menu') collect(node.children, [...trail, node.label]);
       else if (node.kind === 'example') {
         listed.push({ title: node.title.toLowerCase(), text: [node.title, node.file, ...trail].join(' ').toLowerCase(),
@@ -1442,7 +1431,7 @@ function onKeyDown(e) {
   if (e.altKey && !mod) {
     if (code === 'KeyN' && e.shiftKey) return act(newWindow);
     if (code === 'KeyD' && e.shiftKey) return act(duplicateWindow);
-    if (code === 'KeyN') return act(() => newModel(null));
+    if (code === 'KeyN') return act(newModel);
     if (code === 'KeyQ') return act(quit);
     return;
   }

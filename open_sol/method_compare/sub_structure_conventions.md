@@ -24,4 +24,4 @@ Root rules: structure_conventions.md. `compare` on the command line and the 'Com
   their number and estimate first and never start a long series without `--yes`.
 - A case joins the run history here, not in its child (`child_environment` switches it off there): the parent knows the
   model file and how the case ended.
-- `models/`: small systems no template has, for measurements (parameter `cell`). They are not examples for users.
+- `models/`: small systems for measurements (parameter `cell`). They are not examples for users.

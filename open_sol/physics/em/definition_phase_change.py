@@ -1,15 +1,13 @@
 """C5 model feature 'phase_change_medium' of the in-plane EM types (em_fdtd_* / em_fdfd_*): a crystallinity state
 (physics/em/phase_change.py) whose mixed amorphous / crystalline permittivity replaces eps / sigma_e on the selected
-cells, stepped by the heat temperature history through the coupling heat_em_phase_change; register() adds its template
-and self-tests."""
+cells, stepped by the heat temperature history through the coupling heat_em_phase_change; register() adds its
+self-tests."""
 from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...model.definition_helpers import study_duration
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, refusal_issue
 from .definition_common import _source_values, auto_mesh_issues, resolved_solved_wavelengths
 from .phase_change import (FEATURE_NAME, GST_225, GST_225_REFERENCES, MIXING_RULES, Kinetics, Optics,
                            add_phase_change_medium)
-from .selftests_phase_change import (GST_SWITCH_DESCRIPTION, GST_SWITCH_LABEL, GST_SWITCH_SUMMARY,
-                                     phase_change_gst_switch_spec)
 
 PHASE_CHANGE_COUPLING = 'heat_em_phase_change'   # = selftests_phase_change.PHASE_CHANGE_COUPLING (not imported)
 _WAVELENGTH_MISMATCH = 0.01   # relative reference / used wavelength difference that gets an info
@@ -242,7 +240,5 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Register the 'phase_change_gst_switch' template and the phase-change selftest loader."""
-    registry.register_template('phase_change_gst_switch', GST_SWITCH_LABEL, GST_SWITCH_DESCRIPTION,
-                               phase_change_gst_switch_spec, summary=GST_SWITCH_SUMMARY)
+    """Register the phase-change selftest loader."""
     registry.register_selftests(_selftest_cases)

@@ -38,7 +38,8 @@ Read the first three sections always, then the section of your file (`grep '^#'`
   dB/m of this package.
 - The capacitance and series resistance of a small-signal run enter as `first_order(1 / (2 pi R C))`.
 - A ring takes the index change dn of a phase section as `shift` = -f dn / n_g through `voltage_table`.
-- The table and the drive must share one voltage sign. The templates pn_phase_shifter_* count reverse bias positive.
+- The table and the drive must share one voltage sign. The example multiphysics/silicon_pn_modulator counts
+  reverse bias positive.
 
 ## Travelling-wave electrode (travelling_wave, line_extraction, rational)
 - The response is referred to light at z = 0 and must stay that of the junction voltage averaged along the light. The

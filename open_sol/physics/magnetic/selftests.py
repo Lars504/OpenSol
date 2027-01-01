@@ -1,8 +1,7 @@
-"""Analytic self-tests of magnetostatics (planar current sheet on a graded mesh; axisymmetric solenoid; permeable slab and
-empty axisymmetric box in an external field; remanent slab; coil pair inductance; half model on a symmetry face;
-saturating sheet (Picard); the sheet
-in a tabulated B-H curve is run by selftests_backend) and the 'flux_concentrator_needle' template; specs built fresh.
-Every expectation is the exact finite-volume solution on the run's cells."""
+"""Analytic self-tests of magnetostatics (planar current sheet on a graded mesh; axisymmetric solenoid; permeable slab
+and empty axisymmetric box in an external field; remanent slab; coil pair inductance; half model on a symmetry face;
+saturating sheet (Picard); the sheet in a tabulated B-H curve is run by selftests_backend); specs built fresh. Every
+expectation is the exact finite-volume solution on the run's cells."""
 import math
 
 import numpy as np
@@ -12,7 +11,7 @@ from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, SelfTest
 from ...model.selftest_helpers import (EXACT_CG_TOLERANCE, cell_edges, max_relative_error, relative_error, solver_role,
                                        with_direct_node, with_exact_cg, worst_error)
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           ParameterSpec, PhysicsSpec, RefinementSpec, SolverSpec, StudySpec, SweepSpec)
+                           PhysicsSpec, RefinementSpec, StudySpec)
 
 MAGNETOSTATICS_TYPE_NAME = 'magnetostatics'   # = the definition's type name (the definition imports this module)
 _MAGNETIC = 'magnetic'                        # physics instance name = the type's default instance
@@ -769,77 +768,6 @@ def _check_half_model(results_by_name):
     factors = tuple(float(results.result(_MAGNETIC, 'winding')['mirror_factor']) for results in (full, half))
     errors['mirror_factors'] = 0.0 if factors == (_Y_MIRROR_FACTOR, 2.0 * _Y_MIRROR_FACTOR) else math.inf
     return _report(details['L'][1], details['L'][0], errors, unit='H/m', mirror_factors=factors, **details)
-
-
-# ---- template ----
-# flux_concentrator_needle: Metglas needle r = 31 um, l = 15 mm (mu_dc 1e5) on the axis of a 10 x 40 mm (r, z) box in
-# an axial applied field; sensor disc (r < 31 um, 10 um thick) 'gap' below the lower tip. Mesh: base 0.5 mm, the
-# needle's side refined in r only (vertical line, 5 um), the lower tip zone in r and z (5 um, holds every sensor
-# position of the sweep), the upper tip at 20 um. The external-field ring sits 10 mm (r) and 12.5 mm (z) from the
-# needle, where its own dipole field is small but not zero.
-FLUX_CONCENTRATOR_LABEL = 'Flux-concentrator needle'
-FLUX_CONCENTRATOR_DESCRIPTION = (
-    'Magnetostatics, axisymmetric, stationary sweep: a Metglas needle (r = 31 um, l = 15 mm, mu_dc 1e5) in a uniform '
-    'axial field B_ext = 1e-4 T concentrates the flux at its tip; derived B_sensor (mean |B| over a 31 um disc a gap '
-    'below the tip) and gain = B_sensor / B_ext (EF = 20 log10(gain) dB), swept over gap = 25 .. 400 um.')
-_NEEDLE_RADIUS = 31e-6             # m
-_NEEDLE_LENGTH = 15e-3             # m
-_NEEDLE_BOTTOM = 12.5e-3           # m, z of the lower tip
-_NEEDLE_DOMAIN = (10e-3, 40e-3)    # m (r, z)
-_SENSOR_THICKNESS = 10e-6          # m
-_GAPS = [25e-6, 50e-6, 100e-6, 200e-6, 400e-6]   # m
-
-
-_NEEDLE_PARAMETERS = (('B_ext', 1e-4, 'applied axial flux density [T] (AC: amplitude)'),
-                      ('mu_needle', 1e5, 'relative permeability of the needle'))
-_GAP_PARAMETER = ('gap', 100e-6, 'distance from the lower needle tip to the sensor centre [m]')
-
-
-def needle_model(title, description, physics_type, settings, parameters, needle_properties, sweep):
-    """Flux-concentrator needle model shared by the DC (gap sweep) and AC (frequency sweep) templates: geometry, mesh,
-    external field, metglas needle, derived B_sensor / gain; parameters (name, value, description) after B_ext and
-    mu_needle, needle_properties added to mu_dc = mu_needle."""
-    size_r, size_z = _NEEDLE_DOMAIN
-    top = _NEEDLE_BOTTOM + _NEEDLE_LENGTH
-    half_sensor = 0.5 * _SENSOR_THICKNESS
-
-    def rectangle(name, x0, y0, x1, y1):
-        return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})
-
-    return ModelSpec(
-        title=title,
-        description=description,
-        parameters=[ParameterSpec(*entry) for entry in (*_NEEDLE_PARAMETERS, *parameters)],
-        domain=DomainSpec(size_x=size_r, size_y=size_z),
-        geometry=[rectangle('needle', 0.0, _NEEDLE_BOTTOM, _NEEDLE_RADIUS, top),
-                  rectangle('sensor', 0.0, f'{_NEEDLE_BOTTOM!r} - gap - {half_sensor!r}', _NEEDLE_RADIUS,
-                            f'{_NEEDLE_BOTTOM!r} - gap + {half_sensor!r}'),
-                  GeometrySpec('needle_side', 'line', {'x0': _NEEDLE_RADIUS, 'y0': _NEEDLE_BOTTOM,
-                                                       'x1': _NEEDLE_RADIUS, 'y1': top}),
-                  rectangle('tip_zone', 0.0, _NEEDLE_BOTTOM - 0.6e-3, 0.2e-3, _NEEDLE_BOTTOM + 0.2e-3),
-                  rectangle('top_zone', 0.0, top - 0.2e-3, 0.2e-3, top + 0.2e-3)],
-        materials=[MaterialSpec('metglas', properties={'mu_dc': 'mu_needle', **needle_properties},
-                                selection=['needle'])],
-        physics=[PhysicsSpec(_MAGNETIC, physics_type, settings={'geometry': 'axisymmetric', **settings},
-                             features=[FeatureSpec('applied', 'external_field', ['all'],
-                                                   {'B_x': 0.0, 'B_y': 'B_ext'})])],
-        mesh=MeshSpec(mode='nonuniform', dx=0.5e-3,
-                      refinements=[RefinementSpec('needle_side', 5e-6, 2e-3),
-                                   RefinementSpec('tip_zone', 5e-6, 1e-3),
-                                   RefinementSpec('top_zone', 20e-6, 1e-3)]),
-        study=StudySpec(type=STATIONARY_STUDY, sweep=sweep),
-        derived_values=[DerivedValueSpec('B_sensor', 'B_abs', ['sensor'], 'mean'),
-                        DerivedValueSpec('gain', 'B_abs / B_ext', ['sensor'], 'mean')])
-
-
-def flux_concentrator_needle_spec():
-    """Template 'flux_concentrator_needle' (axisymmetric magnetostatics, stationary sweep over gap) with a pcg node
-    'cg' at tolerance 1e-10 (the 1e5 permeability contrast)."""
-    spec = needle_model(FLUX_CONCENTRATOR_LABEL, FLUX_CONCENTRATOR_DESCRIPTION, MAGNETOSTATICS_TYPE_NAME, {},
-                        [_GAP_PARAMETER], {}, SweepSpec('gap', list(_GAPS)))
-    spec.solvers.append(SolverSpec('cg', 'pcg', {'tolerance': 1e-10, 'max_iterations': 100000}))
-    spec.physics[0].solvers['linear'] = 'cg'
-    return spec
 
 
 # ---- mirror parity (symmetry 2.5; CPU, no run) ----

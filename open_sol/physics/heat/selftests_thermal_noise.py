@@ -1,7 +1,7 @@
 """Thermorefractive noise validation cases (thermal_noise study): the exact Lorentzian of a cosine eigenmode of the
 insulated finite-volume operator, the fluctuation-dissipation sum rule across a material interface (expression
 weightings), the mode-pair weighting of the TE01 mode of a pec box (full and mirrored half), the
-waveguide_thermal_noise template and its line-block GPU solve against SuperLU. Also the quantum statistics option
+line-block GPU solve of a silicon strip against SuperLU. Also the quantum statistics option
 against x coth x and the FDT weights of model.quantum_seam against closed forms."""
 import copy
 import math
@@ -11,8 +11,8 @@ import numpy as np
 from ...core.constants import C0, EPS0, HBAR, K_B
 from ...model.schema import THERMAL_NOISE_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, float32_value, float_list, max_relative_error, solver_role
-from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           PhysicsSpec, SolverSpec, StudySpec)
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                           SolverSpec, StudySpec)
 
 HEAT_TYPE_NAME = 'heat'            # = definition.PHYSICS_TYPE_NAME (definition imports this module)
 MODE_TYPE_NAME = 'em_modes'        # = physics.em.definition_modes type name
@@ -372,9 +372,9 @@ def _check_pec_box(results_by_name):
                         'gpu_runs': 'compared' if compared else 'skipped (no GPU)'}}
 
 
-# waveguide_thermal_noise template: a 480 x 220 nm silicon strip in silica at 1550 nm, half domain (x_lo antisymmetric
-# mirror through the strip centre: quasi-TE family), em CPML on the other faces, substrate sink on y_lo; the
-# thermorefractive backscatter of the quasi-TE mode into itself over 1 mm, split into silica / silicon terms.
+# The waveguide of heat_noise_line_block: a 480 x 220 nm silicon strip in silica at 1550 nm, half domain (x_lo
+# antisymmetric mirror through the strip centre: quasi-TE family), em CPML on the other faces, substrate sink on y_lo;
+# the thermorefractive backscatter of the quasi-TE mode into itself over 1 mm, split into silica / silicon terms.
 WAVEGUIDE_CELL = 2e-8              # m, uniform (the x_lo mirror plane is the window edge x = 0)
 WAVEGUIDE_STRIP = (4.8e-7, 2.2e-7)   # m, strip width, height
 WAVEGUIDE_BOX = 2e-6               # m, silica below the strip (window; continues into the em PML)
@@ -382,30 +382,15 @@ WAVEGUIDE_TOP = 1.78e-6            # m, silica above the strip
 WAVEGUIDE_LATERAL = 2e-6           # m, window from the mirror plane to x_hi
 WAVEGUIDE_LENGTH = 1e-3            # m, uniform interaction length
 WAVEGUIDE_WAVELENGTH = 1.55e-6     # m
-WAVEGUIDE_BAND = (1e3, 1e10, 29)   # Hz, 4 per decade
 SINK_TEMPERATURE = 293.15          # K, y_lo and T0
-WAVEGUIDE_TEMPLATE_SUMMARY = (
-    'Thermal noise of a silicon strip waveguide: the light that temperature fluctuations scatter back into the '
-    'guided mode, as a spectrum over frequency, split into the silica and silicon parts.')
-WAVEGUIDE_TEMPLATE_DESCRIPTION = (
-    f'thermal_noise study of a {WAVEGUIDE_STRIP[0] * 1e9:g} x {WAVEGUIDE_STRIP[1] * 1e9:g} nm silicon strip in silica '
-    f'(library materials) at {WAVEGUIDE_WAVELENGTH * 1e9:g} nm: em_modes on the half cross-section (x_lo '
-    'antisymmetric mirror through the strip centre, quasi-TE family; em CPML on the other faces) and heat with the '
-    f'substrate sink T = {SINK_TEMPERATURE:g} K on y_lo ({WAVEGUIDE_BOX * 1e6:g} um below the strip), other faces '
-    'insulated. One thermorefractive_noise feature on all cells (mode_pair: the quasi-TE mode backscattered into '
-    f'itself, q0 = 2 beta, uniform over {WAVEGUIDE_LENGTH * 1e3:g} mm): psd in 1/Hz (backscattered power per incident '
-    'power per Hz) with the silica and silicon self terms and their cross term. '
-    f'{WAVEGUIDE_BAND[2]} log-spaced frequencies {WAVEGUIDE_BAND[0]:g}..{WAVEGUIDE_BAND[1]:g} Hz, uniform '
-    f'{WAVEGUIDE_CELL * 1e9:g} nm mesh; derived values n_eff_1 and the PSD at 1 MHz.')
 
 
-def waveguide_thermal_noise_spec():
-    """'waveguide_thermal_noise' template: half silicon strip in silica, em_modes + heat thermal_noise backscatter."""
+def _waveguide_noise_spec():
+    """Half silicon strip in silica, em_modes + heat: the thermal_noise backscatter at LINE_BLOCK_BAND."""
     strip_width, strip_height = WAVEGUIDE_STRIP
     size_y = WAVEGUIDE_BOX + strip_height + WAVEGUIDE_TOP
     return ModelSpec(
-        title='Silicon strip waveguide: thermorefractive backscatter noise',
-        description=WAVEGUIDE_TEMPLATE_DESCRIPTION,
+        title='Self-test: thermorefractive backscatter of a silicon strip (heat thermal_noise)',
         domain=DomainSpec(size_x=WAVEGUIDE_LATERAL, size_y=size_y),
         geometry=[GeometrySpec('strip', 'rectangle', {'x0': 0.0, 'y0': WAVEGUIDE_BOX, 'x1': strip_width / 2.0,
                                                       'y1': WAVEGUIDE_BOX + strip_height})],
@@ -424,13 +409,10 @@ def waveguide_thermal_noise_spec():
                          'collected_selection': 'te', 'collected_direction': 'backward',
                          'axial_profile': 'uniform', 'interaction_length': WAVEGUIDE_LENGTH})])],
         mesh=MeshSpec(mode='uniform', dx=WAVEGUIDE_CELL),
-        study=_noise_study(WAVEGUIDE_BAND),
-        derived_values=[DerivedValueSpec('n_eff_1', f'{MODE_PHYSICS_NAME}_n_eff_1'),   # scalar output (E5)
-                        DerivedValueSpec('S_1MHz', 'psd', operation='at', source=f'{PHYSICS_NAME}.backscatter',
-                                         at=1e6)])
+        study=_noise_study(LINE_BLOCK_BAND))
 
 
-# heat_noise_line_block: the waveguide_thermal_noise template (fewer frequencies) with a second, identical heat physics
+# heat_noise_line_block: the waveguide with a second, identical heat physics
 # LINE_BLOCK_PHYSICS_NAME in the same run: 'heat' keeps the reference host SuperLU path (Automatic shifted solver:
 # sparse_direct), LINE_BLOCK_PHYSICS_NAME takes a line_block solver node (mixed precision) as its shifted solver; both
 # weight the one em_modes solve. Every linear psd series must agree and no shift may be rejected (re-solved by SuperLU).
@@ -442,8 +424,7 @@ LINE_BLOCK_TOLERANCE = SUM_RULE_TOLERANCE      # refinement reaches ~1e-9 residu
 
 
 def _line_block_runs():
-    spec = waveguide_thermal_noise_spec()
-    spec.study = _noise_study(LINE_BLOCK_BAND)
+    spec = _waveguide_noise_spec()
     line_block_heat = copy.deepcopy(spec.physics_by_name(PHYSICS_NAME))
     line_block_heat.name = LINE_BLOCK_PHYSICS_NAME
     line_block_heat.solvers['shifted'] = LINE_BLOCK_SOLVER_NAME
@@ -660,10 +641,10 @@ THERMAL_NOISE_SELFTEST_CASES = (
         specs=_pec_box_runs, check=_check_pec_box),
     SelfTestCase(
         name='heat_noise_line_block', label='Heat: thermal noise by the line-block GPU solver',
-        description=('The waveguide_thermal_noise template (half silicon strip in silica, quasi-TE backscatter, '
+        description=('A silicon strip waveguide (half silicon strip in silica, quasi-TE backscatter, '
                      'contributions silica / silicon) at '
-                     f'{LINE_BLOCK_BAND[2]} frequencies {LINE_BLOCK_BAND[0]:g}..{LINE_BLOCK_BAND[1]:g} Hz (the '
-                     'template has more; the check is pointwise per frequency) with a second, identical heat physics '
+                     f'{LINE_BLOCK_BAND[2]} frequencies {LINE_BLOCK_BAND[0]:g}..{LINE_BLOCK_BAND[1]:g} Hz '
+                     '(the check is pointwise per frequency) with a second, identical heat physics '
                      f'{LINE_BLOCK_PHYSICS_NAME!r} in the same run, both weighting the one em_modes solve: heat keeps '
                      "the shifted solver Automatic = 'sparse_direct' (one host SuperLU factorisation per frequency, "
                      f"the reference), {LINE_BLOCK_PHYSICS_NAME!r} takes a 'line_block' solver node (mixed "
@@ -672,7 +653,7 @@ THERMAL_NOISE_SELFTEST_CASES = (
                      'linear series '
                      '(psd, psd_silica, psd_silicon, psd_cross), max |line_block - sparse_direct| / max |psd| of the '
                      'reference, and the number of shifts the line-block solver rejected (re-solved by SuperLU; must '
-                     f'be 0 on this anchored, well-conditioned template). Tolerance {LINE_BLOCK_TOLERANCE:g} (that of '
+                     f'be 0 on this anchored, well-conditioned model). Tolerance {LINE_BLOCK_TOLERANCE:g} (that of '
                      'heat_noise_sum_rule); refined solves agree to ~1e-8. A wrong block ordering, equilibration, '
                      'shift term or rhs layout fails by far more; a fallback on every shift (misplaced acceptance '
                      'tolerance) fails through rejected_shifts.'),

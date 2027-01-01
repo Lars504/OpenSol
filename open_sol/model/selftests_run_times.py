@@ -12,7 +12,7 @@ from .selftest_helpers import SubChecks, no_runs
 _BUILD_DIODE = (   # (step, phase, seconds) of a build
     ('model', 'validation + mesh / memory estimates', 0.0049), ('model', 'memory check + run-time estimate', 0.0026),
     ('mesh:mesh', 'domain', 0.0005), ('materials:mesh', 'materials', 0.0028),
-    ('physics:semiconductor', "physics 'semiconductor'", 0.0031), ('physics:heat', "physics 'heat' finalize", 0.0043),
+    ('physics:diode', "physics 'diode'", 0.0031), ('physics:heat', "physics 'heat' finalize", 0.0043),
     ('couplings', "coupling 'dissipation'", 0.0002), ('couplings', 'runner prepare', 0.0002))
 _BUILD_JOULE = (
     ('model', 'loading program parts', 0.1539), ('model', 'validation + mesh / memory estimates', 0.0077),
@@ -80,7 +80,7 @@ def _sweep_record():
         for index, (value, step, factorise, count) in enumerate((
                 (0.5, 0.2282, 0.3372, 5), (1, 0.1840, 0.2966, 4), (2, 0.1856, 0.3035, 4), (4, 0.2514, 0.4610, 6),
                 (8, 0.3385, 0.6750, 9), (16, 0.2444, 0.4422, 6), (32, 0.2427, 0.4666, 5))):
-            with times.pass_(f'I_coil = {value:g}', reused_build=index > 0):
+            with times.pass_(f'H_p = {value:g}', reused_build=index > 0):
                 if index == 0:
                     _play(times, clock, 'build', (
                         ('model', 'validation + mesh / memory estimates', 0.0409),
@@ -97,39 +97,40 @@ def _sweep_record():
 
 
 def example_runs() -> dict:
-    """{name: {'template': key of the model template it belongs to, 'summary': part of a run summary with 'run_times'}}:
-    small records of every shape for the tests of their readers. The numbers of the cpu runs are near those of one real
+    """{name: {'model': the example model it belongs to, 'summary': part of a run summary with 'run_times'}}: small
+    records of every shape for the tests of their readers. The numbers of the cpu runs are near those of one real
     run each; those with backend 'gpu' ('split', 'loop') are invented."""
     from ..core.run_times import CLOCKS, check
     joule_study = (('solver:heat:linear', 'solve', 0.1239, 27), ('work:heat', 'step', 0.0154, 27),
                    ('couplings', 'thermo_optic', 0.0165, 27), ('couplings', 'joule', 0.0044, 26))
     factorise = ('solver:heat:linear', 'factorise', 0.1471)
-    diode = (('work:semiconductor', 'step', 0.2271, 5), ('solver:semiconductor:linear', 'factorise', 0.6176, 59),
-             ('solver:semiconductor:linear', 'solve', 0.1165, 90), ('solver:heat:linear', 'solve', 0.0021, 5),
+    diode = (('work:diode', 'step', 0.2271, 5), ('solver:diode:linear', 'factorise', 0.6176, 59),
+             ('solver:diode:linear', 'solve', 0.1165, 90), ('solver:heat:linear', 'solve', 0.0021, 5),
              ('work:heat', 'step', 0.0006, 5), ('couplings', 'dissipation', 0.0120, 5),
              ('couplings', 'temperature', 0.0003, 5))
     stepping = (('work:em', 'step', 6.8582, 12848), *joule_study)
     slow, fast = {'sync': True}, {'queued': True}
     n_ticks = 12848
+    diode_model, light_model = ('multiphysics/self_heating_diode',
+                                'multiphysics/analytic_fdtd_lossy_slab_transient_heat')
     records = {
-        'stationary': ('self_heating_diode', _record((*_BUILD_DIODE, ('solver:heat:linear', 'factorise', 0.0062)), diode,
-                                                     output=0.0126)),
-        'eigen': ('disk_resonator_eigenmodes', _record(
+        'stationary': (diode_model, _record((*_BUILD_DIODE, ('solver:heat:linear', 'factorise', 0.0062)), diode,
+                                            output=0.0126)),
+        'eigen': ('em/analytic_conical_walled_guide', _record(
             (('model', 'validation + mesh / memory estimates', 0.0043), ('mesh:mesh', 'domain', 0.0006),
              ('materials:mesh', 'materials', 0.0010), ('physics:em', "physics 'em'", 0.0009)),
             (('solver:em:eigen', 'factorise', 0.2386), ('solver:em:eigen', 'solve', 0.7481, 57),
              ('solver:em:eigen', 'search', 0.4100), ('work:em', 'step', 0.4000)))),
-        'time_dependent': ('joule_heating', _record((*_BUILD_JOULE, factorise), stepping, study_rest=0.1720)),
-        'sweep': ('iron_c_core_saturation', _sweep_record()),
-        'failed': ('self_heating_diode', _record(_BUILD_DIODE, diode[:3], study_rest=0.0010, output=0.0,
-                                                 output_rest=0.002)),
-        'functions': ('joule_heating', _record((*_BUILD_JOULE, factorise),
-                                               (('work:em', 'step', 9.1111, 12848), *joule_study), study_rest=0.9571)),
-        'split': ('joule_heating', _record((*_BUILD_JOULE, factorise), (
+        'time_dependent': (light_model, _record((*_BUILD_JOULE, factorise), stepping, study_rest=0.1720)),
+        'sweep': ('magnetic/library_steel_toroid_saturation', _sweep_record()),
+        'failed': (diode_model, _record(_BUILD_DIODE, diode[:3], study_rest=0.0010, output=0.0, output_rest=0.002)),
+        'functions': (light_model, _record((*_BUILD_JOULE, factorise),
+                                           (('work:em', 'step', 9.1111, 12848), *joule_study), study_rest=0.9571)),
+        'split': (light_model, _record((*_BUILD_JOULE, factorise), (
             ('work:em', 'H update + PML', 1.90, n_ticks, slow), ('work:em', 'E update + PML', 2.10, n_ticks, slow),
             ('work:em', 'sources', 0.60, 25696, slow), ('work:em', 'monitors', 0.35, 12848, slow),
             ('work:em', 'step', 0.40, 12848, slow), *joule_study), study_rest=0.9, waits=True)),
-        'loop': ('joule_heating', _record((*_BUILD_JOULE, factorise), (
+        'loop': (light_model, _record((*_BUILD_JOULE, factorise), (
             ('loop:em+heat', 'step', 2.80, 12848, slow), ('work:heat', 'step', 0.09, 12848, fast),
             ('solver:heat:linear', 'solve', 0.31, 12848), ('couplings', 'joule', 0.02, 128, slow)), waits=True))}
     functions = records['functions'][1]
@@ -156,14 +157,14 @@ def example_runs() -> dict:
     records['time_dependent'][1]['repeats'] = [
         {'cold': index == 0, 'wall_seconds': wall, 'steps': {'work:em': step, 'solver:heat:linear': 0.271}}
         for index, (wall, step) in enumerate(((7.551, 6.858), (7.402, 6.861), (7.318, 6.790)))]
-    for _template, record in records.values():
+    for _model, record in records.values():
         check(record)
-    if {phase['clock'] for _template, record in records.values() for step in record['steps'].values()
+    if {phase['clock'] for _model, record in records.values() for step in record['steps'].values()
             for phase in step['phases'].values()} != set(CLOCKS):
         raise ValueError('example records: every clock appears in one of them')
     failure = 'the drift-diffusion solve did not converge (example)'
-    return {name: {'template': template, 'summary': _summary(record, *(('failed', failure) if name == 'failed' else ()))}
-            for name, (template, record) in records.items()}
+    return {name: {'model': model, 'summary': _summary(record, *(('failed', failure) if name == 'failed' else ()))}
+            for name, (model, record) in records.items()}
 
 
 # ---- checks ----
@@ -391,8 +392,8 @@ def _check_runs(checks):
     """A small real run and one whose build fails."""
     from ..core import run_times
     from .study import RunControl, StudyFailed, StudyFinished, release_session, run_study
-    from .templates import make_template
-    spec = make_template('heated_slab')
+    from ..physics.heat.selftests import heated_slab_spec
+    spec = heated_slab_spec()
     spec.solver_defaults.backend = 'cpu'
     events = []
     release_session(None, run_study(spec, events.append, RunControl(live_results=False, keep_solutions=False,
@@ -428,24 +429,25 @@ def _check_examples(checks):
     from ..core import run_times
     from ..app_state.document import ModelDocument
     from ..app_state.flow_view import LINK_LABEL_LINE, document_flow, flow_layout
+    from ..io.model_io import load_model
     from .builder import build_steps
+    from .describe_goals import EXAMPLES_DIR
     from .schema import get_registry
-    from .templates import make_template
     flows, documents = {}, {}
     for name, example in example_runs().items():
-        template, record = example['template'], example['summary']['run_times']
+        model, record = example['model'], example['summary']['run_times']
         json.dumps(example, allow_nan=False)
-        if template not in flows:
-            spec = make_template(template)
+        if model not in flows:
+            spec = load_model(EXAMPLES_DIR / f'{model}.json')
             spec.solver_defaults.backend = 'cpu'
-            documents[template] = ModelDocument(get_registry(), spec)
-            flows[template] = {step.key for step in document_flow(documents[template]).steps}
-            checks.add(f'build_steps_{template}', build_steps(spec) <= flows[template])
-        unknown = {key for key in record['steps'] if not key.startswith('loop:')} - flows[template]
+            documents[model] = ModelDocument(get_registry(), spec)
+            flows[model] = {step.key for step in document_flow(documents[model]).steps}
+            checks.add(f'build_steps_{model}', build_steps(spec) <= flows[model])
+        unknown = {key for key in record['steps'] if not key.startswith('loop:')} - flows[model]
         checks.add(f'steps_{name}', not unknown, value=sorted(unknown))
-        flow = document_flow(documents[template], None, example['summary'])
+        flow = document_flow(documents[model], None, example['summary'])
         _check_flow_times(checks, name, flow, record)
-        layout = flow_layout(flow, documents[template].spec)
+        layout = flow_layout(flow, documents[model].spec)
         names = [(curve.label_anchor[0], curve.label_anchor[1]) for curve in layout.links]
         checks.add(f'link_names_{name}', len(names) == len(flow.links) and all(
             abs(a[1] - b[1]) >= LINK_LABEL_LINE for index, a in enumerate(names) for b in names[:index]
@@ -506,8 +508,8 @@ RUN_TIMES_SELFTEST_CASES = (
                     'follow the level, and the limits of the record hold; function tables add up to the clock while other '
                     'threads work, and say so when they do not; the trace behind the reuse of passed tests is '
                     'told of the same code every time, in threads too; made-up example records of every kind of run '
-                     'fit the boxes of the solve flow of their templates, whose times add up to the wall time on the page '
-                     'and in the saved file; the heated_slab template (run twice) records its build by box, its memory '
+                     'fit the boxes of the solve flow of an example model, whose times add up to the wall time on the '
+                     'page and in the saved file; a heated slab (run twice) records its build by box, its memory '
                      'and the computer, a direct solver its work, and '
                     'a failed build still says where the time went. error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,

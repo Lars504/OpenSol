@@ -1,8 +1,8 @@
 """Model-layer definitions of the 'solid_mechanics' physics type (static plane strain: features, validation, memory
-estimate; settings and material vocabulary from definition_common), the heat_solid_thermal_strain coupling (also
-targets solid_mechanics_3d of definition3d), plus the templates and selftests. Loaded lazily by the registry
-(physics/mechanics/__init__.py must not import it); the couplings with the EM types and the optomechanics templates
-register from coupling/definitions_mechanics.py, which sees every registered EM type."""
+estimate; settings and material vocabulary from definition_common), the heat_solid_thermal_strain coupling (also targets
+solid_mechanics_3d of definition3d), plus the selftests. Loaded lazily by the registry (physics/mechanics/__init__.py
+must not import it); the couplings with the EM types register from coupling/definitions_mechanics.py, which sees every
+registered EM type."""
 from dataclasses import replace
 from functools import partial
 
@@ -43,10 +43,8 @@ from . import (definition3d, definition_beam, definition_frame, definition_nonli
 from .coupling import SOLID_TIMING_TEXT, heat_to_structure
 from .definition_brillouin import (BRILLOUIN_SCATTERING_FEATURE, brillouin_issues, brillouin_memory_items,
                                    brillouin_time_items)
-from .definition_bloch2d import (AXES_2D, BAND_TEMPLATE_2D, HEXAGONAL_TEMPLATE_2D, bloch_issues_2d,
-                                complex_bloch_pencil_2d,
-                                periodic_axes_2d, periodic_params_2d, solver_periodic_arguments,
-                                trivial_bloch_phase_2d)
+from .definition_bloch2d import (AXES_2D, bloch_issues_2d, complex_bloch_pencil_2d, periodic_axes_2d,
+                                 periodic_params_2d, solver_periodic_arguments, trivial_bloch_phase_2d)
 from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_table_feature, with_buckling_memory,
                                   with_buckling_time)
 from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues, dynamics_settings,
@@ -143,12 +141,7 @@ from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_solid_design import design_issues, design_solve_counts, solid_design_features
 from .modal import EXTRA_EIGENVALUES
 from .renderer import SolidRenderer
-from .selftests import HEATED_WAVEGUIDE_STRESS_DESCRIPTION, HEATED_WAVEGUIDE_STRESS_LABEL, heated_waveguide_stress_spec
-from .selftests_thermoelastic import SILICON_BEAM_TED_DESCRIPTION, SILICON_BEAM_TED_LABEL, silicon_beam_ted_spec
-from .selftests_bloch2d import (BAND_DIAGRAM_DESCRIPTION, BAND_DIAGRAM_LABEL, HEXAGONAL_BANDS_DESCRIPTION,
-                                HEXAGONAL_BANDS_LABEL, solid_bloch_band_diagram_spec, solid_bloch_hexagonal_bands_spec)
-from .solver import (GENERALIZED_PLANE_STRAIN, OUT_OF_PLANE_CONDITIONS, PLANE_STRAIN, PLANE_STRESS,
-                     SolidMechanicsPhysics)
+from .solver import GENERALIZED_PLANE_STRAIN, OUT_OF_PLANE_CONDITIONS, PLANE_STRAIN, PLANE_STRESS, SolidMechanicsPhysics
 from .solver_common import SupportRegion
 from .solver_fem import DISCRETIZATIONS, SolidMechanicsFEMPhysics
 from .piezo_triangles import PiezoSolidFEMPhysics
@@ -2893,10 +2886,10 @@ SOLID_MECHANICS = PhysicsType(
                 '(triangles, J/m^3, not in state()): a static solve 1/2 sigma : eps_el (no initial stress) and 0, a '
                 'shown mode or response the time averages 1/4 Re(sigma : eps_el*) and 1/4 rho omega^2 |u|^2 (azimuthal '
                 'order: twice the phi mean, so ring integrals give totals); not physical in a PML ring. Bloch band '
-                f'diagrams: periodic_x / _y, template {BAND_TEMPLATE_2D}; also piezoelectric (an electrode '
-                'grating of one IDT period gives the SAW stopband edges at the zone edge; on triangles also its '
-                'frequency_response); on triangles also stationary cells without supports and, by stress_stiffening, '
-                'the bands under their static stress. optimization (triangles, linear static): '
+                'diagrams: periodic_x / _y, example mechanics/phononic_hexagonal_bands; also piezoelectric (an '
+                'electrode grating of one IDT period gives the SAW stopband edges at the zone edge; on triangles also '
+                'its frequency_response); on triangles also stationary cells without supports and, by '
+                'stress_stiffening, the bands under their static stress. optimization (triangles, linear static): '
                 'design_region and adjoint_objective '
                 '(stiffest shape under a volume limit, compliant mechanisms, stress peaks). A 3D model '
                 f'(size_z set) uses {SOLID_3D_TYPE_NAME}.',
@@ -3008,8 +3001,6 @@ HEAT_SOLID_THERMAL_STRAIN = CouplingType(
     mesh_transfer='value', value_kind='interpolate')
 
 
-
-
 def _selftest_cases(registry):
     """The 2D solid SelfTestCases (optomechanics and CPU-vs-GPU included; the em_fdfd_ez strain-optic / optical-force
     chains only inside solid_optics_cpu_gpu; imported on the first registry.selftests(), not by get_registry); the EM
@@ -3082,12 +3073,11 @@ def _selftest_cases(registry):
 
 
 def register(registry):
-    """solid_mechanics, solid_mechanics_3d (definition3d.register: type, template, 3D selftest loader), nonlinear_solid,
+    """solid_mechanics, solid_mechanics_3d (definition3d.register: type, 3D selftest loader), nonlinear_solid,
     beam, frame, plate and shell (definition_nonlinear_solid / _beam / _frame / _plate / _shell.register: type, selftest
-    loader), the heat_solid_thermal_strain coupling (both targets), the 'heated_waveguide_stress',
-    'silicon_beam_thermoelastic_damping' and 'solid_bloch_*' band diagram templates, then the 2D selftest loader (it
-    reads the registered EM types when it runs). The couplings with the EM types and the optomechanics
-    templates: coupling/definitions_mechanics.py (registered after every physics package)."""
+    loader), the heat_solid_thermal_strain coupling (both targets), then the 2D selftest loader (it reads the
+    registered EM types when it runs). The couplings with the EM types: coupling/definitions_mechanics.py (registered
+    after every physics package)."""
     registry.register_physics(SOLID_MECHANICS)
     definition3d.register(registry)
     definition_nonlinear_solid.register(registry)
@@ -3096,22 +3086,4 @@ def register(registry):
     definition_plate.register(registry)
     definition_shell.register(registry)
     registry.register_coupling(HEAT_SOLID_THERMAL_STRAIN)
-    registry.register_template(
-        'heated_waveguide_stress', HEATED_WAVEGUIDE_STRESS_LABEL, HEATED_WAVEGUIDE_STRESS_DESCRIPTION,
-        heated_waveguide_stress_spec,
-        summary='Thermal stress in the cross-section of a silicon waveguide under a gold heater: the heat spreads into '
-                'the silica, everything expands, and the silicon core ends up compressed. Steady state.')
-    registry.register_template(
-        'silicon_beam_thermoelastic_damping', SILICON_BEAM_TED_LABEL, SILICON_BEAM_TED_DESCRIPTION,
-        silicon_beam_ted_spec,
-        summary='Vibration modes of a thin silicon beam and how much of each vibration is lost to heat flowing '
-                'between its compressed and stretched sides (thermoelastic damping).')
-    registry.register_template(
-        BAND_TEMPLATE_2D, BAND_DIAGRAM_LABEL, BAND_DIAGRAM_DESCRIPTION, solid_bloch_band_diagram_spec,
-        summary='Band diagram of a 2D phononic crystal: one cell of a square lattice of holes in silicon, its in-plane '
-                'vibration frequencies for each wave number along x.')
-    registry.register_template(
-        HEXAGONAL_TEMPLATE_2D, HEXAGONAL_BANDS_LABEL, HEXAGONAL_BANDS_DESCRIPTION, solid_bloch_hexagonal_bands_spec,
-        summary='Band diagram of a hexagonal lattice of holes in silicon from a single unit cell, along the usual path '
-                'through the corners of the hexagon of wave vectors.')
     registry.register_selftests(partial(_selftest_cases, registry))

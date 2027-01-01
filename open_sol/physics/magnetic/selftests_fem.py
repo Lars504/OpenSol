@@ -1,10 +1,9 @@
-"""Self-tests of magnetostatics on triangle meshes (MagneticFEMPhysics): the finite-difference
-check of residual and tangent with a scripted Newton run, the planar current sheet, the axisymmetric uniform field,
-the coil pair, the remanent slab, the flux-driven saturating slab, the current-driven saturating sheets (J_s curve deep
-in saturation, tabulated curve), the BEM exterior (net-current wire, magnet, applied field; axisymmetric: its ring
-kernels, spheres), triangles vs the tensor grid on the iron C-core, and the 'iron_c_core_saturation' template. Every
-polynomial case is exact for P2 (the solution lies in the space); expectations are the continuous closed forms.
-Registered by definition_magnetostatics."""
+"""Self-tests of magnetostatics on triangle meshes (MagneticFEMPhysics): the finite-difference check of residual and
+tangent with a scripted Newton run, the planar current sheet, the axisymmetric uniform field, the coil pair, the
+remanent slab, the flux-driven saturating slab, the current-driven saturating sheets (J_s curve deep in saturation,
+tabulated curve), the BEM exterior (net-current wire, magnet, applied field; axisymmetric: its ring kernels, spheres),
+and triangles vs the tensor grid on the iron C-core. Every polynomial case is exact for P2 (the solution lies in the
+space); expectations are the continuous closed forms. Registered by definition_magnetostatics."""
 import math
 
 import numpy as np
@@ -12,9 +11,8 @@ import numpy as np
 from ...core.constants import MU0, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import SubChecks, last_value, max_relative_error, scaled_worst_result
-from ...model.spec import (AnalyticCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
-                           MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, SolverDefaultsSpec,
-                           StudySpec, SweepSpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           ParameterSpec, PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import (_APPLIED_FIELD, _BAND, _COIL_CURRENT, _COIL_RANGES, _COIL_TURNS, _CURRENT_DENSITY,
                         _IRON_PERMEABILITY, _IRON_SATURATION, _LENGTH, _MAGNETIC, _REMANENCE, _RUN,
                         _SATURATING_CURRENT_DENSITY,
@@ -68,17 +66,8 @@ _BALL_ELEMENT = 5e-5               # m
 _BALL_PERMEABILITY = 100.0
 _BALL_TOLERANCE = 2e-2
 
-# ---- iron C-core (template, triangles vs tensor) ----
-IRON_C_CORE_LABEL = 'Iron C-core saturation'
-IRON_C_CORE_DESCRIPTION = (
-    'Magnetostatics on a triangle mesh, planar, stationary sweep: an iron C-core (80 x 60 mm, 10 mm limbs, mu_dc 4000, '
-    'saturation_polarization 1.8 T) with a gap_width = 2 mm air gap in its right limb, driven by a 200-turn coil '
-    'around the left limb (go and return sides as two coil features); I_coil swept 0.5 .. 32 A. Derived B_gap = mean '
-    '|B| in the gap against the ideal mu0 N I / g (analytic curve, valid below the knee: the core reluctance takes ~3 '
-    '%); Newton (nonlinear_method auto) solves the saturation. The sweep reuses one build (reuse_build): the coil '
-    'currents follow I_coil and each Newton loop starts from the previous current\'s solution.')
+# ---- iron C-core (triangles vs tensor) ----
 _CORE_DOMAIN = (160e-3, 120e-3)    # m
-_CORE_CURRENTS = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0]   # A
 _VS_TENSOR_TOLERANCE = 1e-2        # relative B_gap triangles vs graded tensor
 
 
@@ -289,24 +278,21 @@ def _table_iron():
     return MaterialSpec('iron_table', properties={'bh_curve': _table_rows()}, selection=['all'])
 
 
-def iron_c_core_model(title, description, linear=False, triangles=True, sweep=True):
-    """C-core model: iron (mu_dc 4000, J_s 1.8 T unless linear), gap_width gap in the right limb, 200-turn coil (go /
-    return) around the left limb, insulation faces, derived B_gap; triangles (refined in the gap) or a graded tensor
-    mesh; sweep: I_coil over _CORE_CURRENTS on one reused build (the coils follow, Newton starts from the previous
-    value's A) with the ideal-gap analytic curve."""
+def _c_core_spec(name):
+    """C-core of linear iron (mu_dc 4000), a 2 mm gap in the right limb, a 200-turn coil (go / return) around the left
+    limb at 1 A, insulation faces, derived B_gap; name 'triangles' (refined in the gap) or 'tensor' (graded)."""
     mm = 1e-3
 
     def rectangle(name, x0, y0, x1, y1):
         return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})
 
-    iron = {'mu_dc': 4000.0} if linear else {'mu_dc': 4000.0, 'saturation_polarization': 1.8}
-    if triangles:
+    if name == 'triangles':
         mesh = MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=3 * mm,
                         refinements=[RefinementSpec('gap_probe', 0.4 * mm)])
     else:
         mesh = MeshSpec(name='cells', mode='nonuniform', dx=1 * mm, refinements=[RefinementSpec('gap_probe', 0.25 * mm)])
     return ModelSpec(
-        title=title, description=description,
+        title=f'Self-test: linear iron C-core on {name}',
         parameters=[ParameterSpec('I_coil', 1.0, 'coil current per turn [A]'),
                     ParameterSpec('N_turns', 200, 'turns of the coil'),
                     ParameterSpec('gap_width', 2 * mm, 'air gap height [m]')],
@@ -318,27 +304,18 @@ def iron_c_core_model(title, description, linear=False, triangles=True, sweep=Tr
                   rectangle('gap_probe', 112 * mm, '60e-3 - gap_width / 4', 118 * mm, '60e-3 + gap_width / 4'),
                   rectangle('coil_in', 51 * mm, 45 * mm, 57 * mm, 75 * mm),
                   rectangle('coil_out', 33 * mm, 45 * mm, 39 * mm, 75 * mm)],
-        materials=[MaterialSpec('iron', properties=iron, selection=['core'])],
+        materials=[MaterialSpec('iron', properties={'mu_dc': 4000.0}, selection=['core'])],
         physics=[PhysicsSpec(_MAGNETIC, MAGNETOSTATICS_TYPE_NAME, features=[
             FeatureSpec('coil_go', 'coil', ['coil_in'], {'current': 'I_coil', 'turns': 'N_turns'}),
             FeatureSpec('coil_return', 'coil', ['coil_out'], {'current': '-I_coil', 'turns': 'N_turns'})])],
         meshes=[mesh], solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type=STATIONARY_STUDY,
-                        sweep=SweepSpec('I_coil', list(_CORE_CURRENTS), reuse_build=True) if sweep else None),
-        derived_values=[DerivedValueSpec('B_gap', 'B_abs', ['gap_probe'], 'mean')],
-        analytic_curves=([AnalyticCurveSpec('ideal_gap', 'sweep', 'mu0_const * N_turns * I_coil / gap_width',
-                                            series='B_gap')] if sweep else []))
-
-
-def iron_c_core_spec():
-    """Template 'iron_c_core_saturation' (triangles, planar, Newton, I_coil sweep)."""
-    return iron_c_core_model(IRON_C_CORE_LABEL, IRON_C_CORE_DESCRIPTION)
+        study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=[DerivedValueSpec('B_gap', 'B_abs', ['gap_probe'], 'mean')])
 
 
 def _vs_tensor_specs():
     """'triangles' / 'tensor': the linear C-core at I_coil = 1 A on both mesh kinds."""
-    return {name: iron_c_core_model(f'Self-test: linear iron C-core on {name}', '', linear=True,
-                                    triangles=name == 'triangles', sweep=False) for name in ('triangles', 'tensor')}
+    return {name: _c_core_spec(name) for name in ('triangles', 'tensor')}
 
 
 # ---- checks ----
@@ -789,7 +766,7 @@ FEM_SELFTEST_CASES = (
         specs=_ring_exterior_specs, check=_check_ring_exterior),
     SelfTestCase(
         name='magnet_fem_vs_tensor', label='Magnetostatics: iron C-core on triangles vs rectangular cells',
-        description=('The iron_c_core_saturation geometry with linear iron (mu_dc 4000) at I_coil = 1 A: B_gap (mean '
+        description=('A C-core of linear iron (mu_dc 4000), coil current 1 A: B_gap (mean '
                      '|B| in the gap) on triangles (P2, 3 mm, 0.4 mm in the gap) against the graded tensor grid (1 mm, '
                      f'0.25 mm in the gap), relative {_VS_TENSOR_TOLERANCE:g}. error = the relative '
                      'difference over its tolerance; tolerance 1.'),

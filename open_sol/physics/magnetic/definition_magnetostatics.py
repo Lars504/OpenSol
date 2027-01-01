@@ -1,5 +1,5 @@
 """Model-layer definition of the 'magnetostatics' physics type (settings, features, material vocabulary, validation,
-memory estimate, scalars) plus its templates and selftests; registered through definition.py. Its face / held-region
+memory estimate, scalars) plus its selftests; registered through definition.py. Its face / held-region
 features, material Params and validate_magnetic_common are shared with definition_ac. On a 'triangles' mesh the
 create builds MagneticFEMPhysics (stage 5, solver_fem.py). Imports no cupy at module level."""
 from dataclasses import replace
@@ -42,8 +42,6 @@ from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, periodic_fac
 from .renderer import MAGNETIC_FIELD_INFOS
 from .saturation import (ANDERSON_DEPTH, NONLINEAR_METHODS, TENSOR_NONLINEAR_METHODS, TRIANGLE_NONLINEAR_METHODS,
                          bh_curve)
-from .selftests import FLUX_CONCENTRATOR_DESCRIPTION, FLUX_CONCENTRATOR_LABEL, flux_concentrator_needle_spec
-from .selftests_fem import IRON_C_CORE_DESCRIPTION, IRON_C_CORE_LABEL, iron_c_core_spec
 
 MAGNETOSTATICS_TYPE_NAME = 'magnetostatics'   # = selftests.MAGNETOSTATICS_TYPE_NAME (selftests never import this)
 _OUTER_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
@@ -1303,16 +1301,6 @@ def _selftest_cases():
 
 
 def register(registry):
-    """The magnetostatics type, the 'flux_concentrator_needle' and 'iron_c_core_saturation' templates, then the
-    selftest loader."""
+    """The magnetostatics type, then the selftest loader."""
     registry.register_physics(MAGNETOSTATICS)
-    registry.register_template(
-        'flux_concentrator_needle', FLUX_CONCENTRATOR_LABEL, FLUX_CONCENTRATOR_DESCRIPTION,
-        flux_concentrator_needle_spec,
-        summary='A thin, highly permeable needle in a uniform magnetic field gathers the flux and concentrates it at '
-                'its tip; the gain below the tip is swept over the distance from the tip. Axisymmetric, steady.')
-    registry.register_template(
-        'iron_c_core_saturation', IRON_C_CORE_LABEL, IRON_C_CORE_DESCRIPTION, iron_c_core_spec,
-        summary='An iron C-core with an air gap, driven by a coil whose current is swept until the iron saturates; '
-                'the flux density in the gap against the current shows the knee. Triangle mesh, steady.')
     registry.register_selftests(_selftest_cases)

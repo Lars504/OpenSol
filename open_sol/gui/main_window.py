@@ -23,14 +23,14 @@ from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES a
                                       page_path, page_target)
 from ..model.expressions import error_message
 from ..model.schema import ISSUE_LEVELS, Issue, with_gui_run_features
-from ..model.templates import template_entries
 from .canvas import ModelCanvas
 from .document import COMPUTED_RESULTS_NODE, issue_node_path
 from ..app_state.examples import is_example_file
-from .examples import EXAMPLE_SPACES, MULTIPHYSICS_FOLDER, MULTIPHYSICS_LABEL, ExampleCatalog
+from .examples import (EXAMPLE_SPACES, MULTIPHYSICS_FOLDER, MULTIPHYSICS_LABEL, START_LABEL, START_TOOLTIP,
+                       ExampleCatalog)
 from .forms import NO_VALUE, markdown_plain_text, rich_tooltip
-from .helpers import (USER_ERRORS, ask_run_directory, ask_save_path, recent_files, remember_directory,
-                      run_user_operation, set_recent_files, start_directory)
+from .helpers import (ask_run_directory, ask_save_path, recent_files, remember_directory, run_user_operation,
+                      set_recent_files, start_directory)
 from .mesh_preview import ElementMeshStore
 from .model_tree import ISSUE_LEVEL_PIXMAPS, ModelTree, decode_node_path, encode_node_path
 from .preview_3d import Preview3DPanel
@@ -355,7 +355,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _create_actions(self):
         keys = QtGui.QKeySequence.StandardKey
         pixmaps = QtWidgets.QStyle.StandardPixmap
-        self.new_action = self._make_action('&New', partial(self._new_model, None), keys.New,
+        self.new_action = self._make_action('&New', self._new_model, keys.New,
                                             'Start a blank model', pixmaps.SP_FileIcon)
         self.open_action = self._make_action('&Open…', self._open_dialog, keys.Open, 'Open a model file',
                                              pixmaps.SP_DialogOpenButton)
@@ -369,7 +369,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.quit_action = self._make_action('&Quit', self.close, 'Ctrl+Q', 'Close open_sol')
         window_tip = WINDOW_TIP
         self.new_window_action = self._make_action('New &window', self._new_window, 'Ctrl+Shift+N',
-                                                   f'Open another open_sol window on the default template{window_tip}')
+                                                   f'Open another open_sol window on the first example{window_tip}')
         self.open_in_new_window_action = self._make_action(
             'Open in new w&indow…', self._open_in_new_window, tip=f'Open a model file in another window{window_tip}')
         self.duplicate_window_action = self._make_action(
@@ -453,20 +453,6 @@ class MainWindow(QtWidgets.QMainWindow):
         menu_bar = self.menuBar()
         file_menu = menu_bar.addMenu('&File')
         file_menu.addAction(self.new_action)
-        template_menu = file_menu.addMenu('New from &template')
-        template_menu.setToolTipsVisible(True)
-        entries = template_entries(registry)
-        builtin_entries = [entry for entry in entries if entry.builtin]
-        registered_entries = [entry for entry in entries if not entry.builtin]
-        for group in (builtin_entries, registered_entries):
-            if group and not template_menu.isEmpty():
-                template_menu.addSeparator()      # registered (physics-package) templates after the built-ins
-            for entry in group:
-                action = template_menu.addAction(entry.label)
-                template_text = entry.summary or entry.description
-                action.setToolTip(rich_tooltip(template_text))
-                action.setStatusTip(template_text)
-                action.triggered.connect(lambda _checked=False, key=entry.key: self._new_model(key))
         file_menu.addAction(self.open_action)
         self.recent_menu = file_menu.addMenu('Open &recent')
         self.recent_menu.aboutToShow.connect(self._populate_recent_menu)
@@ -901,13 +887,9 @@ class MainWindow(QtWidgets.QMainWindow):
             return self._save()
         return answer == buttons.Discard
 
-    def _new_model(self, template_key):
-        if not self._confirm_discard_changes():
-            return
-        try:
-            self.document.new_model(template_key)
-        except USER_ERRORS as exc:
-            self._report_file_failure('New model failed', error_message(exc))
+    def _new_model(self):
+        if self._confirm_discard_changes():
+            self.document.new_model()
 
     def _report_file_failure(self, title, text):
         """A failed new / open / save: error line in the Messages tab, then the dialog."""
@@ -979,8 +961,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.move(self.pos() + QtCore.QPoint(_CASCADE_OFFSET_PX, _CASCADE_OFFSET_PX))
 
     def open_last_model(self):
-        """A start without a model file (gui.app): the newest recent model, as Open recent; a failure keeps the
-        template and shows Open recent's dialog."""
+        """A start without a model file (gui.app): the newest recent model, as Open recent; a failure leaves
+        the empty model and shows Open recent's dialog."""
         recent_paths = recent_files()
         if recent_paths:
             self._open_recent(recent_paths[0])
@@ -1113,11 +1095,17 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ---- examples ----
     def _populate_examples_menu(self):
-        """List the example folders, one submenu each (multiphysics last, after a separator); a submenu scans only
-        its own folder, when shown."""
+        """List the first models ('Start here'), then, after a separator, the example folders, one submenu each
+        (multiphysics last, after a separator); a submenu scans only its own folder, when shown."""
         for submenu in self.examples_menu.findChildren(QtWidgets.QMenu):   # clear() keeps addMenu's QMenu objects
             submenu.deleteLater()
         self.examples_menu.clear()
+        first = self._example_catalog.start_examples()
+        if first:
+            start_menu = self._add_example_submenu(self.examples_menu, START_LABEL, START_TOOLTIP)
+            for example in first:
+                self._add_example_action(start_menu, example)
+            self.examples_menu.addSeparator()
         folders = self._example_catalog.folders()
         for folder_name, label in folders:
             if folder_name == MULTIPHYSICS_FOLDER and self.examples_menu.actions():
@@ -1184,10 +1172,13 @@ class MainWindow(QtWidgets.QMainWindow):
             if several_groups and example.group != group:
                 group = example.group
                 group_menu = self._add_example_submenu(menu, group)
-            action = group_menu.addAction(example.title.replace('&', '&&'))
-            action.setToolTip(example.tooltip(markdown_plain_text))
-            action.setStatusTip(f'Open the example {example.relative_path} as an untitled model')
-            action.triggered.connect(lambda _checked=False, path=example.path: self._open_example(path))
+            self._add_example_action(group_menu, example)
+
+    def _add_example_action(self, menu, example):
+        action = menu.addAction(example.title.replace('&', '&&'))
+        action.setToolTip(example.tooltip(markdown_plain_text))
+        action.setStatusTip(f'Open the example {example.relative_path} as an untitled model')
+        action.triggered.connect(lambda _checked=False, path=example.path: self._open_example(path))
 
     def _open_example(self, path):
         if self._confirm_discard_changes():

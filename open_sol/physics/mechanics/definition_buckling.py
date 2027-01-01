@@ -10,7 +10,8 @@ from ...model.definition_helpers import eigen_search_rows, element_order
 from ...model.schema import LINEAR_BUCKLING_STUDY, FeatureType, Issue
 from ...solvers.direct_estimates import mesh_superlu_bytes
 from .buckling import BUCKLING_TABLE_COLUMNS, BucklingTable, buckling_table_result
-from .definition_common import background_context, initial_stress_materials, solid_part, solid_scalar_dofs
+from .definition_common import (_study_values, background_context, initial_stress_materials, solid_part,
+                                solid_scalar_dofs)
 from .definition_constant_loads import (CONSTANT_COUPLED, CONSTANT_INITIAL_STRESS, constant_load_issues,
                                         has_constant_part, without_displacement)
 from .definition_methods import buckling_method
@@ -125,7 +126,7 @@ def with_buckling_memory(estimate, fem_kind, dimensions):
             raise ValueError(f'linear buckling: the wrapped estimate carries {len(base.methods)} solve methods, '
                              'expected the static one')
         unknowns, entries = _counts(settings_values, mesh, dimensions, context.spec)
-        n_modes = int(context.spec.study.settings.get('n_modes', 3) or 3)
+        n_modes = int(_study_values(context).get('n_modes') or 3)
         basis = eigen_search_rows(context.solvers, n_modes, unknowns, kind='self-adjoint')
         split = has_constant_part(context.physics_spec, settings_values, LINEAR_BUCKLING_STUDY, _CONSTANT_SETTINGS)
         extra = MemoryEstimate.from_items(host_items=(   # constant loads: their K_sigma, the scaled one, K + the first

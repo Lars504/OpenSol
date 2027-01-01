@@ -1,6 +1,8 @@
 """CPU self-tests of the run-time estimate: the quick cpu machine profile (curves, interpolation,
 round trip; never saved) and the recipes on a synthetic profile (pricing, count spans, study steps, sweeps, the
-post-run time_check, every template estimated without a failing recipe)."""
+post-run time_check, an example of every physics and study type estimated
+without a failing recipe)."""
+import json
 import math
 from dataclasses import replace
 from types import SimpleNamespace
@@ -295,12 +297,11 @@ def _extrapolation_checks(add, te, profile) -> None:
 
 
 def _check_recipes(results_by_name):
-    """Every sub-check pass / fail plus one per template whose estimate fails; tolerance 0."""
+    """Every sub-check pass / fail; tolerance 0."""
     from ..api.check_report import _time_report
     from ..core import time_estimate as te
     from .expressions import evaluate_parameters
     from .schema import get_registry
-    from .templates import template_entries, template_model
     from .time_estimate import estimate_overheads, estimate_time, fixed_point_physics
 
     registry = get_registry()
@@ -402,25 +403,39 @@ def _check_recipes(results_by_name):
     _resonance_fit_checks(add, te, fdtd, registry, profile)
 
     failures, unestimated = {}, {}
-    for entry in template_entries(registry):
+    examples = _example_of_every_type()
+    for name, spec in examples.items():
         try:
-            spec = template_model(entry)
             estimate, message = estimate_time(spec, evaluate_parameters(spec.parameters, errors={}), registry,
                                               profile=profile)
-        except Exception as exc:   # a crashing estimate is this template's failure, not a selftest crash
-            failures[entry.key] = f'{type(exc).__name__}: {exc}'
+        except Exception as exc:   # a crashing estimate is this model's failure, not a selftest crash
+            failures[name] = f'{type(exc).__name__}: {exc}'
             continue
         if estimate is None:
-            failures[entry.key] = message
+            failures[name] = message
             continue
         failed = [label for label in estimate.not_estimated if 'recipe failed' in label]
         if failed or not _priced_well(estimate):
-            failures[entry.key] = failed or [te.item_text(item) for item in estimate.items]
+            failures[name] = failed or [te.item_text(item) for item in estimate.items]
         if estimate.not_estimated:
-            unestimated[entry.key] = list(estimate.not_estimated)
-    add('templates_estimated', not failures, failures)
-    checks['templates_not_estimated'] = {'passed': True, 'value': unestimated}   # recorded, never failing
+            unestimated[name] = list(estimate.not_estimated)
+    add('examples_estimated', bool(examples) and not failures, failures or len(examples))
+    checks['examples_not_estimated'] = {'passed': True, 'value': unestimated}   # recorded, never failing
     return checks.result()
+
+
+def _example_of_every_type() -> dict:
+    """{name: ModelSpec} of the examples, in name order, that have a physics or study type none before has."""
+    from ..app_state.examples import model_files
+    from ..io.model_io import load_model
+    seen, found = set(), {}
+    for path in model_files():
+        model = json.loads(path.read_text(encoding='utf-8'))
+        types = {('study', model['study']['type']), *(('physics', item['type']) for item in model['physics'])}
+        if not types <= seen:
+            seen |= types
+            found[f'{path.parent.name}/{path.stem}'] = load_model(path)
+    return found
 
 
 def _resonance_fit_checks(add, te, fdtd, registry, profile):
@@ -636,7 +651,7 @@ TIME_SELFTEST_CASES = (
         max_wall_time=300.0),
     SelfTestCase(
         name='time_estimate_recipes',
-        label='Run-time estimate: pricing, study counts, time_check and every template',
+        label='Run-time estimate: pricing, study counts, time_check and examples',
         description='CPU (no model run) on a synthetic profile with linear curves (1 ns / byte, 0.1 ns / flop, '
                     '0.1 us / SuperLU unknown): an Elementwise of 4 launches costs 4 x its bytes / 4 x rate, a '
                     'complex HostLU without a complex curve COMPLEX_LU_FACTOR x the real one, Sync nothing on the cpu; '
@@ -655,7 +670,8 @@ TIME_SELFTEST_CASES = (
                     'swept over 2 values, one output ResonanceFit item per value at its decimated samples (60) and '
                     'core.resonance.analysis_flops; a ResonanceFit priced on a resonance_fit curve x its channel '
                     'ratio and on host_gemm without that curve; a 3D SuperLU curve continued by a n + b n^2, a '
-                    'guessed mesh named in the text; every template estimates without an '
+                    'guessed mesh named in the text; of the examples one of every physics and study type estimates '
+                    'without an '
                     'exception or a failing recipe (unestimated work is recorded only). error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=lambda: {},

@@ -1,0 +1,93 @@
+{
+  "title": "Inverse-designed 90 degree waveguide bend (E_z, 1550 nm, FDFD)",
+  "description": "Lets the optimiser shape a compact 90 degree turn between two silicon waveguides: the material of a small square is changed cell by cell until the light leaves through the upper guide.\n\n### Model\n- Top view of a silicon strip in silica at 1550 nm, 2D with E_z out of the plane (`em_fdfd_ez`), powers in W per metre of height. The strip is narrower than lambda / (2 sqrt(eps_si - eps_sio2)) = 245 nm, so it carries one mode only.\n- `design` (`design_region`): every cell of the 1.2 um square has a density between 0 (silica) and 1 (silicon). It starts at one half everywhere. The filter (`filter_r`) removes details too small to make, the projection makes the cells all or nothing.\n- Objective `transmission`: power of the guided mode in the upper arm, for 1 W/m sent in from the left.\n- Optimization study: 3 stages with a growing sharpness of the projection. Each step costs two solves, one forward and one adjoint, however many cells there are.\n\n### What to look at\n- Field `em.design_density` and |E_z| over the iterations (the Snapshot slider): the grey square breaks up into a few slanted stripes, which turn the light much as a grating mirror in the corner would.\n- Result of `design`: objective and grayness over the iterations. The first iterations bring most of the gain; each new stage (after 15 and 30) lowers the grayness at a stroke.\n\n### Derived values tab\n- `T_bend`: power in the guided mode of the upper arm over the launched power. 0.98 after the 45 iterations, 0.007 for the square as it starts.\n- `R_bend`: power reflected into the left arm, about 1e-5. What is missing to 1 is scattered into the silica.\n- There is no reference: 1 is the limit, and where the optimiser ends depends on the start and the settings.\n\n### Notes\n- The design is a local optimum. Other starts: `initial_density`; finer teeth: a smaller `filter_r` on a smaller `dx_cell`.\n- `minimum_width` and `minimum_gap` of the study keep the design fabricable; `export_layout(design=...)` writes it as a mask.\n- About 6 s.",
+  "version": 2,
+  "parameters": [
+    {"name": "wavelength", "expression": "1550*nm", "description": "vacuum wavelength [m]"},
+    {"name": "eps_si", "expression": 12.08, "description": "relative permittivity of silicon at 1550 nm"},
+    {"name": "eps_sio2", "expression": 2.085, "description": "relative permittivity of silica at 1550 nm"},
+    {"name": "dx_cell", "expression": "30*nm",
+     "description": "cell size [m]; the widths below are whole numbers of cells"},
+    {"name": "w_guide", "expression": "8*dx_cell", "description": "width of the waveguides [m] (240 nm)"},
+    {"name": "L_design", "expression": "40*dx_cell", "description": "side of the design square [m] (1.2 um)"},
+    {"name": "L_arm", "expression": "30*dx_cell",
+     "description": "length of each arm, from the square to the absorbing layers [m] (0.9 um)"},
+    {"name": "filter_r", "expression": "90*nm",
+     "description": "radius of the density filter [m]: about the smallest detail of the design"},
+    {"name": "L_box", "expression": "2*L_arm + L_design", "description": "side of the domain [m]"},
+    {"name": "c_mid", "expression": "L_box/2", "description": "centre line of both guides [m]"}
+  ],
+  "domain": {"size_x": "L_box", "size_y": "L_box", "size_z": null, "coordinates": "cartesian", "radius_min": 0.0,
+    "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [
+    {"name": "input_strip", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": "c_mid - w_guide/2", "x1": "L_arm", "y1": "c_mid + w_guide/2"}},
+    {"name": "output_strip", "kind": "rectangle",
+     "params": {"x0": "c_mid - w_guide/2", "y0": "L_arm + L_design", "x1": "c_mid + w_guide/2", "y1": "L_box"}},
+    {"name": "bend", "kind": "rectangle",
+     "params": {"x0": "L_arm", "y0": "L_arm", "x1": "L_arm + L_design", "y1": "L_arm + L_design"}},
+    {"name": "source_line", "kind": "line",
+     "params": {"x0": "10.5*dx_cell", "y0": 0.0, "x1": "10.5*dx_cell", "y1": "L_box"}},
+    {"name": "input_line", "kind": "line",
+     "params": {"x0": "20.5*dx_cell", "y0": 0.0, "x1": "20.5*dx_cell", "y1": "L_box"}},
+    {"name": "output_line", "kind": "line",
+     "params": {"x0": "L_arm/2", "y0": "L_box - 10.5*dx_cell", "x1": "L_box", "y1": "L_box - 10.5*dx_cell"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silica", "library": null, "properties": {"eps_r": "eps_sio2", "sigma_e": 0.0}, "dispersion": null,
+     "selection": ["all"]},
+    {"name": "silicon", "library": null, "properties": {"eps_r": "eps_si", "sigma_e": 0.0}, "dispersion": null,
+     "selection": ["input_strip", "output_strip"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_ez",
+      "settings": {"wavelength": "wavelength"},
+      "features": [
+        {"name": "source", "type": "mode_source", "selection": ["source_line"],
+         "params": {"mode_number": 1, "direction": "positive", "power": 1.0}, "enabled": true},
+        {"name": "input_port", "type": "mode_monitor", "selection": ["input_line"], "params": {"mode_number": 1},
+         "enabled": true},
+        {"name": "output_port", "type": "mode_monitor", "selection": ["output_line"], "params": {"mode_number": 1},
+         "enabled": true},
+        {"name": "transmission", "type": "adjoint_objective", "selection": ["output_line"],
+         "params": {"quantity": "mode_power_positive", "mode_number": 1, "weight": 1.0}, "enabled": true},
+        {"name": "design", "type": "design_region", "selection": ["bend"],
+         "params": {"eps_min": "eps_sio2", "eps_max": "eps_si", "initial_density": 0.5, "filter_radius": "filter_r",
+           "projection_beta": 8.0, "projection_eta": 0.5},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "mesh", "kind": "tensor", "mode": "uniform", "dx": "dx_cell", "max_ratio": null, "wavelength_min": null,
+     "points_per_wavelength": null, "refinements": [], "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null,
+     "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1,
+     "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "optimization",
+    "settings": {"max_iterations": 15, "tolerance": 1e-05, "continuation_stages": 3, "beta_growth": 2.0},
+    "stored_fields": [], "sweep": null, "stored_cuts": [], "adaptation": null, "estimation": null, "solved_physics": [],
+    "parameter_study": null},
+  "derived_values": [
+    {"name": "T_bend", "expression": "power_positive", "selection": [], "operation": "max", "source": "em.output_port",
+     "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "R_bend", "expression": "power_negative", "selection": [], "operation": "max", "source": "em.input_port",
+     "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

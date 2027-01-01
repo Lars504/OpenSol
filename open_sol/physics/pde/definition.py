@@ -1,6 +1,6 @@
 """Model-layer definition of 'coefficient_form_pde' (equation-based modelling, coefficient-form PDE):
 settings, features (coefficients, Dirichlet, flux, initial values, probe, eigenvalue table), validation of the
-coefficient expressions, the memory estimate, the template and the selftests. Loaded lazily by the registry
+coefficient expressions, the memory estimate and the selftests. Loaded lazily by the registry
 (physics/pde/__init__.py must not import it)."""
 import math
 
@@ -22,7 +22,6 @@ from .coefficients import (ALL_COEFFICIENTS, COUPLED_SLOTS, MAX_VARIABLES, VARIA
                            is_unset, solution_names)
 from .definition_time import pde_time_estimate
 from .renderer import ALL_FIELD_INFOS
-from .selftests import POISSON_TEMPLATE_DESCRIPTION, POISSON_TEMPLATE_LABEL, poisson_template_spec
 from .solver import NONLINEAR_METHODS, TIME_MODES, TIME_SCHEMES, CoefficientFormPDEPhysics
 
 TYPE_NAME = 'coefficient_form_pde'
@@ -458,13 +457,9 @@ def _selftest_cases():
 
 
 def register(registry):
-    """The coefficient_form_pde type, the 'pde_poisson_square' template and the selftest loader, then the
+    """The coefficient_form_pde type and the selftest loader, then the
     general_form_pde and weak_form_pde types (definition_forms.register; imported here: it imports this module)."""
     from .definition_forms import register as register_forms
     registry.register_physics(COEFFICIENT_FORM_PDE)
-    registry.register_template(
-        'pde_poisson_square', POISSON_TEMPLATE_LABEL, POISSON_TEMPLATE_DESCRIPTION, poisson_template_spec,
-        summary='A Poisson equation -div(grad u) = f written as a coefficient form PDE on a unit square with u = 0 '
-                'on the edges: the starting point for equation-based models.')
     registry.register_selftests(_selftest_cases)
     register_forms(registry)

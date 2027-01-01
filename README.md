@@ -82,10 +82,10 @@ Step-by-step conda setup (separate environment, optional cupy / GPU): `INSTALL.m
 - scipy is required: the CPU backend, the host direct solvers (Automatic `sparse_direct` = SuperLU for FDFD, NLFD,
   drift-diffusion, magnetic AC), the eigensolvers (modes, eigenfrequencies) and the slab-mode solver of mode ports
   use it.
-- Check the install: `python -m open_sol selftest templates_validate` (CPU), or `python -m open_sol selftest` for the
-  quick analytic validation cases (GPU, minutes; `--heavy` the slow ones, `--examples` the analytic examples, `--all`
-  everything: every case, then the examples, each on its own backend). This checks the program itself, not your model:
-  that is `python -m open_sol check MODEL`.
+- Check the install: `python -m open_sol selftest examples_validate` (CPU, about 10 s), or `python -m open_sol selftest`
+  for the quick analytic validation cases (GPU, minutes; `--heavy` the slow ones, `--examples` the analytic examples,
+  `--all` everything: every case, then the examples, each on its own backend). This checks the program itself, not your
+  model: that is `python -m open_sol check MODEL`.
 
 ## Quickstarts
 
@@ -99,10 +99,10 @@ http://localhost:8765/. One server process is one window (one model, one GPU wor
 another on a free port (tunnel that port too). The Qt GUI (`python -m open_sol.gui`, needs the `gui` extra) is being
 retired; the browser GUI imports its recent files, last folder and plot styles once (Linux; see `INSTALL.md`).
 
-1. Template, check, run (headless, the path for agents; the same as `examples/headless_run.py`):
+1. Load an example, check, run (headless, the path for agents; the same as `examples/headless_run.py`):
 
    ```
-   python -c "from open_sol import api; api.save(api.template('dielectric_cylinder'), 'cylinder.json')"
+   python -c "from open_sol import api; api.save(api.load('examples/em/dielectric_scattering.json'), 'cylinder.json')"
    python -m open_sol check cylinder.json          # CPU: issues, mesh, step estimate -> cylinder_out/check.json
    python -m open_sol run cylinder.json --figures  # GPU -> cylinder_out/summary.json, log.txt, results.npz, figures/
    python -m open_sol run cylinder.json --html     # also an interactive web page, cylinder_out/cylinder_em_ez.html
@@ -116,18 +116,19 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
 
    `python -m open_sol describe` lists every topic in one line; `describe <type>` documents one physics,
    feature or study type (a long one by one line per part; `--full`: all of it), `describe vortex trap light` searches
-   for words, `describe examples superfluid` for templates and example models. Exit codes: 0 ok, 1 model / run failure,
+   for words, `describe examples` lists the example models, the ones to start
+   from first, and `describe examples superfluid` searches in them. Exit codes: 0 ok, 1 model / run failure,
    2 usage, 3 too little free memory (a later try can pass).
 
-2. A multiphysics template: `thermo_optic_heater` (FDFD + heat + electric currents, stationary). A gold strip heater
-   with sigma_dc(T) heats a silicon slab waveguide; Joule, thermo-optic and resistive feedback iterate:
+2. A multiphysics example: a thermo-optic phase shifter (electric currents + heat + FDFD, stationary). A glass strip is
+   its own resistive heater, and its temperature shifts the phase of the light that runs through it:
 
    ```python
    from open_sol import api
-   spec = api.template('thermo_optic_heater')
-   with api.run(spec, out_dir='heater_out') as results:
-       print(results.status, results.summary()['derived'])   # P_heater, T_max, T_waveguide
-       print(results.result('em.through')['series']['fraction_positive'])   # xy result: series by name
+   spec = api.load('examples/multiphysics/analytic_thermo_optic_phase_shifter.json')
+   with api.run(spec, out_dir='shifter_out') as results:
+       print(results.status, results.summary()['derived'])   # dT_max, P_joule, phi_down, ...
+       print(results.result('em.down')['series']['fraction_positive'])   # xy result: series by name
    ```
 
    A run that fails raises an `api.RunError` with `.errors` and `.results`; with `out_dir` its report is written first.
@@ -164,7 +165,7 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
 | Need | Use |
 |---|---|
 | Build, check and run models without Python state; agents | CLI `python -m open_sol describe / check / run / show / selftest` |
-| The same from Python, results as arrays | `open_sol.api`: `template`, `load` / `save`, `check`, `run` -> `Results` (parameter sweeps: `examples/multiphysics/tfln_ring_thermo_optic.py`) |
+| The same from Python, results as arrays | `open_sol.api`: `load` / `save`, `check`, `run` -> `Results` (parameter sweeps: `examples/multiphysics/tfln_ring_thermo_optic.py`) |
 | Design rules of a layout file (width, gap, separation, enclosure, area, corner angle) | `open_sol.api`: `check_layout`; CLI `check-layout` |
 | S-parameters of a KLayout / gdsfactory cell | `open_sol.api`: `simulate_cell` (`layout_cell_model`: its model) |
 | Photonic circuits: spectrum, or data link with reflections | `open_sol.api`: `run_circuit`, `run_circuit_variation` (Monte Carlo, corners, yield), `tune_circuit_heaters`, `check_circuit`, `photonic_component_catalogue`; CLI `circuit` |
@@ -179,10 +180,10 @@ Never run `api.run` and the GUI's worker in one process: both use the GPU on the
 
 ## Links
 
-- The reference (types, settings, result kinds, file formats, templates): `python -m open_sol describe`,
+- The reference (types, settings, result kinds, file formats): `python -m open_sol describe`,
   `describe TOPIC`, or `describe` and words to search for. It is generated from the code and not in the repository: to
   read on GitHub without running anything, see the help texts in `open_sol/physics/*/definition*.py` and the models in
-  `examples/`. `python -m open_sol describe --update-reference` writes it as files, `open_sol/api_reference.md` (over
-  4 MB) and `open_sol/api_templates.md` (the model JSON of every template).
+  `examples/`. `python -m open_sol describe --update-reference` writes it as a file, `open_sol/api_reference.md` (over
+  4 MB).
 - `examples/README.md`: example scripts and GUI model files.
 - `structure_conventions.md`: code structure, conventions and gotchas for developers.

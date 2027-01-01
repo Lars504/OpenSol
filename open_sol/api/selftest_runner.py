@@ -16,6 +16,7 @@ from ..io.model_io import load_model
 from ..io.results_io import NONFINITE_STRINGS, json_safe, read_json, write_json
 from ..model.builder import ESTIMATE_FLOOR_BYTES, estimate_gap, estimate_verdict
 from ..model.describe import REGENERATE_COMMAND, reference_files, same_reference, topic_failures
+from ..model.describe_goals import EXAMPLES_DIR, START_EXAMPLES
 from ..model.describe_search import lookup_problems
 from ..model.estimates import estimate_model
 from ..model.import_contracts import check as check_import_contracts, rule_text
@@ -25,20 +26,18 @@ from ..model.selftest_examples import (ANALYTIC_REPORT_FILE, analytic_report, ex
                                        has_analytic_comparison)
 from ..model.spec import SolverSpec
 from ..model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, structure_index_text
-from ..model.templates import template_entries, template_model
 from ..model.validate import validate
 from ..times_report import history_store
 from ..times_report import records as times_records
 from .common import API_REFERENCE_PATH, _as_spec, _error_text, _issue_record
 from .run_pipeline import _LIVE_RESULTS_WARNING_PATTERN, _final_state_only, run
 
-BUILTIN_SELFTESTS = ('templates_validate', 'examples_validate', 'api_reference_current', 'describe_topics',
+BUILTIN_SELFTESTS = ('examples_validate', 'api_reference_current', 'describe_topics',
                      'import_contracts', 'structure_index_current')   # CPU, run first (a named run: only those named)
 # report subset -> report file in out_dir; a run of subset 'all' writes the 'light' and the 'heavy' file, then the
 # examples run once (ANALYTIC_REPORT_FILE).
 SELFTEST_REPORT_FILES = {'light': 'selftest_report_light.json', 'heavy': 'selftest_report_heavy.json',
                          'named': 'selftest_report_named.json'}
-EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'   # repository checkout only (examples/README.md)
 CHECK_KEYS = ('measured', 'expected', 'error', 'tolerance', 'details')     # SelfTestCase.check() result
 _MAX_LINE_CHARS = 200                  # structure_index_current: quoted line length; text of one failed check
 _MAX_NAMED_CHECKS = 5                  # failed checks a case message names (all: the record's details)
@@ -134,8 +133,8 @@ def selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False, 
         if record is not None:
             reusable[case.name] = record
     builtins = tuple((name, run_builtin) for name, run_builtin in zip(
-        BUILTIN_SELFTESTS, (_templates_validate_case, _examples_validate_case, _api_reference_case,
-                            _describe_topics_case, _import_contracts_case, _structure_index_case), strict=True)
+        BUILTIN_SELFTESTS, (_examples_validate_case, _api_reference_case, _describe_topics_case,
+                            _import_contracts_case, _structure_index_case), strict=True)
                       if name in builtin_names)
     plan = _SelftestPlan(progress, cache)
     phase = plan.add_phase(f'{subset} cases', [('cases', name, name) for name, _ in builtins]
@@ -459,36 +458,26 @@ def _builtin_case(name, label, description):
     return decorate
 
 
-@_builtin_case('templates_validate', 'Templates validate',
-               'Every template of model.templates.template_entries() validates without errors (CPU). '
-               'error = number of validation errors (a failing factory counts as one), tolerance 0.')
-def _templates_validate_case(registry, record):
-    """Built-in case: every template (built-in and registered) validates without errors on the CPU."""
-    details = {}
-    for entry in template_entries(registry):
-        try:
-            issues = validate(template_model(entry), registry)
-        except Exception as exc:   # a crashing factory is a template error, not a selftest crash
-            issues = [Issue('error', ('model',), f'the template factory failed: {_error_text(exc)}')]
-        errors = [_issue_record(issue) for issue in issues if issue.level == 'error']
-        if errors:
-            details[entry.key] = errors
-    n_errors = sum(len(errors) for errors in details.values())
-    set_outcome(record, n_errors, 0, float(n_errors), 0.0, details)
-    if n_errors:
-        record['message'] = f"validation errors in the templates {', '.join(details)}"
-
-
 @_builtin_case('examples_validate', 'Examples validate',
                'Every model file under examples/ (GUI Examples menu) loads and validates without errors '
-               '(CPU); an error only from an optional package / program missing on this machine (gmsh, '
-               'nvmath-python, ...) is listed as not checked, not counted. error = number of failing files, '
-               'tolerance 0.')
+               '(CPU), and the files of its Start here group are there; an error only from an optional package / '
+               'program missing on this machine (gmsh, nvmath-python, ...) is listed as not checked, not counted. '
+               'error = number of failing files (1 without the examples folder), tolerance 0.')
 def _examples_validate_case(registry, record):
-    """Built-in case: every examples/**/*.json loads and validates without errors (passes without an examples
-    folder, e.g. an installed package); files whose only errors are Issue.missing_package ones go to 'not_checked'."""
+    """Built-in case: every examples/**/*.json loads and validates without errors, and every START_EXAMPLES file is
+    there; files whose only errors are Issue.missing_package ones go to 'not_checked'. It fails where there is no
+    example to check: it is the check of an installation (INSTALL.md)."""
     details, not_checked = {}, {}
     model_paths = model_files()
+    if not model_paths:
+        set_outcome(record, 1, 0, 1.0, 0.0, {'n_files': 0, 'folder': str(EXAMPLES_DIR)})
+        record['message'] = (f'no example models in {EXAMPLES_DIR}: nothing was checked. The examples come with a '
+                             'checkout of the repository (pip install -e .), not with an installed package')
+        return
+    for name in START_EXAMPLES:
+        if EXAMPLES_DIR / f'{name}.json' not in model_paths:
+            missing = Issue('error', ('model',), 'named in model.describe_goals.START_EXAMPLES, but no such file')
+            details[f'{name}.json'] = [_issue_record(missing)]
     for path in model_paths:
         relative_path = path.relative_to(EXAMPLES_DIR).as_posix()
         try:
@@ -514,7 +503,7 @@ def _examples_validate_case(registry, record):
 
 
 @_builtin_case('api_reference_current', 'API reference current',
-               'The full reference and the templates text pass their documentation checks (a missing or extra help '
+               'The full reference passes its documentation checks (a missing or extra help '
                'text, a character outside ASCII), and describe finds a few names, misspelt names and words. A copy '
                'written into the package folder (describe --update-reference) that is out of date is named, no error. '
                'error = number of look-ups that miss, tolerance 0.')
@@ -534,7 +523,7 @@ def _api_reference_case(registry, record):
 
 @_builtin_case('describe_topics', 'Describe topics',
                'describe answers every topic it lists (model sections, physics types and features, couplings, '
-               'studies, templates, results, selftests). error = number of failing topics, tolerance 0.')
+               'studies, results, selftests). error = number of failing topics, tolerance 0.')
 def _describe_topics_case(registry, record):
     """Built-in case: model.describe.topic_failures is empty."""
     failures = topic_failures(registry)

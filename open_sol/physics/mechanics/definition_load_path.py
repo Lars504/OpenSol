@@ -3,6 +3,7 @@ equilibrium_path feature with its table and stop condition, the load_cycle featu
 validation and the estimate items."""
 from ...core.memory_estimate import FLOAT64_BYTES
 from ...model.schema import LOAD_PATH_STUDY, FeatureType, Issue, Param, coupling_writes, feature_path
+from .definition_common import _study_values
 from .definition_constant_loads import CONSTANT_COUPLED, CONSTANT_LOAD, force_couplings
 from .line_thermal import TEMPERATURE_SLOT
 from .load_path import LOAD_PATH_SCALES, SCALE_ALL, SCALE_LOADS, SCALE_TEMPERATURE
@@ -213,8 +214,7 @@ def path_memory_items(what, context, unknowns) -> tuple:
     """Kept displacements of the points, two vectors each while a snapshot is read; () for the other studies."""
     if context.spec.study.type != LOAD_PATH_STUDY:
         return ()
-    points = context.spec.study.settings.get('max_points', 60)
-    points = int(points) if isinstance(points, (int, float)) else 60
+    points = int(_study_values(context).get('max_points') or 60)
     return ((f'{what}: displacements of the load path (host)', (points + 20) * FLOAT64_BYTES * unknowns),)
 
 

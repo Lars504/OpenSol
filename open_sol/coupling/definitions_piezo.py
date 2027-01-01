@@ -1,15 +1,12 @@
 """Coupling type electrostatics_acoustics_piezo (piezoelectric drive: the electrostatics E into the elastic_waves
 electric_field_x / _y slots; two-way by default: the bound charge of the strain back into the electrostatics, re-solved
-inside each transfer), its self-tests and the 'yz_ln_saw_idt' / 'tfln_acousto_optic_modulator' templates; discovered
-and registered by definitions.register when elastic_waves and electrostatics are."""
+inside each transfer), and its self-tests; discovered and registered by definitions.register when elastic_waves and
+electrostatics are."""
 from ..model.definition_helpers import is_axisymmetric, selected_material_sets
 from ..model.schema import CouplingType, Issue, Param, coupling_writes, effective_coupling_every
 from ..physics.acoustics.couplings import bound_charge_transform
 from .coupling_term import CouplingGroup, CouplingTerm
 from .index_terms import after_source_step, physics_and_type
-from .selftests_piezo import (TFLN_AOM_DESCRIPTION, TFLN_AOM_LABEL, TFLN_AOM_SUMMARY, YZ_LN_SAW_IDT_DESCRIPTION,
-                              YZ_LN_SAW_IDT_LABEL, YZ_LN_SAW_IDT_SUMMARY, tfln_acousto_optic_modulator_spec,
-                              yz_ln_saw_idt_spec)
 
 PIEZO_TYPE_NAME = 'electrostatics_acoustics_piezo'   # = selftests_piezo.PIEZO_TYPE_NAME (not imported)
 ACOUSTICS_TYPE_NAME = 'elastic_waves'      # = physics.acoustics.definition.PHYSICS_TYPE_NAME
@@ -19,7 +16,6 @@ PIEZO_NAMES = ('piezo_e11', 'piezo_e12', 'piezo_e16', 'piezo_e21', 'piezo_e22', 
 CHARGE_SLOT = 'charge_density'             # = the electrostatics KindSpec slot
 PERMITTIVITY_NAMES = ('eps_dc_xx', 'eps_dc_yy', 'eps_dc_xy')   # electrostatics state(): relative coefficient arrays
 BACK_ACTIONS = ('bound_charge', 'none')
-_AOM_OPTICAL_TYPE = 'em_fdfd_hz'   # the tfln_acousto_optic_modulator template's optical physics
 
 
 class _CoupledResolve:
@@ -167,15 +163,9 @@ def _selftest_cases():
 
 
 def register(registry, physics):
-    """When elastic_waves and electrostatics are registered: the coupling type, its templates (+ the acousto-optic
-    modulator when em_fdfd_hz is an absorbing optical type, so definitions_acoustics / _pockels register the
-    acousto-optic and Pockels types it uses), then its selftest loader; physics: definitions.RegisteredPhysics."""
+    """The coupling type and its selftest loader, when elastic_waves and electrostatics are registered (physics:
+    definitions.RegisteredPhysics)."""
     if not {ACOUSTICS_TYPE_NAME, ELECTROSTATICS_TYPE_NAME} <= physics.names:
         return
     registry.register_coupling(PIEZO_COUPLING)
-    registry.register_template('yz_ln_saw_idt', YZ_LN_SAW_IDT_LABEL, YZ_LN_SAW_IDT_DESCRIPTION, yz_ln_saw_idt_spec,
-                               summary=YZ_LN_SAW_IDT_SUMMARY)
-    if _AOM_OPTICAL_TYPE in physics.absorbing_optical_types:
-        registry.register_template('tfln_acousto_optic_modulator', TFLN_AOM_LABEL, TFLN_AOM_DESCRIPTION,
-                                   tfln_acousto_optic_modulator_spec, summary=TFLN_AOM_SUMMARY)
     registry.register_selftests(_selftest_cases)

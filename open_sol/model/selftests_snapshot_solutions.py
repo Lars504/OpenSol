@@ -1,4 +1,4 @@
-"""Snapshot solutions self-test (GUI runs: RunControl.keep_solutions): the em_fdtd_3d dipole template with snapshots
+"""Snapshot solutions self-test (GUI runs: RunControl.keep_solutions): a dipole in em_fdtd_3d with snapshots
 every 10 fs keeps a solution per snapshot, a restored snapshot renders its stored field bit for bit, an unstored field
 on a vertical cut renders at the snapshot's time, and the live state is unchanged afterwards; registered by
 study.register."""

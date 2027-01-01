@@ -21,63 +21,8 @@ PHYSICS_RUNTIME_LAYERS = ('gui.*', 'app_state.*', 'web.*', 'api', 'api.*', 'io.*
                           'mesh_study.*', 'model.meshing',
                           'model.builder', 'model.build_masks', 'model.study', 'model.study_*', 'model.session',
                           'model.field_access*',
-                          'model.validate', 'model.estimates', 'model.worker', 'model.templates', 'model.describe*')
+                          'model.validate', 'model.estimates', 'model.worker', 'model.describe*')
 SELFTEST_MODULES = ('*.selftests*',)   # selftests, selftests_x, selftests3d (not selftest_helpers / _cache)
-# (definition, selftests module) pairs imported in get_registry because the module holds templates (labels,
-# descriptions, factories); every other selftests module loads only on registry.selftests()
-TEMPLATE_SOURCES = (
-    ('coupling.definitions_magnetic', 'physics.magnetic.selftests_coupled'),
-    ('coupling.definitions_piezo', 'coupling.selftests_piezo'),
-    ('coupling.definitions_pockels', 'coupling.selftests_pockels'),
-    ('physics.acoustics.definition', 'physics.acoustics.selftests'),
-    ('physics.em.definition', 'physics.em.selftests'),
-    ('physics.em.definition', 'physics.em.selftests_effective_index'),
-    ('physics.em.definition', 'physics.em.selftests_eigenfrequency'),
-    ('physics.em.definition', 'physics.em.selftests_fdfd'),
-    ('physics.em.definition', 'physics.em.selftests_harmonic_fdtd'),
-    ('physics.em.definition', 'physics.em.selftests_hz'),
-    ('physics.em.definition', 'physics.em.selftests_mode_ports'),
-    ('physics.em.definition', 'physics.em.selftests_optimization'),
-    ('physics.em.definition', 'physics.em.selftests_quantum'),
-    ('physics.em.definition_bloch', 'physics.em.selftests_bloch'),
-    ('physics.em.definition_bor', 'physics.em.selftests_bor'),
-    ('physics.em.definition_modes', 'physics.em.selftests_carriers'),
-    ('physics.em.definition_modes', 'physics.em.selftests_em_modes'),
-    ('physics.em.definition_nonlinear', 'physics.em.selftests_nonlinear'),
-    ('physics.em.definition_phase_change', 'physics.em.selftests_phase_change'),
-    ('physics.em.definition_resonance', 'physics.em.selftests_resonance'),
-    ('physics.em.definition_sphere', 'physics.em.selftests_levitated'),
-    ('physics.em3d.definition', 'physics.em3d.selftests'),
-    ('physics.em3d.definition', 'physics.em3d.selftests_bloch3d'),
-    ('physics.em3d.definition', 'physics.em3d.selftests_fdfd3d'),
-    ('physics.eme.definition', 'physics.eme.selftests'),
-    ('physics.eme.definition', 'physics.eme.selftests3d'),
-    ('physics.fluid.definition', 'physics.fluid.selftests'),
-    ('physics.heat.definition', 'physics.heat.selftests'),
-    ('physics.heat.definition', 'physics.heat.selftests_3d'),
-    ('physics.heat.definition', 'physics.heat.selftests_thermal_noise'),
-    ('physics.magnetic.definition3d', 'physics.magnetic.selftests_3d'),
-    ('physics.magnetic.definition_ac', 'physics.magnetic.selftests_ac'),
-    ('physics.magnetic.definition_magnetostatics', 'physics.magnetic.selftests'),
-    ('physics.magnetic.definition_magnetostatics', 'physics.magnetic.selftests_fem'),
-    ('physics.mechanics.definition', 'physics.mechanics.selftests'),
-    ('physics.mechanics.definition', 'physics.mechanics.selftests_thermoelastic'),
-    ('physics.mechanics.definition', 'physics.mechanics.selftests_bloch2d'),
-    ('physics.mechanics.definition3d', 'physics.mechanics.selftests_3d'),
-    ('physics.mechanics.definition3d', 'physics.mechanics.selftests_bloch3d'),
-    ('physics.mechanics.definition_optomechanics', 'physics.mechanics.selftests_optomechanics'),
-    ('physics.membrane.definition', 'physics.membrane.selftests'),
-    ('physics.acoustics.definition_harmonic', 'physics.acoustics.selftests_harmonic'),
-    ('physics.nlfd.definition', 'physics.nlfd.selftests'),
-    ('physics.nlfd.definition', 'physics.nlfd.selftests_adjoint'),
-    ('physics.nlfd.definition', 'physics.nlfd.selftests_sheets'),
-    ('physics.pde.definition', 'physics.pde.selftests'),
-    ('physics.pde.definition_forms', 'physics.pde.selftests_forms'),
-    ('physics.potential.definition', 'physics.potential.selftests'),
-    ('physics.semiconductor.definition', 'physics.semiconductor.selftests'),
-    ('physics.superfluid.definition', 'physics.superfluid.selftests'),
-    ('physics.superfluid.definition', 'physics.superfluid.selftests_surface'),
-)
 
 
 def tree(*names):
@@ -406,9 +351,8 @@ CONTRACTS = (
              only=('core.constants', 'core.model_check', 'core.memory_shortage', 'model.spec', 'model.schema',
                    'model.selftest_helpers', *SELFTEST_MODULES)),
     Contract('selftests_lazy', 'get_registry imports no selftests module: definitions import their cases inside a '
-             'selftest loader (registry.register_selftests), never at module level or in register(), except the '
-             'TEMPLATE_SOURCES that hold templates', importers=('*',), scope='registration', never=SELFTEST_MODULES,
-             skip=SELFTEST_MODULES, allowed=TEMPLATE_SOURCES),
+             'selftest loader (registry.register_selftests), never at module level or in register()',
+             importers=('*',), scope='registration', never=SELFTEST_MODULES, skip=SELFTEST_MODULES),
     Contract('selftest_helpers', 'model.selftest_helpers imports only model.spec (solvers.cudss_factor inside '
              'skip_without_cudss, solvers.arpack_shift_invert inside cudss_eigen_comparison, solvers.host_direct '
              'inside the host direct helpers)',

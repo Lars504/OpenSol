@@ -1,7 +1,7 @@
 """Model-layer definition of the 'membrane' physics type (a tensioned film, optionally with
 plate bending, on triangle meshes and in 1D models; settings, tension / areal density / loss / bending vocabulary,
 clamps, supports, loads, probes, ports, mode projections, the resonance table, PML padding, Bloch cells, validation,
-memory and run-time estimates) plus its template and selftest loader."""
+memory and run-time estimates) plus its selftest loader."""
 import cmath
 import math
 from dataclasses import dataclass, replace
@@ -73,7 +73,6 @@ from .bending_loss import LAYER_REFUSE, LAYER_WARN, LOW_TENSION_SHARE, SHIFT_WAR
 from .resonance_rows import CLAMP_FORCE, CLAMP_Q, TOTAL_Q, clamp_columns, extent_columns
 from .ports import HELD_PORT_ADVICE, HELD_PORT_CONSEQUENCE, PORT_UNIFORM_RTOL, port_result, unfolded_modes
 from .renderer import MEMBRANE_FIELD_INFOS, STATE_FIELD_NAMES, shown_label
-from .selftests import RECTANGLE_DESCRIPTION, RECTANGLE_LABEL, rectangle_modes_spec
 from .solver_common import DISCRETIZATIONS, ResonanceTableMonitor
 from .transient import MEMBRANE_SCALARS
 from .squeeze_film import BLOCH_FILM_CONSEQUENCE, MEMBRANE_VENT_CHOICES
@@ -1191,7 +1190,6 @@ def _validate_line_force_line(vctx, physics_spec, feature_spec, values):
         return [Issue('error', feature_path(physics_spec, feature_spec),
                       f"line_force_line '{feature_spec.name}' needs a 2D model on a triangle mesh")]
     return []
-
 
 
 def _material_issues(vctx, physics_spec, path, one_d):
@@ -3254,9 +3252,6 @@ def _selftest_cases():
 
 
 def register(registry):
-    """The membrane type, the 'silicon_nitride_membrane_modes' template, then the selftest loader."""
+    """The membrane type, then the selftest loader."""
     registry.register_physics(MEMBRANE)
-    registry.register_template(
-        'silicon_nitride_membrane_modes', RECTANGLE_LABEL, RECTANGLE_DESCRIPTION, rectangle_modes_spec,
-        summary='A clamped rectangular silicon nitride membrane: its lowest drum resonances and mode shapes.')
     registry.register_selftests(_selftest_cases)

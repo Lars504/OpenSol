@@ -1,8 +1,8 @@
-"""Model-layer definition of the 'magnetostatics_3d' physics type (fields of
-permeable and saturating materials, permanent magnets, ideal iron, a uniform applied field and stranded coils by the
-reduced scalar potential; settings, features, material vocabulary, validation, memory estimate, scalars) plus its
-template and selftests; registered through definition.py. On a 'tetrahedra' mesh the create builds MagneticFEMPhysics3D
-(solver_fem3d.py). Imports no cupy at module level (the solver inside create)."""
+"""Model-layer definition of the 'magnetostatics_3d' physics type (fields of permeable and saturating materials,
+permanent magnets, ideal iron, a uniform applied field and stranded coils by the reduced scalar potential; settings,
+features, material vocabulary, validation, memory estimate, scalars) plus its selftests; registered through
+definition.py. On a 'tetrahedra' mesh the create builds MagneticFEMPhysics3D (solver_fem3d.py). Imports no cupy at
+module level (the solver inside create)."""
 import math
 from dataclasses import replace
 
@@ -53,7 +53,6 @@ from .infinite_elements import INFINITE_ELEMENTS_3D
 from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_3D_FIELD_INFOS
 from .saturation import TENSOR_NONLINEAR_METHODS
-from .selftests_3d import NEEDLE_3D_DESCRIPTION, NEEDLE_3D_LABEL, needle_3d_spec
 
 MAGNETOSTATICS_3D_TYPE_NAME = 'magnetostatics_3d'   # = selftests_3d.MAGNETOSTATICS_3D_TYPE_NAME (not imported)
 _FACE_FEATURES = frozenset({'magnetic_insulation', 'symmetry'})
@@ -878,10 +877,6 @@ def _selftest_cases():
 
 
 def register(registry):
-    """The magnetostatics_3d type, the 'needle_3d' template, then the 3D (tensor and tetrahedra) selftest loader."""
+    """The magnetostatics_3d type, then the 3D (tensor and tetrahedra) selftest loader."""
     registry.register_physics(MAGNETOSTATICS_3D)
-    registry.register_template(
-        'needle_3d', NEEDLE_3D_LABEL, NEEDLE_3D_DESCRIPTION, needle_3d_spec,
-        summary='A thin, highly permeable needle in a uniform magnetic field concentrates the flux at its tip, in 3D; '
-                'the gain below the tip is compared with the estimate for a long thin ellipsoid. Steady.')
     registry.register_selftests(_selftest_cases)

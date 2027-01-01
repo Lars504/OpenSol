@@ -1,5 +1,5 @@
-"""C2 stage 1 free carriers in silicon: Soref-Bennett plasma-dispersion eps_r / sigma_e expressions, the two pn phase
-shifter templates (prescribed depletion carriers; carriers from the electrostatics V) and their em_modes self-tests."""
+"""C2 stage 1 free carriers in silicon: Soref-Bennett plasma-dispersion eps_r / sigma_e expressions, and the
+self-test of an abrupt pn junction (carriers from the electrostatics V) in em_modes."""
 import math
 
 import numpy as np
@@ -7,8 +7,8 @@ import numpy as np
 from ...core.constants import C0, ELEMENTARY_CHARGE, EPS0
 from ...model.schema import MODE_ANALYSIS_STUDY, SelfTestCase
 from ...model.selftest_helpers import scaled_worst_result, with_exact_cg
-from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           ParameterSpec, PhysicsSpec, StudySpec, SweepSpec)
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
+                           PhysicsSpec, StudySpec)
 
 _MODES_TYPE = 'em_modes'               # = definition_modes.EM_MODES.name (definition_modes imports this module)
 _ELECTROSTATICS_TYPE = 'electrostatics'
@@ -62,7 +62,7 @@ def plasma_dispersion_expressions(n0, electrons=None, holes=None):
     return f'{index}**2', f"{index} * 100 * ({' + '.join(absorption_terms)}) * eps0_const * c_const"
 
 
-# ---- abrupt pn junction, depletion approximation (shared by the templates and carriers_depletion_junction) ----
+# ---- abrupt pn junction, depletion approximation ----
 # p side x < x_j (acceptors N_A), n side x >= x_j (donors N_D). V_bi = V_T ln(N_A N_D / n_i^2), W = sqrt(2 eps_s
 # (V_bi + V_R) / q (N_A + N_D) / (N_A N_D)), x_n = W N_A / (N_A + N_D), x_p = W N_D / (N_A + N_D); space charge
 # -q N_A on [x_j - x_p, x_j), +q N_D on [x_j, x_j + x_n). Electrostatics: p contact at 0 V, n contact at V_bi + V_R (the
@@ -73,7 +73,6 @@ def plasma_dispersion_expressions(n0, electrons=None, holes=None):
 # prescribed: self-consistent carriers need Newton (a Picard iteration on exp(V / V_T) diverges).
 _ACCEPTOR_CHARGE = 'where(x >= x_j - x_p, -q_e * N_A, 0)'   # C/m^3 on the p objects
 _DONOR_CHARGE = 'where(x < x_j + x_n, q_e * N_D, 0)'        # C/m^3 on the n objects
-_PRESCRIBED_CARRIERS = {'electrons': 'where(x < x_j + x_n, 0, N_D)', 'holes': 'where(x >= x_j - x_p, 0, N_A)'}
 _BOLTZMANN_CARRIERS = {'electrons': f'N_D * exp(min({_ELECTROSTATICS}_V - V_bi - V_R, 0) / V_T)',
                        'holes': f'N_A * exp(min(-{_ELECTROSTATICS}_V, 0) / V_T)'}
 
@@ -124,86 +123,6 @@ def _pec_mode_physics():
     settings = {f'bc_{face}': 'pec' for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')}
     settings.update(wavelength=_WAVELENGTH, n_modes=1)
     return PhysicsSpec(_MODES, _MODES_TYPE, settings=settings, features=[FeatureSpec(_TABLE, 'mode_table')])
-
-
-# ---- templates: lateral pn junction across a silicon rib (cross-section, em_modes) ----
-# 500 x 220 nm rib on a 90 nm slab (rib x 1.75..2.25 um, slab y 0.60..0.69 um, rib top 0.82 um) in silica, junction
-# at the rib centre x_j = 2.0 um, N_A = N_D = 5e23 m^-3 (5e17 cm^-3): V_bi ~0.92 V, W ~69 nm at 0 V and ~159 nm at
-# 4 V reverse bias (x_n = x_p = W / 2). Uniform 10 nm cells (3-8 cells per depletion depth), 4.0 x 1.6 um window +
-# 15 PML cells per side = 430 x 190 cells (163,400 em_modes unknowns, far below the 1e6 scipy_splu warning); every
-# geometry edge on a cell edge. The slab runs into the PML on both sides; the electrostatics variant holds the slab
-# contacts x 0.4..0.9 um (p) and 3.1..3.6 um (n). Estimate: the depletion edges move ~45 nm each way between 0 and 4 V
-# through the mode centre, dn_eff ~1e-4 (~0.6 rad per mm at 1.55 um, V_pi L ~2 V cm); doped-silicon loss ~7 / cm
-# (power, ~30 dB/cm) times the confinement.
-_SHIFTER_CELL = 10e-9                          # m
-_SHIFTER_DOMAIN = (4.0e-6, 1.6e-6)             # m
-_SHIFTER_SLAB_Y = (0.60e-6, 0.69e-6)           # m
-_SHIFTER_RIB = (1.75e-6, 2.25e-6, 0.82e-6)     # m, (x0, x1, top y)
-_SHIFTER_JUNCTION_X = 2.0e-6                   # m
-_SHIFTER_CONTACTS_X = {'p': (0.4e-6, 0.9e-6), 'n': (3.1e-6, 3.6e-6)}   # m
-_SHIFTER_DOPING = 5e23                         # m^-3, N_A = N_D
-_SHIFTER_BIASES = (0.0, 2.0, 4.0)              # V, sweep of V_R
-_SHIFTER_SETTINGS = {'wavelength': _WAVELENGTH, 'n_modes': 2, 'pml_sigma_factor': 0.7}   # 0.7 ~ 1 / n of silica
-_SHIFTER_P_OBJECTS = ('slab_p', 'rib_p')
-_SHIFTER_N_OBJECTS = ('slab_n', 'rib_n')
-
-PN_PRESCRIBED_LABEL = 'PN phase shifter (prescribed carriers)'
-PN_PRESCRIBED_DESCRIPTION = (
-    'EM cross-section modes, mode_analysis with a sweep over the reverse bias V_R (0, 2, 4 V): a 500 x 220 nm silicon '
-    'rib on a 90 nm slab in silica with a lateral pn junction at its centre (N_A = N_D = 5e17 cm^-3). The carrier '
-    'densities are prescribed by the depletion approximation in closed form (none inside the depletion width W(V_R), '
-    'the doping outside) and enter eps_r / sigma_e of silicon through the Soref-Bennett plasma dispersion at 1.55 um; '
-    'derived n_eff_1 and loss_1 (dB/cm) per bias (dn_eff ~1e-4 between 0 and 4 V).')
-PN_ELECTROSTATICS_LABEL = 'PN phase shifter (electrostatics)'
-PN_ELECTROSTATICS_DESCRIPTION = (
-    'Electrostatics + EM cross-section modes, mode_analysis with a sweep over V_R (0, 2, 4 V): the rib of '
-    "'pn_phase_shifter_depletion', but the electrostatics solves V of the depletion-approximation space charge "
-    'between slab contacts at 0 V and V_bi + V_R, and the carriers follow V by Boltzmann statistics (n = N_D exp((V - '
-    'V_bi - V_R) / V_T), p = N_A exp(-V / V_T), clamped at the doping): smooth depletion edges and the 2D field of the '
-    'rib, read by eps_r / sigma_e (Soref-Bennett) as state-dependent materials; derived n_eff_1 and loss_1.')
-
-
-def _pn_phase_shifter_spec(from_electrostatics):
-    """Rib cross-section with a lateral pn junction (em_modes, mode_analysis, sweep V_R); carriers prescribed or from
-    the electrostatics V."""
-    size_x, size_y = _SHIFTER_DOMAIN
-    slab_y0, slab_y1 = _SHIFTER_SLAB_Y
-    rib_x0, rib_x1, rib_y1 = _SHIFTER_RIB
-    junction_x = _SHIFTER_JUNCTION_X
-    geometry = [_rectangle('slab_p', 0.0, slab_y0, junction_x, slab_y1),
-                _rectangle('slab_n', junction_x, slab_y0, size_x, slab_y1),
-                _rectangle('rib_p', rib_x0, slab_y0, junction_x, rib_y1),
-                _rectangle('rib_n', junction_x, slab_y0, rib_x1, rib_y1)]
-    physics = [PhysicsSpec(_MODES, _MODES_TYPE, settings=dict(_SHIFTER_SETTINGS),
-                           features=[FeatureSpec('mode_table', 'mode_table')])]
-    if from_electrostatics:
-        geometry += [_rectangle(f'contact_{side}', x0, slab_y0, x1, slab_y1)
-                     for side, (x0, x1) in _SHIFTER_CONTACTS_X.items()]
-        physics.insert(0, _depletion_electrostatics(_SHIFTER_P_OBJECTS, _SHIFTER_N_OBJECTS))
-    carriers = _BOLTZMANN_CARRIERS if from_electrostatics else _PRESCRIBED_CARRIERS
-    return ModelSpec(
-        title=PN_ELECTROSTATICS_LABEL if from_electrostatics else PN_PRESCRIBED_LABEL,
-        parameters=_junction_parameters(_SHIFTER_DOPING, _SHIFTER_DOPING, _SHIFTER_BIASES[-1], junction_x),
-        domain=DomainSpec(size_x=size_x, size_y=size_y),
-        geometry=geometry,
-        materials=[MaterialSpec('cladding', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
-                   *_doped_silicon_materials(carriers, _SHIFTER_P_OBJECTS, _SHIFTER_N_OBJECTS)],
-        physics=physics,
-        mesh=MeshSpec(mode='uniform', dx=_SHIFTER_CELL),
-        study=StudySpec(type=MODE_ANALYSIS_STUDY, sweep=SweepSpec('V_R', list(_SHIFTER_BIASES))),
-        derived_values=[DerivedValueSpec('n_eff_1', 'n_eff', operation='at', source=f'{_MODES}.mode_table', at=0),
-                        DerivedValueSpec('loss_1', 'loss_db_per_cm', operation='at', source=f'{_MODES}.mode_table',
-                                         at=0)])
-
-
-def pn_phase_shifter_depletion_spec():
-    """Template 'pn_phase_shifter_depletion': prescribed depletion-approximation carriers (no electrostatics)."""
-    return _pn_phase_shifter_spec(False)
-
-
-def pn_phase_shifter_electrostatics_spec():
-    """Template 'pn_phase_shifter_electrostatics': carriers from the electrostatics V of the depletion charge."""
-    return _pn_phase_shifter_spec(True)
 
 
 # ---- carriers_depletion_junction: 1D abrupt junction, electrostatics -> Boltzmann carriers -> eps_r / sigma_e ----
@@ -321,7 +240,7 @@ CARRIER_SELFTEST_CASES = (
                      'faces: 1D in x), electrostatics (float64 CG to 1e-12) + em_modes (pec, mode_analysis: the '
                      'electrostatics is the background solve). Abrupt junction at x_j = '
                      f'{_JUNCTION_X * 1e6:g} um, N_A = {_JUNCTION_DOPING[0]:g}, N_D = {_JUNCTION_DOPING[1]:g} m^-3; the '
-                     'template parameters give V_bi = V_T ln(N_A N_D / n_i^2), W, x_n, x_p (depletion approximation) '
+                     'model parameters give V_bi = V_T ln(N_A N_D / n_i^2), W, x_n, x_p (depletion approximation) '
                      'and the charge_density features -q N_A / +q N_D on [x_j - x_p, x_j) / [x_j, x_j + x_n); '
                      'terminals contact_p (cells 0..9, 0 V) and contact_n (cells 90..99, V_bi + V_R), V_R chosen so '
                      f'that x_p = {_JUNCTION_DEPTHS[0] * 1e9:g} nm and x_n = {_JUNCTION_DEPTHS[1] * 1e9:g} nm fall on '

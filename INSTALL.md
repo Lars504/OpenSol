@@ -85,10 +85,10 @@ Installing is optional: you can also run everything from the repository root wit
 
 ## 5. Check the installation
 
-A quick CPU check: the package imports, and every template model validates:
+A CPU check of about 10 seconds: the package imports, and every model in `examples/` loads and validates:
 
 ```bash
-python -m open_sol selftest templates_validate
+python -m open_sol selftest examples_validate
 ```
 
 Start the GUI in the browser (a local server; it prints its URL and opens the browser):
@@ -113,7 +113,8 @@ still works while it is being retired.
 
 Settings: only the recent models list and the light / dark theme are kept between starts; layout, plot styles and
 file-dialog folders start from their defaults every time. A start without a model file reopens the last opened model
-(an example as an untitled copy); File > New window starts from a template. The browser GUI keeps them (and its list of
+(an example as an untitled copy); File > New window, like a first start, opens the example
+`em/dielectric_scattering`. The browser GUI keeps them (and its list of
 open windows) in `local_data/settings/open_sol.json` next to the package (`OPEN_SOL_WEB_SETTINGS` names another file),
 the Qt GUI its own list in `local_data/settings/open_sol/open_sol.ini`. `local_data/` (git-ignored) also holds the gmsh
 mesh cache and the web pages of shown fields (`pages/`, never cleared on their own); it can be deleted while open_sol
@@ -339,7 +340,7 @@ pip install numpy scipy matplotlib threadpoolctl
 pip install -e . --no-deps
 pip install numba
 pip install pydiso
-python -m open_sol selftest templates_validate
+python -m open_sol selftest examples_validate
 ```
 
 Keep each optional package on a line of its own: when pip has no package of one for your machine, it installs nothing of
@@ -372,5 +373,5 @@ conda env remove -n open_sol
 
 ## Next steps
 
-`README.md` has the quickstarts (template, check, run; the Python API; Simulation scripts). `python -m open_sol
-describe templates` lists the template models.
+`README.md` has the quickstarts (load, check, run; the Python API; Simulation scripts). `python -m open_sol
+describe examples` lists the example models, the ones to start from first.

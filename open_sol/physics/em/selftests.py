@@ -1,7 +1,6 @@
 """Analytic E_z-polarisation EM self-test cases (line-current Hankel field and far-field isotropy; the plane-wave and
 Fresnel cases come from selftests_hz's polarisation-generic factories), the wall-plane case of
-both FDTD polarisations (wall helpers shared with selftests_fdfd) and the 'fresnel_interface' template; CPU only, every
-spec is built fresh on each call."""
+both FDTD polarisations (wall helpers shared with selftests_fdfd); CPU only, every spec is built fresh on each call."""
 import math
 
 import numpy as np
@@ -10,7 +9,7 @@ from ...core.constants import C0, ETA0, MU0
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, vertical_line, worst_item
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
-from .selftests_hz import cw_duration, fresnel_case, fresnel_device_spec, plane_wave_case, steady_peak
+from .selftests_hz import cw_duration, fresnel_case, plane_wave_case, steady_peak
 
 _PHYSICS_NAME = 'em'
 _PHYSICS_TYPE = 'em_fdtd_ez'
@@ -66,9 +65,6 @@ _WALL_RUNS = tuple((polarization, wall) for polarization in ('ez', 'hz')
 
 
 # ---- specs ----
-def fresnel_interface_spec():
-    """Template 'fresnel_interface': the E_z device run of em_fresnel_transmission (vacuum / glass half-space)."""
-    return fresnel_device_spec(_PHYSICS_TYPE, 'ez')
 
 
 def _hankel_specs():

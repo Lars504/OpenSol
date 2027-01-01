@@ -1,10 +1,9 @@
 """Self-tests of em_fdfd_3d: the 3D Yee operators of operators3d (curl identities, symmetry,
 the discrete PEC box spectrum and its mirror sectors, CPU), the eigenfrequency model runs (dielectric and lossy PEC
-boxes, the Bloch empty lattice, parity sectors, a k_z-swept Bragg stack cell), the FDTD ring-down of the same grid and
-the host factor ordering on an eighth Mie sphere grid; templates pec_box_eigenmodes_3d and
-nanobeam_mirror_cell_bands_3d; the band sweep of em.bloch_bands on script physics (CPU). Model runs use the gpu backend
-with the cuDSS mixed-precision factor (_eigen_solvers); only em3d_fdfd_eigen_pec_box also runs on the cpu (host
-SuperLU)."""
+boxes, the Bloch empty lattice, parity sectors, a k_z-swept Bragg stack cell), the FDTD ring-down of the same grid,
+the host factor ordering on an eighth Mie sphere grid and the band sweep of em.bloch_bands on script physics (CPU).
+Model runs use the gpu backend with the cuDSS mixed-precision factor (_eigen_solvers); only em3d_fdfd_eigen_pec_box
+also runs on the cpu (host SuperLU)."""
 import cmath
 import math
 
@@ -619,102 +618,6 @@ def _check_ordering(_results):
     details['speedup'] = minimum_degree['factor_seconds'] / max(nested['factor_seconds'], 1e-9)
     checks['fill_ratio'] = (nested['lu_bytes'] / minimum_degree['lu_bytes'], _ORDERING_FILL_RATIO)
     return failed_count_result(checks, details)
-
-
-# ---- template ----
-PEC_BOX_EIGENMODES_KEY = 'pec_box_eigenmodes_3d'
-PEC_BOX_EIGENMODES_LABEL = 'Metal box cavity with a silicon cube: eigenmodes (3D)'
-PEC_BOX_EIGENMODES_DESCRIPTION = ('em_fdfd_3d: a 1.0 x 0.8 x 0.6 um vacuum box with pec walls on all six faces and a '
-                                  '0.3 um eps 12 cube at its centre; the eigenfrequency study finds the 4 resonances '
-                                  'nearest 1.4 um (resonance table: wavelength, Q = inf for this lossless closed '
-                                  'cavity) and their mode shapes on 40 nm cells (10 per wavelength in silicon).')
-_TEMPLATE_SIZE = (1.0e-6, 0.8e-6, 0.6e-6)
-_TEMPLATE_CUBE = 0.3e-6
-_TEMPLATE_CELL = 40e-9
-
-
-def pec_box_eigenmodes_spec():
-    """Template 'pec_box_eigenmodes_3d': PEC box with a silicon cube, em_fdfd_3d eigenfrequencies near 1.4 um."""
-    cube = {f'{axis}{end}': 0.5 * size + (0.5 if end else -0.5) * _TEMPLATE_CUBE
-            for axis, size in zip('xyz', _TEMPLATE_SIZE) for end in (0, 1)}
-    return ModelSpec(
-        title=PEC_BOX_EIGENMODES_LABEL,
-        description=PEC_BOX_EIGENMODES_DESCRIPTION,
-        domain=DomainSpec(size_x=_TEMPLATE_SIZE[0], size_y=_TEMPLATE_SIZE[1], size_z=_TEMPLATE_SIZE[2]),
-        geometry=[GeometrySpec('cube', 'box', cube)],
-        materials=[MaterialSpec('silicon_cube', properties={'eps_r': 12.0, 'sigma_e': 0.0}, selection=['cube'])],
-        physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPE,
-                             settings={**{f'bc_{axis}_{side}': 'pec' for axis in 'xyz' for side in ('lo', 'hi')},
-                                       'wavelength': 1.4e-6},
-                             features=[FeatureSpec(_TABLE, 'resonance_table')])],
-        mesh=MeshSpec(mode='uniform', dx=_TEMPLATE_CELL),
-        study=StudySpec(type=_STUDY, settings={'n_resonances': 4}))
-
-
-PEC_BOX_EIGENMODES_TEMPLATE = (PEC_BOX_EIGENMODES_KEY, PEC_BOX_EIGENMODES_LABEL, PEC_BOX_EIGENMODES_DESCRIPTION,
-                               pec_box_eigenmodes_spec,
-                               'Resonances of a closed metal box with a small silicon cube inside, found directly: '
-                               'wavelength, quality factor and the 3D field pattern of each mode.')
-
-
-# 'nanobeam_mirror_cell_bands_3d' template (igor_experiment 4.3, the Sung et al. mirror cell): one period of the silicon
-# nanobeam in D2O, holes along y through the beam, quarter cross-section. The TE-like fundamental (E_x dominant, even in
-# x and y) is E-odd about x = 0 (tangential E_y / E_z odd: antisymmetric, a PEC plane) and E-even about y = 0
-# (symmetric, PMC). At bloch_kz >= 0.4 x 2 pi / a the bands near 1.5 um lie below the D2O light line (guided).
-# dx = a / 16 so the period is whole cells (a uniform mesh has ceil(size / dx) cells).
-NANOBEAM_CELL_KEY = 'nanobeam_mirror_cell_bands_3d'
-NANOBEAM_CELL_LABEL = 'Nanobeam mirror cell band diagram (3D, frequency domain)'
-NANOBEAM_CELL_DESCRIPTION = (
-    'em_fdfd_3d: one mirror cell of a silicon nanobeam photonic crystal in D2O (period a = 394.3 '
-    'nm, hole d = 279.3 nm along y through a 595.2 x 220 nm beam, n 3.47 / 1.32), quarter cross-section (x_lo '
-    'antisymmetric = PEC plane, y_lo symmetric = PMC plane: the TE-like sector), 300 nm D2O and 8 CPML cells on x_hi / '
-    'y_hi, z periodic with bloch_kz = k_fraction 2 pi / a swept over 0.4-0.5 (guided, below the D2O light line); an '
-    'eigenfrequency study per k lists the 4 bands nearest 1.496 um (resonance_table). At k_fraction 0.5 the dielectric '
-    '(longer wavelength) and air band edges bound the TE-like gap that should contain 1.496 um; set a and d to a taper '
-    'cell to follow the band-edge grading. a / 16 cells (24.6 nm) with subpixel smoothing, ~4e4 unknowns per k (one '
-    'host factor each, minutes); more padding mainly raises the guided-band Q (the evanescent tail reaches the CPML).')
-_NANOBEAM_K_FRACTIONS = (0.4, 0.45, 0.5)
-
-
-def nanobeam_mirror_cell_spec():
-    """Template 'nanobeam_mirror_cell_bands_3d': quarter mirror cell, k_z sweep to the zone edge, eigenfrequencies."""
-    settings = {'bc_x_lo': 'antisymmetric', 'bc_y_lo': 'symmetric', 'bc_x_hi': 'cpml', 'bc_y_hi': 'cpml',
-                'bc_z_lo': 'periodic', 'bc_z_hi': 'periodic', 'pml_cells': 8,
-                'bloch_kz': 'k_fraction * 2 * pi / a', 'wavelength': 'lambda_t'}
-    return ModelSpec(
-        title=NANOBEAM_CELL_LABEL,
-        description=NANOBEAM_CELL_DESCRIPTION,
-        parameters=[ParameterSpec('a', '394.3*nm', 'period (mirror cell; a taper cell: its a_i)'),
-                    ParameterSpec('d', '279.3*nm', 'hole diameter (a taper cell: its d_i)'),
-                    ParameterSpec('w', '595.2*nm', 'beam width (x)'),
-                    ParameterSpec('thickness', '220*nm', 'beam thickness (y)'),
-                    ParameterSpec('pad', '300*nm', 'D2O between the beam and the CPML (x and y)'),
-                    ParameterSpec('n_si', 3.47, 'silicon refractive index'),
-                    ParameterSpec('n_d2o', 1.32, 'D2O refractive index'),
-                    ParameterSpec('lambda_t', '1496*nm', 'target wavelength (the measured cavity resonance)'),
-                    ParameterSpec('k_fraction', _NANOBEAM_K_FRACTIONS[-1],
-                                  'Bloch kz in units of 2 pi / a (0.5 = zone edge)')],
-        domain=DomainSpec(size_x='w/2 + pad', size_y='thickness/2 + pad', size_z='a'),
-        geometry=[GeometrySpec('beam', 'box', {'x0': 0.0, 'y0': 0.0, 'z0': 0.0, 'x1': 'w/2', 'y1': 'thickness/2',
-                                               'z1': 'a'}),
-                  GeometrySpec('hole', 'circle', {'cx': 0.0, 'cy': 'a/2', 'r': 'd/2', 'z0': 0.0, 'z1': 'thickness/2',
-                                                  'axis': 'y'})],
-        materials=[MaterialSpec('d2o', properties={'eps_r': 'n_d2o**2', 'sigma_e': 0.0}, selection=['all']),
-                   MaterialSpec('silicon', properties={'eps_r': 'n_si**2', 'sigma_e': 0.0}, selection=['beam']),
-                   MaterialSpec('d2o_hole', properties={'eps_r': 'n_d2o**2', 'sigma_e': 0.0},   # later wins
-                                selection=['hole'])],
-        physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPE, settings=settings,
-                             features=[FeatureSpec(_TABLE, 'resonance_table')])],
-        mesh=MeshSpec(mode='uniform', dx='a/16'),
-        solver_defaults=SolverDefaultsSpec(subpixel_smoothing=True),
-        study=StudySpec(type=_STUDY, settings={'n_resonances': 4},
-                        sweep=SweepSpec('k_fraction', list(_NANOBEAM_K_FRACTIONS))))
-
-
-NANOBEAM_CELL_TEMPLATE = (NANOBEAM_CELL_KEY, NANOBEAM_CELL_LABEL, NANOBEAM_CELL_DESCRIPTION, nanobeam_mirror_cell_spec,
-                          'Band diagram of one mirror cell of a silicon nanobeam cavity in heavy water: the phase step '
-                          'between neighbouring cells swept up to half a cycle, where the two band edges bound the '
-                          'band gap that makes the mirror.')
 
 
 # em3d_fdfd_bloch_band_sweep: vacuum cell (_LATTICE_CELLS^3), 6 Bloch vectors on a line off the axes; the 4 modes

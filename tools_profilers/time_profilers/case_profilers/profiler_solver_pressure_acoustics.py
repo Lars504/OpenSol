@@ -1,7 +1,7 @@
-"""Profile pressure_acoustics on triangles (frequency response) on the gpu: selftest pressure_acoustics_rigid_disk run
-(axisymmetric, refined mesh, background + PML, 2 frequencies, ~3.7 s) plus the 4 runs of
+"""Profile pressure_acoustics on triangles (frequency response) on the gpu: the 4 runs of selftest
 pressure_acoustics_reduced_sweep (duct, 61 frequencies direct / adaptive, velocity and background drives) on a 10x
-finer mesh (dx 2.5 mm, ~2e4 P2 dofs; ~1.5-2 s each). Run from any folder:
+finer mesh (dx 2.5 mm, ~2e4 P2 dofs; ~1.5-2 s each) plus the example acoustics/rigid_disk_scattering (axisymmetric,
+refined mesh, background + PML). Run from any folder:
 python profiler_solver_pressure_acoustics.py [--repeat N] [--no-cprofile]"""
 import sys
 from pathlib import Path
@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from profiler_harness import SOLVER_ROLE_PARTS, STUDY_PARTS, case_specs, main  # noqa: E402
 
+DISK = Path(__file__).resolve().parents[3] / 'examples' / 'acoustics' / 'rigid_disk_scattering.json'
 SWEEP_ELEMENT = 0.0025   # m (selftest: 0.025)
 
 PHYSICS = 'open_sol.physics.acoustics.solver_harmonic_fem:AcousticHarmonicBase'
@@ -55,8 +56,9 @@ PARTS = STUDY_PARTS + SOLVER_ROLE_PARTS + (
 
 
 def profiled_specs():
-    """{run: spec}: the rigid disk run plus the reduced_sweep runs on the finer duct mesh."""
-    specs = {f'disk_{name}': spec for name, spec in case_specs('pressure_acoustics_rigid_disk').items()}
+    """{run: spec}: the rigid disk example plus the reduced_sweep runs on the finer duct mesh."""
+    from open_sol import api
+    specs = {'disk': api.load(DISK)}
     for name, spec in case_specs('pressure_acoustics_reduced_sweep').items():
         for mesh in spec.meshes:
             mesh.dx = SWEEP_ELEMENT
@@ -65,4 +67,4 @@ def profiled_specs():
 
 
 if __name__ == '__main__':
-    main('pressure_acoustics', PARTS, __doc__, case='pressure_acoustics_rigid_disk', specs=profiled_specs)
+    main('pressure_acoustics', PARTS, __doc__, case='pressure_acoustics_reduced_sweep', specs=profiled_specs)

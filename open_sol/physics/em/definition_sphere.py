@@ -30,11 +30,9 @@ from .materials import EM_MATERIAL_SCHEMAS, LOSSLESS_TANGENT
 from .memory_estimates import pec_memory_estimate
 from .mode_methods import study_wavelengths
 from .renderer_sphere import SphereRenderer
-from .selftests_levitated import LEVITATED_BEAD_DESCRIPTION, LEVITATED_BEAD_LABEL, levitated_silica_bead_spec
 from .optical_trap import (ACCOMMODATIONS, ATOMIC_MASS_UNIT, DETECTION_DIRECTIONS, DETECTION_SCHEMES,
                            force_evaluation_flops, force_evaluation_numpy_calls, information_evaluation_flops,
-                           information_memory_items,
-                           trap_memory_items, trap_work_estimate)
+                           information_memory_items, trap_memory_items, trap_work_estimate)
 from .solve_methods_fdfd import (SPHERE_INFORMATION_ITEM, SPHERE_REFINE_ITEM, SPHERE_TERM_ASSEMBLY_ITEM,
                                  SPHERE_TERM_EIGEN_ITEM, SPHERE_TERM_SOLVE_ITEM, SPHERE_TRAP_ITEM,
                                  sphere_driven_method, sphere_resonance_method)
@@ -919,11 +917,7 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Register em_fdfd_sphere (after the other EM types: their material Params stay first per name), the
-    'levitated_silica_bead' template and its selftest loader."""
+    """Register em_fdfd_sphere (after the other EM types: their material Params stay first per name) and
+    its selftest loader."""
     registry.register_physics(EM_FDFD_SPHERE)
-    registry.register_template(
-        'levitated_silica_bead', LEVITATED_BEAD_LABEL, LEVITATED_BEAD_DESCRIPTION, levitated_silica_bead_spec,
-        summary='A 100 nm glass bead held by a focused laser in vacuum: how fast it oscillates, how much the '
-                'scattered photons heat its motion and how far feedback can cool it.')
     registry.register_selftests(_selftest_cases)

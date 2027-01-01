@@ -7,8 +7,6 @@ from ...model.definition_periodic import periodic_shift_of
 from ...model.schema import Issue, Param, feature_path
 from .definition_polar import on_polar_domain
 from .definition_common import _q_accum_referenced, domain_requirements, quasi_static_domain_requirements
-from .selftests_bloch import (BAND_DIAGRAM_DESCRIPTION, BAND_DIAGRAM_LABEL, FDFD_BAND_DIAGRAM_DESCRIPTION,
-                              FDFD_BAND_DIAGRAM_LABEL, bloch_band_diagram_spec, fdfd_band_diagram_spec)
 
 # Feature types that drive only the real field set (each period image repeats them with the Bloch phase) and the
 # mode monitor, whose port mode is solved without the Bloch phase.
@@ -44,7 +42,7 @@ _FDFD_BLOCH_HELP = (   # axis-free, as _BLOCH_HELP
     'bloch_ky (see that feature), a +x wave repeated per period image with bloch_kx. Mode sources, mode monitors and '
     'mode-power objectives on a line spanning a whole Bloch period are refused. Every result (absorbed power, probes, '
     'flux, far field, adjoint gradients) is that of the Bloch wave at +k. Band diagrams: an eigenfrequency study swept '
-    'over k (template fdfd_band_diagram), or in one run from few solves by the feature bloch_bands. Typical: '
+    'over k (example em/fdfd_band_diagram), or in one run from few solves by the feature bloch_bands. Typical: '
     'k = 2*pi/lambda0*sin(theta) of the vacuum incidence angle. On a polar (r, phi) domain bloch_ky [1/rad] is the '
     'azimuthal order m, a whole number: with angle_wrap periodic one sector of angle a = 2 pi / N carries '
     'F(phi + a) = F(phi) exp(-j m a), hence the waves of the orders m + N k (a whispering-gallery mode of order m '
@@ -195,16 +193,5 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Register the 'bloch_band_diagram' (FDTD, needs resonance_monitor) and 'fdfd_band_diagram' (FDFD eigenfrequency)
-    templates and the Bloch selftest loader (FDTD and FDFD)."""
-    registry.register_template(
-        'bloch_band_diagram', BAND_DIAGRAM_LABEL, BAND_DIAGRAM_DESCRIPTION, bloch_band_diagram_spec,
-        summary='Band diagram of a photonic crystal of dielectric rods: one unit cell, the phase step between '
-                'neighbouring cells swept from zero to half a cycle, and the resonance finder listing the band '
-                'frequencies at each step.')
-    registry.register_template(
-        'fdfd_band_diagram', FDFD_BAND_DIAGRAM_LABEL, FDFD_BAND_DIAGRAM_DESCRIPTION, fdfd_band_diagram_spec,
-        summary='Band diagram of the same photonic crystal solved directly: one unit cell, the phase step between '
-                'neighbouring cells swept from zero to half a cycle, and the eigenfrequency study listing the band '
-                'frequencies at each step.')
+    """Register the Bloch selftest loader (FDTD and FDFD)."""
     registry.register_selftests(_selftest_cases)

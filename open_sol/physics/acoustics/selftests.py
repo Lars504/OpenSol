@@ -1,6 +1,6 @@
 """Analytic elastic / acoustic validation cases (plane P and S waves in a solid, normal reflection at a fluid-fluid
 interface, a thermoelastic slab, rigid-walled plate resonances, axisymmetric cylinder modes and hoop stress, the
-half_storage stepper, monoclinic c16 / c26 plane waves) and the 'photoacoustic_disc' template spec, registered by definition.register; the spec factories
+half_storage stepper, monoclinic c16 / c26 plane waves), registered by definition.register; the spec factories
 return fresh objects on every call."""
 import math
 
@@ -362,35 +362,6 @@ def _monoclinic_runs():
              FeatureSpec('probe', 'field_probe', ['probe_point'], {'component': component})],
             LAUNCH_DURATION, axis)
     return runs
-
-
-PHOTOACOUSTIC_DESCRIPTION = (
-    'elastic_waves (time_dependent): a 1 mm absorbing disc in water heated by a 100 ns pulse (heat_pulse_source, '
-    'Grueneisen 0.2): the thermoelastic pressure (initial p0 = Grueneisen x absorbed energy density, ~35 kPa) leaves '
-    'the disc as an N-shaped pulse recorded by a pressure probe 2 mm away.')
-PHOTOACOUSTIC_SUMMARY = ('Photoacoustics: a short heating pulse in a small absorbing disc in water launches a pressure '
-                         'wave, recorded by a probe nearby.')
-
-
-def photoacoustic_disc_spec():
-    """Template 'photoacoustic_disc': water, an absorbing disc heated by a gaussian pulse, a pressure probe."""
-    size = 6e-3
-    return ModelSpec(
-        title='Photoacoustic disc in water',
-        description=PHOTOACOUSTIC_DESCRIPTION,
-        domain=DomainSpec(size_x=size, size_y=size),
-        geometry=[GeometrySpec('absorber', 'circle', {'cx': 0.5 * size, 'cy': 0.5 * size, 'r': 0.5e-3}),
-                  GeometrySpec('hydrophone_point', 'point', {'x': 0.5 * size + 2e-3, 'y': 0.5 * size})],
-        materials=[MaterialSpec('water', properties={'rho': 1000.0, 'sound_speed': 1480.0, 'gruneisen': 0.11},
-                                selection=['all']),
-                   MaterialSpec('absorber', properties={'rho': 1000.0, 'sound_speed': 1500.0, 'gruneisen': 0.2},
-                                selection=['absorber'])],
-        physics=[PhysicsSpec(PHYSICS_NAME, ELASTIC_TYPE_NAME, features=[
-            FeatureSpec('laser_pulse', 'heat_pulse_source', ['absorber'],
-                        {'power_density': 1e12, 'pulse_width': 1e-7}),
-            FeatureSpec('hydrophone', 'field_probe', ['hydrophone_point'], {'component': 'pressure'})])],
-        mesh=MeshSpec(mode='uniform', dx=2e-5),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 4e-6, 'output_interval': 5e-7}))
 
 
 # ---- checks (CPU, on Results-like objects) ----

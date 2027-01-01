@@ -1,6 +1,5 @@
 """Profile em_eme_3d (3D eigenmode expansion along z) on the gpu: the PEC step (SuperLU and cuDSS eigen node), the
-lossy film stack and the template thermo_optic_phase_shifter_eme_3d (heat + thermo-optic + 10-mode EME) at a coarser
-SHIFTER_DX. Run from any folder:
+lossy film stack and the example em/silicon_directional_coupler_eme_3d at one wavelength. Run from any folder:
 python profiler_solver_em_eme_3d.py [--runs NAME ...] [--no-cprofile]"""
 import sys
 from pathlib import Path
@@ -9,18 +8,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from profiler_em_bor_fdtd_common import methods  # noqa: E402
 from profiler_harness import SOLVER_ROLE_PARTS, STUDY_PARTS, case_specs, main  # noqa: E402
 
-SHIFTER_DX = 80e-9   # template: 50 nm (80 x 60 x 400 cells, 4800-cell cross-sections); 80 nm ~ 50 x 38 x 250
+COUPLER = Path(__file__).resolve().parents[3] / 'examples' / 'em' / 'silicon_directional_coupler_eme_3d.json'
 # (case, runs or None = all); eme_3d_cudss_pec_model has no run without nvmath
 CASES = (('eme_cpu_gpu', ['pec_3d_gpu']), ('eme_3d_cudss_pec_model', None), ('eme_3d_lossy_film_model', None))
 
 
 def _specs():
-    """{case__run: spec} of the CASES runs + 'shifter': the template on SHIFTER_DX cells."""
+    """{case__run: spec} of the CASES runs + 'coupler': the example COUPLER without its wavelength sweep."""
     from open_sol import api
     runs = {f'{case}__{run}': spec for case, names in CASES for run, spec in case_specs(case, names).items()}
-    shifter = api.template('thermo_optic_phase_shifter_eme_3d')
-    shifter.meshes[0].dx = SHIFTER_DX
-    runs['shifter'] = shifter
+    coupler = api.load(COUPLER)
+    coupler.study.sweep, coupler.solver_defaults.backend = None, 'gpu'
+    runs['coupler'] = coupler
     return runs
 
 
@@ -30,8 +29,6 @@ PARTS = STUDY_PARTS + SOLVER_ROLE_PARTS + (
     ('open_sol.model.study:solve_stationary', 'study: solve_stationary'),
     ('open_sol.model.study:_SnapshotRecorder.record', 'study: _SnapshotRecorder.record'),
     ('open_sol.model.study:_feature_results', 'study: _feature_results'),
-) + methods('open_sol.coupling.coupling_term:CouplingTerm', 'coupling', ('apply', 'apply_now', 'flush')
-) + methods('open_sol.physics.heat.solver:HeatPhysics', 'heat', ('finalize', 'step')
 ) + methods(f'{EME}.solver:EMEBase', 'eme', (
     'step', 'solve_harmonic', '_solve', '_section_modes', 'eps_sensitivity', '_port_scalars', 'port_fractions')
 ) + methods(f'{EME}.solver3d:EMEPhysics3D', 'eme 3d', (
@@ -56,5 +53,4 @@ PARTS = STUDY_PARTS + SOLVER_ROLE_PARTS + (
 ) + methods(f'{EME}.renderer3d:EMERenderer3D', 'renderer', ('device_field', 'device_plane', '_field'))
 
 if __name__ == '__main__':
-    main('em_eme_3d', PARTS, __doc__, specs=_specs,
-         note=f'shifter template at dx {SHIFTER_DX * 1e9:g} nm (edit SHIFTER_DX for the template mesh)')
+    main('em_eme_3d', PARTS, __doc__, specs=_specs)

@@ -1,5 +1,5 @@
 """Model definition of 'em_modes' (full-vector cross-section modes: settings, material vocabulary, mode table /
-dispersion features) on definition_common, with its templates and self-tests; definition.register calls register."""
+dispersion features) on definition_common, with its self-tests; definition.register calls register."""
 import math
 
 from ...core import time_estimate as te
@@ -27,7 +27,6 @@ from .cross_section_modes import (BEND_MODELS, GROUP_TARGETED_APPLICATIONS, LINE
                                   mode_default_basis, mode_eigen_count, pml_basis, size_issue_for)
 from .definition_bloch import bloch_active_axes, bloch_params, fdfd_bloch_issues, fdfd_domain_requirements
 from .definition_quantum_em import cavity_drive_feature, modes_loss_budget_feature, quantum_readout_feature
-from .device_templates import DEVICE_TEMPLATES
 from .fibre_coupling import (FIBRE_MODES, FIBRE_POLARIZATIONS, LP11_CUTOFF_V, fibre_coupling_bytes,
                              fibre_coupling_result, gaussian_fibre, step_index_fibre)
 from .index_sensitivity import index_sensitivity_result
@@ -47,12 +46,6 @@ from .nonlinear_overlap import (RING_CRYSTALS, VOIGT_NAMES, parity_tensors, shg_
 from .renderer import ModeRenderer
 from .roughness_loss import (AUTOCORRELATIONS, BEND_CONSEQUENCE, BEND_MESSAGE, WALL_SETS, roughness_loss_bytes,
                              roughness_loss_result)
-from .selftests_carriers import (PN_ELECTROSTATICS_DESCRIPTION, PN_ELECTROSTATICS_LABEL, PN_PRESCRIBED_DESCRIPTION,
-                                 PN_PRESCRIBED_LABEL, pn_phase_shifter_depletion_spec,
-                                 pn_phase_shifter_electrostatics_spec)
-from .selftests_em_modes import (STRIP_WAVEGUIDE_MODES_DESCRIPTION, STRIP_WAVEGUIDE_MODES_LABEL,
-                                 THERMO_OPTIC_PHASE_SHIFTER_DESCRIPTION, THERMO_OPTIC_PHASE_SHIFTER_LABEL,
-                                 strip_waveguide_modes_spec, thermo_optic_phase_shifter_spec)
 from .solvers.modes_2d import (MODE_PERMITTIVITY_ARRAYS, MODE_PERMITTIVITY_SLOTS, MODE_POLARIZATION, ModePhysics,
                                bend_factor_message, bend_overlap_result, bend_reference, mode_dispersion_result,
                                mode_table_result)
@@ -1433,29 +1426,7 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Register em_modes (after the FDTD / FDFD types: their material Params stay first per name), its templates
-    (incl. the pn phase shifters of selftests_carriers), then its selftest loader."""
+    """Register em_modes (after the FDTD / FDFD types: their material Params stay first per name), then
+    its selftest loader."""
     registry.register_physics(EM_MODES)
-    registry.register_template(
-        'strip_waveguide_modes', STRIP_WAVEGUIDE_MODES_LABEL, STRIP_WAVEGUIDE_MODES_DESCRIPTION,
-        strip_waveguide_modes_spec,
-        summary='Guided modes of a 500 by 220 nanometre silicon waveguide in glass at 1550 nm: effective index, '
-                'polarisation and field shape of the first four modes.')
-    registry.register_template(
-        'thermo_optic_phase_shifter', THERMO_OPTIC_PHASE_SHIFTER_LABEL, THERMO_OPTIC_PHASE_SHIFTER_DESCRIPTION,
-        thermo_optic_phase_shifter_spec,
-        summary='A gold heater warms a silicon waveguide in glass; the effective index of the guided mode rises with '
-                'the heater power. Steady heat, then the modes, for three heater powers.')
-    registry.register_template(
-        'pn_phase_shifter_depletion', PN_PRESCRIBED_LABEL, PN_PRESCRIBED_DESCRIPTION, pn_phase_shifter_depletion_spec,
-        summary='A silicon rib waveguide with a junction of p- and n-doped silicon at its centre. Reverse bias widens '
-                'the carrier-free zone, which raises the effective index slightly and lowers the loss. The carriers '
-                'follow a textbook formula, for three bias voltages.')
-    registry.register_template(
-        'pn_phase_shifter_electrostatics', PN_ELECTROSTATICS_LABEL, PN_ELECTROSTATICS_DESCRIPTION,
-        pn_phase_shifter_electrostatics_spec,
-        summary='The doped silicon rib waveguide of the prescribed-carrier phase shifter, but the electric potential '
-                'between the two contacts is solved first and the carriers follow it. Three bias voltages.')
-    for template in DEVICE_TEMPLATES:
-        registry.register_template(*template)
     registry.register_selftests(_selftest_cases)

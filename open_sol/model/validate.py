@@ -265,6 +265,7 @@ class _Validator:
         self.check_analytic_curves()
         self.check_derived_curves()
         self._delegate_issues(('app',), 'the app check', app_issues, self.spec, self.registry, self.vctx.parameters)
+        self.check_estimated()
         return self.issues
 
     # ---- issue collection ----
@@ -1883,6 +1884,14 @@ class _Validator:
                         (located if target.type in types.get(param.name, ()) else other).add(name)
         return located - other
 
+    def check_estimated(self):
+        """A memory estimate that failed on a value no check found wrong is a fault of the estimator, not of the model:
+        said as a warning, else the model ran without its memory check and its run-time estimate went missing."""
+        failed = self.estimates.memory_error
+        if failed is not None and not failed.internal and not self.n_errors:
+            self.warning(('meshes',), f'the memory and the run time are not estimated, so nothing checks whether the '
+                                      f'model fits: {failed}')
+
     def check_memory(self):
         """The memory estimate of every used mesh (estimates.memory, fitted) against memory_budget and host_budget
         (above: an issue at memory_check_level, error by default; warning above MEMORY_WARN_FRACTION; no GPU budget: no
@@ -1890,7 +1899,8 @@ class _Validator:
         part); on the cpu backend the device estimate counts against host_budget too. While element meshes await
         their build an error is an awaits_mesh warning: build and api.check mesh first and refuse on the built counts.
         Roles the fit guard resolved without their study default get an info line at their physics. An estimate or
-        fit that crashed is an error at ('meshes',); a model error in them is reported at its own node."""
+        fit that crashed is an error at ('meshes',); a model error in them is reported at its own node, else by
+        check_estimated."""
         for physics_name in dict.fromkeys(physics for physics, _ in sorted(self.vctx.plain_roles)):
             self.info(('physics', physics_name), plain_roles_text(
                 [entry for entry in self.vctx.plain_roles if entry[0] == physics_name]))

@@ -1,13 +1,11 @@
 """Coupling types of the 2D solid with the EM types: solid_em_strain_optic (solid_mechanics strain -> the index slots of
 every registered family-'em' type, an E13 'index' contributor) and em_solid_optical_force (em_fdfd_ez -> the solid's
-body force, a 'sum' contributor), plus the optomechanics templates bound to the registered EM types; discovered and
-registered by definitions.register."""
+body force, a 'sum' contributor); discovered and registered by definitions.register."""
 from ..model.definition_helpers import evaluates_to, is_axisymmetric, merged_materials
 from ..model.schema import CouplingType, Issue, Param
 from ..physics.em.index_reference import INDEX_SLOTS
 from ..physics.mechanics.definition import (OPTICAL_FORCE_COUPLING, SOLID_3D_TYPE_NAME, SOLID_MECHANICS,
                                             SOLID_TYPE_NAME, STRAIN_OPTIC_COUPLING)
-from ..physics.mechanics.definition_optomechanics import register_optomechanics_templates
 from ..physics.mechanics.optical_force import make_optical_force_transforms
 from ..physics.mechanics.solver import PLANE_STRESS
 from ..physics.mechanics.strain_optic import make_strain_optic_transform
@@ -156,13 +154,12 @@ OPTICAL_FORCE_TYPE = CouplingType(
 
 
 def register(registry, physics):
-    """With solid_mechanics registered: solid_em_strain_optic (to every family-'em' type, when there is one),
-    em_solid_optical_force (with em_fdfd_ez) and the optomechanics templates (definition_optomechanics, per registered
-    EM type); physics: definitions.RegisteredPhysics, so EM packages registered after mechanics count too."""
+    """With solid_mechanics registered: solid_em_strain_optic (to every family-'em' type, when there is one) and
+    em_solid_optical_force (with em_fdfd_ez); physics: definitions.RegisteredPhysics, so EM packages registered after
+    mechanics count too."""
     if SOLID_TYPE_NAME not in physics.names:
         return
     if physics.em_types:
         registry.register_coupling(_strain_optic_coupling_type(physics.em_types))
     if _FDFD_EZ_TYPE_NAME in physics.names:
         registry.register_coupling(OPTICAL_FORCE_TYPE)
-    register_optomechanics_templates(registry, physics.em_types)

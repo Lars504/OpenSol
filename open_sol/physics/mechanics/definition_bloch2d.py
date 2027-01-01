@@ -10,8 +10,6 @@ from .definition_common import (EIGENFREQUENCY_STUDY, REUSED_SWEEP_HELP, STATIC_
                                 outer_faces, static_cell_issues, support_holders)
 
 AXES_2D = ('x', 'y')
-BAND_TEMPLATE_2D = 'solid_bloch_band_diagram'
-HEXAGONAL_TEMPLATE_2D = 'solid_bloch_hexagonal_bands'
 _ELECTRODE_FEATURES = ('electrode', 'electrode_domain')
 
 
@@ -48,7 +46,7 @@ def periodic_params_2d():
         visible_if=((f'periodic_{axis}', (True,)),),
         help=('Bloch wave vector of this axis (its periodic setting on): phase step exp(-j k L) per period L; k and k '
               '+ 2 pi / L are the same state; 0 = plain periodic, pi / L the zone edge. One eigenfrequency study per k '
-              f'gives a band diagram (template {BAND_TEMPLATE_2D}). ' + REUSED_SWEEP_HELP),
+              'gives a band diagram (example mechanics/phononic_hexagonal_bands). ' + REUSED_SWEEP_HELP),
         tip=('Phase step of the vibration from one period to the next along this axis, in radians per metre.\n\n0 '
              'means no phase step. Swept, it gives the bands of a phononic crystal; the sweep option that '
              'reuses the build then keeps the static state.')) for axis in AXES_2D)

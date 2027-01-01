@@ -44,7 +44,7 @@ def _overview_blocks(registry):
                 'spec': 'every field of the model file', 'expressions': 'functions, constants and names of expressions',
                 'geometry': 'object kinds', 'materials': 'library materials and property names',
                 'mesh': 'mesh settings; of one kind: mesh.tensor, mesh.triangles, mesh.tetrahedra',
-                'solvers': 'solver types and roles', 'templates': 'model files to start from',
+                'solvers': 'solver types and roles', 'examples': 'model files to start from',
                 'results': 'command line, reports, Python API, result columns', 'selftests': 'every self-test case'}
     blocks = [['# open_sol topics'],
               ['One line per topic; describe <topic> gives its text (a long one: its parts, --full: all), describe '
@@ -174,12 +174,6 @@ def _solvers_blocks(section):
             _notes('solvers', section)]
 
 
-def _templates_blocks(section):
-    return [['## Templates'], [section['about']],
-            [_clipped(f"- `{item['key']}` - {item['label']}: {first_sentence(item['description'])}")
-             for item in section['entries'].values()]]
-
-
 def _results_blocks(section):
     return [['## Results, reports and files'], [section['about']], _notes('results', section),
             ['Result kinds (keys):', *(f"- `{kind}`: {', '.join(key['key'] for key in item['keys'])}"
@@ -198,4 +192,4 @@ def _selftests_blocks(cases):
 _CHAPTERS = {'goals': _goals_blocks, 'spec': _spec_blocks, 'expressions': _expressions_blocks,
              'geometry': _geometry_blocks,
              'materials': _materials_blocks, 'mesh': _mesh_blocks, 'solvers': _solvers_blocks,
-             'templates': _templates_blocks, 'results': _results_blocks, 'selftests': _selftests_blocks}
+             'results': _results_blocks, 'selftests': _selftests_blocks}

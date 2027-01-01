@@ -76,7 +76,7 @@ _WG_DURATION = 55e-15                 # s: pulse 2 t0 ~32 fs plus the group dela
 _WG_TOLERANCE = 0.02
 
 # ---- dipole far field and flux box (one run: the far field shares the flux box's DFT box) ----
-_FF_MOMENT = 1e-12                    # A m (= selftests._MOMENT, dipole_vacuum_spec)
+_FF_MOMENT = 1e-12                    # A m (= selftests._MOMENT, dipole_selftest_spec)
 _FF_ANGLES = 36
 _FF_MIN_PATTERN = 0.25                # compare only where cos^2(angle) >= this (away from the nulls along z)
 _HALF_STORAGE_VARIANT = 'half_storage'
@@ -603,7 +603,8 @@ SOURCE_CASES = (
     SelfTestCase(
         name='em3d_far_field_dipole',
         label='EM 3D: dipole radiated power and far-field pattern (flux box, near-to-far transform)',
-        description=('The dipole_radiation_3d model (z dipole I l = 1e-12 A m, gaussian 1 um, bandwidth 0.5, at the '
+        description=('The dipole model of em3d_dipole_radiated_power_graded (z dipole I l = 1e-12 A m, gaussian '
+                     '1 um, bandwidth 0.5, at the '
                      'centre of a 1.2 um vacuum cube, 40 nm cells, 10 CPML cells per face; '
                      f'{SELFTEST_DURATION * 1e15:g} fs) with a far-field box on the flux box outline (0.2-1.0 um; '
                      'both read one DFT box). Flux box power_per_cw at 0.9, 1.0, 1.1 um vs the Hertzian-dipole cw '

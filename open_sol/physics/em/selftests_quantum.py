@@ -10,12 +10,11 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0, HBAR, TRIANGLE_MESH
-from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, QUANTUM_NOISE_STUDY,
+                             SelfTestCase)
 from ...model.selftest_helpers import PERIODIC_Y, float_list, no_runs, tolerance_units_result, vertical_line
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
-from .selftests_bor import microdisk_bor_eigenmodes_spec
-from .selftests_em_modes import strip_waveguide_modes_spec
 from .selftests_fdfd import cpu_specs
 
 _PHYSICS = 'em'
@@ -311,12 +310,12 @@ def _check_wave(results_by_name):
     return tolerance_units_result(errors, tolerances, details)
 
 
-# ---- em_fdfd_bor_loss_budget_microdisk: the microdisk_bor_eigenmodes template with a loss_budget ----
+# ---- em_fdfd_bor_loss_budget_microdisk: a silicon disk in air, equatorial pmc mirror (quasi-TE), m = 15 ----
 # Lossless silicon: the identity's absorption is round-off and the whole decay is out-flow (radiation, no ports on
 # em_fdfd_bor); the budget's linewidth is 2 frequency_imag of the resonance table of the same solve.
-# Lighter than the template (20 nm, 3.0 x 1.2 um, 4 resonances): the items are identities of the solve on any mesh. The
-# 120 nm half disk is 4 cells; 15 cells per wavelength in silicon.
-_BOR_PHYSICS, _BOR_TABLE = 'em', 'resonances'   # = selftests_bor _PHYSICS / _TABLE (the template's names)
+# A coarse mesh: the items are identities of the solve on any mesh. The 120 nm half disk is 4 cells; 15 cells per
+# wavelength in silicon.
+_BOR_PHYSICS, _BOR_TABLE = 'em', 'resonances'
 _BOR_CELL = 30e-9                             # m
 _BOR_DOMAIN = (2.4e-6, 0.9e-6)                # m, (r, z)
 _BOR_RESONANCES = 2
@@ -329,12 +328,17 @@ _BOR_TOLERANCES = {
 
 
 def _bor_specs():
-    spec = microdisk_bor_eigenmodes_spec()
-    spec.mesh.dx = _BOR_CELL
-    spec.domain.size_x, spec.domain.size_y = _BOR_DOMAIN
-    spec.study.settings['n_resonances'] = _BOR_RESONANCES
-    spec.physics_by_name(_BOR_PHYSICS).features.append(FeatureSpec(_BUDGET, 'loss_budget'))
-    return cpu_specs({'microdisk': spec})
+    return cpu_specs({'microdisk': ModelSpec(
+        title='em_fdfd_bor loss budget: microdisk whispering-gallery modes',
+        domain=DomainSpec(size_x=_BOR_DOMAIN[0], size_y=_BOR_DOMAIN[1]),
+        geometry=[GeometrySpec('disk', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': 1.5e-6, 'y1': 0.12e-6})],
+        materials=[MaterialSpec('silicon_disk', properties={'eps_r': 12.11, 'sigma_e': 0.0}, selection=['disk'])],
+        physics=[PhysicsSpec(_BOR_PHYSICS, 'em_fdfd_bor', settings={
+            'wavelength': _TARGET_WAVELENGTH, 'azimuthal_order': 15, 'bc_x_hi': 'cpml', 'bc_y_lo': 'pmc',
+            'bc_y_hi': 'cpml'}, features=[FeatureSpec(_BOR_TABLE, 'resonance_table'),
+                                          FeatureSpec(_BUDGET, 'loss_budget')])],
+        mesh=MeshSpec(mode='uniform', dx=_BOR_CELL),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _BOR_RESONANCES}))})
 
 
 def _check_bor(results_by_name):
@@ -401,14 +405,14 @@ def _check_filled(results_by_name):
     return tolerance_units_result(errors, dict(_FILLED_TOLERANCES), details)
 
 
-# ---- em_modes_ring_loss_budget: the strip_waveguide_modes template, lossy core, ring form ----
+# ---- em_modes_ring_loss_budget: a 500 x 220 nm silicon strip in silica, lossy core, ring form ----
 # A guided mode loses only by absorption (bend-free: no radiation into the PML beyond its ~1e-8 leakage): the power
 # theorem's absorption must match kappa_0 = -2 Im(beta) c / n_group of the eigenvalue; the external_linewidth is
-# added as port 'external'. Only the first mode (group_index re-solves per mode) and a tighter window than the template:
-# its cladding field has decayed by exp(-5) (y) / exp(-7) (x) at the CPML.
+# added as port 'external'. Only the first mode (group_index re-solves per mode) in a tight window: its
+# cladding field has decayed by exp(-5) (y) / exp(-7) (x) at the CPML.
 _MODES_DOMAIN = (2.3e-6, 1.5e-6)              # m
-_MODES_CORE = {'x0': 0.90e-6, 'y0': 0.64e-6, 'x1': 1.40e-6, 'y1': 0.86e-6}   # m, the template's 500 x 220 nm
-_MODES_PHYSICS, _MODES_TABLE = 'modes', 'mode_table'   # = selftests_em_modes _PHYSICS and the template's table
+_MODES_CORE = {'x0': 0.90e-6, 'y0': 0.64e-6, 'x1': 1.40e-6, 'y1': 0.86e-6}   # m
+_MODES_PHYSICS, _MODES_TABLE = 'modes', 'mode_table'
 _MODES_SIGMA_E = 10.0                         # S/m in the silicon core: Im n_eff ~ -1e-4
 _MODES_EXTERNAL = 1e9                         # Hz, external_linewidth
 _MODES_TOLERANCES = {
@@ -421,15 +425,21 @@ _MODES_TOLERANCES = {
 
 
 def _modes_specs():
-    spec = strip_waveguide_modes_spec()
-    spec.domain.size_x, spec.domain.size_y = _MODES_DOMAIN
-    next(item for item in spec.geometry if item.name == 'core').params.update(_MODES_CORE)
-    physics = spec.physics_by_name(_MODES_PHYSICS)
-    physics.settings.update(group_index=True, n_modes=1)
-    physics.features.append(FeatureSpec(_BUDGET, 'loss_budget', params={'external_linewidth': _MODES_EXTERNAL,
-                                                                        'max_resonances': 1}))
-    next(material for material in spec.materials if material.name == 'silicon').properties['sigma_e'] = _MODES_SIGMA_E
-    return cpu_specs({'strip': spec})
+    return cpu_specs({'strip': ModelSpec(
+        title='em_modes loss budget: lossy silicon strip, ring form',
+        domain=DomainSpec(size_x=_MODES_DOMAIN[0], size_y=_MODES_DOMAIN[1]),
+        geometry=[GeometrySpec('core', 'rectangle', dict(_MODES_CORE))],
+        materials=[MaterialSpec('cladding', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
+                   MaterialSpec('silicon', library='silicon', properties={'sigma_e': _MODES_SIGMA_E},
+                                selection=['core'])],
+        physics=[PhysicsSpec(_MODES_PHYSICS, 'em_modes', settings={
+            'wavelength': _TARGET_WAVELENGTH, 'n_modes': 1, 'pml_sigma_factor': 0.7,   # 0.7 ~ 1 / n of silica
+            'group_index': True}, features=[
+                FeatureSpec(_MODES_TABLE, 'mode_table'),
+                FeatureSpec(_BUDGET, 'loss_budget', params={'external_linewidth': _MODES_EXTERNAL,
+                                                            'max_resonances': 1})])],
+        mesh=MeshSpec(mode='uniform', dx=20e-9),
+        study=StudySpec(type=MODE_ANALYSIS_STUDY))})
 
 
 def _check_modes(results_by_name):
@@ -912,7 +922,7 @@ QUANTUM_EM_SELFTEST_CASES = (
     SelfTestCase(
         name='em_fdfd_bor_loss_budget_microdisk',
         label='EM BOR: loss budget of the microdisk whispering-gallery modes',
-        description=f'The microdisk_bor_eigenmodes template (em_fdfd_bor, m = 15) at {_BOR_CELL * 1e9:g} nm cells on '
+        description=f'A silicon disk, r 1.5 um, 240 nm thick (em_fdfd_bor, m = 15) at {_BOR_CELL * 1e9:g} nm cells on '
                     f'{_BOR_DOMAIN[0] * 1e6:g} x {_BOR_DOMAIN[1] * 1e6:g} um, {_BOR_RESONANCES} resonances, with a '
                     'loss_budget, cpu: per row budget_residual <= 1e-3 (the conservation tolerance; ~ ARPACK vector '
                     'error x 2 Q), linewidth = 2 frequency_imag of the resonance_table row of the same solve '
@@ -935,7 +945,7 @@ QUANTUM_EM_SELFTEST_CASES = (
     SelfTestCase(
         name='em_modes_ring_loss_budget',
         label='EM modes: ring loss budget of a lossy strip',
-        description='The strip_waveguide_modes template (em_modes, mode_analysis) with one mode on a '
+        description='A 500 x 220 nm silicon strip in silica (em_modes, mode_analysis) with one mode on a '
                     f'{_MODES_DOMAIN[0] * 1e6:g} x {_MODES_DOMAIN[1] * 1e6:g} um window, group_index on, sigma_e '
                     f'{_MODES_SIGMA_E:g} S/m in the silicon core and a loss_budget (external_linewidth '
                     f'{_MODES_EXTERNAL:g} Hz, first mode): linewidth - external = -2 n_eff_imag f / n_group of the '
@@ -1038,26 +1048,3 @@ QUANTUM_EM_SELFTEST_CASES = (
         specs=no_runs,
         check=_check_source_validation),
 )
-
-
-# ---- template: slab_parametric_squeezer (registered by physics.em.definition) ----
-# The em_fdfd_parametric_source slab run (degenerate source at pump parameter 0.5 on resonance 1, homodyne readout of
-# port_right at efficiency 0.9) with a log analysis band across the ~2.4 THz linewidth instead of the case's six
-# frequencies; examples/em/analytic_quantum_noise_slab_parametric_squeezer.json checks it against the closed form.
-SLAB_SQUEEZER_LABEL = 'Slab parametric squeezer'
-SLAB_SQUEEZER_DESCRIPTION = (
-    'Quantum noise study, optics only: a degenerate parametric_source (pump parameter 0.5, below the oscillation '
-    'threshold 1) on the order-30 resonance of a 6.64 um slab of index 3.5 in air (em_fdfd_ez eigen-solve near 1.55 um, '
-    'y-periodic strip, loss_budget with two plane-wave ports), its squeezed light detected by a homodyne '
-    'quantum_readout at port_right (efficiency 0.9); squeezed and anti-squeezed spectra 100 MHz - 100 THz in '
-    'shot-noise units.')
-
-
-def slab_parametric_squeezer_spec():
-    """Template 'slab_parametric_squeezer' (em_fdfd_ez, quantum_noise study)."""
-    spec = _slab_source_spec()
-    spec.title = SLAB_SQUEEZER_LABEL
-    spec.materials[0].properties['sigma_e'] = 0.0
-    spec.study.settings = {'n_optical_resonances': _N_RESONANCES, 'frequency_start': 1e8, 'frequency_stop': 1e14,
-                           'n_frequencies': 61, 'log_spacing': True}
-    return spec

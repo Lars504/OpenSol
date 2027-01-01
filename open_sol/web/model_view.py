@@ -1,5 +1,5 @@
 """Qt-free views of the document for the browser: the model tree and its context menus (app_state.tree, the Qt
-tree's data; routes /api/tree/*), issues mapped to tree nodes, the template list, example file paths and the generic
+tree's data; routes /api/tree/*), issues mapped to tree nodes, example file paths and the generic
 spec-key setter of the settings forms (set_value)."""
 import json
 from dataclasses import fields, is_dataclass
@@ -9,7 +9,6 @@ from ..app_state.document import ESTIMATION_NODE, issue_node_path, parent_node
 from ..app_state.examples import EXAMPLES_DIR
 from ..app_state.tree import (issues_by_node, node_actions, run_node_action, tooltip_paragraphs, tree_mesh_estimates,
                               tree_nodes, worst_issue_level)
-from ..model.templates import template_entries
 from .jsonify import to_jsonable
 
 # node kind -> ModelSpec lookup method of its named items (features live in their physics)
@@ -188,12 +187,7 @@ def _index(items, part):
     return index
 
 
-# ---- templates; example files (the examples list: settings_api GET /api/examples) ----
-def templates(registry) -> list:
-    return [{'key': entry.key, 'label': entry.label, 'summary': entry.summary or entry.description,
-             'builtin': entry.builtin} for entry in template_entries(registry)]
-
-
+# ---- example files (the examples list: settings_api GET /api/examples) ----
 def example_path(relative) -> Path:
     """Absolute path of an examples/ model file (`relative`: an entry's `file` of GET /api/examples, POSIX below
     EXAMPLES_DIR); ValueError for a path leaving the examples folder."""

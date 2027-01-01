@@ -43,7 +43,7 @@
   "couplings": [],
   "mesh": {"mode": "uniform", "dx": "lambda0/(20*sqrt(eps_cylinder))", "max_ratio": 1.15, "wavelength_min": null,
            "points_per_wavelength": 20.0, "refinements": []},
-  "study": {"type": "time_dependent", "settings": {"duration": "3*L/c_const", "output_interval": "2.5*fs"},
+  "study": {"type": "time_dependent", "settings": {"duration": "4*L/c_const", "output_interval": "2.5*fs"},
             "stored_fields": [], "sweep": null},
   "derived_values": []
 }

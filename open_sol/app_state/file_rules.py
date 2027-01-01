@@ -133,5 +133,10 @@ def copy_opened_text(name) -> str:
     return f'Copy of {name}, untitled: Save As keeps it'
 
 
-def copy_failed_text(name, copy_path, message, template) -> str:
-    return (f'Could not read the copy of {name} ({copy_path}): {message}\nShowing the {template} template.')
+def copy_failed_text(name, copy_path, message) -> str:
+    return empty_start_text(f'Could not read the copy of {name} ({copy_path}): {message}')
+
+
+def empty_start_text(failure) -> str:
+    """Message of a window whose model file could not be opened at its start."""
+    return f'{failure}\nStarting with an empty model.'

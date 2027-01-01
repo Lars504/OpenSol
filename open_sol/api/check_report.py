@@ -118,11 +118,14 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
         study = _study_estimate(model_spec, registry, parameter_values, list(meshes.values()))
         solvers = _solver_report(model_spec, registry, parameter_values, estimates.plain_roles)
         if estimates.meshes_ok and memory is not None:
-            time_record, time_issue = _time_report(estimates, max_wall_time)
+            time_record, time_issue = _time_report(
+                estimates, max_wall_time, any(issue.level == 'error' for issue in issues))
             if time_record is None:
                 time_missing = time_issue.message
             issues.append(time_issue)
             issues.extend(_widest_search_issues(memory, solver_backend(model_spec), memory_budget, host_budget))
+        elif estimates.memory_error is not None:   # its Issue: validate's
+            time_missing = f'no memory estimate: {estimates.memory_error}'
     counts = {level: sum(1 for issue in issues if issue.level == level) for level in ISSUE_LEVELS}
     used = [] if model_spec is None else model_spec.used_meshes()
     default_name = used[0].name if used else None   # 'mesh' / 'mesh_error': the first used mesh
@@ -177,13 +180,13 @@ def _built_mesh_estimates(spec, registry, estimates, cached_only=False):
     return estimates.with_meshes(built), None
 
 
-def _time_report(estimates, max_wall_time=None):
+def _time_report(estimates, max_wall_time=None, model_errors=False):
     """(check.json time_estimate record or None, its Issue): info with the estimate text (and the build of every run,
     meshing included), or why there is none; a warning when the estimated run time exceeds max_wall_time (in stronger
-    words when even its low end does)."""
+    words when even its low end does) or when the estimate failed though the model has no errors."""
     result = estimates.study_time()
-    if result.error is not None:   # model errors are validate's; a crashing recipe must not cost the report
-        return None, Issue('info', ('study',), f'run time not estimated: {result.error}')
+    if result.error is not None:   # the memory was estimated on the same values: a fault of a recipe, not of the model
+        return None, Issue('info' if model_errors else 'warning', ('study',), f'run time not estimated: {result.error}')
     estimate = result.estimate
     if estimate is None:
         return None, Issue('info', ('study',), result.message)

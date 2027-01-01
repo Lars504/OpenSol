@@ -1,4 +1,4 @@
-"""JSON text of a model as a person would write it (files of examples/, saved models, templates in describe): one entity
+"""JSON text of a model as a person would write it (files of examples/, saved models, models in describe): one entity
 per line, a longer one over a few filled lines."""
 import json
 

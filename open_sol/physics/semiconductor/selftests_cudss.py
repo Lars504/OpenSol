@@ -1,5 +1,5 @@
 """cuDSS 'linear' back ends of drift_diffusion against host SuperLU: a forward-biased abrupt pn junction strip and the
-silicon_pn_photodiode template (reverse bias + generation), each solved by a sparse_direct node pinned to scipy_splu (the
+silicon pin photodiode (reverse bias + generation), each solved by a sparse_direct node pinned to scipy_splu (the
 reference) and cuDSS: the strip per back end and by the Automatic solver (on the gpu with nvmath-python: the role's cuDSS
 back end, B1a), the photodiode by cudss_mixed. Registered by definition.register; passes as skipped without nvmath-python. semiconductor_host_direct: the same
 forward junction on the cpu with the MUMPS / PARDISO back ends against SuperLU (skipped without python-mumps / pydiso)."""
@@ -15,7 +15,7 @@ _REFERENCE = 'scipy_splu'           # pinned: the Automatic solver resolves to c
 _AUTOMATIC = 'automatic'            # run label of the Automatic sparse_direct (no node)
 _NODE_PREFIX = 'sparse_direct_'
 _FORWARD_BIAS = 0.4                 # V on the anode (p side): 4 continuation steps of the default max_bias_step 0.1
-_PHOTODIODE_CELL = 2e-8             # m
+_PHOTODIODE_CELL = 2e-8             # m: 200 x 10 cells, compared on one mesh only
 _COMPARED_FIELDS = ('V', 'N', 'P')
 _CONTACTS = ('anode', 'cathode')
 # relative to max |SuperLU field| / |SuperLU current| (Newton converges to 1e-8 in max |du|, |dn| / n)
@@ -33,14 +33,8 @@ def _forward_junction_spec():
                                                 semiconductor_selftests._junction_geometry(), features)
 
 
-def _photodiode_spec():
-    """The silicon_pn_photodiode template on _PHOTODIODE_CELL cells (200 x 10; compared on one mesh only)."""
-    spec = semiconductor_selftests.silicon_pn_photodiode_spec()
-    spec.mesh.dx = _PHOTODIODE_CELL
-    return spec
-
-
-_MODELS = {'forward_junction': _forward_junction_spec, 'photodiode': _photodiode_spec}
+_MODELS = {'forward_junction': _forward_junction_spec,
+           'photodiode': lambda: semiconductor_selftests._photodiode_spec(_PHOTODIODE_CELL)}
 # runs against SuperLU per model: the strip every back end, the 2D matrix with generation the single-precision factor
 _COMPARED_RUNS = {'forward_junction': (*_BACK_ENDS, _AUTOMATIC), 'photodiode': ('cudss_mixed',)}
 
@@ -181,8 +175,8 @@ CUDSS_SELFTEST_CASES = (
                      "the reference) and by cuDSS 'linear' solvers (gpu): the semiconductor_cpu_gpu pn junction strip "
                      f'forward-biased to {_FORWARD_BIAS:g} V (1000 x 2 cells) with back_end cudss, with cudss_mixed and '
                      "with the Automatic sparse_direct (on the gpu the role's cuDSS back end; its record must show a "
-                     "cuDSS back end of an 'auto' runtime with auto_fallbacks 0), and the silicon_pn_photodiode "
-                     'template on 200 x 10 cells (1 V reverse, generation) with cudss_mixed. '
+                     "cuDSS back end of an 'auto' runtime with auto_fallbacks 0), and a silicon pin photodiode "
+                     'on 200 x 10 cells (1 V reverse, generation) with cudss_mixed. '
                      'cuDSS factorises the L1-equilibrated Newton Jacobian as a real LU and refactorises the last '
                      'factor of the same size in place (plan reused). Per model and back end max |cuDSS - SuperLU| '
                      '/ max |SuperLU| of V, N, P and the relative contact-current deviations must stay below '

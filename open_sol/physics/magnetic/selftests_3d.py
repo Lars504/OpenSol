@@ -2,7 +2,7 @@
 a graded mesh, layered slabs along every axis and saturating slabs (exact 1D discrete solutions), a magnetised sphere
 (closed form, a coarse / fine pair), a thick solenoid's axis field and Ampere total, the coil energy identity, a cored
 coil against 2D axisymmetric magnetostatics, half models on symmetry / insulation planes against the full model and the
-cpu backend; plus the 'needle_3d' template. Specs built fresh; registered by definition3d."""
+cpu backend. Specs built fresh; registered by definition3d."""
 import math
 
 import numpy as np
@@ -11,9 +11,8 @@ from ...core.constants import MU0
 from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (cell_centre, max_relative_error, scaled_worst_result, solver_role, with_exact_cg,
                                        worst_error)
-from ...model.spec import (AnalyticCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
-                           MeshAxisSpec, MeshBandSpec, MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec,
-                           SolverSpec, StudySpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshAxisSpec,
+                           MeshBandSpec, MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec, SolverSpec, StudySpec)
 from .selftests import (_IRON_PERMEABILITY, _IRON_SATURATION, _NONLINEAR_SETTINGS as _SATURATION_SETTINGS,
                         MAGNETOSTATICS_TYPE_NAME, _curve_flux_density, _nonlinear_iterations, _table_flux_density,
                         _table_rows)
@@ -791,69 +790,3 @@ SELFTEST_CASES_3D = (
                      'tolerance 1.'),
         specs=lambda: {'3d': _axi_3d_spec(), '2d': _axi_2d_spec()}, check=_check_vs_axisymmetric),
 )
-
-
-# ---- 'needle_3d' template ----
-NEEDLE_3D_LABEL = 'Flux concentrator needle (3D)'
-NEEDLE_3D_DESCRIPTION = (
-    'Magnetostatics (3D, stationary): a 15 mm x 125 um x 25 um Metglas needle (mu_dc 1e5) along z in a uniform axial '
-    'field B_ext (external_field, 10 x 10 x 35 mm window held at the applied potential), the geometry of Carey et al. '
-    '2026 on coarse 25 um cells around the needle and its lower tip (graded by 1.3 to 1 mm, by 1.5 to 2 mm outside). '
-    'Derived values: gain_h50 = mean |B| / B_ext over a sensor box 50 um below the tip and EF_h50 = 20 log10(gain) '
-    'against the prolate-spheroid estimate (Eq. 2 with m = l / sqrt(w t)); line curve B_axis: |B| on the needle axis '
-    'below the tip against Eq. 2. The converged, paper-matched run is experiments/Ben_flux/needle_3d_scalar_potential.')
-
-
-def needle_3d_spec():
-    """'needle_3d' template: the rectangular needle in an axial external field, graded bands at 25 um."""
-    parameters = [
-        ParameterSpec('B_ext', 2.1e-5, 'applied axial flux density [T]'),
-        ParameterSpec('mu_needle', 1e5, 'relative permeability of the needle'),
-        ParameterSpec('l_needle', '15*mm', 'needle length (z)'),
-        ParameterSpec('w_needle', '125*um', 'needle width (x)'),
-        ParameterSpec('t_needle', '25*um', 'needle thickness (y)'),
-        ParameterSpec('Lx', '10*mm', 'window size x'),
-        ParameterSpec('Ly', '10*mm', 'window size y'),
-        ParameterSpec('Lz', '35*mm', 'window size z (along the field)'),
-        ParameterSpec('x_c', 'Lx/2', 'needle axis x'),
-        ParameterSpec('y_c', 'Ly/2', 'needle axis y'),
-        ParameterSpec('z_tip', '10*mm', 'z of the lower needle tip'),
-        ParameterSpec('z_top', 'z_tip + l_needle', 'z of the upper needle tip'),
-        ParameterSpec('h_sensor', '50*um', 'sensor height below the tip'),
-        ParameterSpec('m_aspect', 'l_needle/sqrt(w_needle*t_needle)', 'needle aspect ratio m = l / sqrt(w t)'),
-        ParameterSpec('s_eq2', 'l_needle/m_aspect', 'decay length of Eq. 2, sqrt(w t)'),
-        ParameterSpec('N_demag', '(m_aspect/sqrt(m_aspect**2 - 1)*log(m_aspect + sqrt(m_aspect**2 - 1)) - 1)'
-                                 '/(m_aspect**2 - 1)', 'demagnetization factor of a prolate spheroid of aspect m'),
-        ParameterSpec('G_tip', 'mu_needle/(N_demag*(mu_needle - 1) + 1)/m_aspect', 'Eq. 1-2 tip gain B0 / (m B_ext)'),
-    ]
-    eq2 = '(G_tip + (1 - G_tip)*({h})/sqrt(({h})**2 + s_eq2**2))'
-    return ModelSpec(
-        title='Flux concentrator needle in 3D',
-        parameters=parameters,
-        domain=DomainSpec(size_x='Lx', size_y='Ly', size_z='Lz'),
-        geometry=[
-            GeometrySpec('needle', 'box', {'x0': 'x_c - w_needle/2', 'y0': 'y_c - t_needle/2', 'z0': 'z_tip',
-                                           'x1': 'x_c + w_needle/2', 'y1': 'y_c + t_needle/2', 'z1': 'z_top'}),
-            GeometrySpec('sensor', 'box', {'x0': 'x_c - 68*um', 'y0': 'y_c - 43*um', 'z0': 'z_tip - h_sensor - 12.5*um',
-                                           'x1': 'x_c + 68*um', 'y1': 'y_c + 43*um',
-                                           'z1': 'z_tip - h_sensor + 12.5*um'})],
-        materials=[MaterialSpec('air', properties={'mu_dc': 1.0}, selection=['all']),
-                   MaterialSpec('metglas', properties={'mu_dc': 'mu_needle'}, selection=['needle'])],
-        physics=[PhysicsSpec(_MAGNETIC, MAGNETOSTATICS_3D_TYPE_NAME, features=[
-            FeatureSpec('applied', 'external_field', ['all'], {'B_x': 0.0, 'B_y': 0.0, 'B_z': 'B_ext'})])],
-        mesh=MeshSpec(mode='nonuniform', dx='1*mm', max_ratio=1.3, outer_dx='2*mm', outer_ratio=1.5, axes=[
-            MeshAxisSpec('x', bands=[MeshBandSpec('x_c - 0.1*mm', 'x_c + 0.1*mm', '25*um')]),
-            MeshAxisSpec('y', bands=[MeshBandSpec('y_c - 0.05*mm', 'y_c + 0.05*mm', '25*um')]),
-            MeshAxisSpec('z', bands=[MeshBandSpec('z_tip - 0.3*mm', 'z_tip + 50*um', '25*um'),
-                                     MeshBandSpec('z_tip', 'z_top', '0.5*mm'),
-                                     MeshBandSpec('z_top - 50*um', 'z_top + 50*um', '50*um')])]),
-        study=StudySpec(type=STATIONARY_STUDY, stored_fields=[f'{_MAGNETIC}.B_abs', f'{_MAGNETIC}.phi_m'],
-                        stored_cuts=[['y', 'y_c']]),
-        derived_values=[
-            DerivedValueSpec('gain_h50', f'{_MAGNETIC}_B_abs/B_ext', ['sensor'], 'mean'),
-            DerivedValueSpec('EF_h50', '20*log10(gain_h50)', [], 'mean',
-                             reference='20*log10' + eq2.format(h='h_sensor'))],
-        analytic_curves=[AnalyticCurveSpec(
-            'B_axis', 'line', 'B_ext*' + eq2.format(h='z_tip - z'),
-            line=['x_c + 1*um', 'y_c + 1*um', 'z_tip - 0.3*mm', 'x_c + 1*um', 'y_c + 1*um', 'z_tip - 12.5*um'],
-            field=f'{_MAGNETIC}.B_abs')])

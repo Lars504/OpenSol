@@ -9,8 +9,8 @@ import threading
 import traceback
 import webbrowser
 
-from ..app_state.defaults import DEFAULT_TEMPLATE
-from ..app_state.file_rules import copy_failed_text, copy_opened_text, copy_path_problem
+from ..app_state.examples import open_start_example
+from ..app_state.file_rules import copy_failed_text, copy_opened_text, copy_path_problem, empty_start_text
 from ..model.expressions import error_message
 from .server import WebApp, WebServer
 from .windows_api import announce, withdraw
@@ -30,7 +30,7 @@ def main(argv=None) -> int:
                                      description='open_sol model editor and GPU solver in the browser')
     parser.add_argument('model', nargs='?', default=None,
                         help='model file (.json) to open; default: the last opened model (File > Open recent), else '
-                             'a template')
+                             'the first example')
     parser.add_argument('--host', default='127.0.0.1',
                         help='address to listen on (default 127.0.0.1; any other address lets everyone who reaches '
                              'it open, save and run files as you)')
@@ -41,8 +41,9 @@ def main(argv=None) -> int:
     parser.add_argument('--copy', default=None, help=argparse.SUPPRESS)
     parser.add_argument('--copy-name', default='another window', help=argparse.SUPPRESS)
     parser.add_argument('--copy-folder', default=None, help=argparse.SUPPRESS)
-    # internal, from windows_api (New window): start from the template, not the last opened model
-    parser.add_argument('--template', action='store_true', help=argparse.SUPPRESS)
+    # internal, from windows_api (New window): start from the first example, not the last opened model: two windows
+    # would save over one file
+    parser.add_argument('--new-window', action='store_true', help=argparse.SUPPRESS)
     # internal, from windows_api: the temp file holding this process's output, deleted at a clean exit (kept after a
     # crash, a failed start or Force quit, for its traceback)
     parser.add_argument('--window-log', default=None, help=argparse.SUPPRESS)
@@ -71,8 +72,8 @@ def main(argv=None) -> int:
         _report_uncaught(app)
         if arguments.copy is not None:
             _open_copy(app, arguments)
-        elif arguments.model is None and not arguments.template:
-            _reopen_last_model(app)
+        elif arguments.model is None and (arguments.new_window or not _reopen_last_model(app)):
+            _show_start_example(app)
         announce(app, server)
         if not server.loopback_only:
             sys.stderr.write(f'warning: listening on {arguments.host}: anyone reaching it can open, save and run '
@@ -111,7 +112,7 @@ def _open_copy(app, arguments):
         try:
             app.document.new_from_file(arguments.copy, source_folder=arguments.copy_folder)
         except (OSError, ValueError, KeyError) as exc:
-            message = copy_failed_text(arguments.copy_name, arguments.copy, error_message(exc), DEFAULT_TEMPLATE)
+            message = copy_failed_text(arguments.copy_name, arguments.copy, error_message(exc))
             app.startup_errors.append(message)
             sys.stderr.write(message + '\n')
             return
@@ -121,18 +122,29 @@ def _open_copy(app, arguments):
 
 def _reopen_last_model(app):
     """A start without a model file opens the newest recent model as Open recent does (an example as an untitled
-    copy); a failure keeps the template and is shown as a startup error (a missing file also leaves the list)."""
+    copy); a failure leaves the empty model and is shown as a startup error (a missing file also leaves the list).
+    False when there is no recent model."""
     recent = app.app_settings.recent_files()
     if not recent:
-        return
+        return False
     try:
         notice = app._cmd_open_recent(recent[0])
     except ValueError as exc:
-        message = f'{exc}\nShowing the {DEFAULT_TEMPLATE} template.'
+        message = empty_start_text(str(exc))
         app.startup_errors.append(message)
         sys.stderr.write(message + '\n')
-        return
+        return True
     app.startup_notices.append(notice)
+    return True
+
+
+def _show_start_example(app):
+    with app.doc_lock:
+        failure = open_start_example(app.document)
+    if failure:
+        message = empty_start_text(failure)
+        app.startup_errors.append(message)
+        sys.stderr.write(message + '\n')
 
 
 def _report_uncaught(app):

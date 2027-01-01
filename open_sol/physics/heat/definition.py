@@ -1,5 +1,5 @@
 """Model-layer definition of the 'heat' physics type (settings, features, material vocabulary, factory, validation)
-plus its template and selftests. Loaded lazily by the registry (physics/heat/__init__.py must not import it)."""
+plus its selftests. Loaded lazily by the registry (physics/heat/__init__.py must not import it)."""
 import math
 from dataclasses import replace
 
@@ -59,10 +59,6 @@ from .definition_contact_layers import (PHONON_RADIATION, STAIRCASE_LIMIT, apply
 from .definition_thermal_network import NETWORK_FEATURE_TYPES, network_memory, network_time
 from .materials import THERMAL_PROPERTY_ARRAYS, THERMAL_SCHEMA
 from .renderer import HeatRenderer
-from .selftests import HEATED_SLAB_TEMPLATE_DESCRIPTION, HEATED_SLAB_TEMPLATE_SUMMARY, heated_slab_spec
-from .selftests_3d import HEATED_CHIP_TEMPLATE_DESCRIPTION, HEATED_CHIP_TEMPLATE_SUMMARY, heated_chip_3d_spec
-from .selftests_thermal_noise import (WAVEGUIDE_TEMPLATE_DESCRIPTION, WAVEGUIDE_TEMPLATE_SUMMARY,
-                                      waveguide_thermal_noise_spec)
 from .solver import PHASE_MAX_ITERATIONS, RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, HeatPhysics
 from .solver_fem import PELTIER_COUPLING, THERMOELECTRIC_SLOT, FEMHeatPhysics
 from .solver_fem3d import FEMHeatPhysics3D
@@ -2873,15 +2869,8 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Heat physics type, then its 'heated_slab', 'heated_chip_3d' and 'waveguide_thermal_noise' templates, then its
-    selftest loader."""
+    """The heat physics types, then their selftest loader."""
     from .definition_fluid import HEAT_FLUID_PHYSICS   # imports this module's features and validators
     registry.register_physics(HEAT_PHYSICS)
     registry.register_physics(HEAT_FLUID_PHYSICS)
-    registry.register_template('heated_slab', 'Heated slab', HEATED_SLAB_TEMPLATE_DESCRIPTION, heated_slab_spec,
-                               summary=HEATED_SLAB_TEMPLATE_SUMMARY)
-    registry.register_template('heated_chip_3d', 'Heated chip (3D)', HEATED_CHIP_TEMPLATE_DESCRIPTION,
-                               heated_chip_3d_spec, summary=HEATED_CHIP_TEMPLATE_SUMMARY)
-    registry.register_template('waveguide_thermal_noise', 'Waveguide thermal noise', WAVEGUIDE_TEMPLATE_DESCRIPTION,
-                               waveguide_thermal_noise_spec, summary=WAVEGUIDE_TEMPLATE_SUMMARY)
     registry.register_selftests(_selftest_cases)

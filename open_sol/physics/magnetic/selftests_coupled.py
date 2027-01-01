@@ -1,19 +1,18 @@
 """Self-tests of the magnetic couplings (induction heating of the skin-depth slab and of a thin sheet plus an impedance
-boundary on triangles; Lorentz force on a current sheet) and the 'induction_billet' template; registered by
-coupling/definitions_magnetic. Expectations are exact finite-volume identities on the run's cells (host float64) or
-balances of the transferred heat against the loss scalars."""
+boundary on triangles; Lorentz force on a current sheet); registered by coupling/definitions_magnetic. Expectations are
+exact finite-volume identities on the run's cells (host float64) or balances of the transferred heat against the loss
+scalars."""
 import numpy as np
 
 from ...core.constants import MU0
-from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase, SelfTestVariant
+from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import EXACT_CG_TOLERANCE, SubChecks, max_relative_error, relative_error, with_exact_cg
-from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
-                           MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, StudySpec)
+from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, StudySpec)
 from .selftests import (_BAND, _CELL, _CURRENT_DENSITY, _LENGTH, _MAGNETIC, _RUN, _TOLERANCE, _WIDTH,
                         MAGNETOSTATICS_TYPE_NAME, _band_rectangle, _derived_value, _in_range, _report, _scalar_value,
                         _window_field)
-from .selftests_ac import (_COPPER, _DRIVE_POTENTIAL, _SKIN_FREQUENCY, MAGNETIC_AC_TYPE_NAME, _skin_solution,
-                           _skin_specs)
+from .selftests_ac import _COPPER, _DRIVE_POTENTIAL, _SKIN_FREQUENCY, _skin_solution, _skin_specs
 from .selftests_thin_layers import _DRIVE_STRIP, _FIELD_ELEMENT, _ac_model, _band
 
 INDUCTION_COUPLING_NAME = 'magnetic_heat_induction'        # = the coupling type names (definitions_magnetic)
@@ -185,69 +184,6 @@ def _check_lorentz(results_by_name):
               'reaction_balance': relative_error(-reaction, total_closed)}
     return _report(total_load, total_closed, errors, unit='N/m', reaction_N_per_m=reaction,
                    B_y_min_T=float(np.min(flux_density)), n_cells=list(force_x.shape))
-
-
-# ---- template ----
-# induction_billet: aluminium billet r = 20 mm, 60 mm tall on the axis of a 20-turn stranded copper coil (r 28 .. 34 mm,
-# 70 mm tall) at 1 kHz (skin depth in the billet ~2.7 mm), in an 80 x 120 mm (r, z) air box of magnetic insulation
-# (the return flux is squeezed by the box: a template, not a calibrated heater). Transient axisymmetric heat over 20 s,
-# T0 on the outer faces; the coil's own Joule loss is not coupled. Mesh: base 2 mm, billet 0.5 mm. Hand
-# estimates: loss ~1 kW, rise ~100 K.
-INDUCTION_BILLET_LABEL = 'Induction heating of a billet'
-INDUCTION_BILLET_DESCRIPTION = (
-    'Magnetic fields AC + heat, axisymmetric, time-dependent: a 20-turn coil carrying I = 300 A peak at f = 1 kHz '
-    'heats an aluminium billet (r = 20 mm, 60 mm tall) by eddy currents in its skin (delta ~2.7 mm); the eddy loss '
-    'feeds transient heat for 20 s through magnetic_heat_induction. Probes record the surface and core temperature; '
-    'derived the eddy loss P [W], the coil resistance and inductance and the hottest billet temperature.')
-_BILLET = (20e-3, 30e-3, 90e-3)            # r_max, z_min, z_max [m]
-_COIL = (28e-3, 34e-3, 25e-3, 95e-3)        # r_min, r_max, z_min, z_max [m]
-_BILLET_DOMAIN = (80e-3, 120e-3)            # (r, z) [m]
-_ALUMINIUM = {'sigma_dc': 3.5e7, 'k': 237.0, 'rho': 2700.0, 'cp': 900.0}
-_AIR = {'k': 0.026, 'rho': 1.2, 'cp': 1005.0}
-_COIL_WIRE = {'sigma_dc': 5.8e7, 'k': 400.0, 'rho': 8960.0, 'cp': 385.0}
-
-
-def induction_billet_spec():
-    """Template 'induction_billet' (axisymmetric magnetic_fields_ac + transient heat, time_dependent)."""
-    r_billet, z_bottom, z_top = _BILLET
-    r_in, r_out, z_coil_bottom, z_coil_top = _COIL
-    z_middle = 0.5 * (z_bottom + z_top)
-
-    def rectangle(name, x0, y0, x1, y1):
-        return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})
-
-    def point(name, x, y):
-        return GeometrySpec(name, 'point', {'x': x, 'y': y})
-
-    return ModelSpec(
-        title=INDUCTION_BILLET_LABEL, description=INDUCTION_BILLET_DESCRIPTION,
-        parameters=[ParameterSpec('f', 1000.0, 'coil frequency [Hz]'),
-                    ParameterSpec('I', 300.0, 'coil current per turn, peak [A]')],
-        domain=DomainSpec(size_x=_BILLET_DOMAIN[0], size_y=_BILLET_DOMAIN[1]),
-        geometry=[rectangle('billet', 0.0, z_bottom, r_billet, z_top),
-                  rectangle('coil', r_in, z_coil_bottom, r_out, z_coil_top),
-                  point('surface_point', r_billet - 0.25e-3, z_middle), point('core_point', 0.25e-3, z_middle)],
-        materials=[MaterialSpec('air', properties=dict(_AIR), selection=['all']),
-                   MaterialSpec('aluminium', properties=dict(_ALUMINIUM), selection=['billet']),
-                   MaterialSpec('coil_copper', properties=dict(_COIL_WIRE), selection=['coil'])],
-        physics=[PhysicsSpec(_MAGNETIC, MAGNETIC_AC_TYPE_NAME, settings={'geometry': 'axisymmetric', 'frequency': 'f'},
-                             features=[FeatureSpec('coil', 'coil', ['coil'],
-                                                   {'conductor': 'stranded', 'current': 'I', 'turns': 20,
-                                                    'fill_factor': 0.6})]),
-                 PhysicsSpec(_HEAT, HEAT_TYPE_NAME,
-                             settings={'geometry': 'axisymmetric', 'time_mode': 'transient', 'time_step': 0.5,
-                                       'T0': _T0},
-                             features=[FeatureSpec('ambient', 'temperature', ['x_hi', 'y_lo', 'y_hi'],
-                                                   {'temperature': _T0}),
-                                       FeatureSpec('surface', 'temperature_probe', ['surface_point']),
-                                       FeatureSpec('core', 'temperature_probe', ['core_point'])])],
-        couplings=[CouplingSpec('induction', INDUCTION_COUPLING_NAME, _MAGNETIC, _HEAT)],
-        mesh=MeshSpec(mode='nonuniform', dx=2e-3, refinements=[RefinementSpec('billet', 0.5e-3, 5e-3)]),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 20.0}),
-        derived_values=[DerivedValueSpec('P', f'{_MAGNETIC}_eddy_loss', [], 'max'),
-                        DerivedValueSpec('R_coil', f'{_MAGNETIC}_coil_resistance', [], 'max'),
-                        DerivedValueSpec('L_coil', f'{_MAGNETIC}_coil_inductance', [], 'max'),
-                        DerivedValueSpec('T_billet_max', 'T', ['billet'], 'max')])
 
 
 # ---- cases ----

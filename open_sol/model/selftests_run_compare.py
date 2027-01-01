@@ -22,10 +22,10 @@ def _field(nu, nv, value, extent=(0.0, 1.0, 0.0, 0.5), slope=1.0):
 def _model_checks(add):
     import copy
     from ..app_state import run_compare
+    from ..physics.heat.selftests import heated_slab_spec
     from .schema import get_registry
-    from .templates import make_template
     registry = get_registry()
-    first = make_template('heated_slab')
+    first = heated_slab_spec()
     same = run_compare.model_differences([first, copy.deepcopy(first)], registry)
     add('same_models_no_rows', same == [], same)
     second = copy.deepcopy(first)
@@ -92,7 +92,7 @@ RUN_COMPARE_SELFTEST_CASES = (
         name='run_compare',
         label='Compare runs: model diff, cost, derived values, curves and field differences',
         description='CPU checks of app_state.run_compare on synthetic runs (no model run): two copies of the '
-                    'heated_slab template differ in nothing, a changed title and solver backend give exactly those '
+                    'heated slab differ in nothing, a changed title and solver backend give exactly those '
                     'two rows (a run without model.json shows no value); cost ratios (x0.5) and bar fractions, '
                     'derived relative difference (+10 %), unique labels, a run without a curve keeps its series '
                     'slot (all NaN) with a note; field differences: same cells direct (fields + x, max |d| = rms '
