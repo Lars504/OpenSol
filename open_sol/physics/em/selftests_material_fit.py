@@ -105,8 +105,8 @@ _INDEX_REFERENCES = (
     ('rutile_z_cut', 'eps_r', 589.3e-9, 2.613, 5e-3, 'rutile n_omega (mineralogy tables)'),
     ('rutile_z_cut', 'eps_zz', 589.3e-9, 2.909, 5e-3, 'rutile n_epsilon (mineralogy tables)'),
     # Edwards and Lawrence indices as listed by Shoji et al. 1997, Table 5 (congruent)
-    ('lithium_niobate_x_cut_775nm', 'eps_r', 0.852e-6, 2.2491, 1e-3, 'LiNbO3 n_o listed by Shoji et al. 1997'),
-    ('lithium_niobate_x_cut_775nm', 'eps_xx', 0.852e-6, 2.1704, 1e-3, 'LiNbO3 n_e listed by Shoji et al. 1997'),
+    ('lithium_niobate_z_cut_cross_section', 'eps_r', 0.852e-6, 2.2491, 1e-3, 'LiNbO3 n_o listed by Shoji et al. 1997'),
+    ('lithium_niobate_z_cut_cross_section', 'eps_yy', 0.852e-6, 2.1704, 1e-3, 'LiNbO3 n_e listed by Shoji et al. 1997'),
     ('lithium_niobate_z_cut_cross_section', 'eps_r', 1.313e-6, 2.2200, 1e-3, 'LiNbO3 n_o listed by Shoji et al. 1997'),
     ('lithium_niobate_z_cut_cross_section', 'eps_yy', 1.313e-6, 2.1454, 1e-3,
      'LiNbO3 n_e listed by Shoji et al. 1997'),

@@ -74,7 +74,9 @@ def library_material_of(library):
 
 
 def default_pole(model):
-    return {'model': model, **{param.name: param.default for param in DISPERSION_POLE_PARAMS[model]}}
+    """Pole dict of a model with its defaults; an optional field without one (axis) is left out."""
+    return {'model': model, **{param.name: param.default for param in DISPERSION_POLE_PARAMS[model]
+                               if param.default is not None}}
 
 
 def describe_poles(poles):
@@ -85,12 +87,13 @@ def describe_poles(poles):
         params = {param.name: param for param in DISPERSION_POLE_PARAMS.get(model, ())}
         fields = []
         for key, value in pole.items():
-            if key == 'model':
-                continue
             param = params.get(key)
+            if key == 'model' or value is None and param is not None and param.optional:
+                continue
             label = (param.label or key) if param is not None else key
             unit = param.unit if param is not None and param.unit not in ('', '1') else ''
-            number = format_number(value) if isinstance(value, numbers.Real) else str(value)
+            texts = dict(param.choice_labels) if param is not None else {}
+            number = format_number(value) if isinstance(value, numbers.Real) else texts.get(value, str(value))
             fields.append(f'{label[:1].lower()}{label[1:]} {number} {unit}'.rstrip())
         lines.append(f"{POLE_MODEL_TEXTS.get(model, str(model))}: {', '.join(fields)}")
     return '\n'.join(lines)

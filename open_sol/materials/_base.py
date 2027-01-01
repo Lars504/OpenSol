@@ -385,13 +385,15 @@ class Material:
         return properties
 
     def dispersion_models(self) -> list:
-        """EM poles as model dicts ({'model': 'drude'|'lorentz', ...} of builtin floats); [] when em is None."""
+        """EM poles as model dicts ({'model': 'drude'|'lorentz', ...} of builtin floats, 'axis' for an AxisPole); []
+        when em is None."""
         if self.em is None:
             return []
-        from ..physics.em.materials import DrudePole, LorentzPole
+        from ..physics.em.materials import AxisPole, DrudePole, LorentzPole
         poles = self.em if isinstance(self.em, (list, tuple)) else (self.em,)
         models = []
-        for pole in poles:
+        for entry in poles:
+            pole = entry.pole if isinstance(entry, AxisPole) else entry
             if isinstance(pole, DrudePole):
                 models.append({'model': 'drude', 'omega_p': _float32_value(pole.omega_p),
                                'gamma': _float32_value(pole.gamma),
@@ -403,6 +405,8 @@ class Material:
             else:
                 raise TypeError(f"material '{self.name}': unsupported EM pole type "
                                 f"{type(pole).__name__}")
+            if isinstance(entry, AxisPole):
+                models[-1]['axis'] = entry.axis
         return models
 
 

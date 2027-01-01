@@ -29,7 +29,7 @@ from ....solvers.line_block import LineBlockSolver, RejectedLineBlockSolve, batc
 from ....solvers.sparse_direct import scipy_available
 from ..fibre_coupling import FibreCouplingMonitor
 from ..harmonic import cell_permeability, cell_permittivity, write_float32
-from ..materials import GYRATION_ARRAYS, DrudePole, LorentzPole, register_em_arrays
+from ..materials import GYRATION_ARRAYS, check_pole, register_em_arrays
 from ..mode_dispersion import (RingDispersionMonitor, dispersion_lost_text, dispersion_steps,
                                modes_with_dispersion)
 from ..nonlinear_overlap import ShgOverlapMonitor
@@ -693,8 +693,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
     def add_dispersive(self, pole, mask):
         """Record a Drude / Lorentz pole on a run-backend bool cell mask (None = everywhere): its chi(omega) joins every
         solve; the permittivity arrays stay the background."""
-        if not isinstance(pole, (DrudePole, LorentzPole)):
-            raise TypeError(f"add_dispersive needs a DrudePole or LorentzPole, got {type(pole).__name__}")
+        check_pole(pole)
         if mask is not None:
             check_backend_array(mask, self.mode_fields['ex'].shape, np.bool_, 'Pole mask', xp=self.domain.xp)
         record_dispersive_region(self.dispersive_regions, pole, mask)

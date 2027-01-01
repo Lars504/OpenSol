@@ -8,11 +8,14 @@ from .index_formulas import IndexFormula, sellmeier
 # J. Pastrnak and L. Roskovcova, "Refraction index measurements on AlN single crystals", Phys. Status Solidi 14, K5
 # (1966): A, B and the resonance wavelengths [um] (C = wavelength^2), room temperature. Coefficients as quoted by
 # refractiveindex.info, not checked against the paper (see the description).
+# constant, ((B [1], C [um^2]), ...) of n^2 = constant + sum B lambda^2 / (lambda^2 - C)
+ALUMINUM_NITRIDE_ORDINARY_TERMS = (3.1399, ((1.3786, 0.1715 ** 2), (3.861, 15.03 ** 2)))
+ALUMINUM_NITRIDE_EXTRAORDINARY_TERMS = (3.0729, ((1.6173, 0.1746 ** 2), (4.139, 15.03 ** 2)))
 ALUMINUM_NITRIDE_ORDINARY_INDEX = IndexFormula(
-    sellmeier(3.1399, ((1.3786, 0.1715 ** 2), (3.861, 15.03 ** 2))), 0.22, 5.0,
+    sellmeier(*ALUMINUM_NITRIDE_ORDINARY_TERMS), 0.22, 5.0,
     'Pastrnak and Roskovcova, Phys. Status Solidi 14, K5 (1966), ordinary, room temperature')
 ALUMINUM_NITRIDE_EXTRAORDINARY_INDEX = IndexFormula(
-    sellmeier(3.0729, ((1.6173, 0.1746 ** 2), (4.139, 15.03 ** 2))), 0.22, 5.0,
+    sellmeier(*ALUMINUM_NITRIDE_EXTRAORDINARY_TERMS), 0.22, 5.0,
     'Pastrnak and Roskovcova, Phys. Status Solidi 14, K5 (1966), extraordinary, room temperature')
 # d15 = d31 by Kleinman symmetry; d31 = d33 / 45 of the source
 ALUMINUM_NITRIDE_NONLINEAR = NonlinearData(
@@ -47,12 +50,12 @@ ALUMINUM_NITRIDE_Z_CUT = Material(
                 'formulas of Pastrnak and Roskovcova 1966 (0.22-5.0 um); the coefficients are as quoted by '
                 'refractiveindex.info, unverified against the paper (their 1.55 um values match the n_o ~ 2.12, n_e '
                 '~ 2.16 of the AlN photonics literature). Film indices depend on the deposition (sputtered films '
-                'are often lower). No table (an nk_fit entry would drop eps_zz); at another wavelength set eps_r / '
-                'eps_zz from materials.aluminum_nitride.ALUMINUM_NITRIDE_ORDINARY_INDEX / _EXTRAORDINARY_INDEX '
-                '.permittivity(lambda). Thermal data: Ioffe semiconductor database, bulk single '
-                'crystal at 300 K (alpha averaged over 20-800 C: near room temperature it is smaller); sputtered films '
-                'conduct far less, by thickness and texture: set k for your film. Elastic '
-                'data: an isotropic (Hill) average; the anisotropic elastic, piezoelectric and clamped DC tensors come '
+                'are often lower). No table (an nk_fit entry would drop eps_zz). Non-dispersive: for another '
+                'wavelength, a group index or frequency conversion use aluminum_nitride_z_cut_dispersive. Thermal '
+                'data: Ioffe semiconductor database, bulk single crystal at 300 K (alpha averaged over 20-800 C: near '
+                'room temperature it is smaller); sputtered films conduct far less, by thickness and texture: set k '
+                'for your film. Elastic data: an isotropic (Hill) average; the anisotropic elastic, piezoelectric and '
+                'clamped DC tensors come '
                 "from a crystal entry {'model': 'crystal', 'crystal': 'aluminum_nitride', ...} (its own notes on "
                 'their provenance).',
     summary='Aluminium nitride film with its crystal axis out of the plane, at 1550 nm: refractive index 2.120 for the '

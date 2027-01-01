@@ -8,6 +8,7 @@ from ...core.backend import array_module_of, cp, to_host
 from ...core.kernels import twin
 
 from ...core.constants import DTYPE, EPS0
+from .materials import PERMITTIVITY_ARRAY_AXES
 from .undamped_poles import undamped_regions, undamped_susceptibility
 
 # Field component -> (location kind, permittivity array) per polarisation (ez E_z at the cells; hz E_x on the hi-y and
@@ -89,6 +90,7 @@ class SubpixelSmoothing:
         self.polarization = polarization
         self._dispersive_regions = dispersive_regions
         self._array_kind = {array: kind for kind, array in _KINDS[polarization]}
+        self._kind_axis = {kind: PERMITTIVITY_ARRAY_AXES[array] for kind, array in _KINDS[polarization]}
         self._complement = _COMPLEMENT_NORMAL.get(polarization, frozenset())
         # buffers on the backend of the geometry's location arrays (model.subpixel_geometry builds them on the run's)
         self._buffers = {kind: tuple(array_module_of(geometry.kind(kind).location).empty(geometry.kind(kind).size,
@@ -144,13 +146,14 @@ class SubpixelSmoothing:
             if eps_absolute is not None:
                 _SCATTER_SCALED(locations.location, eps, eps_absolute.dtype.type(EPS0), eps_absolute.ravel())
 
-    def courant_ratios(self, materials, light_requirement, pole_term):
-        """[(kind, run-backend float32 ratio)] per used kind: averaged eps * mu_r / (light_requirement + mu_r *
-        pole_term) at its locations (face means of the cell arrays; pole_term None = no poles), the Courant check of the
-        averaged coefficients (a Kottke face below a pole cell's eps_inf keeps the face-mean pole weight)."""
+    def courant_ratios(self, materials, light_requirement, pole_term, only=None):
+        """[(kind, run-backend float32 ratio)] per used kind (only: that of one permittivity array): averaged eps *
+        mu_r / (light_requirement + mu_r * pole_term) at its locations (face means of the cell arrays; pole_term None =
+        no poles), the Courant check of the averaged coefficients (a Kottke face below a pole cell's eps_inf keeps the
+        face-mean pole weight)."""
         ratios = []
         for kind, array in _KINDS[self.polarization]:
-            if not self.geometry.kind(kind).size:
+            if not self.geometry.kind(kind).size or only not in (None, array):
                 continue
             # device_array: a parked (host) array is uploaded whole for the gathers (MaterialGrid.park)
             mu = self.face_mean(kind, materials.device_array('mu_r'), out_index=1).copy()
@@ -236,7 +239,7 @@ class SubpixelSmoothing:
         locations, float64, total = eps + chi(omega) of the undamped poles; None without such a pole. The totals count
         where a pole reaches the location and both materials stay positive (an undamped Drude metal below its plasma
         frequency has no average: background eps there, as a damped metal)."""
-        regions = undamped_regions(self._dispersive_regions)
+        regions = undamped_regions(self._dispersive_regions, self._kind_axis[kind])
         locations = self.geometry.kind(kind)
         if not regions or not locations.size:
             return None

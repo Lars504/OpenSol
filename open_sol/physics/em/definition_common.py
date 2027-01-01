@@ -37,7 +37,8 @@ from . import PARKABLE_ARRAYS, EMPhysics
 from .boundaries import BoundaryConfig
 from .eigenfrequency import LOW_SEARCH_PAIRS, LOW_SEARCH_SUFFIX, ResonanceTable, resonance_filter_time_item
 from .material_fit import MAX_LORENTZ_POLES, NK_FIT_DEFAULTS, NK_FIT_MODEL
-from .materials import DrudePole, LorentzPole
+from .materials import (PERMITTIVITY_ARRAY_AXES, POLE_AXES, AxisPole, DrudePole, LorentzPole, pole_of_arrays,
+                        poles_along)
 from .placement import PERMITTIVITY_ARRAYS
 from .port_sweep import drives_pulse
 from .resonance_extras import largest_circle, mode_centre
@@ -52,6 +53,18 @@ _MIN_CELLS_PER_SKIN_DEPTH = 2.0   # FDFD: cells per lambda0 / (2 pi |Im n|) of a
 OFF_DIAGONAL_PERMITTIVITY_3D = ('eps_xy', 'eps_xz', 'eps_yz')   # symmetric entries of a 3D material tensor
 _MIN_PLAUSIBLE_WAVELENGTH = 1e-9   # m: a shorter source / solved wavelength is almost surely a unit slip
 _MAX_WAVELENGTH_DIAGONALS = 100.0   # likewise a wavelength above this many domain diagonals (nm typed as m)
+# key 'axis' of a drude / lorentz pole dict: the one permittivity entry the pole acts on (materials.AxisPole)
+_POLE_AXIS_PARAM = Param(
+    'axis', 'choice', None, label='Acts along', choices=POLE_AXES, optional=True,
+    choice_labels=((None, 'Every direction'), ('x', 'x only'), ('y', 'y only'), ('z', 'z only')),
+    tip='Keep every direction for glass, metals and cubic crystals: the term then acts on any electric field.'
+        '\n\n'
+        'Crystals such as lithium niobate have another refractive index along their optic axis. Give each term '
+        'of such a crystal the one direction it belongs to.',
+    help='null or absent = every permittivity entry; x | y | z = only the diagonal entry eps_xx | eps_yy | eps_zz, in '
+         'the model axes (axisymmetric models: x = r, y = the rotation axis, z = azimuthal). A uniaxial crystal takes '
+         'one set of poles per axis: the n_e poles on the optic axis, the n_o poles twice, on the other two. Library '
+         'example: lithium_niobate_x_cut_dispersive. An isotropic type (em_fdfd_sphere, thin_film, RCWA) refuses it.')
 # dispersion model -> Params of its pole dict (bounds as make_pole checks them: values >= 0, eps_inf > 0)
 DISPERSION_POLE_PARAMS = {
     'drude': (
@@ -60,13 +73,14 @@ DISPERSION_POLE_PARAMS = {
                   'In time-domain runs a large value can need smaller cells or a lower \'Time step factor\'; the '
                   'build says so.',
               help='Plasma angular frequency of the Drude current dJ/dt + gamma J = eps0 omega_p^2 E (every E component '
-                   'of the polarisation), rad/s not Hz: gold ~1.37e16, aluminium ~2.24e16 (library aluminum: 1.94e16, '
-                   'a 1.55 um fit). em_fdtd_ez / _hz (leap-frog J, O((omega dt)^2)) are stable only where eps_inf * '
-                   'mu_r >= courant_factor^2 + mu_r (omega_p dt)^2 / 4 (square cells; the build checks every cell and '
-                   'names the largest stable courant_factor): eps_inf ~1 at 2.24e16 needs dx <= 5.4 nm at '
-                   'courant_factor 0.99 (<= 0.967 at 10 nm); otherwise the mesh only resolves the skin depth (tens of '
-                   'nm for noble metals in the visible). em_fdfd_ez / _hz use the exact chi(omega) at the solve '
-                   'wavelength.'),
+                   'unless axis names one), rad/s not Hz: chi = -omega_p^2 / (omega^2 - j gamma omega). Example, gold: '
+                   '{"model": "drude", "omega_p": 1.37e16, "gamma": 1.02e14, "eps_inf": 9.84}; aluminium ~2.24e16 '
+                   '(library aluminum: 1.94e16, a 1.55 um fit). em_fdtd_ez / _hz (leap-frog J, O((omega dt)^2)) are '
+                   'stable only where eps_inf * mu_r >= courant_factor^2 + mu_r (omega_p dt)^2 / 4 (square cells; the '
+                   'build checks every cell and names the largest stable courant_factor): eps_inf ~1 at 2.24e16 needs '
+                   'dx <= 5.4 nm at courant_factor 0.99 (<= 0.967 at 10 nm); otherwise the mesh only resolves the skin '
+                   'depth (tens of nm for noble metals in the visible). em_fdfd_ez / _hz use the exact chi(omega) at '
+                   'the solve wavelength.'),
         Param('gamma', 'float', 1.02e14, label='Damping rate', unit='rad/s', min=0.0,
               tip='Collision rate of the electrons; it sets the loss of the metal.\n\n'
                   'Use optical values: gold about 1e14, silver about 2.7e13. Values measured for static fields give '
@@ -80,24 +94,34 @@ DISPERSION_POLE_PARAMS = {
                   'Ignored where the material sets its own relative permittivity.',
               help='Background permittivity of the Drude material, used for a permittivity array only when the '
                    'material sets no permittivity property owning it (eps_r or a component such as eps_zz wins; only '
-                   'the first Drude pole counts); empty = 1. Gold ~9.8, silver ~3.7.'),
+                   'the first Drude pole of an entry counts, see axis); empty = 1. Gold ~9.8, silver ~3.7.'),
+        _POLE_AXIS_PARAM,
     ),
     'lorentz': (
         Param('delta_eps', 'float', 1.0, label='Oscillator strength', unit='1', min=0.0,
               tip='How much this resonance adds to the relative permittivity at frequencies well below it.\n\n'
-                  'The static permittivity is the background permittivity plus this value.',
+                  'The static permittivity is the background permittivity plus this value. A term B of a published '
+                  'Sellmeier formula is entered here as it is.',
               help='Oscillator strength of d2P/dt2 + gamma dP/dt + omega_0^2 P = eps0 delta_eps omega_0^2 E (every E '
-                   'component of the polarisation): static permittivity = background (eps_r or the component owning '
-                   'the array, as eps_inf) + delta_eps.'),
+                   'component unless axis names one): chi = delta_eps omega_0^2 / (omega_0^2 - omega^2 + j gamma '
+                   'omega), static permittivity = background (eps_r or the component owning the array, as eps_inf) + '
+                   'delta_eps. A Sellmeier term B lambda^2 / (lambda^2 - C) with C in um^2 is exactly the pole '
+                   'delta_eps = B, omega_0 = 1.8836516e15 / sqrt(C), gamma = 0. Example, silicon near 1.55 um on eps_r '
+                   '= 1: {"model": "lorentz", "delta_eps": 10.67, "omega_0": 6.297e15, "gamma": 0}.'),
         Param('omega_0', 'float', 3e15, label='Resonance frequency', unit='rad/s', min=0.0,
               tip='Resonance as an angular frequency in rad/s (not Hz).\n\n'
-                  '3e15 rad/s corresponds to a vacuum wavelength of 628 nm.',
+                  '3e15 rad/s corresponds to a vacuum wavelength of 628 nm. In general, divide 1.884e9 by the '
+                  'wavelength in metres.',
               help='Resonance angular frequency (rad/s, not Hz); vacuum wavelength 2 pi C0 / omega_0 (3e15 = 628 '
                    'nm).'),
         Param('gamma', 'float', 1e14, label='Damping rate', unit='rad/s', min=0.0,
               tip='Width of the resonance.\n\n'
-                  'Smaller values give a sharper resonance with less loss.',
-              help='Full width of the Lorentz resonance in omega; smaller = sharper, less lossy.'),
+                  'Smaller values give a sharper resonance with less loss. 0 is a transparent material without loss, '
+                  'as in a Sellmeier formula.',
+              help='Full width of the Lorentz resonance in omega; smaller = sharper, less lossy; exactly 0 = a '
+                   'lossless Sellmeier term, which the frequency-domain types count as permittivity in subpixel '
+                   'smoothing and index couplings.'),
+        _POLE_AXIS_PARAM,
     ),
     # A7: expanded by materials.effective_material_data into drude / lorentz dicts before any pole is built
     NK_FIT_MODEL: (
@@ -291,9 +315,9 @@ def em_material_params(polarization, helps, tips=None):
 
 
 # ---- material values left unset (PhysicsType.unset_values) ----
-def _permittivity_gap(vctx, material, properties, poles):
-    """Whether an unset permittivity is an assumption: not with poles (their eps_inf is the background)."""
-    return not poles
+def _pole_supplies(poles, array):
+    """Whether a pole acts on this permittivity array (its eps_inf, or 1, is then the background)."""
+    return bool(array_poles(poles, array))
 
 
 def _absorption_gap(vctx, material, properties, poles):
@@ -322,7 +346,7 @@ def _absorption_elsewhere(time_domain, wavelengths_of):
         else:
             wavelengths = (wavelengths_of or all_solved_wavelengths)(
                 vctx.spec, physics_spec, settings_values, vctx.parameters, vctx.registry) or ()
-        wavelengths = [value for value in wavelengths if isinstance(value, (int, float)) and 0.0 < value < math.inf]
+        wavelengths = _plain_wavelengths(wavelengths)
         found = []
         for material, properties, _ in held:
             entry = REGISTRY.get(material.library) if isinstance(material.library, str) else None
@@ -341,19 +365,106 @@ def _absorption_elsewhere(time_domain, wavelengths_of):
     return misused
 
 
+_INDEX_TOLERANCE = 3e-3     # relative index error of a one-wavelength library value that is reported: it moves a
+# resonance, Bragg or phase-matching wavelength by the same share, 5 nm at 1.55 um (silicon: from about 0.13 um off)
+_CONVERSION_RATIO = 1.5     # longest / shortest wavelength of one solve from which one index for both is reported, and
+# how far past the end of its formula a library index is used without a word
+
+
+def _index_elsewhere(time_domain, wavelengths_of, converted_of):
+    """UnsetValue.misused of the permittivity: names the materials whose library index (one value, no poles, not typed
+    by the user) is more than _INDEX_TOLERANCE off at a wavelength of the run by the formula or table it comes from
+    (materials.permittivity_source), and those without such a source that serve wavelengths _CONVERSION_RATIO apart in
+    one solve. converted_of: hook of the wavelengths that one solve couples (frequency conversion), None: no such
+    type."""
+    def misused(vctx, physics_spec, physics_type, settings_values, held):
+        from ...materials import REGISTRY, crystal_entry, dispersive_entry, permittivity_source   # materials imports em
+        arguments = (vctx.spec, physics_spec, settings_values, vctx.parameters, vctx.registry)
+        if time_domain:
+            wavelengths = [values['wavelength'] for _, values in _source_values(vctx, physics_spec, physics_type)]
+        else:
+            wavelengths = list((wavelengths_of or all_solved_wavelengths)(*arguments) or ())
+        converted = _plain_wavelengths(converted_of(*arguments) or ()) if converted_of is not None else []
+        wavelengths = sorted({*_plain_wavelengths(wavelengths), *converted})
+        conversion = bool(converted) and max(converted) >= _CONVERSION_RATIO * min(converted)
+        arrays = permittivity_arrays(physics_type.material_properties)
+        found, remedies = [], []
+        for material, properties, poles in held:
+            entry = REGISTRY.get(material.library) if isinstance(material.library, str) else None
+            if (entry is None or poles or crystal_entry(material.dispersion) is not None
+                    or not isinstance(material.properties, dict)):
+                continue
+            set_names = [name for name, value in properties.items() if value is not None]
+            read = {array_owner(array, physics_type.material_properties, set_names) for array in arrays}
+            read = sorted(name for name in read if name is not None and material.properties.get(name) is None
+                          and name in (entry.optical or {}))
+            text, known = _index_error_text(entry, read, wavelengths, permittivity_source)
+            if not text and conversion and not is_gas_or_vacuum(vctx, properties) and any(
+                    permittivity_source(entry.name, name) is None for name in read):
+                text = (f'one index for {max(converted) * 1e6:.4g} and {min(converted) * 1e6:.4g} um, and the library '
+                        'has no formula to correct it')
+            if not text:
+                continue
+            found.append(f"'{material.name}' ({entry.name}: {text})")
+            dispersive = dispersive_entry(entry.name) if known else ''
+            remedies.append(f"library '{dispersive}' for {entry.name}" if dispersive else
+                            f'an nk_fit model for {entry.name}' if known and entry.nk_table is not None else
+                            f'for {entry.name} the square of the index at your wavelength as eps_r (and eps_xx / '
+                            'eps_yy / eps_zz), or Lorentz poles with these values')
+        if not found:
+            return ''
+        conversion_text = (' This solve couples several wavelengths, so the phase mismatch, coherence length and '
+                           'poling period are wrong too.' if conversion else '')
+        return (f"the library permittivity of {', '.join(found)} holds at one wavelength, not at the one of the light: "
+                'resonances and phases shift by the same share as the index, and the group index lacks the material '
+                f"part.{conversion_text} Use {'; '.join(dict.fromkeys(remedies))}.")
+    return misused
+
+
+def _plain_wavelengths(wavelengths) -> list:
+    return [value for value in wavelengths if isinstance(value, (int, float)) and 0.0 < value < math.inf]
+
+
+def _index_error_text(entry, names, wavelengths, permittivity_source) -> tuple:
+    """(text, whether its source covers the wavelengths): 'index 2.211 used, 2.259 at 0.775 um' for the largest index
+    error over the permittivity properties `names` of a library entry and the wavelengths; '' within _INDEX_TOLERANCE.
+    A wavelength past the end of the formula or table is judged at that end, and named as unknown from a factor
+    _CONVERSION_RATIO past it."""
+    worst, outside = (_INDEX_TOLERANCE, ''), ''
+    for name in names:
+        source = permittivity_source(entry.name, name)
+        if source is None:
+            continue
+        permittivity, shortest, longest = source
+        used = math.sqrt(entry.optical[name])
+        for wavelength in wavelengths:
+            if not shortest / _CONVERSION_RATIO <= wavelength <= longest * _CONVERSION_RATIO:
+                outside = (f'index {used:.4g} used, unknown at {wavelength * 1e6:.4g} um: its source ends at '
+                           f'{(shortest if wavelength < shortest else longest) * 1e6:.4g} um')
+                continue
+            inside = min(max(wavelength, shortest), longest)
+            index = math.sqrt(permittivity(inside))
+            error = abs(index / used - 1.0)
+            if error > worst[0]:
+                worst = (error, f'index {used:.4g} used, {index:.4g} at {inside * 1e6:.4g} um')
+    return outside or worst[1], not outside
+
+
 def em_unset_values(material_properties, slots, covered_by=('pec_domain',), time_domain=False,
-                    wavelengths=None) -> tuple:
+                    wavelengths=None, converted=None) -> tuple:
     """UnsetValues (permittivity, absorption) of an EM type with these material Params and permittivity slots;
     covered_by: its feature types that replace the material; time_domain: a time-stepping type, where a small sigma_e
     needs more than single precision (_faint_loss_issues), so the remedy says so; wavelengths: solved_wavelengths hook
-    of a type that takes them neither from its sources nor from the wavelength setting or study."""
+    of a type that takes them neither from its sources nor from the wavelength setting or study; converted: the same
+    for the wavelengths one solve couples (frequency conversion), for the check of one-wavelength library indices."""
     small = (' A very small sigma_e is lost in single-precision time stepping: it needs double precision, where the '
              'type has it, or a frequency-domain type.' if time_domain else '')
     return (
         UnsetValue('permittivity', permittivity_arrays(material_properties),
                    'the field sees vacuum there (relative permittivity 1)',
                    'Set eps_r or a dispersion model; eps_r = 1 says that vacuum is meant.',
-                   covered_by=covered_by, slots=tuple(slots), concerns=_permittivity_gap),
+                   covered_by=covered_by, slots=tuple(slots), supplied=_pole_supplies,
+                   misused=_index_elsewhere(time_domain, wavelengths, converted)),
         UnsetValue('absorption', ('sigma_e',),
                    'the linear absorption is 0 there, so a Q factor, linewidth, propagation loss or absorbed power '
                    'leaves it out',
@@ -1441,7 +1552,12 @@ def write_dispersive_materials(ctx, physics_spec, solver, background_targets):
                 dispersive_pole = make_pole(pole, ctx.eval_scalar)
             except ValueError as exc:
                 raise ValueError(f"material '{region.name}', dispersion pole {index + 1}: {exc}") from exc
-            solver.add_dispersive(dispersive_pole, region.mask, **pole_options)
+            if isinstance(dispersive_pole, AxisPole) and not component_permittivities(material_property_params):
+                raise ValueError(f"material '{region.name}', dispersion pole {index + 1}: "
+                                 f'{axis_pole_refusal(physics_spec.type, dispersive_pole.axis)}')
+            dispersive_pole = pole_of_arrays(dispersive_pole, background_targets)
+            if dispersive_pole is not None:   # None: of a permittivity entry this solver has no field along
+                solver.add_dispersive(dispersive_pole, region.mask, **pole_options)
     if written_arrays:
         solver.materials_changed(tuple(written_arrays))
 
@@ -1482,7 +1598,8 @@ def _references_any(value, names):
 
 
 def make_pole(pole, evaluate):
-    """DrudePole / LorentzPole from a dispersion dict whose values are passed through evaluate(value) -> float."""
+    """DrudePole / LorentzPole, an AxisPole of one with an 'axis', from a dispersion dict whose values are passed
+    through evaluate(value) -> float."""
     if not isinstance(pole, dict):
         raise ValueError(f'expected a dict, got {type(pole).__name__}')
     model = pole.get('model')
@@ -1494,25 +1611,47 @@ def make_pole(pole, evaluate):
     if missing or unknown:
         raise ValueError(f'{model} pole needs {", ".join(required)} (optional: {", ".join(optional) or "none"}); '
                          f'missing {missing}, unknown {unknown}')
-    numbers = {key: evaluate(pole[key]) for key in required + optional if key in pole}
+    axis = pole.get('axis')
+    if axis is not None and axis not in POLE_AXES:
+        raise ValueError(f"{model} axis must be one of {', '.join(POLE_AXES)}, or null for every axis, got {axis!r}")
+    numbers = {key: evaluate(pole[key]) for key in required + optional if key in pole and key != 'axis'}
     negative = [key for key, value in numbers.items() if value < 0]
     if negative:
         raise ValueError(f'{model} pole values must be >= 0: {", ".join(negative)}')
     if numbers.get('eps_inf', 1.0) <= 0:
         raise ValueError(f"drude eps_inf must be > 0, got {numbers['eps_inf']:g}")
-    return pole_class(**numbers)
+    built = pole_class(**numbers)
+    return built if axis is None else AxisPole(built, axis)
+
+
+def array_poles(dispersion, array) -> list:
+    """The dispersion dicts whose pole acts on permittivity array `array`: those of its axis and those of every axis."""
+    return [pole for pole in dispersion if not isinstance(pole, dict)
+            or pole.get('axis') in (None, PERMITTIVITY_ARRAY_AXES[array])]
+
+
+def component_permittivities(material_property_params) -> bool:
+    """Whether a type with these material Params reads the permittivity per axis (an AxisPole), not one eps_r alone."""
+    return any(param.name in ('eps_xx', 'eps_yy', 'eps_zz') for param in material_property_params)
+
+
+def axis_pole_refusal(type_name, axis) -> str:
+    """Error text of an isotropic solver for a pole with an 'axis'."""
+    return (f"the pole acts along {axis} only, but {type_name} solves an isotropic permittivity: remove 'axis', or "
+            'give the material the plain index the light sees (eps_r = n^2 at the solved wavelength)')
 
 
 # ---- per-array permittivity (the builder's ownership rule: a component wins over the isotropic eps_r) ----
 def background_permittivity(properties, dispersion, material_property_params, array):
     """Raw background value of permittivity array `array` for a material (properties merged by effective_material_data:
-    no None values): the owning property's value (model.schema.array_owner), else the first Drude eps_inf, else 1."""
+    no None values): the owning property's value (model.schema.array_owner), else the eps_inf of the first Drude pole
+    acting on the array, else 1."""
     owner = array_owner(array, material_property_params, properties)
     if owner is not None:
         return properties[owner]
-    for pole in dispersion:
+    for pole in array_poles(dispersion, array):
         if isinstance(pole, dict) and pole.get('model') == 'drude':
-            return pole.get('eps_inf', 1.0)
+            return 1.0 if pole.get('eps_inf') is None else pole['eps_inf']
     return 1.0
 
 
@@ -1522,16 +1661,22 @@ def _array_permittivity(properties, dispersion, material_property_params, array,
                            parameters)
 
 
-def _refractive_index(material_spec, parameters, material_property_params_list):
-    """Static index sqrt(eps * mu_r), eps = the largest background permittivity over the permittivity arrays of the
-    given types' material_properties + Lorentz delta_eps; NaN when not a plain number."""
+def _refractive_index(material_spec, parameters, material_property_params_list, wavelength=None):
+    """Static index sqrt(eps * mu_r), eps = the largest background + Lorentz delta_eps over the permittivity arrays of
+    the given types' material_properties; wavelength [m]: without the poles that resonate above it (far infrared: light
+    there never sees their strength); NaN when not a plain number."""
+    slowest = 0.0 if wavelength is None else 2.0 * math.pi * C0 / wavelength
+
+    def strength(pole):
+        if not isinstance(pole, dict) or pole.get('model') != 'lorentz' or (
+                slowest and evaluate_scalar(pole.get('omega_0', math.inf), parameters) < slowest):
+            return 0.0
+        return evaluate_scalar(pole.get('delta_eps', 0.0), parameters)
     try:
         properties, dispersion = _effective_material(material_spec)
         eps = max(_array_permittivity(properties, dispersion, params, array, parameters)
+                  + sum(strength(pole) for pole in array_poles(dispersion, array))
                   for params in material_property_params_list for array in permittivity_arrays(params))
-        for pole in dispersion:
-            if isinstance(pole, dict) and pole.get('model') == 'lorentz':
-                eps += evaluate_scalar(pole.get('delta_eps', 0.0), parameters)
         eps_mu = eps * evaluate_scalar(properties.get('mu_r', 1.0), parameters)
     except ValueError:
         return math.nan
@@ -1547,12 +1692,13 @@ def _complex_index(material_spec, parameters, material_property_params, waveleng
         sigma_e, mu_r, sigma_m = (
             evaluate_scalar(default if properties.get(name) is None else properties[name], parameters)
             for name, default in (('sigma_e', 0.0), ('mu_r', 1.0), ('sigma_m', 0.0)))
-        susceptibility = sum((make_pole(pole, lambda value: evaluate_scalar(value, parameters)).susceptibility(omega)
-                              for pole in dispersion), np.zeros(omega.shape, dtype=np.complex128))
-        backgrounds = np.array([_array_permittivity(properties, dispersion, material_property_params, array,
-                                                    parameters)
-                                for array in permittivity_arrays(material_property_params)])
-        eps_by_array = backgrounds[:, None] - 1j * sigma_e / (omega * EPS0) + susceptibility
+        poles = [(make_pole(pole, lambda value: evaluate_scalar(value, parameters)),) for pole in dispersion]
+        eps_by_array = np.array([
+            _array_permittivity(properties, dispersion, material_property_params, array, parameters)
+            - 1j * sigma_e / (omega * EPS0)
+            + sum((pole.susceptibility(omega) for pole, in poles_along(poles, PERMITTIVITY_ARRAY_AXES[array])),
+                  np.zeros(omega.shape, dtype=np.complex128))
+            for array in permittivity_arrays(material_property_params)])
         eps = eps_by_array[np.argmax(np.abs(eps_by_array), axis=0), np.arange(omega.size)]
         mu = mu_r - 1j * sigma_m / (omega * MU0)
     except ValueError:
@@ -1794,7 +1940,7 @@ def _uses_failed_parameter(pole, parameter_errors):
     if not isinstance(pole, dict):
         return False
     for key, value in pole.items():
-        if key == 'model':
+        if key in ('model', 'axis'):
             continue
         try:
             if not referenced_names(value).isdisjoint(parameter_errors):
@@ -1831,6 +1977,21 @@ def _em_physics_types(vctx):
     return first_name, list(physics_types.values())
 
 
+def _axis_pole_issues(path, number, axis, em_types, typed) -> list:
+    """Issues of a pole of one axis: an error per isotropic type, a warning when a typed one reaches no permittivity
+    entry of the present EM types (a library entry holds the poles of every axis for all of them)."""
+    readers = [physics_type for physics_type in em_types if physics_type.uses_dispersion]
+    issues = [Issue('error', path, f'dispersion pole {number}: {axis_pole_refusal(physics_type.name, axis)}')
+              for physics_type in readers if not component_permittivities(physics_type.material_properties)]
+    if typed and readers and not issues and not any(
+            PERMITTIVITY_ARRAY_AXES[array] == axis for physics_type in readers
+            for array in permittivity_arrays(physics_type.material_properties)):
+        issues.append(Issue('warning', path, f'dispersion pole {number} acts along {axis} only, where no present EM '
+                                             f"physics ({', '.join(item.name for item in readers)}) has an electric "
+                                             'field: it is not used'))
+    return issues
+
+
 def _material_issues(vctx, em_types):
     """Model-wide checks over the permittivity arrays of every present EM type: dispersion dicts build valid poles;
     warnings for a Drude material whose permittivity is set and for a user permittivity property no array uses; an
@@ -1849,19 +2010,29 @@ def _material_issues(vctx, em_types):
             continue
         for index, pole in enumerate(dispersion):
             try:
-                make_pole(pole, lambda value: evaluate_scalar(value, vctx.parameters))
+                built = make_pole(pole, lambda value: evaluate_scalar(value, vctx.parameters))
             except ValueError as exc:
                 if not _uses_failed_parameter(pole, vctx.parameter_errors):
                     issues.append(Issue('error', path, f'dispersion pole {index + 1}: {exc}'))
+                continue
+            if isinstance(built, AxisPole) and material.selection:
+                found = _axis_pole_issues(path, index + 1, built.axis, em_types, material.dispersion is not None)
+                issues += found
+                if any(issue.level == 'error' for issue in found):   # one refusal names the cause, not one per pole
+                    break
         if not material.selection:
             continue
         owners = [array_owner(array, params, properties)
                   for params in em_params for array in permittivity_arrays(params)]
         set_owners = list(dict.fromkeys(owner for owner in owners if owner is not None))
-        has_drude = any(isinstance(pole, dict) and pole.get('model') == 'drude' for pole in dispersion)
-        if has_drude and set_owners:
-            single = len(set_owners) == 1
-            issues.append(Issue('warning', path, f"{', '.join(set_owners)} {'is' if single else 'are'} set, so "
+        replaced = list(dict.fromkeys(   # owners of an array that a Drude pole acts on
+            owner for params in em_params for array in permittivity_arrays(params)
+            if (owner := array_owner(array, params, properties)) is not None
+            and any(isinstance(pole, dict) and pole.get('model') == 'drude'
+                    for pole in array_poles(dispersion, array))))
+        if replaced:
+            single = len(replaced) == 1
+            issues.append(Issue('warning', path, f"{', '.join(replaced)} {'is' if single else 'are'} set, so "
                                                  f"{'it replaces' if single else 'they replace'} the Drude pole's "
                                                  f"eps_inf as the background permittivity"))
         user_properties = material.properties if isinstance(material.properties, dict) else {}
@@ -1988,7 +2159,7 @@ def _resolution_issues(vctx, physics_spec, wavelengths, material_property_params
     medium_wavelengths, skin_depths = [(shortest, shortest, 1.0)], [(math.inf, shortest)]
     for material in vctx.spec.materials:
         if time_domain:
-            index = _refractive_index(material, vctx.parameters, (material_property_params,))
+            index = _refractive_index(material, vctx.parameters, (material_property_params,), shortest)
             medium_wavelengths.append((shortest / index, shortest, index))
             continue
         index = _complex_index(material, vctx.parameters, material_property_params, wavelengths)
@@ -2128,7 +2299,10 @@ def _duration_issue(vctx, physics_spec, physics_type, sources, material_property
     if size is not None and vctx.size_z is not None:   # em_fdtd_3d: the 3D diagonal
         size = (*size, vctx.size_z)
     if spectral_monitors and size is not None:
-        indices = [_refractive_index(material, vctx.parameters, (material_property_params,))
+        carrier = max((values['wavelength'] for _, values in sources
+                       if isinstance(values.get('wavelength'), (int, float)) and values['wavelength'] > 0.0),
+                      default=None)
+        indices = [_refractive_index(material, vctx.parameters, (material_property_params,), carrier)
                    for material in vctx.spec.materials]
         n_max = max([1.0] + [index for index in indices if not math.isnan(index)])
         transit = math.hypot(*size) * n_max / C0

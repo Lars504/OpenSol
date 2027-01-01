@@ -727,7 +727,7 @@ def _loss_box_cells(context, n_cells):
             properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
         except (ValueError, TypeError):   # reported by validate
             continue
-        if not (region.n_drude or region.n_lorentz or _sets_value(properties.get('sigma_e'))):
+        if not (region.has_poles or _sets_value(properties.get('sigma_e'))):
             continue
         if len(region.box_bounds) != 3:
             return n_cells
@@ -869,8 +869,9 @@ def _memory_estimate(settings_values, mesh, context):
     pole_bytes = 0
     periodic = tuple(settings_values[f'bc_{axis}_lo'] == 'periodic' for axis in AXES)
     for region in context.material_regions:
-        if region.n_drude or region.n_lorentz:   # J / P, dP (+ face work while accumulating), membership (padded)
-            per_cell = (3 if q_accum else 0) + n_sets * (3 * region.n_drude + 6 * region.n_lorentz)
+        if region.has_poles:   # J / P, dP per component (+ face work while accumulating), membership (padded)
+            per_cell = (3 if q_accum else 0) + n_sets * (region.pole_components('drude', AXES)
+                                                         + 2 * region.pole_components('lorentz', AXES))
             pole_bytes += (per_cell * FLOAT32_BYTES * _pole_box_cells(region, shape, periodic)
                            + _pole_box_cells(region, shape, periodic, padded=True))
     items.append((_POLE_ITEM_LABEL, pole_bytes))

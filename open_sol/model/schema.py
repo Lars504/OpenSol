@@ -154,7 +154,8 @@ class Param:
     choices: tuple = ()
     help: str = ''                   # full text for agents (describe)
     tip: str = ''                    # GUI tooltip: '\n\n' between paragraphs, '- ' list lines; '' -> help
-    choice_labels: tuple = ()        # ((choice, GUI drop-down text), ...); a missing choice shows str(choice)
+    choice_labels: tuple = ()        # ((choice, GUI drop-down text), ...); a missing choice shows str(choice);
+    #                                 None as choice: the text of an optional Param left empty
     field_dependent: bool = False    # float may reference x, y (z in 3D models)
     state_dependent: bool = False    # float may also reference physics state fields and time t
     # float may reference time t [s] (with parameters only, no x / y): the feature re-evaluates it at the start of
@@ -211,7 +212,8 @@ class Param:
         if self.increasing and self.kind != 'table':
             raise ValueError(f"Param '{self.name}': increasing applies to kind 'table' only")
         for entry in self.choice_labels:
-            if not (isinstance(entry, tuple) and len(entry) == 2 and entry[0] in self.choices
+            if not (isinstance(entry, tuple) and len(entry) == 2
+                    and (entry[0] in self.choices or self.optional and entry[0] is None)
                     and isinstance(entry[1], str)):
                 raise ValueError(f"Param '{self.name}': choice_labels entries must be (choice, text) of its choices")
         for entry in self.visible_if:
@@ -362,6 +364,8 @@ class UnsetValue:
     # concerns(vctx, material_spec, merged properties, poles) -> bool: whether the gap means anything for this material
     # (no loss for vacuum, no stiffness for air); None = every material
     concerns: Callable | None = None
+    # supplied(poles, array) -> bool: a dispersion pole stands for the value of this array
+    supplied: Callable | None = None
     # misused(vctx, physics_spec, physics_type, settings_values, [(material_spec, merged properties, poles)]) -> text or
     # '': a warning on values that are set but do not hold in this run (a library value measured at another wavelength)
     misused: Callable | None = None

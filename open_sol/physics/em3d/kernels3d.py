@@ -983,7 +983,8 @@ def field_kernels(precision='single') -> dict:
 # box cell (i, j, k) and its hi partner along the component, engine3d _pole_region pads the last row) and the global
 # face shares, w_c = wl_c m(cell) + wu_c m(hi partner); cb is the live Yee coefficient of face_coefficients (material
 # index, tables, subpixel face overrides), so a material rebuild needs no pole refresh. One launch per pole and field
-# set covers the three components (the box origin (i0, j0, k0) indexes the full-grid E; boxes never wrap).
+# set covers the three components (the box origin (i0, j0, k0) indexes the full-grid E; boxes never wrap). A pole that
+# acts along one axis (materials.AxisPole) has the states of that component alone and the *_axis_3d kernels.
 _POLE_PREAMBLE = _PREAMBLE + r"""
 typedef unsigned char mem_t;
 
@@ -1068,6 +1069,63 @@ void pole_correct_3d(
 }
 """
 
+_POLE_DRIVE_AXIS_SOURCE = _POLE_PREAMBLE + r"""
+extern "C" __global__
+void pole_drive_axis_3d(
+    float* __restrict__ s, float* __restrict__ d, const float* __restrict__ e, const mem_t* __restrict__ mem,
+    const float* __restrict__ wl, const float* __restrict__ wu,
+    int i0, int j0, int k0, int bx, int by, int bz, int ny, int nz,
+    float damping, float restoring, float drive, int lorentz, int c)
+{
+    int k = blockIdx.x * blockDim.x + threadIdx.x;
+    int j = blockIdx.y * blockDim.y + threadIdx.y;
+    int i = blockIdx.z * blockDim.z + threadIdx.z;
+    if (i >= bx || j >= by || k >= bz) return;
+    idx_t g = ((idx_t)(i0 + i) * ny + (j0 + j)) * nz + (k0 + k);
+    idx_t b = ((idx_t)i * by + j) * bz + k;
+    idx_t mz = bz + 1, my = (idx_t)(by + 1) * mz;
+    int row = c == 0 ? i0 + i : (c == 1 ? j0 + j : k0 + k);
+    float w = pole_weight(mem, (idx_t)i * my + (idx_t)j * mz + k, c == 0 ? my : (c == 1 ? mz : (idx_t)1), wl[row],
+                          wu[row]);
+    float state = s[b];
+    if (lorentz) {
+        float step = d[b];
+        step += damping * step - restoring * state + drive * w * e[g];
+        d[b] = step;
+        s[b] = state + step;
+    } else {   // d is not touched (the Drude caller passes the J array itself)
+        s[b] = state + (damping * state + drive * w * e[g]);
+    }
+}
+"""
+
+_POLE_CORRECT_AXIS_SOURCE = _POLE_PREAMBLE + r"""
+extern "C" __global__
+void pole_correct_axis_3d(
+    float* __restrict__ e, const float* __restrict__ s,
+    const mat_t* __restrict__ mat, const float* __restrict__ t_ex, const float* __restrict__ t_ey,
+    const float* __restrict__ t_ez, const float* __restrict__ t_sig, FACE_PARAMS,
+    const float* __restrict__ wlx, const float* __restrict__ wux,
+    const float* __restrict__ wly, const float* __restrict__ wuy,
+    const float* __restrict__ wlz, const float* __restrict__ wuz,
+    int i0, int j0, int k0, int bx, int by, int bz, int nx, int ny, int nz, int px, int py, int pz, float dt,
+    float scale, int c)
+{
+    int k = blockIdx.x * blockDim.x + threadIdx.x;
+    int j = blockIdx.y * blockDim.y + threadIdx.y;
+    int i = blockIdx.z * blockDim.z + threadIdx.z;
+    if (i >= bx || j >= by || k >= bz) return;
+    float state = s[((idx_t)i * by + j) * bz + k];
+    if (state == 0.0f) return;   // outside the region
+    int gi = i0 + i, gj = j0 + j, gk = k0 + k;
+    idx_t g = ((idx_t)gi * ny + gj) * nz + gk;
+    float ca, cb;
+    component_coefficients(c, gi, gj, gk, g, nx, ny, nz, px, py, pz, mat, t_ex, t_ey, t_ez, t_sig, FACE_ARGS,
+                           wlx, wux, wly, wuy, wlz, wuz, dt, &ca, &cb);
+    e[g] -= cb * scale * state;
+}
+"""
+
 
 def pole_face_weights(mem, shares, origin, box_shape):
     """The three float32 face weights w_c = wl_c m(cell) + wu_c m(hi partner) of a pole box (array module of mem; the
@@ -1120,6 +1178,43 @@ def _pole_correct_host(ex, ey, ez, s0, s1, s2, mat, t_ex, t_ey, t_ez, t_sig, fid
 
 pole_correct_3d = raw_twin('em3d.pole_correct', cp.RawKernel(_POLE_CORRECT_SOURCE, 'pole_correct_3d'),
                            _pole_correct_host)
+
+
+def _pole_drive_axis_host(state, step, field, mem, wl, wu, i0, j0, k0, bx, by, bz, ny, nz, damping, restoring, drive,
+                          lorentz, comp):
+    origin, extents, comp = (int(i0), int(j0), int(k0)), (int(bx), int(by), int(bz)), int(comp)
+
+    def face_weight():
+        lower, upper = (share[origin[comp]:origin[comp] + extents[comp]].reshape(_row_shape(comp))
+                        for share in (wl, wu))
+        shifted = [slice(0, count) for count in extents]
+        shifted[comp] = slice(1, extents[comp] + 1)
+        return (lower * mem[:extents[0], :extents[1], :extents[2]].astype(np.float32)
+                + upper * mem[tuple(shifted)].astype(np.float32))
+    weight = _host_cached((mem, wl, wu), ('axis pole weight', origin, extents, comp), face_weight)
+    values = field[_box_of(origin, extents)]
+    if int(lorentz):
+        step += damping * step - restoring * state + drive * weight * values
+        state += step
+    else:
+        state += damping * state + drive * weight * values
+
+
+pole_drive_axis_3d = raw_twin('em3d.pole_drive_axis', cp.RawKernel(_POLE_DRIVE_AXIS_SOURCE, 'pole_drive_axis_3d'),
+                              _pole_drive_axis_host)
+
+
+def _pole_correct_axis_host(field, state, mat, t_ex, t_ey, t_ez, t_sig, fid, t_face, use_face, wlx, wux, wly, wuy, wlz,
+                            wuz, i0, j0, k0, bx, by, bz, nx, ny, nz, px, py, pz, dt, scale, comp):
+    origin, extents, comp = (int(i0), int(j0), int(k0)), (int(bx), int(by), int(bz)), int(comp)
+    _, cb = _cached_face_coefficients(mat, (t_ex, t_ey, t_ez)[comp], t_sig, fid, t_face, use_face, comp, origin,
+                                      extents, *((wlx, wux), (wly, wuy), (wlz, wuz))[comp], (px, py, pz)[comp], dt)
+    field[_box_of(origin, extents)] -= cb * scale * state
+
+
+pole_correct_axis_3d = raw_twin('em3d.pole_correct_axis',
+                                cp.RawKernel(_POLE_CORRECT_AXIS_SOURCE, 'pole_correct_axis_3d'),
+                                _pole_correct_axis_host)
 
 
 # Half of the time-centred pole work on a face box [J/m^3]: scale = dt / 2 with the Drude J, 1 / 2 with the Lorentz

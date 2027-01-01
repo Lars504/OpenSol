@@ -7,6 +7,7 @@ from ...core.backend import array_module_of, cp
 from ...core.constants import DTYPE, EPS0, MU0
 from ...core.kernels import axis_first_reduce, twin
 from ..em.harmonic_fdtd import HarmonicAccumulatorBase, harmonic_frequencies, shared_pulse, spectrum_normalization
+from ..em.materials import AxisPole, poles_along
 from ..em.yee_grid import lower_face_partner
 from ..em.monitors import (_IMAG_KERNELS, _REAL_KERNELS, _BoxDFTBatch, _check_frequencies, _dft_phase,
                            _dft_snapshot, _field_sets, dft_sample_interval)
@@ -176,10 +177,18 @@ class HarmonicAccumulator3D(HarmonicAccumulatorBase):
     def absorbed_power(self, physics, cut=None):
         """float32 [W/m^3] time-averaged 1/2 (sigma_e + omega eps0 (-Im chi)) |E|^2 at the selected frequency: the
         engine's (re-quantised) sigma_e table, the continuous chi of the poles, the centre phasors; 0 on PEC cells."""
+        if any(isinstance(region[0], AxisPole) for region in physics.dispersive_regions):
+            total = None
+            for component in COMPONENTS:
+                term = (self._loss_conductivity(physics, cut, component[1]) * DTYPE(0.5)
+                        * (self.xp.abs(self.phasor(component, cut)) ** 2).astype(DTYPE, copy=False))
+                total = term if total is None else total + term
+            return total
         return self._loss_conductivity(physics, cut) * DTYPE(0.5) * self.e_intensity(cut)
 
-    def _loss_conductivity(self, physics, cut):
-        """float32 sigma_e - omega eps0 Im chi [S/m] of the window cells (or one window plane, as phasor)."""
+    def _loss_conductivity(self, physics, cut, axis=None):
+        """float32 sigma_e - omega eps0 Im chi [S/m] of the window cells (or one window plane, as phasor); axis: as E
+        along it sees them (None: every component alike, no AxisPole)."""
         engine = physics.engine
         selection = list(self.window)
         if cut is not None:
@@ -191,14 +200,15 @@ class HarmonicAccumulator3D(HarmonicAccumulatorBase):
         loss = self.xp.where(pec, DTYPE(0.0), engine.table_sigma[ids]).astype(DTYPE)
         omega = self.omega
         grid_shape = engine.material_id.shape
-        for pole, box, mask in physics.dispersive_regions:
+        regions = physics.dispersive_regions if axis is None else poles_along(physics.dispersive_regions, axis)
+        for pole, box, mask in regions:
             weight = -omega * EPS0 * complex(pole.susceptibility(omega)).imag
             if weight == 0.0:
                 continue
             target, source = [], []
-            for axis, wanted in enumerate(selection):
-                box_start = box[axis].start or 0
-                box_stop = grid_shape[axis] if box[axis].stop is None else box[axis].stop
+            for index, wanted in enumerate(selection):
+                box_start = box[index].start or 0
+                box_stop = grid_shape[index] if box[index].stop is None else box[index].stop
                 if isinstance(wanted, int):
                     if not box_start <= wanted < box_stop:
                         break

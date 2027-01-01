@@ -335,10 +335,12 @@ def _pole_reference(membership, shares, fields, box_ints, cb, drive_args):
 
 
 def _check_pole_kernels(_results):
-    """pole_drive_3d (Lorentz) + pole_correct_3d against _pole_reference (cb from box_face_cb_3d, the stored path) on
-    the cpu twins and, with a usable GPU, the CUDA kernels; worst error relative to each array's peak."""
+    """pole_drive_3d (Lorentz) + pole_correct_3d, and the pole_*_axis_3d kernels of a pole along one axis launched for
+    each of the three, against _pole_reference (cb from box_face_cb_3d, the stored path) on the cpu twins and, with a
+    usable GPU, the CUDA kernels; worst error relative to each array's peak."""
     from ...core.backend import cp, gpu_available, to_host
-    from .kernels3d import box_face_cb_3d, launch, pole_correct_3d, pole_drive_3d
+    from .kernels3d import (box_face_cb_3d, launch, pole_correct_3d, pole_correct_axis_3d, pole_drive_3d,
+                            pole_drive_axis_3d)
     drive_args = (np.float32(-0.02), np.float32(0.05), np.float32(3e-12), np.float32(5e16))
     errors = {}
     backends = (('cpu', np), ('gpu', cp)) if gpu_available() else (('cpu', np),)
@@ -355,19 +357,31 @@ def _check_pole_kernels(_results):
                 box_face_cb_3d(grid, block, (out, np.int32(component), *args[14:20], *args[:14], *args[20:]))
                 cb.append(to_host(out))
             expected = _pole_reference(membership, shares, fields, box_ints, cb, drive_args)
-            e_fields = [xp.asarray(field) for field in fields]
-            states = [xp.zeros(box, dtype=np.float32) for _ in range(6)]   # P, dP per component
-            geometry = (xp.asarray(membership), *args[8:14], *box_ints, args[21], args[22])
-            for _ in range(_POLE_STEPS):
-                pole_drive_3d(grid, block, (*states, *e_fields, *geometry, *drive_args[:3], np.int32(1)))
-                pole_correct_3d(grid, block, (*e_fields, *states[3:], *args, drive_args[3]))
-            measured = ([to_host(state) for state in states[:3]], [to_host(state) for state in states[3:]],
-                        [to_host(field) for field in e_fields])
-            tag = backend + ' periodic ' + ''.join(str(flag) for flag in periodic)
-            for name, values, references in zip(('P', 'dP', 'E'), measured, expected):
-                peak = max(float(np.max(np.abs(reference))) for reference in references)
-                errors[tag + ' ' + name] = max(float(np.max(np.abs(value - reference)))
-                                               for value, reference in zip(values, references)) / max(peak, 1e-30)
+            member, grid_ints = xp.asarray(membership), (*box_ints, args[21], args[22])
+            for one_axis in (False, True):
+                e_fields = [xp.array(field) for field in fields]   # a copy: the kernels write into it
+                states = [xp.zeros(box, dtype=np.float32) for _ in range(6)]   # P, dP per component
+                for _ in range(_POLE_STEPS):
+                    if one_axis:
+                        for component in range(3):
+                            state, step, field = states[component], states[component + 3], e_fields[component]
+                            pole_drive_axis_3d(grid, block, (
+                                state, step, field, member, *args[8 + 2 * component:10 + 2 * component], *grid_ints,
+                                *drive_args[:3], np.int32(1), np.int32(component)))
+                            pole_correct_axis_3d(grid, block, (field, step, *args, drive_args[3],
+                                                               np.int32(component)))
+                        continue
+                    pole_drive_3d(grid, block, (*states, *e_fields, member, *args[8:14], *grid_ints, *drive_args[:3],
+                                                np.int32(1)))
+                    pole_correct_3d(grid, block, (*e_fields, *states[3:], *args, drive_args[3]))
+                measured = ([to_host(state) for state in states[:3]], [to_host(state) for state in states[3:]],
+                            [to_host(field) for field in e_fields])
+                tag = (f"{backend}{' one axis' if one_axis else ''} periodic "
+                       + ''.join(str(flag) for flag in periodic))
+                for name, values, references in zip(('P', 'dP', 'E'), measured, expected):
+                    peak = max(float(np.max(np.abs(reference))) for reference in references)
+                    errors[tag + ' ' + name] = max(float(np.max(np.abs(value - reference)))
+                                                   for value, reference in zip(values, references)) / max(peak, 1e-30)
     measured = max(errors.values())
     return {'measured': measured, 'expected': 0.0, 'error': measured, 'tolerance': _POLE_TOLERANCE,
             'details': errors}
@@ -431,7 +445,8 @@ MATERIAL_CASES = (
                      'weights from a uint8 membership box and cb from the material index, against the former per-cell '
                      f'path (stored float32 weights wl m + wu m_hi, stored cb of box_face_cb_3d) for {_POLE_STEPS} '
                      f'steps on a random {_POLE_GRID[0]} x {_POLE_GRID[1]} x {_POLE_GRID[2]} grid with PEC ids and a '
-                     'box reaching the hi x end and spanning y, periodic sets none and x, y; cpu twins and, with a '
+                     'box reaching the hi x end and spanning y, periodic sets none and x, y; the same for '
+                     'the kernels of a pole along one axis, launched per axis; cpu twins and, with a '
                      'usable GPU, the CUDA kernels. error = the worst max |kernel - reference| of P, dP, E relative to '
                      f'its peak, tolerance {_POLE_TOLERANCE:g}.'),
         specs=lambda: {}, check=_check_pole_kernels, backends=('cpu', 'gpu')),

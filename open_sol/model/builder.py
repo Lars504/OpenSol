@@ -1572,10 +1572,10 @@ def _create_coupling(ctx, coupling_spec):
 
 
 def _evaluate_pole(ctx, pole):
-    """Dispersion dict with every value except 'model' evaluated to a float."""
+    """Dispersion dict with every value except the texts 'model' and 'axis' evaluated to a float."""
     if not isinstance(pole, dict) or not isinstance(pole.get('model'), str):
         raise ValueError(f"dispersion entries must be dicts with a 'model' name, got {pole!r}")
-    return {key: value if key == 'model' else _named_evaluation(f"{pole['model']} {key}",
+    return {key: value if key in ('model', 'axis') else _named_evaluation(f"{pole['model']} {key}",
                                                                  lambda value=value: ctx.eval_scalar(value))
             for key, value in pole.items()}
 

@@ -30,7 +30,8 @@ def unset_value_issues(vctx, physics_spec, physics_type, settings_values, painte
             if any(properties.get(name) is not None for name in entry.instead):
                 continue
             missing = [array for array in arrays
-                       if array_owner(array, physics_type.material_properties, properties) is None]
+                       if array_owner(array, physics_type.material_properties, properties) is None
+                       and not (entry.supplied is not None and entry.supplied(poles, array))]
             if not missing:
                 held.append((material, properties, poles))
             elif entry.concerns is None or entry.concerns(vctx, material, properties, poles):

@@ -160,6 +160,15 @@ def _library_spec(features):
     return spec
 
 
+def _extraordinary_axes(material, optical):
+    """Axes of a library entry with a permittivity of their own: in its optical dict, or the one whose poles differ."""
+    from ..em.materials import POLE_AXES, AxisPole
+    if not any(isinstance(pole, AxisPole) for pole in material.em or ()):
+        return [axis for axis in POLE_AXES if f'eps_{axis}{axis}' in optical]
+    poles = {axis: [entry.pole for entry in material.em if entry.axis == axis] for axis in POLE_AXES}
+    return [axis for axis in POLE_AXES if all(poles[axis] != poles[other] for other in POLE_AXES if other != axis)]
+
+
 def _library_entries(violations):
     """Every nonlinear entry: a known class and its coefficients, plausible sizes, an index that fits the entry and an
     optic axis exactly where the optical data are uniaxial. Returns the names with data."""
@@ -179,7 +188,7 @@ def _library_entries(violations):
             largest = max(abs(value) for value in data.chi2.coefficients.values())
             if not (1e-13 < largest < 1e-9 and 0.2e-6 < data.chi2.wavelength < 20e-6):
                 violations.append(f'{name}: implausible d {largest} m/V or wavelength {data.chi2.wavelength} m')
-            axes = [axis for axis in 'xyz' if f'eps_{axis}{axis}' in optical]
+            axes = _extraordinary_axes(material, optical)
             if (data.chi2.optic_axis or None) != (axes[0] if axes else None):
                 violations.append(f'{name}: optic axis {data.chi2.optic_axis!r}, permittivity set along {axes}')
         if data.chi3 is not None:

@@ -26,7 +26,7 @@ from ...core.wavelengths import wavelength_label
 from ..em.adjoint import EpsSensitivity
 from ..em.boundaries import WALL_SIGNS, BCType, MIRROR_TYPES, solver_boundary_config
 from ...core.design_density import DesignRegion, paint_regions
-from ..em.materials import DrudePole, LorentzPole, register_em_arrays
+from ..em.materials import AxisPole, check_pole, poles_along, register_em_arrays
 from ..em.mode_ports import PortLine
 from ..em.operators import check_zero_bloch
 from ..em.placement import PERMITTIVITY_ARRAYS
@@ -691,8 +691,7 @@ class EMEPhysics(EMEBase):
     def add_dispersive(self, pole, mask):
         """Record a Drude / Lorentz pole on a run-backend bool cell mask (None = everywhere); its chi(omega) joins every
         solve."""
-        if not isinstance(pole, (DrudePole, LorentzPole)):
-            raise TypeError(f'add_dispersive needs a DrudePole or LorentzPole, got {type(pole).__name__}')
+        check_pole(pole)
         if mask is not None:
             check_backend_array(mask, self._zeros.shape, np.bool_, 'Pole mask', xp=self.domain.xp)
         record_dispersive_region(self.dispersive_regions, pole, mask)
@@ -834,11 +833,11 @@ class EMEPhysics(EMEBase):
         region[box] = to_host(mask)
         return region
 
-    def _loss(self, omega):
-        """Host float64 (nx, ny) -Im eps_c(omega) = sigma_e / (omega eps0) - sum Im chi_pole on its region; 0 on PEC
-        cells (as 3D _layer_loss: a lossy material painted under a PEC region absorbs nothing)."""
+    def _loss(self, omega, axis):
+        """Host float64 (nx, ny) -Im eps_c(omega) for E along `axis` = sigma_e / (omega eps0) - sum Im chi_pole on its
+        region; 0 on PEC cells (as 3D _layer_loss: a lossy material painted under a PEC region absorbs nothing)."""
         loss = to_host(self.domain.materials.sigma_e).astype(np.float64) / (float(omega) * EPS0)
-        for pole, box, mask in self.dispersive_regions:
+        for pole, box, mask in poles_along(self.dispersive_regions, axis):
             loss -= complex(pole.susceptibility(float(omega))).imag * self._pole_region(box, mask)
         if self.pec_cells is not None:
             loss[to_host(self.pec_cells).astype(bool)] = 0.0
@@ -896,7 +895,10 @@ class EMEPhysics(EMEBase):
         shape = self._zeros.shape
         out_of_plane = np.zeros(shape, dtype=np.complex128)
         in_plane = np.zeros(shape, dtype=np.float64)
-        e_mean = np.zeros(shape, dtype=np.float64)
+        # cell means of |E|^2 per E axis whose loss differs: one for all, or hz with an AxisPole the two in-plane ones
+        split = self.polarization == 'hz' and any(isinstance(region[0], AxisPole) for region in self.dispersive_regions)
+        loss_axes = (self.line_axis, self.propagation_axis) if split else ('z' if self.polarization == 'ez' else 'x',)
+        e_means = [np.zeros(shape, dtype=np.float64) for _ in loss_axes]
         solve_range = None
         for index, section in enumerate(self.sections):
             port, line, face_scale, modes = self._section_modes(section, omega, previous_cache, cache, counts,
@@ -904,17 +906,19 @@ class EMEPhysics(EMEBase):
             forward, backward = cascade.section_amplitudes(index, face, incident)
             n_slices = section.n_slices
             positions, _ = gauss_positions(widths[section.first_slice:section.first_slice + n_slices])
-            u_points, in_plane_points = section_fields(line, modes, forward, backward, positions, section.length,
-                                                       omega, face_scale)
-            e_points = np.abs(u_points) ** 2 if self.polarization == 'ez' else in_plane_points
-            values = (u_points[n_slices:2 * n_slices], in_plane_points[n_slices:2 * n_slices], gauss_mean(e_points))
+            u_points, *parts = section_fields(line, modes, forward, backward, positions, section.length, omega,
+                                              face_scale, split=split)
+            in_plane_points = parts[0] + parts[1] if split else parts[0]
+            e_points = [np.abs(u_points) ** 2] if self.polarization == 'ez' else parts
+            values = (u_points[n_slices:2 * n_slices], in_plane_points[n_slices:2 * n_slices],
+                      *(gauss_mean(points) for points in e_points))
             slices = slice(section.first_slice, section.first_slice + n_slices)
             cells = slice(*port.solve_range)
             index_tuple = (slices, cells) if self.propagation_axis == 'x' else (cells, slices)
-            for array, value in zip((out_of_plane, in_plane, e_mean), values):
+            for array, value in zip((out_of_plane, in_plane, *e_means), values):
                 array[index_tuple] = value if self.propagation_axis == 'x' else value.T
             solve_range = port.solve_range
-        self._fill_wall_cells((out_of_plane,), (in_plane, e_mean), solve_range)
+        self._fill_wall_cells((out_of_plane,), (in_plane, *e_means), solve_range)
         values = {'re': out_of_plane.real, 'im': out_of_plane.imag}
         if self.polarization == 'ez':
             values.update(e_intensity=np.abs(out_of_plane) ** 2, h_abs=np.sqrt(in_plane))
@@ -923,9 +927,10 @@ class EMEPhysics(EMEBase):
         xp = self.domain.xp   # one host-to-device copy per array on the gpu
         for name, array in self.field_arrays.items():
             array[...] = xp.asarray(values[name], dtype=DTYPE)
-        loss = self._loss(omega)
-        if np.any(loss != 0.0):
-            self.q_abs[...] = xp.asarray(0.5 * float(omega) * EPS0 * loss * e_mean, dtype=DTYPE)
+        losses = [self._loss(omega, axis) for axis in loss_axes]
+        if any(np.any(loss != 0.0) for loss in losses):
+            self.q_abs[...] = xp.asarray(sum(0.5 * float(omega) * EPS0 * loss * e_mean
+                                             for loss, e_mean in zip(losses, e_means)), dtype=DTYPE)
         else:
             self.q_abs.fill(0)
 

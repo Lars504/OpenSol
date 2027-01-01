@@ -14,7 +14,7 @@ from ...core.model_check import model_check_of
 from ...core.solver_base import PhysicsSolver
 from ...solvers.explicit_kernels import SPECTRUM_PRECISIONS
 from ..em import _make_temporal, _pole_label, _pole_step_term, _resolve_frequencies, _resolve_frequency
-from ..em.materials import DrudePole, LorentzPole, material_state
+from ..em.materials import POLE_AXES, AxisPole, material_state
 from ..em.monitors import NONLINEAR_HARMONIC_ORDER, dft_sample_interval
 from .boundaries3d import AXES, solver_boundary_config_3d
 from .conformal_pec3d import STABILITY_BAND_CELLS, build_conformal_pec_3d
@@ -104,26 +104,28 @@ def complex_cell_materials(materials, omega, pole_regions) -> tuple:
     """([eps_x, eps_y, eps_z] host complex128 = background - j sigma_e / (omega eps0) + chi of each pole on its region,
     the host float64 backgrounds (axis_permittivity: eps_r where eps_xx / eps_yy are not allocated), host complex128 mu
     - j sigma_m / (omega mu0)) of em_fdfd_3d cells or elements; pole_regions = [(pole, index of its region (window
-    slices or Ellipsis), its mask)]."""
+    slices or Ellipsis), its mask)], an AxisPole joining its own component alone."""
     allocated = materials.property_names()
 
     def host(name):
         return np.asarray(to_host(getattr(materials, name)), dtype=np.float64)
 
     common = -1j * host('sigma_e') / (omega * EPS0)   # common to the three components
+    along = {}   # component -> chi of the poles acting along its axis only
     for pole, index, mask in pole_regions:
+        if isinstance(pole, AxisPole):
+            own = along.setdefault(POLE_AXES.index(pole.axis), np.zeros_like(common))
+            own[index] += complex(pole.pole.susceptibility(omega)) * np.asarray(to_host(mask), dtype=np.float64)
+            continue
         common[index] += complex(pole.susceptibility(omega)) * np.asarray(to_host(mask), dtype=np.float64)
     backgrounds = [np.asarray(to_host(axis_permittivity(materials, axis)), dtype=np.float64) for axis in range(3)]
     mu = host('mu_r').astype(np.complex128)
     if 'sigma_m' in allocated:
         mu -= 1j * host('sigma_m') / (omega * MU0)
-    return [background + common for background in backgrounds], backgrounds, mu
-
-
-def check_pole(pole):
-    """TypeError unless pole is a DrudePole or LorentzPole."""
-    if not isinstance(pole, (DrudePole, LorentzPole)):
-        raise TypeError(f'add_dispersive needs a DrudePole or LorentzPole, got {type(pole).__name__}')
+    cell_eps = [background + common for background in backgrounds]
+    for axis, own in along.items():
+        cell_eps[axis] += own
+    return cell_eps, backgrounds, mu
 
 
 class _EngineState(Mapping):
@@ -282,11 +284,19 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
                 monitor.sample_interval = interval
 
     def _pole_terms(self):
-        """[(engine pole region, summed leap-frog pole term of its poles)] of the dispersive regions."""
+        """[(engine pole region, summed leap-frog pole term of its poles: one number, or a triple per component with an
+        AxisPole)] of the dispersive regions."""
         pole_terms = {}   # id(region) -> (region, summed term)
         for pole, _, mask in self.dispersive_regions:
             region = self.engine.region_by_mask[id(mask)]
             previous = pole_terms.get(id(region), (region, 0.0))[1]
+            if isinstance(pole, AxisPole) or isinstance(previous, tuple):
+                before = previous if isinstance(previous, tuple) else (previous,) * 3
+                plain, axes = (pole.pole, (pole.axis,)) if isinstance(pole, AxisPole) else (pole, POLE_AXES)
+                term = _pole_step_term(plain, self.engine.dt)
+                pole_terms[id(region)] = (region, tuple(value + (term if axis in axes else 0.0)
+                                                        for axis, value in zip(POLE_AXES, before)))
+                continue
             pole_terms[id(region)] = (region, previous + _pole_step_term(pole, self.engine.dt))
         return list(pole_terms.values())
 
@@ -383,7 +393,7 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         """Rebuild the material index and recalibrate the sources; returns a note per array newly re-quantised."""
         engine = self.engine
         if engine.nonlinear is not None:
-            engine.nonlinear.pole_term = max((term for _, term in self._pole_terms()), default=0.0)
+            engine.nonlinear.pole_term = max((np.max(term) for _, term in self._pole_terms()), default=0.0)
         engine.rebuild_materials()
         refuse_tensor_faces(self)
         if engine.coupled_shear and engine.tensor_update is not None:   # arrives after finalize judged the time step
@@ -629,7 +639,8 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
 
     # ---- materials ----
     def add_dispersive(self, pole, window, mask):
-        """Drude / Lorentz pole on the cropped bool mask of window (the permittivity arrays are its background)."""
+        """Drude / Lorentz pole (AxisPole: of one component) on the cropped bool mask of window (the permittivity
+        arrays are its background)."""
         self.engine.add_pole(pole, window, mask)
         self.dispersive_regions.append((pole, window, mask))
 
@@ -701,7 +712,8 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
 
     def _conformal_stability_cells(self, box):
         """(eps margin, mu_r) host float64 arrays of the grid box: min(eps_xx, eps_yy, eps_zz) minus the pole term on
-        the cells a pole region covers (engine.stability_issue's rule) and mu_r; scale the conformal floor's limit."""
+        the cells a pole region covers (engine.stability_issue's rule; the largest of a per-component term) and mu_r;
+        scale the conformal floor's limit."""
         engine = self.engine
         xp = engine.xp
         ids = engine.material_id[box]
@@ -719,7 +731,7 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
             covered = np.asarray(to_host(region_weight > 0), dtype=bool)
             in_box = tuple(slice(cells.start - box_cells.start, cells.stop - box_cells.start)
                            for cells, box_cells in zip(overlap, box))
-            eps_margin[in_box] -= np.where(covered, pole_term, 0.0)
+            eps_margin[in_box] -= np.where(covered, np.max(pole_term), 0.0)
         return eps_margin, mu_cells
 
     def _conformal_pec_note(self):

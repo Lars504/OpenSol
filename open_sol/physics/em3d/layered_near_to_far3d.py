@@ -19,6 +19,7 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import C0, EPS0, ETA0, MU0
 from ...core.model_check import model_check_of
+from ..em.materials import POLE_AXES, AxisPole, poles_along
 from ..em.results import _per_cw, shared_waveform_spectrum
 from .boundaries3d import AXES
 from .fem_far_field3d import theta_phi_grid
@@ -80,6 +81,11 @@ class _GridMedia:
         mu = self._mu[ids] - 1j * self._sigma_m[ids] / (omega * MU0)
         for bit, (_, _, poles) in enumerate(self.masks):
             inside = (codes >> (_POLE_SHIFT + bit)) & 1 == 1
+            if any(isinstance(pole, AxisPole) for pole in poles):
+                for column, axis in enumerate(POLE_AXES):
+                    eps[inside, column] += sum(complex(pole.susceptibility(omega))
+                                               for pole, in poles_along([(pole,) for pole in poles], axis))
+                continue
             eps[inside] += sum(complex(pole.susceptibility(omega)) for pole in poles)
         metal = self._eps[ids, 2] < 0.0
         eps[metal], mu[metal] = PEC_PERMITTIVITY, 1.0

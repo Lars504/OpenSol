@@ -14,6 +14,7 @@ from ...core.sources import (
 )
 from ...core.step_tables import half_step_times
 from .dispersion import complex_permittivity
+from .materials import poles_along
 from .yee_grid import grid_cell_widths, sheet_launch_factor
 
 __all__ = [
@@ -712,15 +713,16 @@ class SheetCurrentCalibration:
         self.normal_spacing = float(normal_spacing)
         self.omega = _carrier_angular_frequency(source.temporal)
 
-    def _row_permittivity(self, row, cell_eps, materials):
+    def _row_permittivity(self, row, cell_eps, materials, axis):
         source = self.source
         return _line_cell_permittivity(source.axis, row, source.span, cell_eps, materials.sigma_e,
-                                       self.physics.dispersive_regions, self.omega, xp=self.physics.domain.xp)
+                                       poles_along(self.physics.dispersive_regions, axis), self.omega,
+                                       xp=self.physics.domain.xp)
 
     def apply(self, engine, materials):
         source = self.source
         if not isinstance(source, TangentialSheetCurrentSource):
-            cb_line, line_eps = engine.cb, self._row_permittivity(source.position, materials.eps_r, materials)
+            cb_line, line_eps = engine.cb, self._row_permittivity(source.position, materials.eps_r, materials, 'z')
         else:
             if source.component == 'ex':
                 cb_line, cell_eps = engine.cb_x, materials.eps_xx
@@ -731,8 +733,8 @@ class SheetCurrentCalibration:
             normal_widths = grid_cell_widths(self.physics.domain.grid)[1 if source.axis == 'x' else 0]
             lower_row, upper_row = source.position, (source.position + 1) % normal_widths.size
             lower_width, upper_width = float(normal_widths[lower_row]), float(normal_widths[upper_row])
-            line_eps = (self._row_permittivity(lower_row, cell_eps, materials) * lower_width
-                        + self._row_permittivity(upper_row, cell_eps, materials) * upper_width
+            line_eps = (self._row_permittivity(lower_row, cell_eps, materials, source.component[1]) * lower_width
+                        + self._row_permittivity(upper_row, cell_eps, materials, source.component[1]) * upper_width
                         ) / (lower_width + upper_width)
         xp = engine.xp   # asarray: a parked (host) array's line moves (MaterialGrid.park)
         admittance = _sheet_admittance(line_eps, xp.asarray(source.target_line(materials.mu_r)),

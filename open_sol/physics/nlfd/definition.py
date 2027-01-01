@@ -1784,7 +1784,7 @@ EM_FDFD_NONLINEAR = PhysicsType(
               *(_channel_feature_type(name) for name in _CHANNEL_FEATURE_NAMES)),
     material_properties=_MATERIAL_PROPERTIES,
     unset_values=em_unset_values(_MATERIAL_PROPERTIES, _SLOT_ARRAYS, ('pec_domain', 'design_region'),
-                                 wavelengths=_channel_wavelengths),
+                                 wavelengths=_channel_wavelengths, converted=_channel_wavelengths),
     material_schema=EM_MATERIAL_SCHEMAS['modes'],
     state_fields=tuple(_Q_ABS_INFO if name == 'q_abs' else replace(NONLINEAR_FIELD_INFOS[name], primary=False)
                        for name in _STATE_FIELD_NAMES),
