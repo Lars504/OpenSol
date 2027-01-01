@@ -2,6 +2,8 @@
 cascade or the pump-depleted iteration (Picard with Anderson mixing, or Newton-Krylov), the nonlinear sources, the
 fields and the cascade adjoint, built by its memory estimator over the labels of the items it books; the run-time item
 labels of its recipe. Pure Python (GUI-thread safe)."""
+from dataclasses import replace
+
 from ...core.solve_method import MethodStep, SolveMethod
 from ...solvers.direct_estimates import time_item_labels
 from ...solvers.solve_steps import direct_solve_steps, recycled_gmres_step
@@ -138,7 +140,8 @@ def nonlinear_method(*, channels, order, n_cells, back_end, symmetric, settings,
                      else 'of each channel at every design iteration') if optimization else 'of each channel once'),
         solve_work=(time_item_labels(back_end)['solves'], CHANNEL_SOLVES_ITEM))
     if optimization and recycles:   # a new design at the same wavelengths: the kept factors precondition GMRES
-        steps.append(recycled_gmres_step('linear', occasion='at every design iteration', what="a channel's matrix"))
+        step = recycled_gmres_step('linear', occasion='at every design iteration', what="a channel's matrix")
+        steps.append(step if pump_depleted else replace(step, work=(RECYCLED_ITERATIONS_ITEM,)))
     steps.append(MethodStep(
         'sources', 'Turn the stored fields into nonlinear sources',
         "After each solve the channel's field is stored. Before a generated channel is solved, the media and sheets "

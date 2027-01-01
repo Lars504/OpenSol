@@ -45,10 +45,15 @@ NONLINEAR_OPTICS_GOALS = GoalTable(
      Goal('shg_design', 'Find the shape or the poling that makes the most second harmonic (inverse design)',
           (GoalStep(_PLANAR, (OPTIMIZATION_STUDY,),
                     ('harmonic_channel', 'chi2_medium', 'line_source', 'adjoint_objective', 'design_region',
-                     'poling_design')),),
+                     'poling_design', 'intensity_objective')),),
           '`adjoint_objective` on the harmonic channel is what grows. `design_region` changes the material: set '
           '`design_response` of `chi2_medium` so that empty cells make no harmonic, and `sigma_e_min` and '
-          '`sigma_e_max` where the material absorbs. `poling_design` changes the sign of the crystal only.',
+          '`sigma_e_max` where the material absorbs, or name its two materials (`void_material`, `solid_material`) so '
+          'that each wavelength sees its own index. `extrude_axis` y gives an etched film without floating islands. '
+          '`poling_design` changes the sign of the crystal only. `intensity_objective` rewards the field in an area. '
+          'For resonators set the study to objective_scale log, and to retune resonance when the laser will be tuned '
+          'to the finished device; its q_limit keeps resonances broad while the design is found. A script of your own '
+          'drives the same solver through api.DesignLoop.',
           ('em/nlfd_poling_design_shg',)),
      Goal('ring_heating', 'Heating of a ring by the light in it: thermal shift, thermal triangle, bistability',
           (GoalStep(('em_fdfd_ez', 'heat'), (FREQUENCY_DOMAIN_STUDY,),

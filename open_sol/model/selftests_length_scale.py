@@ -50,17 +50,20 @@ def _stripes(runs, n_y):
 # ---- optimizer ----
 def _check_beam(_results):
     """Svanberg's five-segment cantilever: minimise 0.0624 sum x under sum a_i / x_i^3 <= 1; x_i ~ a_i^(1/4) gives the
-    minimum 0.0624 (sum a_i^(1/4))^(4/3)."""
-    from ..core.mma import MovingAsymptotes
+    minimum 0.0624 (sum a_i^(1/4))^(4/3). Once more with the interior-point iteration alone."""
+    from ..core import mma
     loads = np.array([61.0, 37.0, 19.0, 7.0, 1.0])
     roots = loads ** 0.25
     expected = 0.0624 * float(roots.sum()) ** (4.0 / 3.0)
-    steps = MovingAsymptotes(np.ones(5), np.full(5, 10.0), move=0.5)
-    design = np.full(5, 5.0)
-    for _ in range(_BEAM_ITERATIONS):
-        design = steps.step(design, np.full(5, 0.0624), [float(np.sum(loads / design ** 3)) - 1.0],
-                            -3.0 * loads / design ** 4)
+    designs, newton_steps = [], mma._NEWTON_STEPS
+    for mma._NEWTON_STEPS in (0, newton_steps):   # the last one: the kept setting
+        steps, design = mma.MovingAsymptotes(np.ones(5), np.full(5, 10.0), move=0.5), np.full(5, 5.0)
+        for _ in range(_BEAM_ITERATIONS):
+            design = steps.step(design, np.full(5, 0.0624), [float(np.sum(loads / design ** 3)) - 1.0],
+                                -3.0 * loads / design ** 4)
+        designs.append(design)
     checks = SubChecks()
+    checks.add_relative('weight, interior point', 0.0624 * designs[0].sum(), expected, _BEAM_TOLERANCE)
     checks.add_relative('weight', 0.0624 * design.sum(), expected, _BEAM_TOLERANCE)
     checks.add_bound('constraint', float(np.sum(loads / design ** 3)) - 1.0, _BEAM_TOLERANCE)
     checks.add_error('segments', np.max(np.abs(design / (roots * float(roots.sum()) ** (1.0 / 3.0)) - 1.0)), 1e-2)

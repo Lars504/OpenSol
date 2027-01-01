@@ -19,10 +19,12 @@ from ...core.model_check import model_check_of
 from ...core.solver_base import PhysicsSolver
 from ...solvers.sparse_direct import SparseDirectSolver
 from ..em.boundaries import BCType, solver_boundary_config
+from ..em.design_mixture import region_mixture
 from ..em.harmonic import cell_permittivity
 from ..em.placement import PERMITTIVITY_ARRAYS, PERMITTIVITY_SLOTS, sheet_line
-from ..em.adjoint import is_objective
+from ..em.adjoint import is_objective, objectives_unit
 from ...core.design_density import paint_regions
+from ..em.resonance_tuning import has_objective, objective_value, omega_window, solve_at_peak
 from ..em.solvers.fdfd_2d import FDFDPhysics
 from ..em.yee_grid import grid_cell_widths
 from .absorption import absorbed_power_density, carrier_density, raman_exchange
@@ -143,6 +145,7 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         self.free_carriers = None     # sources.FreeCarriers (pump_depleted with a chi(3) carrier model)
         self.linearization = None     # sources.NewtonLinearization (pump_depleted newton)
         self.power_sweep = None       # continuation.PowerSweep: solve_nonlinear runs all its points
+        self._tuned_omegas = set()    # input omega the monitors hold after solve_at_resonance
         self._power_scalars = None    # (store versions, scalars) cache
         self._cell_area = None
         self._q_abs_total = None
@@ -550,6 +553,8 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         """optimization study hook: solve the cascade at the current design (channels record their objectives)."""
         if self.power_sweep is not None:
             raise ValueError('optimization: a power sweep has no single solution to optimise; disable power_sweep')
+        for region in self.design_regions:
+            region.objective_unit = self.objective_unit
         self.solve_nonlinear()
         if not self.cascade.converged:
             self.n_unconverged += 1
@@ -557,9 +562,24 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
                                  f"gradient of this design are those of its last iterate, no solution: "
                                  f"{self.cascade.remedy()}")
 
-    def eps_sensitivity(self):
+    @property
+    def objective_unit(self) -> str:
+        """Unit of J, the weighted objectives of every channel (em.adjoint.objectives_unit)."""
+        return objectives_unit([monitor for physics in self.channel_physics for monitor in physics.monitors])
+
+    def set_loss_tangent(self, value):
+        """FDFDPhysics.set_loss_tangent on every channel (the same limit 1 / value on every Q)."""
+        for physics in self.channel_physics:
+            physics.set_loss_tangent(value)
+        self._dirty = True
+
+    def eps_sensitivity(self, channels=None):
         """adjoint.cascade_sensitivity of the channels' objectives at the last solve (undepleted cascade or pump_depleted
-        fixed point), cached until the next solve or objective change."""
+        fixed point), cached until the next solve or objective change; channels: of the objectives on these only (names;
+        not cached)."""
+        if channels is not None:
+            self._sensitivity = None   # the factor gradients of the media become those of this subset
+            return cascade_sensitivity(self, channels)
         objectives = tuple(monitor for physics in self.channel_physics for monitor in physics.monitors
                            if is_objective(monitor))
         key = (tuple(physics.n_solves for physics in self.channel_physics), objectives)
@@ -571,18 +591,71 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
                 self._adjoint_products += self.adjoint_record['gmres_products'] + 2   # + the rhs and gradient sweeps
         return self._sensitivity[1]
 
+    # --- tuning to the resonance of a design (em.resonance_tuning; solver_hooks.ResonanceTunedSolver) ---
+
+    def retune_window(self, half_range, omega=None) -> tuple:
+        """(lowest, nominal, highest) omega of the one input channel (its setting, or `omega`) -+ half_range [m] of
+        wavelength."""
+        if len(self.input_names) != 1:
+            raise ValueError("retune 'resonance' tunes one laser: em_fdfd_nonlinear needs exactly one input channel, "
+                             f"got {', '.join(self.input_names)}")
+        return omega_window(2.0 * math.pi * C0 / (self.reference_omega if omega is None else omega), half_range)
+
+    def set_input_omega(self, omega):
+        """Move the one input channel to omega [rad/s] and every generated channel with it (Bloch k, the reference
+        wavelengths of the media and bounds quoted at reference_omega stay)."""
+        if len(self.input_names) != 1:
+            raise ValueError('set_input_omega needs exactly one input channel')
+        self.channels = type(self.channels)(
+            replace(channel, omega=channel.coefficients[0] * float(omega)) for channel in self.channels)
+        self.store.channels = tuple(self.channels)
+        for channel, physics in zip(self.channels, self.channel_physics):
+            physics.omega = channel.omega
+            physics._mark_system_dirty(omega_only=True)
+        self.mixing = None   # Miller factors and Raman gains depend on the frequencies
+        self._dirty = True
+
+    def solve_at_resonance(self, window, previous=None):
+        """Solve at a peak of J as the input omega moves within the window -> em.resonance_tuning.ResonancePeak
+        (previous: that of the design before, followed; None: the highest); the monitors keep this solve only."""
+        if not any(has_objective(physics) for physics in self.channel_physics):
+            raise ValueError("retune 'resonance' needs an objective with a weight on this physics")
+        tried, harmonics = set(self._tuned_omegas), [channel.coefficients[0] for channel in self.channels]
+
+        def evaluate(omega):
+            tried.add(omega)
+            if omega != self.channels[harmonics.index(1)].omega:
+                self.set_input_omega(omega)
+            self.solve_design()
+            return sum(objective_value(physics) for physics in self.channel_physics)
+        for physics in self.channel_physics:
+            physics._recycle_any_omega = True
+        try:
+            peak = solve_at_peak(evaluate, self.channel_physics, window, previous)
+        finally:
+            present = self.channels[harmonics.index(1)].omega
+            for harmonic, physics in zip(harmonics, self.channel_physics):
+                physics._recycle_any_omega = False
+                physics.forget_solves({harmonic * omega for omega in tried - {present}})
+            self._tuned_omegas = {present}
+        return peak
+
     def add_design_region(self, mask, eps_min, eps_max, initial_density=0.5, filter_radius=0.0, projection_beta=0.0,
-                          projection_eta=0.5, loss=None):
+                          projection_eta=0.5, loss=None, extrude_axis=None, materials=None):
         """Density design region (design.ChiDesignRegion) on a bool (nx, ny) mask (run backend) writing eps into every
-        permittivity array (eps_r, eps_xx, eps_yy: isotropic; loss = (sigma_e at density 0, 1) [S/m]: sigma_e too) and
+        permittivity array (eps_r, eps_xx, eps_yy; loss, materials, extrude_axis: as FDFDPhysics.add_design_region) and
         the strength of the media with a DesignResponse on its cells; ValueError when it overlaps an earlier region."""
         self._check_mask(mask, 'design region mask')
         region = ChiDesignRegion(self, mask, self.permittivity_arrays, eps_min, eps_max,
                                  initial_density=initial_density, filter_radius=filter_radius,
-                                 projection_beta=projection_beta, projection_eta=projection_eta, loss=loss)
+                                 projection_beta=projection_beta, projection_eta=projection_eta,
+                                 extrude_axis=extrude_axis, mixture=region_mixture(
+                                     self.permittivity_arrays, eps_min, eps_max, self.reference_omega, loss, materials))
         if any(region.overlaps(other) for other in self.design_regions):
             raise ValueError('design regions of one physics must not share cells')
         self.design_regions.append(region)
+        for physics in self.channel_physics:
+            physics.adopt_design_poles()
         region.write()
         self.materials_changed(region.array_names)
         if any(medium.design is not None for medium in self.media):

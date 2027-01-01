@@ -14,14 +14,15 @@ from ....core.error_indicators import energy_interpolation_indicator
 from ....core.gpu_memory import format_bytes
 from ....core.model_check import model_check_of
 from ....core.solver_base import PhysicsSolver
-from ..adjoint import (OBJECTIVE_QUANTITIES, EpsSensitivity, FluxObjective, ModePowerObjective, eps_sensitivity,
-                       is_objective)
+from ..adjoint import (OBJECTIVE_QUANTITIES, EpsSensitivity, FieldFunctionObjective, FluxObjective,
+                       IntensityObjective, ModePowerObjective, eps_sensitivity, is_objective, objectives_unit)
 from ....core.cut_cells import union_test
 from ....core.metric import window_metric
 from ..bloch_bands import BlochPencil, live_block, solve_band_diagrams, yee_axis_positions
 from ..boundaries import MIRROR_TYPES, WALL_SIGNS, BCType, solver_boundary_config
 from ..conformal_pec import build_conformal_fdfd
 from ....core.design_density import DesignRegion, paint_regions
+from ..design_mixture import adopt_design_poles, region_mixture
 from ..eigenfrequency import solve_resonances
 from ....solvers.arpack_shift_invert import LDLT_FACTORIZATIONS, ArpackShiftInvertSolver
 from ....solvers.cudss_factor import CudssAccuracyError, is_cudss_factor
@@ -31,7 +32,7 @@ from ....solvers.reduced_basis import ResidualReducedBasis
 from ....solvers.direct_estimates import qr_workspace_bytes, runtime_superlu_sized, size_issue
 from ....solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..fdfd_line_block import LINE_BLOCK_TEXT, WavelengthBatchPlan, fdfd_block_axis, fdfd_layout
-from ..fdfd_monitors import HarmonicFluxMonitor, HarmonicNearToFar, HarmonicProbe
+from ..fdfd_monitors import HarmonicFluxMonitor, HarmonicNearToFar, HarmonicProbe, forget_record
 from ..fdfd_power_balance import harmonic_power_balance, harmonic_source_power, power_balance_skip_reason
 from ..fdfd_ports import HarmonicModeMonitor, ModeSourcePhasor
 from ..fdfd_sources import (ElectricDipolePhasor, FocusedBeamPhasor, MagneticCurrentPhasor, PlaneWavePhasor,
@@ -53,6 +54,7 @@ from ..nonlinear_coupling import ISOTROPY_TOLERANCE, ModeField, ModeWindow, wind
 from ..resonance_budget import StoredEnergyMonitor, interior_window_rows, pencil_budget, port_budget, port_power
 from ..resonance_mode_shape import scalar_grid_shape
 from ..resonance_shifts import MultiShiftResonances
+from ..resonance_tuning import ResonancePeak, has_objective, objective_value, omega_window, solve_at_peak
 from ..sheet_conductivity import ConductingSheet, SheetConductivity
 from ..sources import bloch_line_phase
 from ..subpixel_smoothing import SubpixelSmoothing
@@ -115,7 +117,7 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
     name = 'em'
     _drive_source_type = FocusedBeamPhasor   # focused_beam.FocusedBeamDrive: the beams of the drive contract
     subpixel_smoothing = None   # SubpixelSmoothing of the model-wide switch (set_subpixel_smoothing); ports read it
-    objective_unit = 'W/m'      # J of the adjoint objectives (optimization study labels, design_region result)
+    loss_tangent = 0.0          # artificial uniform loss of the operator (set_loss_tangent)
     # Polar (r, phi) Domains (symmetry 2.16 item 5 / 2.18; model files: definition_polar's rules). x = r - radius_min,
     # y = phi; the metric sits in the A1 ops (operators.yee_operators), so
     # face fields are E_r / E_phi (hz) or H_r / H_phi (ez) under their _x / _y names. Faces: x_lo a pec / pmc wall at
@@ -209,6 +211,8 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
         self._conformal_mask = None
         self._conformal_tests = []
         self.design_regions = []      # design_density.DesignRegion (optimization study; eps written into the arrays)
+        self._design_mixtures = []    # design_mixture.MaterialMixture whose poles dispersive_regions holds
+        self._recycle_any_omega, self._tuned_omegas, self._nominal_omega = False, set(), None   # solve_at_resonance
         self.phase_change_media = []  # phase_change.PhaseChangeMedium (eps / sigma_e written into the arrays)
         self.conducting_sheets = []   # sheet_conductivity.ConductingSheet: operator terms + loss, never in the arrays
         self._extra_permittivity = None   # (box | None, ez array | hz (xx, yy)): see set_extra_permittivity
@@ -266,6 +270,7 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
         its size limit) and solve the port modes at omega; finalize_warnings = the ports' warnings plus non-uniform TFSF
         box edges and (hz) port / sheet-source lines on eps_xy cells."""
         self.finalize_warnings = []
+        self.adopt_design_poles()   # those of another physics on this mesh
         if self.port_sweep is not None:
             self.port_sweep.bind()
         self._conformal_arrays()    # built with the model (steady memory), not at the first solve
@@ -935,7 +940,8 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
             self.system = None
             self._face_fields = None
             factorization = self._factorization
-            if factorization is not None and not (factorization.recyclable and self._factored_omega == self.omega):
+            if factorization is not None and not (factorization.recyclable and (self._recycle_any_omega
+                                                                                or self._factored_omega == self.omega)):
                 self._factorization = None
                 if is_cudss_factor(factorization):   # kept for its plan: refactorised in place next
                     self._cudss_previous.keep(factorization)
@@ -1156,7 +1162,8 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
         if transpose and self._transposed_factorization is not None:   # the transpose's LU of this system (the
             return self._checked_transposed_solve(flat_rhs)            # driven LU may have been refactorised into it)
         if self._factorization is not None and not self._factorization_current:
-            initial_guess = self.solution if self.solved_omega == self.omega and not transpose else None
+            near = self._recycle_any_omega or self.solved_omega == self.omega
+            initial_guess = self.solution if near and not transpose else None
             solution, iterations = self.linear_solver.solve_recycled(self._factorization, self.system.operator,
                                                                      flat_rhs, initial_guess, transpose=transpose)
             if solution is not None:
@@ -1367,19 +1374,21 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
                 weight_hi_y_faces = weight_hi_x_faces.copy() if self._wall_rows else weight_hi_x_faces
             self._zero_even_wall_faces(weight_hi_x_faces, weight_hi_y_faces)
             cell_term = k0_squared * cell_eps
+            if self.loss_tangent != 0.0:
+                cell_term *= 1.0 - 1j * self.loss_tangent
             for sheet in self.conducting_sheets:   # diagonal -j omega mu0 sigma_s / w_perp on the line cells
                 cell_term[sheet.line] += k0_squared * sheet.permittivity_change(omega)
             operator = self._helmholtz(ops, weight_hi_x_faces, weight_hi_y_faces, cell_term)
             del cell_term
             operator = self._pin_outer_cells(operator, pec_cells)
             ops = self._drop_e_operators(ops, omega)
-            host_eps = to_host(cell_eps)
+            host_eps, loss_part = self._kept_cells(cell_eps, 'eps_r')
             return HarmonicSystem(
                 polarization='ez', omega=omega, ops=ops, operator=operator, weight_hi_x_faces=weight_hi_x_faces,
                 weight_hi_y_faces=weight_hi_y_faces, cell_eps=host_eps, cell_eps_xx=None, cell_eps_yy=None,
                 cell_mu=to_host(cell_mu), eps_hi_x_faces=None, eps_hi_y_faces=None, pec_cells=pec_cells,
                 periodic_x=periodic_x, periodic_y=periodic_y,
-                loss_eps_imag=(_loss_imaginary_part(cell_eps, host_eps, 'eps_r'),))
+                loss_eps_imag=(loss_part,))
 
         cell_eps_xx = cell_permittivity(materials, 'eps_xx', self.dispersive_regions, omega, xp=xp)
         cell_eps_yy = cell_permittivity(materials, 'eps_yy', self.dispersive_regions, omega, xp=xp)
@@ -1408,6 +1417,12 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
         if self.subpixel_smoothing is not None:   # averaged eps on the interface faces
             self.subpixel_smoothing.add_deltas('faces_y', eps_hi_y_faces, materials, omega)
             self.subpixel_smoothing.add_deltas('faces_x', eps_hi_x_faces, materials, omega)
+        if self.loss_tangent != 0.0:
+            if eta_xy is not None:
+                raise NotImplementedError('FDFDPhysics: an artificial loss tangent (q_limit) with eps_xy / gyration_z '
+                                          'is not supported')
+            eps_hi_x_faces *= 1.0 - 1j * self.loss_tangent
+            eps_hi_y_faces *= 1.0 - 1j * self.loss_tangent
         weight_hi_x_faces = 1.0 / eps_hi_x_faces   # V_x
         weight_hi_y_faces = 1.0 / eps_hi_y_faces   # V_y
         for sheet in self.conducting_sheets:   # tangential face: eps_face - j sigma_s / (omega eps0 w_dual)
@@ -1444,9 +1459,8 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
                         - ops.dy_e @ y_faces_from_x_faces @ ops.dx_h).tocsr()
         operator = self._pin_outer_cells(operator, None)
         ops = self._drop_e_operators(ops, omega)
-        host_eps_xx, host_eps_yy = to_host(cell_eps_xx), to_host(cell_eps_yy)
-        loss_eps_imag = (_loss_imaginary_part(cell_eps_xx, host_eps_xx, 'eps_xx'),
-                         _loss_imaginary_part(cell_eps_yy, host_eps_yy, 'eps_yy'))
+        (host_eps_xx, loss_xx), (host_eps_yy, loss_yy) = (self._kept_cells(cell_eps_xx, 'eps_xx'),
+                                                          self._kept_cells(cell_eps_yy, 'eps_yy'))
         return HarmonicSystem(
             polarization='hz', omega=omega, ops=ops, operator=operator, weight_hi_x_faces=weight_hi_x_faces,
             weight_hi_y_faces=weight_hi_y_faces, cell_eps=None, cell_eps_xx=host_eps_xx, cell_eps_yy=host_eps_yy,
@@ -1454,7 +1468,15 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
             pec_cells=pec_cells,
             periodic_x=periodic_x, periodic_y=periodic_y, off_diagonal=off_diagonal, cell_eps_xy=cell_eps_xy,
             cell_gyration=cell_gyration, face_fractions=face_fractions, cell_area_fractions=cell_area_fractions,
-            loss_eps_imag=loss_eps_imag)
+            loss_eps_imag=(loss_xx, loss_yy))
+
+    def _kept_cells(self, cell_eps, name):
+        """(host copy of the cell eps without an artificial loss: port modes and lines, Im eps of q_abs with it)."""
+        host_eps = to_host(cell_eps)
+        if self.loss_tangent == 0.0:
+            return host_eps, _loss_imaginary_part(cell_eps, host_eps, name)
+        lossy = cell_eps * (1.0 - 1j * self.loss_tangent)
+        return host_eps, _loss_imaginary_part(lossy, to_host(lossy), name)
 
     def _drop_e_operators(self, ops, omega):
         """ops with dx_e / dy_e as matrix-free operators.EDifference (yee_e_differences at omega), also in the omega
@@ -1930,11 +1952,43 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
         if quantity == 'flux':
             normal_axis, line_cell, span_cells, along_widths = flux_line_cells(self.domain, axis, position, span)
             mirror_factor = line_mirror_factor(self.domain, self.boundary_config, normal_axis, span_cells)
-            return self._add_monitor(FluxObjective(normal_axis, line_cell, span_cells, along_widths,
-                                                   self.polarization, weight, mirror_factor))
+            return self.add_objective_monitor(FluxObjective(normal_axis, line_cell, span_cells, along_widths,
+                                                            self.polarization, weight, mirror_factor))
         line_cell, span_cells, label = port_cells(self.domain, axis, position, span, 'Objective')
-        return self._add_monitor(ModePowerObjective(self, axis, line_cell, span_cells, mode_number, label,
-                                                    quantity.rsplit('_', 1)[1], weight))
+        return self.add_objective_monitor(ModePowerObjective(self, axis, line_cell, span_cells, mode_number, label,
+                                                             quantity.rsplit('_', 1)[1], weight))
+
+    def add_intensity_objective(self, cells, weight=1.0, label='Intensity objective'):
+        """Objective term weight * integral of |E|^2 dA [V^2] over a bool (nx, ny) mask (adjoint.IntensityObjective)."""
+        self._require_cartesian('add_intensity_objective')
+        return self.add_objective_monitor(IntensityObjective(self, cells, weight, label))
+
+    def add_field_objective(self, function, unit='', label='Field objective'):
+        """An objective given by a Python function of the fields and its derivative (adjoint.FieldFunctionObjective)."""
+        return self.add_objective_monitor(FieldFunctionObjective(self, function, unit, label))
+
+    def add_objective_monitor(self, objective):
+        """Keep an objective (adjoint.is_objective) and label the design regions with the unit of J."""
+        self._add_monitor(objective)
+        for region in self.design_regions:
+            region.objective_unit = self.objective_unit
+        return objective
+
+    @property
+    def objective_unit(self) -> str:
+        """Unit of J (optimization study labels, design_region result)."""
+        return objectives_unit(self.monitors)
+
+    def set_loss_tangent(self, value):
+        """Artificial uniform loss: the operator holds (1 - j value) times every relative permittivity, which adds value
+        to 1 / Q of every resonance (a limit 1 / value on Q); counted in the absorbed power, not in the port modes.
+        0: none."""
+        value = float(value)
+        if not (math.isfinite(value) and value >= 0.0):
+            raise ValueError(f'loss tangent must be finite and >= 0, got {value!r}')
+        if value != self.loss_tangent:
+            self.loss_tangent = value
+            self._mark_system_dirty(ports=False)
 
     def solve_adjoint(self, flat_rhs):
         """x of operator^T x = flat_rhs (unconjugated) for the system of the last solve, on its factorisation (SuperLU
@@ -1950,7 +2004,7 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
     def eps_sensitivity(self):
         """adjoint.EpsSensitivity of the objectives at the last driven solve (one transposed solve, cached per solve and
         objectives; hz also dJ/d eps_xy); zeros without objectives, before a solve or while a resonance is shown."""
-        objectives = self._objectives()
+        objectives = self.objective_monitors()
         if self.selected_resonance is not None or not objectives:
             grid = self.domain.grid
             return EpsSensitivity(0.0, None, {}, self.xp.zeros((grid.nx, grid.ny), dtype=DTYPE))
@@ -1966,7 +2020,7 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
             self._sensitivity = (key, eps_sensitivity(self, self._wall_rows))
         return self._sensitivity[1]
 
-    def _objectives(self) -> tuple:
+    def objective_monitors(self) -> tuple:
         """The objective features among the monitors (adjoint.is_objective), in monitor order."""
         return tuple(monitor for monitor in self.monitors if is_objective(monitor))
 
@@ -1995,7 +2049,7 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
         sensitivity = self._restored_sensitivity
         if sensitivity is None:
             cached = self._sensitivity
-            if cached is None or cached[0] != (self.n_solves, self._objectives()):
+            if cached is None or cached[0] != (self.n_solves, self.objective_monitors()):
                 return None
             sensitivity = cached[1]
         elif sensitivity is _NOT_KEPT:
@@ -2045,18 +2099,59 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
             restore_material_solution(self, state['materials'])
             self._restore_coupled_eps_xy(state['coupled_eps_xy'])
 
+    # --- tuning to the resonance of a design (resonance_tuning.py; solver_hooks.ResonanceTunedSolver) ---
+
+    def retune_window(self, half_range, omega=None) -> tuple:
+        """(lowest, nominal, highest) omega of the wavelength setting (or of `omega`) -+ half_range [m]."""
+        if omega is not None:
+            return omega_window(2.0 * math.pi * C0 / omega, half_range)
+        if self._nominal_omega is None:
+            self._nominal_omega = self.omega   # tuned solves move omega
+        return omega_window(2.0 * math.pi * C0 / self._nominal_omega, half_range)
+
+    def solve_at_resonance(self, window, previous=None):
+        """Solve at a peak of the objectives' J within the omega window -> ResonancePeak (previous: that of the design
+        before, followed; None: the highest); the monitors keep this solve only. Without a weighted objective: the
+        nominal omega."""
+        if not has_objective(self):
+            self.solve_harmonic(window[1])
+            return ResonancePeak(window[1], window[-1] - window[0], 1)
+        tried = set(self._tuned_omegas)
+
+        def evaluate(omega):
+            tried.add(omega)
+            self.solve_harmonic(omega)
+            return objective_value(self)
+        self._recycle_any_omega = True   # a factor at a nearby omega preconditions as one of a nearby design does
+        try:
+            peak = solve_at_peak(evaluate, [self], window, previous)
+        finally:
+            self._recycle_any_omega = False
+            self.forget_solves(tried - {self.omega})
+            self._tuned_omegas = {self.omega}
+        return peak
+
+    def forget_solves(self, omegas):
+        """Drop the monitors' records at these omega."""
+        for monitor in self.monitors:
+            for omega in omegas:
+                forget_record(monitor, omega)
+
     # --- design regions (design_density.py, optimization study) ---
 
     def add_design_region(self, mask, eps_min, eps_max, initial_density=0.5, filter_radius=0.0, projection_beta=0.0,
-                          projection_eta=0.5, loss=None):
+                          projection_eta=0.5, loss=None, extrude_axis=None, materials=None):
         """Density design region on the window cells of a bool (nx, ny) mask of the run backend; writes eps_min + rho_bar
         (eps_max - eps_min) of initial_density into the permittivity arrays (ValueError when it overlaps an earlier
-        region); loss = (sigma_e at density 0, at density 1) [S/m] does the same in sigma_e."""
+        region); loss = (sigma_e at density 0, at density 1) [S/m] does the same in sigma_e; materials = two
+        design_mixture.DesignMaterial in place of the numbers; extrude_axis 'x' | 'y': one density per line of cells
+        along it."""
         self._require_cartesian('add_design_region')
         check_backend_array(mask, self._field_re.shape, self.xp.bool_, 'Design region mask', xp=self.xp)
         return self._add_region(DesignRegion(
             self.domain, mask, self.permittivity_arrays, eps_min, eps_max, initial_density, filter_radius,
-            projection_beta, projection_eta, objective_unit=self.objective_unit, loss=loss))
+            projection_beta, projection_eta, objective_unit=self.objective_unit, extrude_axis=extrude_axis,
+            mixture=region_mixture(self.permittivity_arrays, eps_min, eps_max, self.omega, loss, materials)))
 
     def add_shape_region(self, mask, outline, eps_min, eps_max):
         """Design region whose variables are the parameters of a core.shape_map.ShapeOutline on the window cells of a
@@ -2072,9 +2167,15 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
         if any(region.overlaps(other) for other in self.design_regions):
             raise ValueError('design regions of one physics must not share cells')
         self.design_regions.append(region)
+        self.adopt_design_poles()
         region.write()
         self.materials_changed(region.array_names)
         return region
+
+    def adopt_design_poles(self):
+        """Take over the poles of the design regions between two materials on this grid (design_mixture)."""
+        if adopt_design_poles(self, self._design_mixtures):
+            self._mark_system_dirty()
 
     def design_density(self):
         """float32 (nx, ny) projected density rho_bar of every design region, 0 elsewhere (fresh array)."""

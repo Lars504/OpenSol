@@ -32,6 +32,16 @@ def _ascending_wavelength(records, label):
     return np.array(omegas, dtype=np.float64), [records[omega] for omega in omegas]
 
 
+def forget_record(monitor, omega):
+    """Drop what a monitor kept of the solve at omega [rad/s] (a trial of a wavelength search)."""
+    for name in ('_values', '_power', '_face_phasors', '_records'):
+        records = getattr(monitor, name, None)
+        if records is not None:
+            records.pop(float(omega), None)
+            return
+    raise TypeError(f'{type(monitor).__name__} keeps no record per wavelength this function knows')
+
+
 def _stacked_on_host(values):
     """Host numpy stack of per-omega records of the run backend (one transfer on the gpu)."""
     return to_host(array_module_of(values[0]).stack(values))

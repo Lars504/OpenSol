@@ -456,16 +456,28 @@ Maps, filters, widenings and polish: its header.
   step of `definition_bloch_bands.band_sweep_steps` (selftest `solve_flow_teaching`).
 
 ### Adjoint, design regions (`adjoint`, `core/design_density`)
-- A design_region with sigma_e_min / sigma_e_max varies sigma_e with eps (`DesignRegion.loss`): the region sets
-  `materials.loss_designed`, the 2D FDFD adjoints then add `cell_gradients['sigma_e']`, and
-  `DesignRegion.gather_gradient` chains both (never sum `cell_gradients` by hand). Other
-  solvers keep the painted loss in every design cell: their design features warn or refuse (`painted_loss_issues`).
-  Poles are never designed.
+- A design_region with sigma_e_min / sigma_e_max or void_material / solid_material mixes two whole materials
+  (`design_mixture.MaterialMixture`, listed in `materials.design_mixtures`). Each solver puts its poles into
+  `dispersive_regions` as (pole, box, float share) (`adopt_design_poles`): whatever reads that list takes a share as
+  well as a bool mask, and nobody copies it, since each new density rewrites it in place. `mixture_gradient` chains
+  eps, sigma_e and poles at the omega of the solve into `cell_gradients[MIXTURE_GRADIENT]`; only
+  `DesignRegion.gather_gradient` chains `cell_gradients`, never sum them by hand. Other solvers keep the painted loss
+  in every design cell: their design features warn or refuse (`painted_loss_issues`).
+- An objective returns `adjoint_terms` = (J, (index, dJ/du) or None, ((face set, index, dJ/dt), ...)) with
+  dJ = 2 Re(c du). A new one is named in `is_objective`, has a `unit` and keeps its records in `_records`.
+- `loss_tangent` (study setting q_limit) multiplies eps in `_assemble` and the cotangents in adjoint.py. Ports read the
+  eps without it; a new reader of `system.cell_eps` decides which one it needs.
+- `resonance_tuning` solves at trial omega: a monitor class keeps its values per omega under a name that
+  `fdfd_monitors.forget_record` knows, else the trials stay in its results. A factor may belong to another omega while
+  `_recycle_any_omega` is set.
+- The peak of a tuned solve is a maximum of the solved J, never of the model that led there, and is met far tighter than
+  the linewidth suggests (`PEAK_TOLERANCE`): the gradient error grows with the shift of the peak per design change.
+- The survey's model of J is a quadratic form in the fields: a new objective works in it through its `adjoint_terms`.
 - `eps_sensitivity()` is cached until the next `_solve` starts and is zero while a resonance is shown. `solve_adjoint`
   refuses a system reassembled since the last driven solve.
 - Cell gradients stay float64: L-BFGS-B takes differences of them.
 - Held fixed, so missing in the gradient: source calibrations, TFSF and port incident fields, port modes, gyration.
-  Not differentiated: sigma_e, poles, mu_r.
+  Not differentiated: mu_r, and sigma_e and poles outside a mixture.
 - The hz gradient has three parts besides V: the `pin_image_cells` fold, the face fields of the objectives
   (`face_cotangents`) and the summed `face_currents` of the sources. A new term in any of them joins it.
 - nlfd/adjoint chains `objective_cotangents`, `adjoint_source`, `solve_adjoint`, `permittivity_gradients` and

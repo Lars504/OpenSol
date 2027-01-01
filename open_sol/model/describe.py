@@ -1490,8 +1490,9 @@ _RESULTS_NOTES = (
         'that top-level derived, fields and results belong to, or null.',
         'Study-specific keys, present only when that study ran: optimization {iterations, evaluations, design_cells, '
         'objective_initial, objective_final, continuation_stages, robust, scenario_objectives, eta_sensitivities, '
-        'message; edge_sensitivities with a shape_region; with a minimum width / gap length_scale: see that study} '
-        '(optimization); noise_frequencies [Hz] '
+        'message; edge_sensitivities with a shape_region; with a minimum width / gap length_scale; with retune '
+        'scenario_wavelengths and scenario_linewidths {scenario: {physics: m}}; with q_limit q_limit {limit, '
+        'objective_with_loss, objective_without_loss}: see that study} (optimization); noise_frequencies [Hz] '
         '(thermal_noise; quantum_noise: the analysis frequencies; empty unless completed); quantum {features '
         '[{feature, kind, physics}], optical [{physics, mode, ...}], mechanical [{physics, ...}], ...} (quantum_noise; '
         'its quantum stages add entries); n_modes (mode_analysis: mode snapshots); n_resonances '
@@ -2479,6 +2480,15 @@ _RESULTS_NOTES = (
         'NaN = failed}), until finished or the runs are used up; best(), expected_gain, surrogate(). Example: search = '
         "SurrogateSearch({'x': (0, 1)}, 'loss'); rows = search.ask(4); search.tell(rows, {'loss': [f(x) for x, in "
         "rows]}).",
+        'DesignLoop(spec, parameters=None, backend=None, physics=None, log=None): density designs (and shape or poling '
+        'designs) of one em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear physics for an optimiser of your own; a context '
+        'manager. channels (names; a linear physics is one channel, named like the physics), densities (float64, 0 to '
+        '1), set_densities(x), solve(wavelength=None, retune_range=0.0) -> input wavelength [m] (retune_range > 0: at '
+        'the peak of the summed objectives), objectives() -> {channel: J}, gradient(channel=None) -> dJ / d densities '
+        '(None: of the sum), field(channel) -> {ez, hx, hy | hz, ex, ey: complex arrays over positions()}, '
+        "cell_areas(), material_shares(), channel_wavelength(channel), add_objective(channel, function, unit='', "
+        "label='own objective') with function(field) -> (J, {field name: dJ/dfield}), dJ = Re sum(derivative dfield). "
+        'Study settings do not act. Example: examples/em/shg_custom_design_loop.py.',
         'app_page(model, path, points=5, out_dir=None, progress=None, backend=None, max_wall_time=None) -> {path, '
         'runs, n_failed}: run_app over the grid of points values per slider / number input over [min, max] (each '
         'needs both) and every value of a combo / checkbox input (at most 64 runs; run directories out_dir/run_<k>, '
