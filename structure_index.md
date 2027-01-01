@@ -23,33 +23,33 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/: lines 792-796
 - open_sol/physics/acoustics/: lines 798-851
 - open_sol/physics/ale/: lines 853-859
-- open_sol/physics/em/: lines 861-1016
-- open_sol/physics/em/solvers/: lines 1018-1042
-- open_sol/physics/em3d/: lines 1044-1143
-- open_sol/physics/eme/: lines 1145-1166
-- open_sol/physics/fluid/: lines 1168-1199
-- open_sol/physics/heat/: lines 1201-1245
-- open_sol/physics/magnetic/: lines 1247-1413
-- open_sol/physics/mechanics/: lines 1415-1709
-- open_sol/physics/membrane/: lines 1711-1747
-- open_sol/physics/migration/: lines 1749-1757
-- open_sol/physics/moisture/: lines 1759-1767
-- open_sol/physics/nlfd/: lines 1769-1803
-- open_sol/physics/particles/: lines 1805-1813
-- open_sol/physics/pde/: lines 1815-1827
-- open_sol/physics/potential/: lines 1829-1922
-- open_sol/physics/semiconductor/: lines 1924-1996
-- open_sol/physics/species/: lines 1998-2007
-- open_sol/physics/superfluid/: lines 2009-2139
-- open_sol/plane_wave/: lines 2141-2147
-- open_sol/quantum/: lines 2149-2166
-- open_sol/quantum_well/: lines 2168-2175
-- open_sol/rcwa/: lines 2177-2186
-- open_sol/solvers/: lines 2188-2218
-- open_sol/thin_film/: lines 2220-2226
-- open_sol/times_report/: lines 2228-2236
-- open_sol/viz/: lines 2238-2257
-- open_sol/web/: lines 2259-2298
+- open_sol/physics/em/: lines 861-1017
+- open_sol/physics/em/solvers/: lines 1019-1043
+- open_sol/physics/em3d/: lines 1045-1144
+- open_sol/physics/eme/: lines 1146-1167
+- open_sol/physics/fluid/: lines 1169-1200
+- open_sol/physics/heat/: lines 1202-1246
+- open_sol/physics/magnetic/: lines 1248-1414
+- open_sol/physics/mechanics/: lines 1416-1710
+- open_sol/physics/membrane/: lines 1712-1748
+- open_sol/physics/migration/: lines 1750-1758
+- open_sol/physics/moisture/: lines 1760-1768
+- open_sol/physics/nlfd/: lines 1770-1805
+- open_sol/physics/particles/: lines 1807-1815
+- open_sol/physics/pde/: lines 1817-1829
+- open_sol/physics/potential/: lines 1831-1924
+- open_sol/physics/semiconductor/: lines 1926-1998
+- open_sol/physics/species/: lines 2000-2009
+- open_sol/physics/superfluid/: lines 2011-2141
+- open_sol/plane_wave/: lines 2143-2149
+- open_sol/quantum/: lines 2151-2168
+- open_sol/quantum_well/: lines 2170-2177
+- open_sol/rcwa/: lines 2179-2188
+- open_sol/solvers/: lines 2190-2220
+- open_sol/thin_film/: lines 2222-2228
+- open_sol/times_report/: lines 2230-2238
+- open_sol/viz/: lines 2240-2259
+- open_sol/web/: lines 2261-2300
 
 ## open_sol/
 
@@ -896,6 +896,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_resonance.py`: EM resonance_monitor (A6) over the shared row of model.definition_resonance: the ResonanceProbe declarations of the FDTD EM types (em_fdtd_ez / _hz here, em_fdtd_3d through em_resonance_probe), the EM source pulse ends, and register() for ...
 - `definition_sparameters.py`: Model feature 'sparameters' of the mode-port EM types (em_fdfd_ez / _hz, em_fdtd_ez / _hz, em_fdfd_bor, em_fdtd_bor): the S-matrix column of the one mode_source over the named mode_monitor ports, or (the 2D Cartesian types, no source_port) ...
 - `definition_sphere.py`: Model definition of 'em_fdfd_sphere' (spherically symmetric FDFD: the radial equation of each multipole term on a spherical (r, theta) or 1D spherical domain, exact outgoing-wave boundary; spherical_multipoles, solvers/fdfd_sphere) with ...
+- `device_templates.py`: Templates of photonic devices drawn as a cross-section (em_modes): a ridge waveguide, its second harmonic, a ring resonator and the heating of a ring by the light it absorbs; every dimension is a model parameter.
 - `dispersion.py`: Complex permittivity eps(omega) of the FDTD material arrays in the exp(+j omega t) convention (lossy: Im < 0), one component at a time; H_z face values come from yee_grid.face_average of eps, sigma_e and the mask weights.
 - `effective_index.py`: Effective-index (2.5D) collapse of a vertical layer stack (B4): the guided mode of the stack, solved by the A3 slab mode solver on a fine 1D grid across the layers, gives n_eff; a 2D top view then uses eps = n_eff^2
 - `eigenfrequency.py`: A6 eigenfrequency solve of an assembled FDFD system (host numpy / scipy; with an own cuDSS factor the operator applications and the Krylov-Schur basis run on the GPU, cupy inside the solver): shift-invert Arnoldi about the target omega; ...
@@ -1780,6 +1781,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_raman.py`: Raman response of the chi3_medium feature of em_fdfd_nonlinear: its params, the split of the given chi(3) into an instantaneous and a delayed part, and its validation (imported by definition.py; the physics is in raman.py).
 - `definition_sheets.py`: Model features of the NLFD-chi nonlinear sheets: surface_chi2 (isotropic-surface chi_s(2) on the interface of a domain selection) and sheet_nonlinearity (2D-material chi_s(2) / sigma(3) on an axis-aligned line), their validation, memory ...
 - `design.py`: Design variables of the nonlinear media (optimization study): chi(2) / chi(3) media whose strength follows the density of the design regions on their cells, and poling regions whose density is the domain sign of chi(2) media.
+- `device_templates.py`: Template of an etched second-harmonic metasurface: one period of ridges in a nonlinear film under a plane wave, every dimension a model parameter.
 - `iteration.py`: Solve schedules of the NLFD-chi channels: the undepleted rank-ordered cascade, the pump-depleted block Gauss-Seidel fixed point with under-relaxation, Anderson acceleration and source continuation, and the pump-depleted Newton-Krylov solve ...
 - `media.py`: Device bulk media of the NLFD-chi solver: one chi(n) tensor in model axes on the bounding box of its selection, times a per-cell factor (chi(2) poling sign +1 / -1; chi(3) n0^2 of the n2 / beta conversion or 1; 0 outside), plus the ...
 - `media_params.py`: Params and tensor forms shared by the chi2_medium / chi3_medium features of em_fdfd_nonlinear and em_fdfd_3d (tetrahedra): the crystal classes with 'material' (library data) and their labels, the component table of a general chi(3) and the ...
