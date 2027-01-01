@@ -14,7 +14,8 @@ from ...core.harmonic_probe import harmonic_probe_result, phasor_series
 from ...core.mirror import mirror_faces
 from ...core.model_check import reported_elsewhere
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT32_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_counted_lu_bytes,
+                                     FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate,
+                                     host_counted_lu_bytes,
                                      phase_before_items, solver_item, superlu_host_bytes, window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
@@ -33,7 +34,8 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZAT
                                          material_part, merged_materials, on_triangles,
                                          optional_material_param, possible_material_names, reduced_sweep_memory_items,
                                          reports_model_checks, resolved_back_end, reused_sweep,
-                                         scalar_harmonic_build_items, selected_material_data, shown_field_items,
+                                         plain_number, scalar_harmonic_build_items, selected_material_data,
+                                         shown_field_items,
                                          static_state_kept, study_frequencies, superlu_sized, validate_points_inside)
 from ...model.definition_periodic import (lattice_images, periodic_shift_issues, periodic_shift_of,
                                           periodic_shift_param)
@@ -67,7 +69,7 @@ from .definition_transient import (STRETCHING_FACTOR, STRETCHING_OPERATORS, TIME
 from .beam_spot import BEAM_SPOT_COLUMNS, SPOT_RESOLUTION_ELEMENTS, BeamSpotCoupling, beam_spot_host_bytes
 from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE, PLATE_PENALTY
 from .bending_check import judge_bytes
-from .bending_loss import LAYER_REFUSE, LAYER_WARN, LOW_TENSION_SHARE, SLACK_LOSS_REFUSE
+from .bending_loss import LAYER_REFUSE, LAYER_WARN, LOW_TENSION_SHARE, SHIFT_WARN, SLACK_LOSS_REFUSE
 from .resonance_rows import CLAMP_FORCE, CLAMP_Q, TOTAL_Q, clamp_columns, extent_columns
 from .ports import HELD_PORT_ADVICE, HELD_PORT_CONSEQUENCE, PORT_UNIFORM_RTOL, port_result, unfolded_modes
 from .renderer import MEMBRANE_FIELD_INFOS, STATE_FIELD_NAMES, shown_label
@@ -267,7 +269,10 @@ _TENSION_HELP = (
     'x and y, a coupled stress) is read at the element centres and solved as a second-order polynomial per element '
     'through the values of the neighbours of the same material; it jumps at material borders only (draw a step as an '
     'object with its own material). PML ring: one value per element. Bloch cell: a tension that does not continue across '
-    'the periodic sides gives a warning; the solid of a coupled tension must be periodic there too.')
+    'the periodic sides gives a warning; the solid of a coupled tension must be periodic there too. Free edge: '
+    'nothing pulls across it in a real film, so a typed tension that does gives a warning (any face or outline with a '
+    'feature counts as held): a film with free sides or holes takes its tension from solid_mechanics, a ribbon along '
+    'x only tension_xx, (1 - nu) x film stress x thickness.')
 _MATERIAL_PROPERTIES = (
     _material_property('tension', 'Tension', 'N/m', None, _TENSION_HELP,
                        'Pulling force per width of the film: film stress times thickness.\n\n'
@@ -398,13 +403,17 @@ _MATERIAL_PROPERTIES = (
                        'on. For 1D models and for 2D films pulled in every direction, held all round or periodic, with '
                        'round holes at most: no fine mesh at the clamps is needed, which pays where the film is '
                        'hundreds of sqrt(D / T) wide. The frequencies miss the bending: too low by about 2 sqrt(D / T) / '
-                       'L between clamps L apart (50 nm, 1 GPa: 0.5 % at 100 um). Not for a 2D ribbon, string or '
+                       'L between clamps L apart (50 nm, 1 GPa: 0.5 % at 100 um); an eigenfrequency study estimates that '
+                       f'from the modes and warns above {100.0 * SHIFT_WARN:g} % (also without this property, where the material '
+                       'sets youngs_modulus with the Poisson ratio and its thickness follows from a coupled solid, from '
+                       'sheet_youngs_modulus or from areal_density / rho). Not for a 2D ribbon, string or '
                        'trampoline with free sides, whether its tension is typed or comes from a solid: nothing pulls it '
                        'across, so without bending it is a set of strings side by side, whose modes mix at will (a ribbon '
                        '200 um x 4 um: Q 8e4 and 15 among the modes near the true one, where the plate has 3.7e6); such '
                        'resonances are refused: set bending_stiffness, or use a 1D model with ribbon_width. One tension '
                        'typed for both directions hides this: it pulls across the free sides, which no released ribbon '
-                       'feels (frequencies 1 / sqrt(1 - nu) too high, no twisting modes among the low ones). '
+                       'feels (frequencies 1 / sqrt(1 - nu) too high, no twisting modes among the low ones; the run '
+                       'warns). '
                        'Needs discretization quadratic, and tension across every clamped edge (without one there is '
                        'no thin edge layer: an error). A tension that varies is followed inside the elements; where it is '
                        'close to 0 the film rule fails (see bending_loss_factor). Not together with bending_stiffness '
@@ -1212,6 +1221,15 @@ def _material_issues(vctx, physics_spec, path, one_d):
     return issues
 
 
+def _rise_known(context) -> bool:
+    """A film without plate elements whose materials tell its bending stiffness (MembraneBase.film_rigidity; estimates)."""
+    return not _plate(context) and bool(
+        context.material_sets(FILM_BENDING_ARRAY)
+        or context.material_sets('youngs_modulus') and (
+            context.material_sets(SHEET_MODULUS_ARRAY) or context.material_sets('rho')
+            or any(coupling.type == 'solid_membrane_tension' for coupling in context.spec.couplings)))
+
+
 def _materials_setting(vctx, name) -> list:
     """Names of the spec materials whose effective properties set `name` (any value, any selection: as
     meshing.optional_material_arrays, which allocates the array the solver reads as present)."""
@@ -1581,6 +1599,23 @@ def _sweep_issues(vctx, physics_spec, settings_values, path) -> list:
 
 
 # ---- physics factory callbacks ----
+def _film_elasticity(properties, parameters):
+    """MembraneBase.film_elasticity of a material: (E, nu, thickness or None, where it comes from); None without E."""
+    def number(name):
+        value = plain_number(properties.get(name), parameters)
+        return value if value is not None and math.isfinite(value) else None
+    modulus, ratio = number('youngs_modulus'), number(POISSON_ARRAY)
+    ratio = number('poisson_ratio') if ratio is None else ratio
+    if not modulus or modulus < 0.0 or ratio is None or not -1.0 < ratio <= 0.5:
+        return None
+    sheet, areal, density = number(SHEET_MODULUS_ARRAY), number('areal_density'), number('rho')
+    if sheet and sheet > 0.0:
+        return modulus, ratio, sheet / modulus, f'{SHEET_MODULUS_ARRAY} / youngs_modulus'
+    if areal and areal > 0.0 and density and density > 0.0:
+        return modulus, ratio, areal / density, 'areal_density / rho'
+    return modulus, ratio, None, ''
+
+
 def _create(ctx, physics_spec, values):
     """MembraneFEMPhysics (triangles) or MembraneLinePhysics (1D model) with the 'linear' and 'eigen' runtimes."""
     runtimes = ctx.solvers(physics_spec.name)
@@ -1600,6 +1635,8 @@ def _create(ctx, physics_spec, values):
         solver = MembraneLinePhysics(ctx.domain, axial_wavenumber=values['axial_wavenumber'],
                                      tension_before_release=values['tension_before_release'], **common)
     solver.material_masks = [(region.name, region.mask) for region in ctx.material_regions if region.mask is not None]
+    solver.film_elasticity = {region.name: found for region in ctx.material_regions
+                              if (found := _film_elasticity(region.properties, ctx.parameters)) is not None}
     solver.damping_check = reported_elsewhere()   # the soft ranges of the material params judge negative damping
     return solver
 
@@ -2006,10 +2043,16 @@ def _memory_estimate(settings_values, mesh, context):
             host_items.append(('port resonance refinement: host SuperLU of T(omega) and its CSR (complex128)',
                                superlu_host_bytes(fill, dofs, entries) + COMPLEX128_CSR_ENTRY_BYTES * entries))
             names['ports'].append(host_items[-1][0])
-    if triangles and context.material_sets(BENDING_LOSS_ARRAY) and study in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY):
+    eigen = study == EIGENFREQUENCY_STUDY
+    rises = triangles and eigen and _rise_known(context)
+    judged = triangles and context.material_sets(BENDING_LOSS_ARRAY) and (eigen or study == FREQUENCY_RESPONSE_STUDY)
+    if rises or judged:
         checked = judge_bytes(dofs, entries, elements)   # eigenfrequency: after the solve, its factor released
-        host_items.append(('check of the bending loss (curvatures, K, M, vectors), beyond the factor before it',
-                           phase_before_items(checked, host_factor) if study == EIGENFREQUENCY_STUDY else checked))
+        if rises:   # _judge_frequencies: the COO blocks and their joined copy, the form and its free block
+            checked = max(checked, 2 * (FLOAT64_BYTES + 2 * INT32_BYTES) * local * local * elements
+                          + 2 * FLOAT64_CSR_ENTRY_BYTES * entries)
+        host_items.append(('check of the bending (curvatures or its form, K, M, vectors), beyond the factor before it',
+                           phase_before_items(checked, host_factor) if eigen else checked))
     if study == NONLINEAR_VIBRATION_STUDY:
         host_items.extend(steady_state_memory(context, dofs, entries))
     stretches = (study in (EIGENFREQUENCY_STUDY, NONLINEAR_VIBRATION_STUDY)
@@ -2456,6 +2499,11 @@ def _time_estimate(settings_values, mesh, context):
                 'Duffing coefficients: in-plane factor and solves of the stretched film', 'solve', 1.0, 'exact',
                 (te.HostLU(2.0 * unknowns, dimensions=2, scale=host_factor),
                  te.HostSolve(2.0 * unknowns, dimensions=2, scale=solves * host_fill))),)),)
+        if triangles and _rise_known(context):   # MembraneBase._judge_frequencies: one form after the solve
+            blocks = 36.0 * _film_fraction(mesh, context) * float(mesh.n_elements)
+            stretching += (te.TimeEstimate((te.TimeItem(
+                'bending form of the frequencies', 'assembly', 1.0, 'exact',
+                (te.HostStream(ASSEMBLY_BYTES_PER_COO_ENTRY * blocks), te.PythonCalls(ASSEMBLY_CALLS))),)),)
         return te.combine((build, *stretching, context.solver_work(
             'eigen', unknowns=unknowns, nnz=nnz, value_bytes=16 if complex_pencil else 8, dimensions=2,
             eigenpairs=(2 * resonances if complex_pencil else resonances) + 4, **shift_work, **scales(cudss)))

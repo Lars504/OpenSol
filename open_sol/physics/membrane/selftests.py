@@ -5,6 +5,7 @@ supported plate rectangle, its half models with mirror planes and the clamped pl
 port tunnelling / mode filter and
 the em_fdfd_ez cross-check."""
 import math
+import re
 
 import numpy as np
 
@@ -176,6 +177,7 @@ _IRIS_TOLERANCE = 2e-5
 _IRIS_LAYER = 2e-5                     # m
 _IRIS_BENDING = float32_value(_TENSION * _IRIS_LAYER ** 2)
 _IRIS_BENDING_LOSS = float32_value(1e-3)
+_WARNED_RISE_TOLERANCE = 5e-2          # two digits in the text
 _IRIS_Q_TOLERANCE = 1e-2               # slope and curvature of the P2 film at h = a / 40
 # The same loss where the tension varies: a strip clamped at both ends, T = T0 xi^2, xi = 1 + (r - 1) x / a, on triangles
 # (modes that do not vary along y) and as a line. (xi^2 w')' + mu w = 0 has w = xi^(-1/2) sin(s ln xi), s = n pi / ln r,
@@ -255,6 +257,19 @@ def _iris_modes():
     return sorted(modes)[:_IRIS_MODES]
 
 
+def _iris_rise():
+    """Largest relative rise of these frequencies by the bending, first order: a clamped layer adds twice what its loss
+    shows to omega^2, the curvature inside as much."""
+    layer = math.sqrt(_IRIS_BENDING / _TENSION)
+    return max(math.sqrt(1.0 + 2.0 / (quality * _IRIS_BENDING_LOSS)
+                         - (math.pi * layer * 2.0 * frequency / _wave_speed()) ** 2) - 1.0
+               for frequency, quality in _iris_modes())
+
+
+def _warned(results, words) -> list:
+    return [text for text in results.summary()['warnings'] if words in text]
+
+
 def _layers_spec(start):
     """Bloch cell of a crystal of stripes, tension T and 2.5 T, the stiff one from start x to (start + 1 / 2) x the
     period; with the stripe at the periodic side (start 0) the last value of a reused sweep of k_x (one build: the loss
@@ -302,9 +317,16 @@ def _check_iris(results_by_name):
               for run in ('layers_inside', 'layers_seam')]
     errors['seam_q'] = max(abs(cut / whole - 1.0) for whole, cut in zip(*layers, strict=True))
     details['layers_q'] = layers
+    told = ' '.join(_warned(results_by_name['iris'], 'solved without its bending'))
+    told = re.search(r'by about ([\d.e+-]+) %', told)
+    details |= {'rise_warned': told and told[0], 'rise_expected': _iris_rise()}
+    errors['warned_rise'] = abs(0.01 * float(told[1]) / _iris_rise() - 1.0) if told else math.inf
+    # a tension typed across free sides is told for the strip drawn in 2D alone: the others are held, periodic or 1D
+    errors['warned_sides'] = float(sum((name == 'graded') != (len(_warned(results, 'pulls across free edges')) == 1)
+                                       for name, results in results_by_name.items()))
     errors['builds_of_the_sweep'] = float(results_by_name['layers_seam'].summary()['sweep']['builds'] - 1)
     tolerances = {'iris_frequency': _IRIS_TOLERANCE, 'graded_frequency': _GRADED_TOLERANCE,
-                  'graded_line_frequency': _GRADED_TOLERANCE}
+                  'graded_line_frequency': _GRADED_TOLERANCE, 'warned_rise': _WARNED_RISE_TOLERANCE}
     return scaled_worst_result(errors, {name: tolerances.get(name, 1e-4 if name.endswith('dilution')
                                                              else _IRIS_Q_TOLERANCE) for name in errors}, **details)
 
@@ -1002,7 +1024,8 @@ MEMBRANE_SELFTEST_CASES = (
         f'({_IRIS_Q_TOLERANCE:g}). The same of a strip whose tension grows as (1 + x / a)^2, on triangles and as a 1D line, '
         'against its exact modes; dilution_factor = Q x bending_loss_factor; Q of a crystal of two tensions, the same '
         'with their border inside the Bloch cell and on its periodic sides (there the last k of a sweep with '
-        'reuse_build).',
+        'reuse_build). Warnings: how much the bending left out would raise the frequencies, against the closed form to '
+        f'first order ({_WARNED_RISE_TOLERANCE:g}); a tension across free sides, for the strip on triangles alone.',
         _iris_specs, _check_iris),
     SelfTestCase(
         'membrane_line_dispersion', 'Membrane: 1D strip dispersion with an axial wavenumber',
