@@ -27,7 +27,8 @@ from ..core.renderer import primary_field_info
 from ..core.solver_base import ResultNotSolved
 from ..core.time_estimate import merge_time_checks, time_check, time_check_text
 from ..core.wavelengths import resolved_wavelengths, wavelength_label
-from ..coupling.runner import LoopTimes, coupling_span
+from ..coupling.material_update import TimeDependentUpdate
+from ..coupling.runner import JUST_AFTER, LoopTimes, coupling_span
 from ..fem.domain3d import CutTooFine
 from ..solvers import cudss_factor, rounding
 from ..solvers.cudss_factor import cudss_orderings_kept
@@ -49,12 +50,12 @@ from .session import (LIVE_SOLUTION, ScalarNotReported, SelectedSolution, Snapsh
                       earlier_derived_names, live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .repeated_warnings import RepeatedWarnings
 from .result_views import count_text
-from .solver_hooks import (AbsorptionReporter, BiasedSolver, EigenProgressSolver, HarmonicFrequencyPlanner,
-                           HarmonicSolver, JointModeSolver, ModeSolver, PrestressSolver, PulsedHarmonicSolver,
-                           ReducedWavelengthSolver, SolutionStateSolver, SourceReadingSolver, SteadyStateStopSolver,
-                           WarmStartSolver, hook_names)
+from .solver_hooks import (AbsorptionReporter, BiasedSolver, EigenProgressSolver, FinishedRunReporter,
+                           HarmonicFrequencyPlanner, HarmonicSolver, JointModeSolver, ModeSolver, PrestressSolver,
+                           PulsedHarmonicSolver, ReducedWavelengthSolver, SolutionStateSolver, SourceReadingSolver,
+                           SteadyStateStopSolver, WarmStartSolver, hook_names)
 from .switches import switches_of
-from .run_extremes import RunExtremes, followed_values
+from .run_extremes import LevelNotReached, RunExtremes, followed_values
 from .time_corners import corner_issues
 from .time_stages import STAGES_PARAM, Stage, plan_stages, stage_issues
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
@@ -558,8 +559,22 @@ def _run_study(spec, emit, control, build, service, on_session, times):
         summary['run_times'] = times.record()
         if summary.get('time_check'):
             emit(LogEvent('info', time_check_text(summary['time_check'])))
+        if control.live_results:   # the GUI: a headless run compares in its summary (api.run_pipeline)
+            _tell_missed_tolerance(spec, latest_session, summary, emit)
         emit(StudyFinished(summary))
     return latest_session
+
+
+def _tell_missed_tolerance(spec, session, summary, emit) -> None:
+    """The warning of reference_check.session_warning into the log; a comparison that fails costs a line, never the
+    run."""
+    from .reference_check import session_warning   # it reads the session
+    try:
+        text = session_warning(spec, session, summary)
+    except Exception as exc:   # text only
+        text = f'results not compared with the references in the model: {_failure_message(exc)}'
+    if text is not None:
+        emit(LogEvent('warning', text))
 
 
 def build_session(spec, emit, on_session=None, build=None, registry=None, live_parameters=()):
@@ -1261,6 +1276,10 @@ def _run_built(session, spec, registry, emit, control, service):
     summary['time_check'] = _time_check(session, summary)
     session.run_finished = True
     tell_result_warnings(session, {})   # what the solvers added while the derived values were computed
+    for name, solver in session.physics.items():
+        if session.warning_log is not None and isinstance(solver, FinishedRunReporter):
+            for text in solver.finished_run_warnings():
+                session.warning_log.tell_solver(name, text)
     _tell_driven_rounding(session, [derived[value.name] for value in spec.derived_values
                                     if value.fit.rstrip('0123456789').rstrip('_') == 'q'], emit)
     return summary
@@ -1446,6 +1465,45 @@ def _steady_state_test(physics):
     return reached if solvers else None
 
 
+_START_JUMP = 1e-3   # a value of t that differs by more, relative, just before and at the start of a run jumps there
+
+
+def _solve_steady_start(session, values, emit, control, service, live) -> frozenset:
+    """The steady states a time run starts from (PhysicsSolver.starts_steady): those physics, with every quasi-static
+    one whose state reaches them and the couplings among them, as a stationary study solves them (solve_stationary at
+    its default settings), at the values of the start time; other time-stepping physics they read keep their initial
+    state. Returns the names of the solved physics, () without such a start."""
+    runner = session.runner
+    starters = runner.steady_starters()
+    if not starters:
+        return frozenset()
+    names, inputs, couplings = runner.steady_start_system()
+    emit(LogEvent('info', f"Initial state: the steady state of {', '.join(names)} with the values at t = {runner.t:g} s"
+                          + (f", beside the initial state of {', '.join(inputs)}" if inputs else '')))
+    for name in inputs:
+        with run_times.work(name):
+            getattr(runner.physics[name], 'solve_start', lambda t: None)(runner.t)
+    settings = resolve_values(session.registry.study_type(STATIONARY_STUDY).params, {}, session.parameters)
+    outcome = solve_stationary(session, names, {**settings, 'live_update_hz': values['live_update_hz']},
+                               lambda event: None if isinstance(event, Progress) else emit(event), control, service,
+                               live, label='Initial steady state', inputs=inputs, couplings=couplings)
+    if outcome['status'] == 'cancelled':
+        raise Cancelled
+    before = runner.t - JUST_AFTER * runner.dt_sync
+    for update in runner.couplings:
+        if isinstance(update, TimeDependentUpdate) and update.target in names:
+            try:
+                earlier, now, later = (update.value_at(time) for time in (before, runner.t, runner.t + runner.dt_sync))
+            except (ValueError, ArithmeticError):   # not defined before the start: no value to compare with
+                continue
+            if abs(now - earlier) > _START_JUMP * max(abs(earlier), abs(now), abs(later)):
+                emit(LogEvent('warning', f'{update.name} jumps at the start, from {earlier:g} to {now:g}: the steady '
+                                         f'start state was solved with {now:g}. To start from the steady state of '
+                                         f'{earlier:g}, let the change come after the start: where(t > 0, after, '
+                                         'before) instead of t >= 0'))
+    return frozenset(names)
+
+
 def _run_time_dependent(session, values, emit, control, service):
     """Advance the runner by `duration`, or through the `stages` one after the other (time_stages), in chunks of ~0.1 s
     wall time with live output and snapshots; flush the couplings at the end, also when cancelled."""
@@ -1526,7 +1584,8 @@ def _run_time_dependent(session, values, emit, control, service):
         control.checkpoint(service)
         if runner.tick == 0 and runner.t < t_final - 0.5 * plan[0].dt:   # the state the first snapshot shows
             report('Solving the initial state')
-            for message in runner.start(show=first_output or extremes is not None):
+            solved = _solve_steady_start(session, values, emit, control, service, live)
+            for message in runner.start(show=first_output or extremes is not None, solved=solved):
                 emit(LogEvent('info', f'Initial state: {message}'))
         if extremes is not None:
             extremes.after_step(at_start=True)
@@ -1550,6 +1609,8 @@ def _run_time_dependent(session, values, emit, control, service):
     _read_sources(runner.physics)
     solver_warnings.check()
     recorder.record(final=True)
+    if extremes is not None:
+        extremes.finished = True
     live.update(final=True)
     report(status.capitalize())
     ticks = runner.tick - tick_start
@@ -1561,7 +1622,7 @@ def _run_time_dependent(session, values, emit, control, service):
 
 
 def solve_stationary(session, physics_names, values, emit, control, service, live=None,
-                     label='Stationary study', inputs=(), log_solves=True):
+                     label='Stationary study', inputs=(), log_solves=True, couplings=None):
     """Fixed point at t = 0 of the named physics and the couplings among them (runner prepared): Gauss-Seidel sweeps
     of the loop physics (loop-back transfers relaxed, or Anderson-mixed between sweeps with anderson_depth > 0) until
     their primary fields change by <= tolerance (and no relaxed / mixed material value is far from the one its state
@@ -1569,7 +1630,8 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
     raises), then one sweep of the sinks (fed by the loop) -> {status, iterations, relative_change, fixed_point};
     fixed_point = {converged, iterations, relative_change, tolerance}, None without a loop. inputs: physics held fixed
     (not stepped) whose couplings into the named physics apply before every sweep (feedback);
-    log_solves False skips the solve_summary lines (repeated solves of a coupled wavelength scan)."""
+    log_solves False skips the solve_summary lines (repeated solves of a coupled wavelength scan); couplings: those to
+    take instead of the runner's."""
     runner = session.runner
     subset = frozenset(physics_names)
     unknown = sorted(subset.difference(runner.physics))
@@ -1577,7 +1639,7 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
         raise KeyError(f"no physics {', '.join(unknown)}; built: {', '.join(runner.physics)}")
     physics = {name: solver for name, solver in runner.physics.items() if name in subset}
     inputs = frozenset(inputs)
-    couplings = [coupling for coupling in runner.couplings
+    couplings = [coupling for coupling in (runner.couplings if couplings is None else couplings)
                  if _coupling_physics(coupling) <= subset | inputs and _coupling_physics(coupling) & subset
                  and not _coupling_targets(coupling) & inputs]
     loop, sinks = _stationary_roles(physics, couplings)
@@ -3209,7 +3271,8 @@ class _SnapshotRecorder:
                     if gpu_memory.is_out_of_memory(exc):
                         raise
                     value = math.nan
-                    waits = waits or (at_start and isinstance(exc, ScalarNotReported))
+                    waits = (waits or isinstance(exc, LevelNotReached)
+                             or (at_start and isinstance(exc, ScalarNotReported)))
                     if not waits and derived.name not in self._series_failed:
                         self._series_failed.add(derived.name)
                         self._emit(LogEvent('warning', f"derived value '{derived.name}' along the study: "

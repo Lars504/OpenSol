@@ -85,15 +85,29 @@ def _is_one_sample(plot) -> bool:
         np.size(x) < 2 for x in (plot.result.get('series_x') or {}).values())
 
 
-def sweep_derived_plots(sweep, units, temperatures) -> list:
-    """The derived values of a sweep table over the swept parameter: a plot for each unit ({name: unit}), the absolute
-    temperatures apart from other values in K, and a plot for each value of unknown unit."""
+def _by_unit(derived, units, temperatures) -> list:
+    """[(unit, are temperatures, {name: values})] of derived values that share a plot: those of a unit ({name: unit}),
+    the absolute temperatures apart from other values in K, and each value of unknown unit alone."""
     found = {}
-    for name, values in sweep['derived'].items():
+    for name, values in derived.items():
         unit = units.get(name, '')
         found.setdefault((unit, name in temperatures, '' if unit else name), {})[name] = values
-    plots = []
-    for (unit, temperature, _name), derived in found.items():
+    return [(unit, temperature, group) for (unit, temperature, _name), group in found.items()]
+
+
+def derived_series_plots(xy, units, temperatures) -> list:
+    """The derived values along a study (summary 'derived_series'), a plot for each unit."""
+    found = _by_unit(xy['series'], units, temperatures)
+    return [CurvePlot(f"{'Derived values' if len(found) == 1 and len(series) > 1 else ', '.join(series)} along the study",
+                      {**xy, 'series': series, 'series_units': dict.fromkeys(series, unit), 'temperature': temperature,
+                       'y_label': next(iter(series)) if len(series) == 1 else xy['y_label']})
+            for unit, temperature, series in found]
+
+
+def sweep_derived_plots(sweep, units, temperatures) -> list:
+    """The derived values of a sweep table over the swept parameter, a plot for each unit."""
+    found, plots = _by_unit(sweep['derived'], units, temperatures), []
+    for unit, temperature, derived in found:
         xy = {**sweep_derived_xy(sweep['parameter'], sweep['values'], derived, in_order=bool(sweep.get('continued'))),
               'y_label': next(iter(derived)) if len(derived) == 1 else 'Derived value',
               'series_units': dict.fromkeys(derived, unit), 'temperature': temperature}
@@ -166,11 +180,14 @@ def _plots(results, what) -> list:
         return sweep_derived_plots(summary['sweep'], derived_units(results.spec, summary),
                                    derived_temperatures(results.spec, summary))
     if what == 'derived_series':
-        return [CurvePlot('Derived values along the study', summary['derived_series'])]
+        return derived_series_plots(summary['derived_series'], derived_units(results.spec, summary),
+                                    derived_temperatures(results.spec, summary))
     if what.startswith('sweep_series_') and summary.get('sweep'):
         sweep, name = summary['sweep'], what.removeprefix('sweep_series_')
         xy, _indices = sweep_overlay_xy(sweep['parameter'], sweep['values'], sweep.get('derived_series') or [], name)
         if xy is not None:
+            xy = {**xy, 'series_units': dict.fromkeys(xy['series'], derived_units(results.spec, summary).get(name, '')),
+                  'temperature': name in derived_temperatures(results.spec, summary)}
             return [CurvePlot(f"{name} along the study, per {sweep['parameter']}", xy, warnings=_failures(sweep))]
     named = {**{f'derived_{plot}': CurvePlot(plot, xy) for plot, xy, _errors in results.derived_curves()
                 if xy is not None},

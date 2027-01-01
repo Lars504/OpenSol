@@ -398,14 +398,14 @@ class BuildContext:
                 last_set[0] = number
                 setter(number)
 
-        set_changed(value_at(float(runner.t)))
+        set_changed(value_at(float(runner.value_time)))
         if not value.names.isdisjoint(TIME_NAMES):
             self.time_updates.append(TimeDependentUpdate(label, solver.name, value_at, set_changed, runner,
                                                          every=runner.strides[solver.name]))
         if value.switch_names:
             def refresh():
                 namespace.update({name: self.parameters[name] for name in value.switch_names})
-                set_changed(value_at(float(runner.t)))
+                set_changed(value_at(float(runner.value_time)))
 
             self._shared.followed_values.append(value)
             self.follow_switches(value.switch_names, (solver.name,), refresh)
@@ -659,7 +659,7 @@ class BuildContext:
 
     def _dynamic_evaluator(self, expression, state_references, mask, bounds_param, label, clock=None):
         """evaluate(physics_by_name) closure of a state- or time-dependent expression (x, y and in 3D z captured as
-        zero-stride grids; t = clock.t, the runner time; state of a physics on another mesh interpolated onto this one
+        zero-stride grids; t = clock.value_time; state of a physics on another mesh interpolated onto this one
         into a persistent buffer, S7.2); see _check_dynamic_range for when its running range under mask is checked
         against bounds_param (host sync; check_dynamic_ranges at the study end)."""
         names = expression.names
@@ -685,7 +685,7 @@ class BuildContext:
             for name in switched:
                 namespace[name] = self.parameters[name]
             if clock is not None:
-                namespace['t'] = float(clock.t)
+                namespace['t'] = float(clock.value_time)
             namespace.update(read_state(physics_by_name))
             value = expression.evaluate(namespace, xp=xp)
             if not isinstance(value, xp.ndarray):   # t and parameters only: one number for every cell
@@ -1446,7 +1446,7 @@ def _field_law_update(ctx, region, property_param, law, grid_properties):
         states = read_state(physics_by_name)
         rows = [np.broadcast_to(np.asarray(to_host(states[state]), dtype=np.float64), mask.shape)[elements]
                 for state, _, _ in references]
-        return np.stack(rows + [np.full(elements.size, float(runner.t))] * len(times))
+        return np.stack(rows + [np.full(elements.size, float(runner.value_time))] * len(times))
 
     every = max((runner.strides[physics] for _, physics, _ in references), default=runner.strides[law.physics])
     return FieldLawInputs(name, law.physics, field_law, read, every=every,

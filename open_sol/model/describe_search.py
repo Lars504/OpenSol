@@ -54,6 +54,16 @@ PURPOSES = {phrase: 'spec.ParameterStudySpec' for phrase in (
     'parameter grid')}
 PURPOSES |= dict.fromkeys(('report page', 'result page', 'web page of results', 'html report'),
                           'results.command_line.run')   # run MODEL.json --html
+PURPOSES |= dict.fromkeys(('start from steady state', 'start from a stationary result', 'start from a stationary state',
+                           'start from stationary study', 'start from steady solution', 'steady initial state',
+                           'start transient from steady state', 'start time dependent from stationary'),
+                          'heat.initial_state')
+PURPOSES |= dict.fromkeys(('time until a value is reached', 'time to reach a value', 'time to reach a temperature',
+                           'time to reach a level', 'time until temperature reached', 'how long until',
+                           'stop when temperature reached', 'stop when a value is reached', 'threshold crossing time'),
+                          'spec.DerivedValueSpec.level')
+PURPOSES |= dict.fromkeys(('temperature dependent heat transfer coefficient', 'heat transfer coefficient',
+                           'temperature dependent convection'), 'heat.convection')
 # Weight of an entry with Entry.subjects in a search that names none of them, and its highest score over the best other
 # hit: with the bonus of _search for a sentence (up to 1.5) it stays behind that one.
 _OFF_SUBJECT, _OFF_SUBJECT_TOP = 0.3, 0.6
@@ -1048,6 +1058,13 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('pass or fail limit', 'search', 'spec.ParameterStudySpec.limits'),
     ('steps of different length', 'search', 'time_dependent.stages'),
     ('report page', 'search', 'results.command_line.run'),
+    ('start from a stationary result', 'search', 'heat.initial_state'),
+    ('start transient from steady state', 'search', 'heat.initial_state'),
+    ('time until a value is reached', 'search', 'spec.DerivedValueSpec.level'),
+    ('how long until', 'search', 'spec.DerivedValueSpec.level'),
+    ('stop when temperature reached', 'search', 'spec.DerivedValueSpec.level'),
+    ('temperature dependent heat transfer coefficient', 'search', 'heat.convection'),
+    ('results.python_api.parameter_study', 'entry', 'results.python_api.parameter_study'),
     ('parameters in a waveform', 'search', 'expressions.parameters_in_waveforms'),
     ('materials.lorentz', 'entry', 'materials.lorentz'), ('nk_fit', 'entry', 'materials.nk_fit'),
     ('heat.convection no_such_name', 'topics', 'heat.convection'),

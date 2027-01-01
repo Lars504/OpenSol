@@ -230,22 +230,29 @@ def _check_run_page(checks, plots, data):
 def _check_derived_units(checks):
     """Units of derived values (model.derived_units): the value of a field or probe unchanged has its unit and is a
     temperature, a difference and a formula are not, `unit` goes before both; the sweep has one plot per unit."""
-    from ..api.curve_pages import sweep_derived_plots
+    from ..api.curve_pages import derived_series_plots, sweep_derived_plots
     from .derived_units import derived_temperatures, derived_units
     from .spec import DerivedValueSpec, DomainSpec, ModelSpec, PhysicsSpec
     spec = ModelSpec(domain=DomainSpec(size_x=1.0, size_y=None), physics=[PhysicsSpec('heat', 'heat')], derived_values=[
         DerivedValueSpec('hottest', 'T', [], 'max'), DerivedValueSpec('rise', 'T - 300', [], 'max'),
         DerivedValueSpec('loss', 'T*2', [], 'integral', unit='W/m'), DerivedValueSpec('last', 'values', [], 'last', 'heat.probe'),
-        DerivedValueSpec('change', 'values - 300', [], 'last', 'heat.probe', unit='K')])
+        DerivedValueSpec('change', 'values - 300', [], 'last', 'heat.probe', unit='K'),
+        DerivedValueSpec('reached', 'T', [], 'max', over_time='rises_to', level=310.0),
+        DerivedValueSpec('crossed', 'values', [], 'rises_to', 'heat.probe', level=310.0)])
     summary = {'results': {'heat.probe': {'kind': 'timeseries', 'unit': 'K', 'temperature': True}}}
     units, hot = derived_units(spec, summary), derived_temperatures(spec, summary)
-    checks.add('derived units', units == {'hottest': 'K', 'loss': 'W/m', 'last': 'K', 'change': 'K'}
+    checks.add('derived units', units == {'hottest': 'K', 'loss': 'W/m', 'last': 'K', 'change': 'K', 'reached': 's',
+                                       'crossed': 's'}
                and hot == {'hottest', 'last'}, f'{units}, {hot}')
     sweep = {'parameter': 'p', 'values': [1.0, 2.0], 'derived': {name: [1.0, 2.0] for name in (*units, 'rise')}}
     drawn = [(sorted(plot.result['series']), plot.result['temperature'])
              for plot in sweep_derived_plots(sweep, units, hot)]
-    checks.add('derived plots by unit', drawn == [(['hottest', 'last'], True), (['loss'], False), (['change'], False),
-                                                  (['rise'], False)], str(drawn))
+    checks.add('derived plots by unit', drawn == [(['hottest', 'last'], True), (['crossed', 'reached'], False),
+                                                  (['loss'], False), (['change'], False), (['rise'], False)], str(drawn))
+    along = derived_series_plots({'kind': 'xy', 'x': [0.0, 1.0], 'y_label': 'Derived value', 'series': sweep['derived']}, units,
+                                 hot)
+    checks.add('derived series by unit', [(sorted(plot.result['series']), plot.result['temperature']) for plot in along] == drawn,
+               str([plot.label for plot in along]))
 
 
 FILM_PAGE_SELFTEST_CASES = (

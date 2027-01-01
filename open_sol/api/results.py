@@ -693,18 +693,16 @@ class Results(ResultsPages):
         sweep = self._sweep_summary()
         parameter, values = sweep['parameter'], sweep['values']
         if quantity == 'derived':
-            units = derived_units(self.spec, self._data.summary)
-            temperatures = derived_temperatures(self.spec, self._data.summary)   # apart from rises, both in K
-            differences = any(units.get(name) == 'K' and name not in temperatures for name in sweep['derived'])
-            xy = (dict(sweep_derived_xy(parameter, values, sweep['derived'], in_order=bool(sweep.get('continued'))),
-                       series_units={name: units.get(name, '') for name in sweep['derived']},
-                       series_apart=[name for name in sweep['derived'] if name not in units
-                                     or differences and name in temperatures])
+            xy = (self._derived_by_unit(sweep_derived_xy(parameter, values, sweep['derived'],
+                                                         in_order=bool(sweep.get('continued'))))
                   if sweep['derived'] else None)
             heading = f'Derived values vs {parameter}'
         elif quantity.startswith(_DERIVED_SERIES_QUANTITY):
             name = quantity[len(_DERIVED_SERIES_QUANTITY):]
             xy, _value_indices = sweep_overlay_xy(parameter, values, sweep.get('derived_series') or [], name)
+            if xy is not None:
+                unit = derived_units(self.spec, self._data.summary).get(name, '')
+                xy = {**xy, 'series_units': dict.fromkeys(xy['series'], unit)}
             heading = f'{name} along the study, per {parameter}'
         else:
             xy, _value_indices = sweep_overlay_xy(parameter, values, self.sweep_result(quantity), series or '')
@@ -713,6 +711,16 @@ class Results(ResultsPages):
             raise ValueError(f"no sweep value has a curve of {quantity!r}{f' series {series!r}' if series else ''}"
                              + self._outcome_text())
         return save_result_figure(xy, path, title=title or heading)
+
+    def _derived_by_unit(self, xy) -> dict:
+        """An xy of derived values with their units, for a figure with a panel per unit: of unknown unit each apart, and
+        the absolute temperatures apart from rises, both in K."""
+        units = derived_units(self.spec, self._data.summary)
+        temperatures = derived_temperatures(self.spec, self._data.summary)
+        differences = any(units.get(name) == 'K' and name not in temperatures for name in xy['series'])
+        return dict(xy, series_units={name: units.get(name, '') for name in xy['series']},
+                    series_apart=[name for name in xy['series'] if name not in units
+                                  or differences and name in temperatures])
 
     def _sweep_summary(self):
         sweep = self._data.summary.get('sweep')
@@ -745,7 +753,7 @@ class Results(ResultsPages):
             (curve.target, curve.x_column) for curve in curves
             if (data.results.get(curve.target) or {}).get('kind') == 'table'))
         derived_plots = [(plot, xy) for plot, xy, _errors in self.derived_curves() if xy is not None]
-        derived_series = data.summary.get('derived_series')
+        derived_series = data.summary.get('derived_series') and self._derived_by_unit(data.summary['derived_series'])
         xy_with_series = {key for key, result in data.results.items()
                           if series and result.get('kind') == 'xy' and series in result.get('series', {})}
         return ([(name, lambda path, key=key, cut=cut: self._field_figure(key, path, vectors=field_vectors[key],

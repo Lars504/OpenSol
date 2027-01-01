@@ -21,8 +21,9 @@ import numpy as np
 
 from .schema import STATIONARY_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks, cpu_defaults
-from .spec import (DerivedCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec,
-                   ModelSpec, ParameterSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
+from .spec import (AnalyticCurveSpec, DerivedCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec,
+                   MaterialSpec, MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec,
+                   SweepSpec)
 
 _SINE_X = np.linspace(0.0, 2.0, 401)                 # abscissa of the sine curve (h = 5e-3)
 _CALCULUS_RTOL = 1e-4                                # second-order gradient / trapezoid at h = 5e-3: ~1e-5
@@ -134,6 +135,8 @@ def _check_analytic_calculus(results_by_name):
     add('far_field_window_across_zero', derived('p.ff', 'power', 'integral', window=[-0.5, 0.5]),
         _BEAM_WIDTH * math.sqrt(math.pi / (4.0 * math.log(2.0))), 1e-4)
     _add_table_checks(checks)
+    _add_level_checks(checks)
+    _add_tolerance_checks(checks)
     return checks.result()
 
 
@@ -160,6 +163,54 @@ def _add_table_checks(checks):
                {name: list(band) for name, band in bands.items()})
     gaps = [(gap['below_band'], gap['from'], gap['to']) for gap in complete_band_gaps(tables)]
     checks.add('complete_gaps', gaps == [(1, 1.0, 2.0), (2, 3.0, 4.5)], gaps)
+
+
+def _add_level_checks(checks):
+    """Where a curve first rises / falls to a level: linear between the samples, over a gap of NaN, inside a window;
+    a start past the level warns, a level never reached is an error that names the value that came closest."""
+    from .analytic import result_value
+
+    history = {'kind': 'timeseries', 't': np.array([0.0, 1.0, 2.0, 3.0, 5.0, 6.0]),
+               'values': np.array([1.0, 3.0, 2.0, math.nan, 5.0, 0.0])}
+    told = []
+
+    def reached(operation, level, expression='values', **options):
+        derived = DerivedValueSpec('v', expression, operation=operation, source='p.probe', level=level, **options)
+        return result_value(history, derived, {'limit': 2.0}, told.append)
+    values = [reached('rises_to', 'limit'), reached('rises_to', 4.0), reached('falls_to', 0.5, window=[1.0, 6.0]),
+              reached('falls_to', -4.5, '-values')]
+    checks.add('level_reached', bool(np.allclose(values, [0.5, 4.0, 5.9, 4.5], atol=1e-12)) and not told, values)
+    checks.add('level_passed_at_the_start', reached('falls_to', 2.0) == 0.0 and len(told) == 1, list(told))
+    checks.add_raises('level_not_reached', lambda: reached('rises_to', 9.0))
+
+
+def _add_tolerance_checks(checks):
+    """The warning of a run that misses its references (reference_check), on summaries: a missed, a met and an absent
+    value, one without a tolerance, curves, a parameter study, a cancelled run."""
+    from .reference_check import missed_tolerance_warning
+    spec = ModelSpec(
+        derived_values=[DerivedValueSpec(name, '1', reference=reference, tolerance=tolerance) for
+                        name, reference, tolerance in (('far', 2.0, 0.1), ('near', 2.0, 0.1), ('lost', 0.0, 0.1),
+                                                       ('free', 2.0, None))],
+        analytic_curves=[AnalyticCurveSpec('fit', 'p.a', 'x', tolerance=0.1),
+                         AnalyticCurveSpec('bins', 'p.a', 'x', series='fft', tolerance=0.1)])
+    summary = {'status': 'completed', 'derived': {'far': 540.0, 'near': 2.1, 'lost': math.nan, 'free': 9.0},
+               'derived_reference': {'far': 2.0, 'near': 2.0, 'lost': 0.0, 'free': 2.0},
+               'derived_error': {'far': 269.0, 'near': 0.05, 'lost': math.nan, 'free': 3.5},
+               'curve_error': {'fit': {'max': 0.3, 'rms': 0.05, 'n_points': 9}}}
+    text = missed_tolerance_warning(spec, summary) or ''
+    checks.add('missed_named', text.startswith('3 results miss')
+               and "'far' is 540, reference 2, relative error 269" in text and "'lost' has no value" in text and "'fit': largest error 0.3" in text
+               and not any(f"'{name}'" in text for name in ('near', 'free', 'bins')), text)
+    table = {'label': ['a', 'b', 'c'], 'derived': {'far': [2.0, 3.0, math.nan]}, 'reference': {'far': 3 * [2.0]},
+             'error': {'far': [0.0, 0.5, math.nan]}}
+    spec.derived_values, spec.analytic_curves = spec.derived_values[:1], []
+    spec.derived_values[0].unit = 'W/m'
+    text = missed_tolerance_warning(spec, {**summary, 'parameter_study': {'table': table}}) or ''
+    checks.add('worst_run_named', "'far' is 3 W/m in run 'b', reference 2 W/m" in text and '2 missed in 3 runs (1 without a value)' in text,
+               text)
+    checks.add('silent', missed_tolerance_warning(spec, {**summary, 'status': 'cancelled'}) is None
+               and missed_tolerance_warning(spec, {**summary, 'derived_error': {'far': 0.1}}) is None)
 
 
 def _two_wave(y, period, forward, backward):
@@ -812,7 +863,8 @@ def _global_derived_values():
             DerivedValueSpec('rho_int', '1', operation='integral'),
             DerivedValueSpec('c_eff', 'sqrt(N_int / rho_int)', operation='expression', reference='sqrt(Q_in)',
                              tolerance=_GLOBAL_RTOL),
-            DerivedValueSpec('c_ratio', 'c_eff**2 / Q_in', operation='expression')]
+            DerivedValueSpec('c_ratio', 'c_eff**2 / Q_in', operation='expression',   # missed but at the first value
+                             reference=f'Q_in / {_SOURCE_DENSITIES[0]!r}', tolerance=0.1)]
 
 
 def _global_expression_specs():
@@ -853,6 +905,11 @@ def _check_global_expression(results_by_name):
         checks['sweep_table'] = {'passed': False, 'value': swept}
     for index, (value, density) in enumerate(zip(swept, _SOURCE_DENSITIES)):
         add(f'sweep_c_eff_{index}', float(value), math.sqrt(density), _GLOBAL_RTOL)
+
+    told = [text for text in summary['warnings'] if 'toleranc' in text]
+    checks.add('missed_tolerance_told', summary['status'] == 'completed' and len(told) == 1 and "'c_eff'" not in told[0]
+               and "'c_ratio' is 1 at Q_in" in told[0] and f'{len(_SOURCE_DENSITIES) - 1} missed in '
+               f"{len(_SOURCE_DENSITIES)} values of 'Q_in'" in told[0], told)
 
     spec = _global_expression_specs()[_GLOBAL_RUN]
     combined = {'N_int': 9.0, 'rho_int': 1.0, 'c_eff': math.nan, 'c_ratio': math.nan}
@@ -896,7 +953,8 @@ ANALYTIC_SELFTEST_CASES = (
                     '(1e-6), fwhm and argmax of a Lorentzian line, and a Gaussian far-field beam centred on 0 rad: '
                     'argmax, fwhm (1 %), at a negative angle and a window across 0 (wrap-around); a table read in the '
                     'row where another column is largest or smallest; the bands of a sweep joined by number and their '
-                    'complete gaps. error = number of failed sub-checks, tolerance 0.',
+                    'complete gaps; the warning of a run that misses the tolerance of its references. error = number '
+                    'of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_analytic_calculus,
         max_wall_time=10.0),

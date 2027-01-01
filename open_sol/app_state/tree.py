@@ -33,6 +33,7 @@ DERIVED_OPERATION_LABELS = (('mean', 'Mean'), ('max', 'Maximum'), ('min', 'Minim
                             ('pole_fit', 'Resonance poles (complex)'),
                             ('at_max', 'Value where another is largest'),
                             ('at_min', 'Value where another is smallest'),
+                            ('rises_to', 'Where it rises to a level'), ('falls_to', 'Where it falls to a level'),
                             ('mode_volume', 'Mode volume'), ('expression', 'Expression of other values'),
                             ('exceeded_level', 'Level exceeded over a given size'))
 _CATEGORY_LABELS = {'source': 'Sources', 'probe': 'Probes', 'monitor': 'Monitors',

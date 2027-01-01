@@ -27,6 +27,7 @@ from .model.expressions import error_message, evaluate_parameters, follow_on_gro
 from .model.layout_rules import RULES, rule_of_text, violation_text
 from .model.parameter_study import SAMPLING_METHODS, yield_text
 from .model.process_stack import UNLISTED_CHOICES
+from .model.result_views import count_text
 from .model.schema import get_registry
 from .model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, structure_index_text
 from .model.study import cells_text
@@ -709,8 +710,7 @@ def _run(args):
         if hint:
             print(f'web page: {hint}', file=stream)
         if args.html is not None and not pages:
-            reasons = [text for text in summary.get('warnings') or [] if text.startswith('web page not written')]
-            print('open_sol: ' + ('; '.join(reasons) or 'web page not written'), file=sys.stderr)
+            print('open_sol: no web page, see the warnings above', file=sys.stderr)
             return 1
     finally:
         n_log_lines = len(results.log)
@@ -1617,7 +1617,7 @@ def _summary_lines(summary):
         lines.append(f"result {key}: not applicable in this study (filled by {' or '.join(record['filled_by'])})"
                      + (f". {record['effect']}" if record.get('effect') else ''))
     warnings, errors = summary.get('warnings') or [], summary.get('errors') or []
-    lines.append(f'{len(warnings)} warnings, {len(errors)} errors')
+    lines.append(f"{count_text(len(warnings), 'warning')}, {count_text(len(errors), 'error')}")
     untold = [text for text in errors if text not in (message or '')]   # the status line has the message
     lines.extend(f'error: {text}' for text in untold[:_MAX_ERROR_LINES])
     told = '\n'.join([message or '', *untold[:_MAX_ERROR_LINES]])

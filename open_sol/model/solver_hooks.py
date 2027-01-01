@@ -193,6 +193,13 @@ class PrestressSolver(Protocol):
 
 
 @runtime_checkable
+class FinishedRunReporter(Protocol):
+    """Optional on any solver: after the run (derived values computed) the study logs every text of
+    finished_run_warnings() as a warning: what can only be judged on the finished solution. It changes no state."""
+    def finished_run_warnings(self): ...
+
+
+@runtime_checkable
 class ModalNonlinearitySolver(Protocol):
     """Optional on an EigenfrequencySolver (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra: feature
     duffing_coefficients): duffing_features (list; empty = none); with any, the eigenfrequency study calls

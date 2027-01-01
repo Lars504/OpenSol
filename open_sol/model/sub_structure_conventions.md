@@ -183,13 +183,15 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - A new fit adds its names to FIT_QUANTITIES / PEAK_FIT_QUANTITIES only (`fit_quantities` serves validate, run and GUI).
 - A new field operation goes into every `evaluate` of `field_access*` (tensor also per plane and over an interface) and
   into INTERFACE_OPERATIONS / RING_WEIGHTED_OPERATIONS where it applies. 'max' / 'min' set `extreme_position`.
-- A derived value with `over_time` is the extreme of the last time-dependent run (`Session.run_extremes`), whoever reads
-  it; `derived_value(at_this_state=True)` is the value now. A new DerivedValueSpec field that changes the value joins
-  `run_extremes.definition` and `results_field.derived_definition`.
+- A derived value with `over_time` is the extreme, or the time a level is reached (`analytic.PASSAGES`), of the last
+  time-dependent run (`Session.run_extremes`), whoever reads it; `derived_value(at_this_state=True)` is the value now.
+  A new DerivedValueSpec field that changes the value joins `run_extremes.definition` and
+  `results_field.derived_definition`.
 - Units of derived values: `derived_units` is the one rule (the spec's `unit`, else that of a field, result or curve read
-  unchanged, else none), never a guess from an expression. `derived_temperatures` names the absolute temperatures.
-- A field of a derived value that holds an expression (`expression`, `by`) goes through `analytic.derived_names`,
-  the renames of `spec` and `validate`: a new one needs all three.
+  unchanged, that of the time or x axis for PASSAGES, else none), never a guess from an expression.
+  `derived_temperatures` names the absolute temperatures.
+- A field of a derived value that holds an expression of samples or fields (`expression`, `by`) goes through
+  `analytic.derived_names`, the renames of `spec` and `validate`: a new one needs all three.
 - A derived value reads only those listed before it: whoever evaluates a list passes `earlier=`. A series keeps only
   values whose references are in the series too (`session.earlier_derived_names`).
 - Operation 'expression' is branched in `Session.derived_value` before `evaluate`, so every consumer takes it. Figures
@@ -197,6 +199,9 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   code of their own.
 - Curve errors all go through analytic. A new curve target kind or series rule changes both `feature_curve` and
   `feature_curve_samples` (they share `_axis_variables`).
+- `tolerance` is judged by `analytic.misses_tolerance` alone, always on the largest error, never the rms; the
+  entries of a run (`reference_check.comparison_entries`) serve its warning, `selftest --examples` and, for a GUI run,
+  `session_warning`, which must read a line as `Results._line_profile` does: else a saved GUI run warns twice.
 - A line curve is compared at the centres of the sampled cells (`line_cell_curve_values`), on element meshes at the
   sample points: half a cell of offset would cost about pi dx / lambda of a pulse peak.
 - A line that ends on a material interface still samples one cell of the other side: example lines start a fraction of a
@@ -704,7 +709,7 @@ Masks and paint order:
 
 ### Time-dependent start
 - `_run_time_dependent` calls `runner.start(show)` before the snapshot at t0 and the first tick (rules: coupling sub
-  file, "Start of a run"). A script that only calls `advance` gets it from the first one.
+  file, "Start of a run"), and before that `_solve_steady_start`. A script that only calls `advance` gets the first.
 - Stages (`time_stages`): whoever needs the steps or the length of a time-dependent run takes the resolved settings:
   'duration' there is the sum of the stages (`Param.derives`), steps are `planned_steps` / `step_duration`, never
   duration / time_step of the raw settings.
@@ -991,8 +996,8 @@ Masks and paint order:
 - Code that repeats the runs of a variant takes them from `api.selftest_runner.variant_specs`, never `case.specs()`.
 - A cpu-vs-gpu case calls `selftest_helpers.require_roles_on`, else a cpu run that fell to the gpu compares the gpu with
   itself. Scalars are compared by `relative_difference`, cuDSS with SuperLU eigen solves by `cudss_eigen_comparison`.
-- `tolerance` of a derived value or curve is read only by `selftest_examples`. Its flag sweep_not_converging sees a
-  refinement sweep only if the swept parameter changes dx (auto: points_per_wavelength), not MeshSpec.refinements.
+- The flag sweep_not_converging of `selftest_examples` sees a refinement sweep only if the swept parameter changes dx
+  (auto: points_per_wavelength), not MeshSpec.refinements.
 - Every run goes through `_run_times` of the runner and `TimesLog.add`, else it is missing in `times`
   (`times_report`, its sub file).
 - A reused case keeps its old wall_time: compare run times only between `--reset` runs. Reports are written through
