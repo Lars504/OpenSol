@@ -213,6 +213,7 @@ class WavePort3D(DrivenBoundaryTerm3D):
     rectangle); reference_impedance [ohm] (None: none) is read by the feature result's renormalisation; eigen_solver
     None = the FEMPhysics3D's eigen runtime; model_check None = the FEMPhysics3D's (port_boundary_config). Modes are
     tracked across frequencies (module header); `warnings` lists tracking warnings."""
+    record_names = ('_pending_warnings',)
 
     def __init__(self, label, face=None, bounds=None, n_modes=1, n_eff_guess=None, reference_shift=0.0,
                  impedance='none', line=None, reference_impedance=None, eigen_solver=None, axis=None, position=None,
@@ -353,6 +354,11 @@ class WavePort3D(DrivenBoundaryTerm3D):
         walls = self.port.edges[live_sides < 2].astype(np.int64)   # 2D walls: the outline and PEC triangle edges
         wall_dofs = walls if fem.dofs.order == 1 else np.concatenate([2 * walls, 2 * walls + 1])
         return np.setdiff1d(local, wall_dofs)
+
+    def clear(self):
+        """PerSolveRecords.clear; the next solve ranks its modes instead of following the last ones."""
+        super().clear()
+        self._tracked = self._state = None
 
     def _warn(self, text) -> None:
         self.warnings.append(text)

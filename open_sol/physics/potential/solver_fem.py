@@ -31,6 +31,7 @@ from .electrolyte import ION_CONCENTRATION_FIELDS
 from .electrolyte_fem import ElectrolyteMixin
 from .hall import FLUX_DENSITY_SLOT, GalvanomagneticMaterials, check_boundaries
 from .mhd import CURRENT_Z_FIELD, FORCE_FIELDS, MOTIONAL_DRIVE_SLOT, MotionalCurrentsFEM2D
+from .photovoltaic import LIGHT_ARRAYS, LIGHT_INTENSITY_SLOT, PHOTOCONDUCTIVITY_ARRAY, ImpressedCurrents
 from .piezoresistive import RESISTIVITY_CHANGE_SLOT, piezoresistive_tensor
 from .pyroelectric import (PYROELECTRIC_ARRAYS, TEMPERATURE_RISE_SLOT, checked_polarisation, checked_rise,
                            pyroelectric_vector)
@@ -69,7 +70,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         self.kind = kind
         self.spec = KINDS[kind]
         self.material_schema = dict(self.spec.schema)
-        self.slot_names = ((self.spec.slot, SEEBECK_SLOT, RESISTIVITY_CHANGE_SLOT, FLUX_DENSITY_SLOT)
+        self.slot_names = ((self.spec.slot, SEEBECK_SLOT, RESISTIVITY_CHANGE_SLOT, FLUX_DENSITY_SLOT,
+                            LIGHT_INTENSITY_SLOT)
                            if kind == 'currents' else (self.spec.slot, TEMPERATURE_RISE_SLOT))
         # Seebeck (currents): grad T of the SEEBECK_SLOT (float32, run backend: element means (d, n_elements), or
         # corner values (d + 1, d, n_elements); None until a heat_currents_seebeck transfer) and the host float64 sigma
@@ -90,6 +92,10 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         self._temperature_rise = None
         self._applied_rise = None
         self._pyroelectric_polarisation = None
+        # impressed currents and light (currents, photovoltaic.py: impressed_current and light_intensity features,
+        # LIGHT_INTENSITY_SLOT), None without; its J_i (n_elements, d) of the last solve (None: 0), added to sigma E
+        self._impressed = None
+        self._impressed_flux = None
         self.held_regions = []
         self._electrodes = ElectrodeTies(lambda: f"{self.spec.label} '{self.name}'")   # non-voltage drives
         self._source_dirty = True
@@ -138,6 +144,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
             self._source_dirty = True
         if self.kind == 'electrostatics' and set(PYROELECTRIC_ARRAYS) & set(names):   # a new polarisation load
             self._source_dirty = True
+        if self._impressed is not None and set(LIGHT_ARRAYS) & set(names):
+            self._light_changed(PHOTOCONDUCTIVITY_ARRAY in names)
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the operator or a source changed (always at the first call); probes sample after a
@@ -181,6 +189,10 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         pyroelectric = self._pyroelectric_load()
         if pyroelectric is not None:
             extra = pyroelectric if extra is None else extra + pyroelectric
+        self._impressed_flux = None if self._impressed is None else self._impressed.current()
+        if self._impressed_flux is not None:   # int (J_0 + b I) . grad v
+            impressed = self.system.gradient_load(self._impressed_flux)
+            extra = impressed if extra is None else extra + impressed
         incident = self._incident_load()
         if incident is not None:
             extra = incident if extra is None else extra + incident
@@ -311,6 +323,10 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
                                                   f"{self.spec.label} '{self.name}'")
             self._source_dirty = True
             return
+        if name == LIGHT_INTENSITY_SLOT and LIGHT_INTENSITY_SLOT in self.slot_names:
+            if self.impressed_currents().inject(array):
+                self._light_changed(PHOTOCONDUCTIVITY_ARRAY in self.domain.materials.property_names())
+            return
         if name != self.spec.slot:
             raise ValueError(f"{self.spec.label} '{self.name}' accepts sources {', '.join(self.slot_names)}; got "
                              f"'{name}'")
@@ -332,11 +348,22 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         self.system.operator_dirty = True
 
     def _coupled_tensor(self, tensor):
-        """The assembly tensor with the piezoresistive change, the Hall effect and the anisotropic magnetoresistance
-        folded in (piezoresistive.piezoresistive_tensor, hall.GalvanomagneticMaterials.tensor; the base tensor itself
+        """The assembly tensor with the photoconductivity, the piezoresistive change, the Hall effect and the
+        anisotropic magnetoresistance folded in (piezoresistive.piezoresistive_tensor,
+        hall.GalvanomagneticMaterials.tensor; the base tensor itself
         without any); an unsymmetric one switches the system to general factors."""
         change = None if self._resistivity_change is None else to_host(self._resistivity_change)
         label = f"{self.spec.label} '{self.name}'"
+        photo = None
+        if self._impressed is not None:
+            photo = self._impressed.photoconductivity(self._impressed.photo_levels())
+        if photo is not None:   # sigma_dc + s I, the same carriers' mobility tensor
+            if self.motional is not None:
+                raise NotImplementedError(f'{label}: a photoconductivity beside a motional EMF (MHD) is not supported')
+            if self.field_law_newton is not None and photo[self.field_law_newton.laws.elements].any():
+                raise NotImplementedError(f'{label}: light raises the conductivity of a material whose conductivity '
+                                          'depends on the field, which is not solved for')
+            tensor = tensor + photo[:, None, None] * np.eye(tensor.shape[1])
         if self._galvanomagnetic is None:
             return tensor if change is None else piezoresistive_tensor(tensor, change, label)
         elements = self._galvanomagnetic.elements
@@ -436,7 +463,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
         """Host (n_elements, d + 1, d) J of the last solve at the element corners, 0 as the published flux where an
         infinite-element layer has no physical field."""
         flux = -np.einsum('mcd,mkd->mkc', self._tensor, self.system.corner_gradients())
-        for part, sign in ((self._seebeck_flux, -1.0), (None if self.motional is None else self.motional.flux, 1.0)):
+        for part, sign in ((self._seebeck_flux, -1.0), (None if self.motional is None else self.motional.flux, 1.0),
+                           (self._impressed_flux, 1.0)):
             if part is not None:
                 flux += sign * (part if part.ndim == 3 else part[:, None])
         if self.infinite is not None:
@@ -476,6 +504,42 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
             return None
         self._pyroelectric_polarisation = polarisation
         return self.system.gradient_load(polarisation)
+
+    # --- impressed currents and light (photovoltaic.py) -------------------------
+    def impressed_currents(self) -> ImpressedCurrents:
+        """The impressed currents and lights, made at the first call; electric currents only."""
+        if self.kind != 'currents':
+            raise ValueError(f"{self.spec.label} '{self.name}': impressed currents and light need electric currents")
+        if self._impressed is None:
+            materials = self.domain.materials
+
+            def material(name):
+                if name not in materials.property_names():
+                    return None
+                return np.asarray(to_host(getattr(materials, name)), dtype=np.float64).reshape(-1)
+            self._impressed = ImpressedCurrents(
+                self.domain.mesh.n_elements, len(self._axes), lambda: f"{self.spec.label} '{self.name}'", material,
+                lambda: None if self.infinite is None else self.infinite.layer | self.infinite.outside,
+                self.system.window_elements)
+        return self._impressed
+
+    def add_impressed_current(self, name, mask, components) -> None:
+        """Impressed current density J_0 [A/m^2] (number or per-element array per model axis) in the masked elements:
+        J = sigma E + J_0 (float64 host load int J_0 . grad v); q_joule stays sigma E^2."""
+        self.impressed_currents().add_current(name, self.element_mask(mask), components)
+        self._source_dirty = True
+
+    def add_light(self, name, mask, intensity) -> None:
+        """Light of intensity I [W/m^2] (number or per-element array) in the masked elements, beside a transferred
+        light_intensity: the photovoltaic current b I and the conductivity s I."""
+        self.impressed_currents().add_light(name, self.element_mask(mask), intensity)
+        self._light_changed(True)
+
+    def _light_changed(self, conductivity) -> None:
+        self._impressed.changed()
+        self._source_dirty = True
+        if conductivity:
+            self.system.operator_dirty = True
 
     # --- potential API (the definition callbacks) -----------------------------
     @property
@@ -1153,17 +1217,21 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
 
     def _driven_flux(self):
         """The part of J / D of the last solve that is not c E and entered it as int flux . grad v: -sigma S grad T,
-        sigma u x B, p dT; host (n_elements, d), or (n_elements, d + 1, d) at the element corners (a grad T given
-        there); None without any."""
+        sigma u x B, p dT, J_0 + b I; host (n_elements, d), or (n_elements, d + 1, d) at the element corners (a
+        grad T given there); None without any."""
         parts = [-self._seebeck_flux] if self._seebeck_flux is not None else []   # never beside the other two
         if self.motional is not None and self.motional.flux is not None:
             parts.append(self.motional.flux)
         if self._pyroelectric_polarisation is not None:
             parts.append(self._pyroelectric_polarisation)
+        if self._impressed_flux is not None:
+            corners = any(part.ndim == 3 for part in parts)
+            parts.append(self._impressed_flux[:, None] if corners else self._impressed_flux)
         return sum(parts) if parts else None
 
     def _publish_fields(self, integrals, gradient):
-        """V at the centroids, E = -grad V and flux = c E (+ P = p dT, pyroelectric; element means), q_joule = the
+        """V at the centroids, E = -grad V and flux = c E (+ P = p dT, pyroelectric; + impressed currents, whose work is
+        not in q_joule; element means), q_joule = the
         element dissipation density (its integral = the stiffness energy, so V I balances exactly; + the current shells'
         loss in the elements beside them: shells.DCShellMixin._shell_heat, and the contact layers' film loss half in
         each element beside a film facet: _film_heat). With a motional drive (MHD): J = sigma (E + u x B), q_joule =
@@ -1188,6 +1256,8 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
             flux = flux + motional
         if self._pyroelectric_polarisation is not None:   # D = eps0 eps E + p dT
             flux = flux + self._pyroelectric_polarisation
+        if self._impressed_flux is not None:   # J = sigma E + J_0 + b I
+            flux = flux + self._impressed_flux
         self._values_changed()
         for axis_index, axis in enumerate(self._axes):
             fields[f'E_{axis}'][...] = xp.asarray(electric[:, axis_index], dtype=DTYPE)

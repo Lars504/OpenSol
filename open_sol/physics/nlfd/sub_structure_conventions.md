@@ -88,6 +88,10 @@ modules.
 - `design_response` starts as 'undecided' (full strength and a warning) on purpose: older models keep their result, and
   the choice is asked for.
 - Sheets never follow a density (warning on design_region).
+- Mixed materials: chi lives on one end of the mixture (`carrying_end`), and the index in Miller's rule or n2 is that
+  end's, poles included.
+- `set_input_omega` moves every channel: whatever caches a frequency (mixing table, channel omega, store) is renewed
+  there. `reference_omega` and the Bloch vectors keep the model's value.
 
 ## Iteration (iteration.py, solve_method.py)
 - A run that stalls ends before max_iterations (`_StallTest`; Newton also after several line searches in a row without

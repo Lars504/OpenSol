@@ -17,11 +17,12 @@ from ..resonance_budget import element_budget, mark_bound
 from ..resonance_shape import element_shape
 from ..resonance_mode_shape import bor_triangle_shape
 from ..resonance_shifts import MultiShiftResonances
+from ..wavelength_rerun import WavelengthRerun
 from .fdfd_bor import BOR_MATERIAL_SCHEMA_KEY, BOR_PERMITTIVITY_ARRAYS, BOR_PERMITTIVITY_SLOTS, BOR_POLARIZATION
 from .fem_em_base import TriangleEMPhysics
 
 
-class FEMBORPhysics(MultiShiftResonances, TriangleEMPhysics):
+class FEMBORPhysics(MultiShiftResonances, WavelengthRerun, TriangleEMPhysics):
     """Resonances of a body of revolution on a fem.domain.TriangleDomain (x = r from the x_lo window edge = the axis,
     y = z): per azimuthal order of azimuthal_orders the n resonances nearest the wavelength (fem_bor, one assembly per
     solve); the selected one feeds the per-element state and fem_field (nodal values in the element degree)."""
@@ -142,6 +143,10 @@ class FEMBORPhysics(MultiShiftResonances, TriangleEMPhysics):
         if self._shapes is None or self._shapes[0] is not solve:
             self._shapes = solve, [element_shape(self._assembly, resonance) for resonance in solve.resonances]
         return self._shapes[1]
+
+    def _forget_solves(self):
+        self._coefficients = self._nodal = self._shapes = None
+        self._loss_budgets = {}
 
     def mode_shape(self, resonance):
         """ModeShapeSolver hook: resonance_mode_shape of the last eigen solve."""

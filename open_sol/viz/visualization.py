@@ -877,6 +877,7 @@ class Visualizer:
         from ..physics.em.fdfd_ports import HarmonicModeMonitor
         from ..physics.em.fdtd_bor_ports import BORFDTDModeMonitor
         from ..physics.em.fibre_coupling import FibreCouplingMonitor
+        from ..physics.em.index_sensitivity import IndexSensitivityMonitor
         from ..physics.em.mode_dispersion import RingDispersionMonitor
         from ..physics.em.mode_ports import ModeMonitor
         from ..physics.em.monitors import DFTMonitor, FluxMonitor, NearToFarField
@@ -892,8 +893,8 @@ class Visualizer:
                                           EMESectionTableMonitor)
         no_geometry = (FieldProbe, HarmonicProbe, CentrePhasorProbe, ModeTableMonitor, ModeDispersionMonitor,
                        RingDispersionMonitor, BendOverlapMonitor, ShgOverlapMonitor, RoughnessLossMonitor,
-                       FibreCouplingMonitor, StoredEnergyMonitor, EMEPortsMonitor, EMESectionTableMonitor,
-                       EMEObjective, EMELengthSweepMonitor, EMEPeriodicMonitor)
+                       FibreCouplingMonitor, IndexSensitivityMonitor, StoredEnergyMonitor, EMEPortsMonitor,
+                       EMESectionTableMonitor, EMEObjective, EMELengthSweepMonitor, EMEPeriodicMonitor)
         kinds = set()
         for monitor, channel in monitors:
             if isinstance(monitor, no_geometry):

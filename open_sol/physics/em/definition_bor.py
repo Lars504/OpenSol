@@ -64,6 +64,7 @@ from .solvers.fdfd_bor import (BOR_MATERIAL_SCHEMA_KEY, BOR_PERMITTIVITY_ARRAYS,
                                bor_far_field_result, bor_flux_result, bor_optical_force_result, bor_probe_result,
                                bor_resonance_table_result)
 from .solvers.fdfd_bor_fem import FEMBORPhysics
+from .wavelength_rerun import WAVELENGTH_RERUN_HELP, follow_wavelength_setting
 
 _TYPE_NAME = 'em_fdfd_bor'
 _AXIS = 'axis'
@@ -114,9 +115,11 @@ _SETTINGS = (
           tip='The drawing is half of a cut through a round object, rotated about the left edge of the domain.'),
     *axis_wall_settings(_BC_HELP),
     Param('wavelength', 'float', DEFAULT_WAVELENGTH, label='Wavelength', unit='m', min=0.0, min_exclusive=True,
+          follows_parameters=True,
           help='Vacuum wavelength of a stationary solve; eigenfrequency: the target (resonances nearest it); '
                'frequency_domain ignores it (validation info when not the default). Mesh: >= 10 (better 20) cells per '
-               'lambda0 / |n| and >= 2 per skin depth (validation checks both). Typical 0.4e-6 to 2e-6 m.',
+               'lambda0 / |n| and >= 2 per skin depth (validation checks both). Typical 0.4e-6 to 2e-6 m.'
+               + WAVELENGTH_RERUN_HELP,
           tip='Vacuum wavelength at which the field is solved, in metres: 1.55e-6 for 1550 nm.\n\n'
               "An 'Eigenfrequency' study looks for the resonances closest to it; a 'Frequency domain' study solves "
               'its own list of wavelengths.'),
@@ -849,6 +852,7 @@ def _create(ctx, physics_spec, settings_values):
                             eigen_solver=solvers.get('eigen'), shifted_solver=solvers.get('shifted'),
                             azimuthal_orders=None if driven else orders, driven_orders=orders if driven else None)
     write_dispersive_materials(ctx, physics_spec, solver, BOR_PERMITTIVITY_ARRAYS)
+    follow_wavelength_setting(ctx, physics_spec, settings_values, solver)
     return solver
 
 
@@ -1192,6 +1196,7 @@ EM_FDFD_BOR = PhysicsType(
     validate=_validate_physics,
     memory_estimate=bor_memory_estimate,
     time_estimate=_time_estimate,
+    rereads_materials=True,
     backends=('gpu', 'cpu'),   # host solves either way; the shown fields live on the run backend
     grids=BOTH_GRIDS,         # triangles: solvers/fdfd_bor_fem (eigenfrequency only)
 )

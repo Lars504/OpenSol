@@ -26,14 +26,19 @@ transposed solve A^T lam = dJ/du on the forward factorisation (FDFDPhysics.solve
 # Held fixed (not differentiated): source currents and calibrations, TFSF / port incident fields, the port modes (line
 # cells) and the objective's own face weights (hz: E on its faces is W (D u + J)), so the gradient is exact only off
 # every source / port / objective line and the cells beyond their hi faces.
+# An artificial loss tangent (FDFDPhysics.set_loss_tangent) multiplies every permittivity by 1 - j tan, and with it the
+# cotangents.
 # Backends: every array is on the physics' run backend (`physics.domain.xp`: cupy + cupyx CSR or numpy + scipy CSR).
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
-from ...core.backend import array_module_of
+from ...core.backend import array_module_of, to_host
 from ...core.constants import C0, DTYPE, EPS0, MU0
+from ...core.design_density import MIXTURE_GRADIENT
+from ...core.mirror import touch_factor
+from .design_mixture import mixture_gradient
 from .fdfd_monitors import HarmonicFluxMonitor
 from .fdfd_ports import HarmonicModeMonitor
 from .harmonic import off_diagonal_entries
@@ -57,7 +62,7 @@ class FluxObjective(HarmonicFluxMonitor):
     """HarmonicFluxMonitor whose power [W/m] (> 0 toward +x / +y) enters the adjoint objective times `weight`;
     mirror_factor (placement.line_mirror_factor) unfolds it as harmonic_flux_result does."""
 
-    quantity = 'flux'
+    quantity, unit = 'flux', 'W/m'
 
     def __init__(self, normal, position, span, along_widths, polarization, weight, mirror_factor=1.0):
         super().__init__(normal, position, span, along_widths, polarization)
@@ -71,20 +76,23 @@ class FluxObjective(HarmonicFluxMonitor):
         return omegas, self.mirror_factor * powers
 
     def adjoint_terms(self, physics, system):
-        """(value [W/m], line index, dJ/du on the line cells, dJ/dt on their hi faces, face index) of the last solve,
-        J = mirror_factor f sum w Re(u conj(t)) (complex128 rows of the run backend)."""
+        """(value, (index, dJ/du) of the cells or None, ((face index, index, dJ/dt), ...)) of the last solve (complex128
+        of the run backend; index: into a full-grid array); here J = mirror_factor f sum w Re(u conj(t)) on the line
+        cells and their hi faces."""
         out_of_plane = physics.solution[self._line]
         transverse = physics.face_fields()[self._face_index][self._line]
         flux_factor = self.mirror_factor * self._flux_factor
         value = flux_factor * float(((out_of_plane * transverse.conj()).real * self._along_widths).sum())
         half_weights = (0.5 * flux_factor) * self._along_widths
-        return value, self._line, half_weights * transverse.conj(), half_weights * out_of_plane.conj(), \
-            self._face_index
+        return (value, (self._line, half_weights * transverse.conj()),
+                ((self._face_index, self._line, half_weights * out_of_plane.conj()),))
 
 
 class ModePowerObjective(HarmonicModeMonitor):
     """HarmonicModeMonitor whose mode power |a|^2 [W/m] toward `direction` enters the adjoint objective times
     `weight`."""
+
+    unit = 'W/m'
 
     def __init__(self, physics, axis, line_cell, span_cells, mode_number, label, direction, weight):
         if direction not in ('positive', 'negative'):
@@ -115,36 +123,179 @@ class ModePowerObjective(HarmonicModeMonitor):
         transverse = physics.face_fields()[self._face_field_index][self._line]
         amplitude = complex((u_weights * out_of_plane).sum() + (t_weights * transverse).sum())
         conjugate = amplitude.conjugate()
-        return abs(amplitude) ** 2, self._line, conjugate * u_weights, conjugate * t_weights, self._face_field_index
+        return (abs(amplitude) ** 2, (self._line, conjugate * u_weights),
+                ((self._face_field_index, self._line, conjugate * t_weights),))
+
+
+class IntensityObjective:
+    """Integral of |E|^2 dA [V^2] over the selected window cells times `weight`: E_z at the cell centres (ez), or E_x
+    and E_y as the mean square of the two faces of each cell they lie on (hz). Cells touching a mirror plane count with
+    their image (touch_factor, as the flux through a line)."""
+
+    quantity, unit = 'intensity', 'V^2'
+
+    def __init__(self, physics, cells, weight, label='Intensity objective'):
+        shape = physics.domain.materials.shape
+        cells = np.asarray(to_host(cells), dtype=bool)
+        if cells.shape != shape:
+            raise ValueError(f'{label}: selection cells {cells.shape} do not match the grid {shape}')
+        window = np.zeros(shape, dtype=bool)
+        window[physics.domain.physical_window()] = True
+        cells = cells & window
+        if not cells.any():
+            raise ValueError(f'{label}: no selected cell lies inside the physical window (PML cells are not counted)')
+        self.weight, self.label = _finite_weight(weight), label
+        touched = set()
+        for axis, letter in enumerate('xy'):
+            along = np.flatnonzero(cells.any(axis=1 - axis))
+            part = physics.domain.physical_window()[axis]
+            touched |= {f'{letter}_lo'} if along[0] <= part.start else set()
+            touched |= {f'{letter}_hi'} if along[-1] + 1 >= part.stop else set()
+        areas = np.outer(*physics.domain.cell_widths()) * cells
+        areas *= touch_factor(physics.boundary_config.ghost_faces, touched)
+        xp = physics.domain.xp
+        self._cells = self._faces = None
+        if physics.polarization == 'ez':
+            self._cells = self._on(areas, xp)
+        else:   # half of each face's square to either cell: E_x on the hi-y, E_y on the hi-x faces
+            periodic = physics.boundary_config.periodic_x, physics.boundary_config.periodic_y
+            self._faces = []
+            for index, axis in ((0, 1), (1, 0)):
+                following = np.roll(areas, -1, axis=axis)
+                if not periodic[axis]:
+                    following[(slice(None), -1) if axis else (-1, slice(None))] = 0.0
+                self._faces.append((index, *self._on(0.5 * (areas + following), xp)))
+        self._records = {}   # omega [rad/s] -> value
+
+    @staticmethod
+    def _on(weights, xp):
+        """(index, weights) of the non-zero entries on the run backend."""
+        index = np.nonzero(weights)
+        return tuple(xp.asarray(part) for part in index), xp.asarray(weights[index])
+
+    def record(self, physics, system):
+        self._records[float(system.omega)] = self.adjoint_terms(physics, system)[0]
+
+    def recorded_objective(self):
+        """(omega float64 in ascending wavelength order, value [V^2]); ValueError before the first solve."""
+        if not self._records:
+            raise ValueError(f'{self.label}: not solved yet')
+        omegas = sorted(self._records, reverse=True)
+        return np.array(omegas), np.array([self._records[omega] for omega in omegas])
+
+    def adjoint_terms(self, physics, system):
+        """As FluxObjective.adjoint_terms for J = sum w |u|^2 (ez) or sum w |t|^2 over both face sets (hz)."""
+        total, cell_terms, face_terms = 0.0, None, []
+        if self._cells is not None:
+            index, weights = self._cells
+            values = physics.solution[index]
+            cell_terms = (index, weights * values.conj())
+            total = float((weights * (values.real ** 2 + values.imag ** 2)).sum())
+        for face_index, index, weights in self._faces or ():
+            values = physics.face_fields()[face_index][index]
+            face_terms.append((face_index, index, weights * values.conj()))
+            total += float((weights * (values.real ** 2 + values.imag ** 2)).sum())
+        return total, cell_terms, tuple(face_terms)
+
+
+FIELD_NAMES = {'ez': ('ez', 'hx', 'hy'), 'hz': ('hz', 'ex', 'ey')}   # cell field, hi-y and hi-x face fields
+
+
+class FieldFunctionObjective:
+    """A function of the fields as an objective: function(fields) -> (J float, {field name: derivative}), fields =
+    {name: complex128 host array over the cells of the physical window} (FIELD_NAMES; the in-plane ones on the hi-y /
+    hi-x face of each cell), derivative of the same shape with dJ = Re sum(derivative dfield), e.g. 2 conj(field) for
+    |field|^2; a field without an entry does not change J. Called once per solve."""
+
+    quantity, weight = 'field_function', 1.0
+
+    def __init__(self, physics, function, unit='', label='Field objective'):
+        if not callable(function):
+            raise TypeError(f'{label}: function must be callable, got {type(function).__name__}')
+        self.function, self.unit, self.label = function, unit, label
+        self._window = physics.domain.physical_window()
+        self._names = FIELD_NAMES[physics.polarization]
+        self._terms = None     # (solution, adjoint_terms) of the last solve
+        self._records = {}     # omega [rad/s] -> value
+
+    def fields(self, physics) -> dict:
+        """{field name: complex128 host array over the physical window} of the last solve."""
+        arrays = (physics.solution, *physics.face_fields())
+        return {name: np.array(to_host(array[self._window])) for name, array in zip(self._names, arrays)}
+
+    def record(self, physics, system):
+        self._terms = None
+        self._records[float(system.omega)] = self.adjoint_terms(physics, system)[0]
+
+    def recorded_objective(self):
+        """(omega float64 in ascending wavelength order, value); ValueError before the first solve."""
+        if not self._records:
+            raise ValueError(f'{self.label}: not solved yet')
+        omegas = sorted(self._records, reverse=True)
+        return np.array(omegas), np.array([self._records[omega] for omega in omegas])
+
+    def adjoint_terms(self, physics, system):
+        """As FluxObjective.adjoint_terms, of the function at the last solve."""
+        key = physics.solution
+        if self._terms is not None and self._terms[0] is key:
+            return self._terms[1]
+        fields = self.fields(physics)
+        value, derivatives = self.function(fields)
+        value = float(value)
+        if not math.isfinite(value):
+            raise ValueError(f'{self.label}: the function returned J = {value}')
+        unknown = set(derivatives) - set(self._names)
+        if unknown:
+            raise ValueError(f"{self.label}: derivative for unknown field(s) {', '.join(sorted(unknown))}; this "
+                             f"channel has {', '.join(self._names)}")
+        xp, halves = physics.domain.xp, {}
+        for name, derivative in derivatives.items():
+            derivative = np.asarray(derivative, dtype=np.complex128)
+            if derivative.shape != fields[name].shape or not np.isfinite(derivative).all():
+                raise ValueError(f'{self.label}: the derivative for {name} must be finite and of shape '
+                                 f'{fields[name].shape}, got {derivative.shape}')
+            halves[name] = xp.asarray(0.5 * derivative)   # dJ = 2 Re(c du)
+        cell, *faces = self._names
+        terms = (value, (self._window, halves[cell]) if cell in halves else None,
+                 tuple((index, self._window, halves[name]) for index, name in enumerate(faces) if name in halves))
+        self._terms = (key, terms)
+        return terms
 
 
 def is_objective(monitor) -> bool:
-    """True for an adjoint objective monitor (FluxObjective, ModePowerObjective)."""
-    return isinstance(monitor, (FluxObjective, ModePowerObjective))
+    """True for an adjoint objective monitor (FluxObjective, ModePowerObjective, IntensityObjective,
+    FieldFunctionObjective)."""
+    return isinstance(monitor, (FluxObjective, ModePowerObjective, IntensityObjective, FieldFunctionObjective))
+
+
+def objectives_unit(monitors) -> str:
+    """Unit of J, the weighted sum of the objectives among the monitors: theirs, '' when they differ, W/m without."""
+    units = {monitor.unit for monitor in monitors if is_objective(monitor) and monitor.weight != 0.0}
+    return 'W/m' if not units else units.pop() if len(units) == 1 else ''
 
 
 def objective_result(objective) -> dict:
-    """'xy' result of an objective vs ascending wavelength: series value (the monitor quantity [W/m]) and weighted
-    (weight * value [W/m]); extras frequency, wavelength, quantity, weight."""
+    """'xy' result of an objective vs ascending wavelength: series value (the monitor quantity [objective.unit]) and
+    weighted (weight * value); extras frequency, wavelength, quantity, weight."""
     omegas, values = objective.recorded_objective()
     frequency = omegas / (2.0 * math.pi)
     wavelength = C0 / frequency
     return {'kind': 'xy', 'x': wavelength, 'x_label': 'Wavelength', 'x_unit': 'm', 'y_label': 'Objective term',
             'series': {'value': values, 'weighted': objective.weight * values},
-            'series_units': {'value': 'W/m', 'weighted': 'W/m'}, 'frequency': frequency,
+            'series_units': {'value': objective.unit, 'weighted': objective.unit}, 'frequency': frequency,
             'wavelength': wavelength.copy(), 'quantity': objective.quantity, 'weight': objective.weight}
 
 
 @dataclass(frozen=True, eq=False)
 class EpsSensitivity:
     """Adjoint gradient of J = sum weight * value over the objectives at one solve (zeros without one)."""
-    objective: float         # J [W/m]
+    objective: float         # J [W/m] (V^2: intensity objectives)
     omega: float | None      # rad/s of the solve; None = no objective or no solve
     # ez eps_r / hz eps_xx, eps_yy -> float64 (nx, ny) dJ/d eps per cell [W/m] (run backend). Kept float64 on purpose:
     # L-BFGS-B builds its curvature pairs from differences of successive gradients (nearly equal late in a run), where
     # float32 rounding is noise rather than the adjoint's smooth model error; and the cache is not at the device peak
     # (alive in the adjoint phase beside its complex128 temporaries, dropped before the next factorisation)
-    # with a design region that writes its loss also sigma_e -> dJ/d sigma_e per cell (loss_gradient)
+    # with a design region between two materials also MIXTURE_GRADIENT -> dJ/d share per cell (design_mixture)
     cell_gradients: dict
     density: object          # float32 (nx, ny) dJ/d eps_r per cell area [W/m^3] (hz: eps_xx + eps_yy terms)
     off_diagonal_density: object = None   # hz: float32 (nx, ny) dJ/d eps_xy per cell area [W/m^3]; else None
@@ -196,23 +347,25 @@ def _face_average_transpose(face_values, axis, periodic, cell_widths):
 
 
 def objective_cotangents(physics):
-    """(J [W/m], cell cotangent, [hi-y, hi-x face cotangents], any weight != 0) of an FDFDPhysics' objectives at its
-    last solve: dJ = 2 Re(c du + f dt) on the filled solution u / face fields t (None where no objective acts)."""
+    """(J, cell cotangent, [hi-y, hi-x face cotangents], any weight != 0) of an FDFDPhysics' objectives at its last
+    solve: dJ = 2 Re(c du + f dt) on the filled solution u / face fields t (None where no objective acts)."""
     shape = physics.solution.shape
     xp = physics.domain.xp
     cell_part, face_parts, total, weighted = None, [None, None], 0.0, False
     for objective in (monitor for monitor in physics.monitors if is_objective(monitor)):
-        value, line, cell_values, face_values, face_index = objective.adjoint_terms(physics, physics.system)
+        value, cell_terms, face_terms = objective.adjoint_terms(physics, physics.system)
         total += objective.weight * value
         if objective.weight == 0.0:
             continue
         weighted = True
-        if cell_part is None:
-            cell_part = xp.zeros(shape, dtype=xp.complex128)
-        cell_part[line] += objective.weight * cell_values
-        if face_parts[face_index] is None:
-            face_parts[face_index] = xp.zeros(shape, dtype=xp.complex128)
-        face_parts[face_index][line] += objective.weight * face_values
+        if cell_terms is not None:
+            if cell_part is None:
+                cell_part = xp.zeros(shape, dtype=xp.complex128)
+            cell_part[cell_terms[0]] += objective.weight * cell_terms[1]
+        for face_index, index, face_values in face_terms:
+            if face_parts[face_index] is None:
+                face_parts[face_index] = xp.zeros(shape, dtype=xp.complex128)
+            face_parts[face_index][index] += objective.weight * face_values
     return total, cell_part, face_parts, weighted
 
 
@@ -272,22 +425,11 @@ def _assembled_xy_cells(physics, wall_rows, shape):
     return kept
 
 
-def loss_is_designed(materials) -> bool:
-    """True when a design region writes sigma_e of this MaterialGrid: the sensitivities then hold dJ/d sigma_e too."""
-    return materials.loss_designed
-
-
-def loss_gradient(cotangent, omega):
-    """dJ/d sigma_e [W/m per S/m] of a complex cell cotangent c, dJ = 2 Re(c d eps), with eps = eps' - j sigma_e /
-    (omega eps0)."""
-    return (2.0 / (omega * EPS0)) * cotangent.imag
-
-
 def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face_cotangents=None,
                            off_diagonal=False):
     """{array: float64 (nx, ny) dJ/d eps} = -2 Re(lam^T dA u) for the adjoint lam (nx, ny); hz options: face_currents
-    whose rhs W J is differentiated, face_cotangents of face fields (dt at fixed u), off_diagonal adds 'eps_xy'; a
-    designed loss adds 'sigma_e' (subpixel deltas average the real eps and the poles only: no part of it)."""
+    whose rhs W J is differentiated, face_cotangents of face fields (dt at fixed u), off_diagonal adds 'eps_xy'; design
+    regions between two materials on the grid add MIXTURE_GRADIENT (design_mixture)."""
     system = physics.system
     grid = physics.domain.grid
     shape = (grid.nx, grid.ny)
@@ -295,14 +437,16 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
     for axis, outer, _, _, _ in wall_rows:
         cell_row(forward, axis, outer)[...] = 0
     smoothing = physics.subpixel_smoothing
-    with_loss = loss_is_designed(physics.domain.materials)
+    materials = physics.domain.materials
     if system.polarization == 'ez':
         cotangent = (-(system.omega / C0) ** 2) * (adjoint * forward)
-        gradient = 2.0 * cotangent.real
+        if physics.loss_tangent != 0.0:   # the operator holds (1 - j tan) eps
+            cotangent *= 1.0 - 1j * physics.loss_tangent
+        gradient, smoothing_part = 2.0 * cotangent.real, {}
         if smoothing is not None:   # the interface cells hold the averaged eps of their two materials' cells
-            gradient += 2.0 * smoothing.delta_transpose('cells', cotangent, physics.domain.materials,
-                                                        system.omega).real
-        return {'eps_r': gradient, **({'sigma_e': loss_gradient(cotangent, system.omega)} if with_loss else {})}
+            smoothing_part['eps_r'] = smoothing.delta_transpose('cells', cotangent, materials, system.omega)
+            gradient += 2.0 * smoothing_part['eps_r'].real
+        return _with_mixtures({'eps_r': gradient}, materials, {'eps_r': cotangent}, smoothing_part, system.omega)
     image_signs = physics.domain.xp.zeros(shape, dtype=np.complex128)
     for axis, outer, _, _, sign in wall_rows:
         cell_row(image_signs, axis, outer)[...] = sign
@@ -340,20 +484,21 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
         if cotangents[index] is not None:   # dJ = 2 Re(f scale c dW), dW = -W^2 d eps_face
             scaled_cotangent = cotangents[index] * _face_operator(system, index)[1]
             face_term -= scaled_cotangent * full_curls[index] * weights * weights
+        if physics.loss_tangent != 0.0:   # the faces hold (1 - j tan) eps_face
+            face_term *= 1.0 - 1j * physics.loss_tangent
         along_cotangents.append(_face_average_transpose(face_term, axis, periodic, widths))
         if smoothing is not None:   # interface faces: averaged eps_xx / eps_yy of their two materials' cells
             smoothing_parts.append(smoothing.delta_transpose('faces_y' if index == 0 else 'faces_x', face_term,
-                                                             physics.domain.materials, system.omega))
+                                                             materials, system.omega))
         del face_term
         if coupled:
             residual_pieces.append((adjoint_curl.reshape(shape), curl.reshape(shape)))
             cotangent_pieces.append((None if scaled_cotangent is None else -scaled_cotangent, full_curls[index]))
     along_xx, along_yy = along_cotangents
     if not coupled:
-        gradients = {'eps_xx': 2.0 * along_xx.real, 'eps_yy': 2.0 * along_yy.real}
-        if with_loss:
-            gradients['sigma_e'] = loss_gradient(along_xx + along_yy, system.omega)
-        return _with_smoothing(gradients, smoothing_parts)
+        gradients = _with_smoothing({'eps_xx': 2.0 * along_xx.real, 'eps_yy': 2.0 * along_yy.real}, smoothing_parts)
+        return _with_mixtures(gradients, materials, {'eps_xx': along_xx, 'eps_yy': along_yy},
+                              dict(zip(('eps_xx', 'eps_yy'), smoothing_parts)), system.omega)
     # dJ = -2 Re(lam^T dA u) holds +2 Re((D_e^T lam)^T dX curl); t holds -scale dX c': pair p and q of each X
     x_from_y_pairs = [(residual_pieces[1][0], residual_pieces[0][1])]
     y_from_x_pairs = [(residual_pieces[0][0], residual_pieces[1][1])]
@@ -389,11 +534,11 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
                            + cotangent_yx * (determinant + 2.0 * real_xy * yx_entry)) / determinant_squared)
         del xy_entry, yx_entry, product, determinant, determinant_squared, eta_share
     gradients = {'eps_xx': 2.0 * cotangent_xx.real, 'eps_yy': 2.0 * cotangent_yy.real}
-    if with_loss:
-        gradients['sigma_e'] = loss_gradient(cotangent_xx + cotangent_yy, system.omega)
     if off_diagonal:
         gradients['eps_xy'] = 2.0 * xy_cotangent.real * _assembled_xy_cells(physics, wall_rows, shape)
-    return _with_smoothing(gradients, smoothing_parts)
+    return _with_mixtures(_with_smoothing(gradients, smoothing_parts), materials,
+                          {'eps_xx': cotangent_xx, 'eps_yy': cotangent_yy},
+                          dict(zip(('eps_xx', 'eps_yy'), smoothing_parts)), system.omega)
 
 
 def _with_smoothing(gradients, smoothing_parts):
@@ -403,11 +548,18 @@ def _with_smoothing(gradients, smoothing_parts):
     return gradients
 
 
+def _with_mixtures(gradients, materials, cotangents, smoothing_parts, omega):
+    """gradients, with dJ/d share when a design region on the grid mixes two materials."""
+    if materials.design_mixtures:
+        gradients[MIXTURE_GRADIENT] = mixture_gradient(materials, cotangents, smoothing_parts, omega)
+    return gradients
+
+
 def sensitivity_density(domain, gradients):
     """float32 (nx, ny) sum of the cell permittivity gradients per cell area [W/m^3] (the eps_sensitivity field)."""
     widths_x, widths_y = domain.cell_widths()
     cell_areas = domain.xp.asarray(np.outer(widths_x, widths_y))
-    return (sum(values for name, values in gradients.items() if name != 'sigma_e') / cell_areas).astype(DTYPE)
+    return (sum(values for name, values in gradients.items() if name != MIXTURE_GRADIENT) / cell_areas).astype(DTYPE)
 
 
 def _summed_face_currents(physics):
@@ -425,7 +577,7 @@ def _summed_face_currents(physics):
 
 def gradient_arrays(physics) -> tuple:
     """Names of the cell_gradients of a 2D FDFD sensitivity (an FDFDPhysics or NLFD physics)."""
-    return (*physics.permittivity_arrays, *(('sigma_e',) if loss_is_designed(physics.domain.materials) else ()))
+    return (*physics.permittivity_arrays, *((MIXTURE_GRADIENT,) if physics.domain.materials.design_mixtures else ()))
 
 
 def eps_sensitivity(physics, wall_rows) -> EpsSensitivity:

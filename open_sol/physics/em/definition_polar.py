@@ -22,7 +22,7 @@ _DESIGN = 'takes its gradient on x / y cell areas: sweep parameters of the drawn
 _REFUSED_FEATURES = {
     **{name: _CARTESIAN_LINE for name in ('line_source', 'gaussian_beam', 'plane_wave_tfsf', 'mode_source',
                                           'focused_beam', 'flux_monitor', 'mode_monitor', 'sparameters', 'far_field')},
-    **{name: _DESIGN for name in ('adjoint_objective', 'design_region', 'shape_region')},
+    **{name: _DESIGN for name in ('adjoint_objective', 'intensity_objective', 'design_region', 'shape_region')},
     'conducting_sheet': 'lies along x or y faces: draw a ring or sector with a sigma_e material',
     'effective_index': 'is not checked there: give the material eps_r = the index squared',
     'phase_change_medium': 'is not checked there: give the material the mixed eps_r and sigma_e',

@@ -30,6 +30,7 @@ _WARM_DERIVED_TOLERANCE = 1e-6        # relative: float32 per-element outputs of
 _REUSE_RUNS = ('reuse', 'rebuild')
 _PULL_PER_LOAD = 1e-21                # m per (N/m^3): pull = 2 .. 4 nm (axial strain 1e-4 .. 2e-4)
 _REUSE_DERIVED_TOLERANCE = 1e-6       # relative: equal Newton solves from other starts, float32 element outputs
+_REUSE_WAVELENGTHS = (1.5e-6, 1.55e-6, 1.6e-6)   # m; sweep_reuse_wavelength, judged as the string
 _FLUX_UNITS = {'em_fdtd_ez': 'W/m', 'em_fdtd_3d': 'W', 'em_fdtd_bor': 'W'}   # type -> unit of power_per_cw
 _FLUX_CELL = 0.05e-6                  # m; 8 cells per axis, 2 fs: only the labels are judged
 
@@ -106,6 +107,36 @@ def _reuse_string_spec(reuse):
 def _reuse_sweep_specs():
     """The pulled, top-loaded string sweep with reuse_build on ('reuse') and off ('rebuild')."""
     return {run: _reuse_string_spec(run == 'reuse') for run in _REUSE_RUNS}
+
+
+def _reuse_wavelength_specs():
+    """A waveguide with a dispersive core and a hole, 60 x 40 cells, mode source and monitor, its wavelength swept with
+    reuse_build on ('reuse') and off ('rebuild'): three values, as the string."""
+    size_x, size_y = 3e-6, 2e-6
+    lines = [GeometrySpec(name, 'line', {'x0': x, 'y0': 0.0, 'x1': x, 'y1': size_y})
+             for name, x in (('source_line', 0.8e-6), ('monitor_line', 2.2e-6))]
+    specs = {}
+    for run in _REUSE_RUNS:
+        specs[run] = ModelSpec(
+            title=f'Self-test: reused sweep build over the wavelength ({run})',
+            domain=DomainSpec(size_x, size_y), parameters=[ParameterSpec('wavelength', '1.5e-6')],
+            geometry=[GeometrySpec('core', 'rectangle', {'x0': 0.0, 'y0': 0.8e-6, 'x1': size_x, 'y1': 1.2e-6}),
+                      GeometrySpec('hole', 'circle', {'cx': 1.5e-6, 'cy': 1.0e-6, 'r': 0.12e-6}), *lines],
+            materials=[MaterialSpec('cladding', properties={'eps_r': 2.1}, selection=['all']),
+                       MaterialSpec('core_material', properties={'eps_r': 3.0}, selection=['core'],
+                                    dispersion=[{'model': 'lorentz', 'delta_eps': 1.0, 'omega_0': 6e15,
+                                                 'gamma': 1e14}]),
+                       MaterialSpec('air', properties={'eps_r': 1.0}, selection=['hole'])],
+            physics=[PhysicsSpec('em', 'em_fdfd_ez', settings={'wavelength': 'wavelength'}, features=[
+                FeatureSpec('source', 'mode_source', ['source_line'], {'mode_number': 1, 'power': 1.0}),
+                FeatureSpec('mode', 'mode_monitor', ['monitor_line'], {'mode_number': 1})])],
+            meshes=[MeshSpec(mode='uniform', dx=50e-9)], study=StudySpec(type=STATIONARY_STUDY),
+            derived_values=[DerivedValueSpec('transmitted', 'power_positive', operation='max', source='em.mode'),
+                            DerivedValueSpec('phase', 'phase_positive', operation='max', source='em.mode'),
+                            DerivedValueSpec('field_mean', 'e_abs', [], 'mean')],
+            solver_defaults=SolverDefaultsSpec(backend='cpu'))
+        specs[run].study.sweep = SweepSpec('wavelength', list(_REUSE_WAVELENGTHS), reuse_build=run == 'reuse')
+    return specs
 
 
 # ---- checks ----
@@ -204,7 +235,7 @@ def _check_string_warm_start(results_by_name):
 
 
 def _check_reuse_parity(results_by_name):
-    """Reused vs rebuilt string sweep: every derived value agrees, the sweep table counts 1 vs 3 builds, no value
+    """Reused vs rebuilt sweep of three values (string, wavelength): every derived value agrees, the sweep table counts 1 vs 3 builds, no value
     fails, and the derived values change between values (the followers re-set the loads)."""
     summaries = {run: results_by_name[run].summary() for run in _REUSE_RUNS}
     derived = {run: {name: [float(value) for value in values] for name, values in summary['sweep']['derived'].items()}
@@ -217,7 +248,7 @@ def _check_reuse_parity(results_by_name):
             continue
         errors[name] = max(relative_error(reused, rebuilt) for reused, rebuilt in zip(reused_values, rebuilt_values))
         if len(set(reused_values)) != len(reused_values):
-            failed.append(f'{name}: the reused build repeats a value {reused_values} (a load did not follow)')
+            failed.append(f'{name}: the reused build repeats a value {reused_values} (an input did not follow)')
     builds = {run: summary['sweep'].get('builds') for run, summary in summaries.items()}
     if builds != {'reuse': 1, 'rebuild': len(_STRING_LOADS)}:
         failed.append(f'builds {builds}: expected 1 reused, {len(_STRING_LOADS)} rebuilt')
@@ -507,6 +538,16 @@ SWEEP_SELFTEST_CASES = (
                     'changes from value to value, the sweep table counts 1 and 3 builds, no value fails. error = the '
                     'largest relative difference / tolerance + the number of failed checks, tolerance 1.',
         specs=_reuse_sweep_specs, check=_check_reuse_parity),
+    SelfTestCase(
+        name='sweep_reuse_wavelength',
+        label='Parameter sweep: a reused build over the wavelength of em_fdfd_ez equals the rebuilt sweep (CPU)',
+        description='A waveguide of 60 x 40 cells of 50 nm with a Lorentz-dispersive core and a hole, CPML walls, mode '
+                    f'source and mode monitor, its wavelength swept over {list(_REUSE_WAVELENGTHS)} m with reuse_build '
+                    'on and off: poles, absorbing layer, port modes and records of every value renewed. The transmitted '
+                    f'power, its phase and the mean |E| agree within {_REUSE_DERIVED_TOLERANCE:g} relative and change '
+                    'from value to value, the sweep table counts 1 and 3 builds, no value fails. error = the largest '
+                    'relative difference / tolerance + the number of failed checks, tolerance 1.',
+        specs=_reuse_wavelength_specs, check=_check_reuse_parity),
     SelfTestCase(
         name='sweep_reuse_blockers',
         label='Reused sweep builds: what the swept parameter may reach (CPU)',

@@ -24,6 +24,7 @@ from ..em.memory_estimates import pec_memory_estimate
 from ..em.materials import EM_MATERIAL_SCHEMAS
 from ..em.mode_methods import study_wavelengths
 from ..em.slab_modes import DENSE_COMPLEX_MAX_CELLS
+from ..em.wavelength_rerun import follow_wavelength_setting
 from .adjoint import EME_OBJECTIVE_QUANTITIES, objective_result
 from .eme_solve_methods import (ADJOINT_GRADIENTS_ITEM, EME_SOLVES_ITEM, FIELD_RESOLVES_ITEM, INTERFACES_ITEM,
                                 LENGTH_SWEEP_ITEM, LENGTH_SWEEP_LINKS_ITEM, PERIODIC_LINK_ITEM, SECTION_CASCADE_ITEM,
@@ -606,14 +607,6 @@ def _create(ctx, physics_spec, settings_values):
     write_dispersive_materials(ctx, physics_spec, solver, EME_PERMITTIVITY_ARRAYS)
     follow_wavelength_setting(ctx, physics_spec, settings_values, solver)
     return solver
-
-
-def follow_wavelength_setting(ctx, physics_spec, settings_values, solver):
-    """A reused sweep build re-sets the wavelength setting (EMEBase.set_wavelength). 2D and 3D create; also in a
-    frequency_domain study, whose own wavelengths override it (sweep_reuse.unfollowed_values expects a follower for
-    every flagged value a live parameter reaches)."""
-    ctx.follow_parameters(physics_spec.settings, settings_values, ('wavelength',), solver.set_wavelength, solver,
-                          f"physics '{physics_spec.name}' wavelength")
 
 
 def _port_mode_count(physics_spec):

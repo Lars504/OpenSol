@@ -293,11 +293,12 @@ def _check_differentiable(nl):
                                   "'newton'")
 
 
-def cascade_sensitivity(nonlinear_physics):
-    """EpsSensitivity of every channel's objectives at the last solve (gradients summed over channels): undepleted one
-    reverse pass, pump_depleted the fixed-point adjoint (depleted_cotangents); NotImplementedError (_check_
-    differentiable) when an objective is weighted. Sets nl.factor_gradients: dJ/d cell_factor (float64 on the medium's
-    box) of every medium linked to a design region."""
+def cascade_sensitivity(nonlinear_physics, channels=None):
+    """EpsSensitivity of every channel's objectives at the last solve (gradients summed over the channels they reach
+    back to; channels: names of those whose objectives count, None = all): undepleted one reverse pass, pump_depleted
+    the fixed-point adjoint (depleted_cotangents); NotImplementedError (_check_differentiable) when an objective is
+    weighted. Sets nl.factor_gradients: dJ/d cell_factor (float64 on the medium's box) of every medium linked to a
+    design region."""
     nl = nonlinear_physics
     shape, xp = nl.store.shape, nl.store.xp
     nl.factor_gradients = {name: xp.zeros(design.drawn.shape, dtype=xp.float64)
@@ -305,7 +306,9 @@ def cascade_sensitivity(nonlinear_physics):
     reference_omega = float(nl.reference_omega)
     if nl.cascade is None or any(physics.solution is None or physics.system is None for physics in nl.channel_physics):
         return EpsSensitivity(0.0, None, {}, xp.zeros(shape, dtype=xp.float32))
-    objectives = [objective_cotangents(physics) for physics in nl.channel_physics]
+    objectives = [objective_cotangents(physics) if channels is None or channel.name in channels
+                  else (0.0, None, [None, None], False)
+                  for channel, physics in zip(nl.channels, nl.channel_physics)]
     total = sum(entry[0] for entry in objectives)
     gradients = {name: xp.zeros(shape, dtype=xp.float64) for name in gradient_arrays(nl)}
     if not any(entry[3] for entry in objectives):

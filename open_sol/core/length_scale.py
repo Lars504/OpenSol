@@ -39,9 +39,10 @@ _MAX_VIOLATIONS = 100       # listed (the count is complete)
 
 
 # ---- constraint ----
-def erosion_threshold(length, radius, eta=0.5) -> float:
+def erosion_threshold(length, radius, eta=0.5, strips=False) -> float:
     """Filtered density e in (eta, 1] on the ridge of a straight strip whose nominal width (rho_t >= eta) is length [m]
-    under the 2D conic filter of radius [m]; ValueError when no ridge below 1 belongs to it (length >= 2 radius)."""
+    under the 2D conic filter of radius [m] (strips: the one that acts along their axis alone); ValueError when no ridge
+    below 1 belongs to it (length >= 2 radius)."""
     length, radius, eta = float(length), float(radius), float(eta)
     if not (length > 0.0 and radius > 0.0 and 0.0 < eta < 1.0):
         raise ValueError(f'erosion threshold: length and radius must be > 0 and eta in (0, 1), got {length!r}, '
@@ -49,7 +50,10 @@ def erosion_threshold(length, radius, eta=0.5) -> float:
     # line integral of the cone at offset s (units of R): sqrt(1 - s^2) - s^2 arcosh(1 / s)
     offset = np.linspace(0.0, 1.0, _PROFILE_POINTS)
     kernel = np.ones(_PROFILE_POINTS)
-    kernel[1:] = np.sqrt(1.0 - offset[1:] ** 2) - offset[1:] ** 2 * np.arccosh(1.0 / offset[1:])
+    if strips:
+        kernel -= offset
+    else:
+        kernel[1:] = np.sqrt(1.0 - offset[1:] ** 2) - offset[1:] ** 2 * np.arccosh(1.0 / offset[1:])
     integral = np.concatenate([[0.0], np.cumsum(0.5 * (kernel[1:] + kernel[:-1]))])
     integral *= 0.5 / integral[-1]
 
@@ -82,14 +86,21 @@ class LengthScaleConstraint:
             raise ValueError('length-scale constraint: give a minimum width or a minimum gap > 0')
         if not radius > 0.0:
             raise ValueError('a minimum width or gap needs a density filter (filter_radius > 0) on the design region')
-        self.solid_threshold = erosion_threshold(minimum_width, radius, eta) if minimum_width > 0.0 else None
-        self.void_threshold = 1.0 - erosion_threshold(minimum_gap, radius, 1.0 - eta) if minimum_gap > 0.0 else None
+        strips = layout.strip_axis is not None
+        self.solid_threshold = erosion_threshold(minimum_width, radius, eta, strips) if minimum_width > 0.0 else None
+        self.void_threshold = (1.0 - erosion_threshold(minimum_gap, radius, 1.0 - eta, strips) if minimum_gap > 0.0
+                               else None)
         self.labels = (('minimum_width',) if minimum_width > 0.0 else ()) + (
             ('minimum_gap',) if minimum_gap > 0.0 else ())
-        self._areas = layout.areas
-        spacing = math.sqrt(float(self._areas.mean()))
+        if strips:   # a ridge is a point of the axis: lengths in place of areas
+            self._areas = layout.lateral_widths[0]
+            spacing = float(self._areas.mean())
+            self._scale = DEFICIT ** 2 * spacing
+        else:
+            self._areas = layout.areas
+            spacing = math.sqrt(float(self._areas.mean()))
+            self._scale = DEFICIT ** 2 * radius * spacing
         self._decay = radius ** 2 * max((radius / spacing) ** 2, _DECAY_FLOOR)
-        self._scale = DEFICIT ** 2 * radius * spacing
         self._stencils = self._gradient_stencils()
 
     def _gradient_stencils(self):
@@ -210,14 +221,20 @@ def cleaned_design(layout, values, threshold, minimum_width=0.0, minimum_gap=0.0
 def _rasterized(layout, values, threshold, minimum_width, minimum_gap, surroundings, mirrors) -> _Raster:
     if not (minimum_width > 0.0 or minimum_gap > 0.0):
         raise ValueError('measuring a design needs a minimum width or a minimum gap > 0 to look for')
-    x_widths, y_widths = layout.widths
-    smallest = float(min(x_widths.min(), y_widths.min()))
+    smallest = float(min(widths.min() for axis, widths in enumerate(layout.widths)
+                         if layout.strip_axis in (None, axis)))
     margin = search_margin(minimum_width, minimum_gap) + 2.0 * smallest
     spans = [(layout.x_edges[0], layout.x_edges[-1]), (layout.y_edges[0], layout.y_edges[-1])]
-    area = math.prod(hi - lo + 2.0 * margin for lo, hi in spans)
-    pixel = max(smallest / PIXELS_PER_CELL, math.sqrt(area / MAX_PIXELS))
+    if layout.strip_axis is None:
+        area = math.prod(hi - lo + 2.0 * margin for lo, hi in spans)
+        pixel = max(smallest / PIXELS_PER_CELL, math.sqrt(area / MAX_PIXELS))
+    else:
+        lo, hi = spans[layout.strip_axis]
+        pixel = max(smallest / PIXELS_PER_CELL, (hi - lo + 2.0 * margin) / MAX_PIXELS)
     around = math.ceil(margin / pixel)
     axes = [lo + pixel * (np.arange(-around, math.ceil((hi - lo) / pixel - 1e-6) + around) + 0.5) for lo, hi in spans]
+    if layout.strip_axis is not None:   # one row at mid height: a strip is as long as it needs to be
+        axes[1 - layout.strip_axis] = np.array([0.5 * sum(spans[1 - layout.strip_axis])])
     image = layout.filled_image(np.asarray(values, dtype=np.float64))
     cells, inside = [], []
     for axis, (positions, edges, centres) in enumerate(zip(axes, (layout.x_edges, layout.y_edges), layout.centres)):
@@ -242,10 +259,10 @@ def _rasterized(layout, values, threshold, minimum_width, minimum_gap, surroundi
         outer = [np.clip(np.searchsorted(edges, positions, side='right') - 1, 0, len(edges) - 2)
                  for edges, positions in zip(outer_edges, axes)]
         solid = np.where(design, solid, np.asarray(outer_solid, dtype=bool)[np.ix_(*outer)])
-    largest = max(float(x_widths[layout.cell_i].max()), float(y_widths[layout.cell_j].max()))
+    largest = max(float(widths.max()) for widths in layout.lateral_widths)
     folds = []
-    for positions, planes in zip(axes, mirrors or ((None, None), (None, None))):
-        low, high = planes
+    for axis, (positions, planes) in enumerate(zip(axes, mirrors or ((None, None), (None, None)))):
+        low, high = planes if layout.strip_axis in (None, axis) else (None, None)
         folded = positions
         if low is not None:
             folded = np.where(folded < low, 2.0 * low - folded, folded)

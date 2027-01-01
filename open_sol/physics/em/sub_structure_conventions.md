@@ -321,6 +321,12 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
   of another omega. The source selects `mode_number` again per solve, the monitor tracks by overlap.
 - power_* is |a|^2 in W/m, in FDTD 2 |a|^2. Flux is 1/2 Re(E x H*).
 - Monitors record one value per omega; a repeat overwrites. One added after a solve records it at once.
+- Wavelength of a reused sweep build (`wavelength_rerun`): a frequency-domain solver is a `WavelengthRerun`, whose
+  `reset_records` must leave it as a new build. A new monitor, port or source that keeps anything per solve inherits
+  `PerSolveRecords` (`record_names`) or has `clear()`; anything else kept of a solve goes in `_forget_solves`. Left out,
+  results of the last wavelength appear in the next one without an error.
+- Align a complex mode with `align_phase` (conjugated overlap). The unconjugated `mode_overlap` is for recognising modes:
+  its phase turns a lossy mode even against itself.
 - Phasor sources re-set in place by `set_amplitude(*values of amplitude_params)` (reused sweep builds; nlfd
   `_FOLLOWING_SOURCE_PARAMS`): a new source keeps that contract.
 - q_abs counts no magnetic loss.
@@ -450,16 +456,28 @@ Maps, filters, widenings and polish: its header.
   step of `definition_bloch_bands.band_sweep_steps` (selftest `solve_flow_teaching`).
 
 ### Adjoint, design regions (`adjoint`, `core/design_density`)
-- A design_region with sigma_e_min / sigma_e_max varies sigma_e with eps (`DesignRegion.loss`): the region sets
-  `materials.loss_designed`, the 2D FDFD adjoints then add `cell_gradients['sigma_e']`, and
-  `DesignRegion.gather_gradient` chains both (never sum `cell_gradients` by hand). Other
-  solvers keep the painted loss in every design cell: their design features warn or refuse (`painted_loss_issues`).
-  Poles are never designed.
+- A design_region with sigma_e_min / sigma_e_max or void_material / solid_material mixes two whole materials
+  (`design_mixture.MaterialMixture`, listed in `materials.design_mixtures`). Each solver puts its poles into
+  `dispersive_regions` as (pole, box, float share) (`adopt_design_poles`): whatever reads that list takes a share as
+  well as a bool mask, and nobody copies it, since each new density rewrites it in place. `mixture_gradient` chains
+  eps, sigma_e and poles at the omega of the solve into `cell_gradients[MIXTURE_GRADIENT]`; only
+  `DesignRegion.gather_gradient` chains `cell_gradients`, never sum them by hand. Other solvers keep the painted loss
+  in every design cell: their design features warn or refuse (`painted_loss_issues`).
+- An objective returns `adjoint_terms` = (J, (index, dJ/du) or None, ((face set, index, dJ/dt), ...)) with
+  dJ = 2 Re(c du). A new one is named in `is_objective`, has a `unit` and keeps its records in `_records`.
+- `loss_tangent` (study setting q_limit) multiplies eps in `_assemble` and the cotangents in adjoint.py. Ports read the
+  eps without it; a new reader of `system.cell_eps` decides which one it needs.
+- `resonance_tuning` solves at trial omega: a monitor class keeps its values per omega under a name that
+  `fdfd_monitors.forget_record` knows, else the trials stay in its results. A factor may belong to another omega while
+  `_recycle_any_omega` is set.
+- The peak of a tuned solve is a maximum of the solved J, never of the model that led there, and is met far tighter than
+  the linewidth suggests (`PEAK_TOLERANCE`): the gradient error grows with the shift of the peak per design change.
+- The survey's model of J is a quadratic form in the fields: a new objective works in it through its `adjoint_terms`.
 - `eps_sensitivity()` is cached until the next `_solve` starts and is zero while a resonance is shown. `solve_adjoint`
   refuses a system reassembled since the last driven solve.
 - Cell gradients stay float64: L-BFGS-B takes differences of them.
 - Held fixed, so missing in the gradient: source calibrations, TFSF and port incident fields, port modes, gyration.
-  Not differentiated: sigma_e, poles, mu_r.
+  Not differentiated: mu_r, and sigma_e and poles outside a mixture.
 - The hz gradient has three parts besides V: the `pin_image_cells` fold, the face fields of the objectives
   (`face_cotangents`) and the summed `face_currents` of the sources. A new term in any of them joins it.
 - nlfd/adjoint chains `objective_cotangents`, `adjoint_source`, `solve_adjoint`, `permittivity_gradients` and
@@ -537,13 +555,19 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
   selftests_adjoint) keeps working.
 - A TE slab matches slab_modes 'ez' to round-off, TM matches 'hz' only to discretisation order (dual point set).
 
-## Waveguide outputs (`mode_dispersion`, `roughness_loss`, `fibre_coupling`)
+## Waveguide outputs (`mode_dispersion`, `roughness_loss`, `fibre_coupling`, `index_sensitivity`, `mode_follow`)
 - `_solve_once` returns (modes, info, warnings, mode dispersions or None) on both meshes: a new solve path does too. The
   stencil steps of estimates and batches come from `definition_modes._stencil_steps`.
 - MODE_TABLE_COLUMNS: 'selected' stays last, and new columns come after delta_beta: readers use names or the indices
   before it, and mode_dispersion takes the columns [1:-1] as its series.
 - Material dispersion enters only through poles and sigma_e: give a Sellmeier material as lossless Lorentz poles.
 - Fibre coupling is normalised as `mode_overlap`: the Yee areas or the power convention of CrossSectionMode change it.
+- `follow_mode` (`mode_follow`): the followed mode takes the place `number` in `modes`, so a feature that reads mode k
+  reads the followed one; 'rank' is its place by effective index. A new solve path reorders before any monitor records.
+  Its fields live in the study's `followed_modes`. The modes at 2 omega of shg_overlap are not followed.
+- `index_sensitivity` uses the integrals without conjugates (N = 2 int (E x H)_z): right with loss. A field with a kink
+  at the wall (E_z) is extrapolated from both sides there (`wall_fields(extrapolated=True)`): the mean of the two
+  neighbouring cells is first order. roughness_loss still takes the mean.
 - roughness_loss radiates into one homogeneous cladding. A wall across a periodic axis uses the infinite-wall formula,
   valid for a period < lambda / n_cladding. The finite-wall branch has no analytic self-test.
 
@@ -593,6 +617,11 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
   `resonance_search_sizes` mirrors the counts of `_resonance_search`: change both.
 - The memory estimate books the first pass of a resonance search; `eigenfrequency.widest_search` counts what the last
   widening adds (`check` states it) and mirrors what `eigen_passes` keeps alive: change both.
+
+- In `SOLVED_ONCE_STUDIES` (stationary, time_dependent) the modes are solved at the first step and kept: couplings read
+  them as light (`mode_perturbation.mode_intensity`), and index couplings show only in `index_shift`. A new writer of a
+  permittivity must pass `inject_source` or `materials_changed`, which count `permittivity_writes`.
+- `mode_intensity` reads the materials of the solve: take it before an index coupling has written.
 
 ## em_modes on triangles (`fem_modes`, `solvers/modes_fem`)
 - ModePhysics and FEMModePhysics share `modes_2d._ModeStudyMixin`, and FEMMode has the attributes that `mode_overlap`

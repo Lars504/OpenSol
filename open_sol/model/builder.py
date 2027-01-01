@@ -134,7 +134,7 @@ class _SharedBuild:
         self.time_updates = []           # TimeDependentUpdate of feature values of t (follow_time), attached after them
         self.range_checks = []           # per dynamic material update: host check of its running range (study end)
         self.live_parameters = frozenset()   # reused sweep build: the swept parameter and those depending on it
-        self.parameter_followers = []    # sweep_reuse.ParameterFollower of follow_parameters (Session.set_sweep_value)
+        self.parameter_followers = []    # sweep_reuse.ParameterFollower (Session.set_parameter_values)
         self.switch_followers = []       # (switch names, physics names, refresh()) of the values a switch changes
         self.followed_values = []        # the resolved Expressions of switches that follow_time follows
         self.conformal_locators = {}     # honouring physics names -> the build's GeometryLocator
@@ -418,7 +418,7 @@ class BuildContext:
         spec value of one (raw_params: the feature spec's params or physics spec's settings dict itself, never a
         copy: sweep_reuse.unfollowed_values matches it by identity; a missing name = its default) names a live sweep
         parameter and solver is a RerunSolver, registers a sweep_reuse.ParameterFollower whose setter(*values of
-        names) Session.set_sweep_value calls when one changed (the others pass their resolved `values` object
+        names) Session.set_parameter_values calls when one changed (the others pass their resolved `values` object
         unchanged; incremental: the apply set the build values itself, keeping host data only, never build caches).
         True when registered. A threshold switch counts as a live parameter: the setter runs when it acts."""
         switches = frozenset(switches_of(self.parameters))

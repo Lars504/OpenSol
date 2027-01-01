@@ -6,6 +6,7 @@ from dataclasses import replace
 from functools import lru_cache
 
 from ...core.constants import C0, EPS0, TRIANGLE_MESH
+from ...core.design_density import OBJECTIVE_FEATURE_TYPES
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES,
                                      EIGEN_SOLVE_PHASE, FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate,
                                      RoomSized, host_counted_lu_bytes, phase_before_items, solver_item, solver_items,
@@ -51,6 +52,7 @@ from .mode_methods import (CONICAL_ASSEMBLY_ITEM, FEM_CONICAL_ASSEMBLY_ITEM, FEM
 from .monitors import box_dft_batch_bytes
 from .placement import PERMITTIVITY_ARRAYS
 from .port_sweep import sweeps_all_ports
+from .resonance_tuning import SURVEY_SOLVES, driven_solves
 from .solve_methods_fdfd import (FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM, BOR_ASSEMBLY_ITEM,
                                  BOR_FOCUSED_BEAM_ITEM, BOR_PORT_MODES_ITEM, NO_FORMULATION, curl_curl_formulation,
                                  driven_direct_method, factorised_when, helmholtz_formulation, resonance_teaching,
@@ -1150,6 +1152,10 @@ def fdfd_memory_estimate(polarization):
                          + (' before the solution and factor exist' if single_solve else ''),
                          phase_before_items(assembly_bytes, later_bytes if single_solve else 0))
         transient_items.append(assembly_item)
+        search_items = (retune_items(context, mesh, n_cells)
+                        if context.physics_spec.type == f'em_fdfd_{polarization}' else [])   # nlfd books its own
+        run_items += search_items   # held over the trial solves
+        solve_labels = solve_labels + [HeldObject(label, until='solve') for label, _ in search_items]
         reduced_labels = []
         if reduced is not None:   # solvers.reduced_basis: kept columns, and per tried wavelength A V, Q, R, vectors
             basis_item = ('reduced wavelength sweep basis (complex128 columns)', reduced['basis'])
@@ -1280,9 +1286,39 @@ def fdfd_eigen_search_flags(settings_values, context, polarization, unknowns) ->
     return own_cudss, ldlt, bool(rayleigh or host_mixed)
 
 
+def tuned_wavelengths(context) -> bool:
+    """Whether an optimization solves this physics at the peak of its J (retune 'resonance')."""
+    return (context.spec.study.type == OPTIMIZATION_STUDY and has_adjoint_objective(context)
+            and _study_values(context).get('retune', 'none') != 'none')
+
+
+def tuned_solves(context, designs, limit) -> tuple:
+    """(driven solves, at most) of the optimization designs (count, at most): one each, tuned ones
+    resonance_tuning.driven_solves (no useful bound: None)."""
+    if not tuned_wavelengths(context):
+        return designs, limit
+    return driven_solves(designs, float(context.count('scenarios', 1))), None
+
+
+def retune_items(context, mesh, n_cells) -> list:
+    """(label, bytes) a survey of the wavelength range holds over its trial solves (resonance_tuning._Survey): the
+    random sums' buckets and signs, and per solve what every objective reads with its derivatives (a line: its
+    cells and faces; an intensity objective: at most two face sets of every cell)."""
+    if not tuned_wavelengths(context):
+        return []
+    line_type, _ = OBJECTIVE_FEATURE_TYPES
+    values = sum(2 * (max(int(mesh.nx), int(mesh.ny)) if feature.type == line_type else n_cells)
+                 for feature in context.physics_spec.features
+                 if feature.enabled and feature.type in OBJECTIVE_FEATURE_TYPES)
+    return [('resonance survey: random sums of the field (int64 + float64)',
+             2 * FLOAT64_BYTES * n_cells),
+            (f'resonance survey: fields of the objectives (at most, 2 x complex128, {SURVEY_SOLVES} solves)',
+             2 * COMPLEX128_BYTES * SURVEY_SOLVES * values)]
+
+
 def has_adjoint_objective(context) -> bool:
     """Whether the physics has an enabled adjoint_objective feature (an eps_sensitivity solve follows the driven one)."""
-    return any(feature.enabled and feature.type == 'adjoint_objective' for feature in context.physics_spec.features)
+    return any(feature.enabled and feature.type in OBJECTIVE_FEATURE_TYPES for feature in context.physics_spec.features)
 
 
 def _fdfd_fem_memory_estimate(settings_values, mesh, context):
@@ -1747,11 +1783,12 @@ def far_field_memory_estimate(values, n_selected_cells, mesh):
                                        2 * n_wavelengths * COMPLEX128_BYTES * outline_samples),))
 
 
-def designs_loss(physics_spec) -> bool:
-    """Whether an enabled design_region varies the loss of its cells (sigma_e_min / sigma_e_max set): its sensitivities
-    hold one more float64 gradient."""
+def designs_mixture(physics_spec) -> bool:
+    """Whether an enabled design_region varies more than a permittivity (sigma_e_min / sigma_e_max or named materials:
+    design_mixture): its sensitivities hold one more float64 gradient, dJ/d share."""
     return any(feature.enabled and feature.type == 'design_region'
-               and (feature.params or {}).get('sigma_e_max') is not None for feature in physics_spec.features)
+               and any((feature.params or {}).get(name) is not None for name in ('sigma_e_max', 'solid_material'))
+               for feature in physics_spec.features)
 
 
 def adjoint_objective_memory_estimate(polarization):
@@ -1762,7 +1799,7 @@ def adjoint_objective_memory_estimate(polarization):
 
     def estimate(values, n_selected_cells, mesh, context):
         n_cells = int(mesh.n_cells)
-        n_kept = n_gradients + int(designs_loss(context.physics_spec))
+        n_kept = n_gradients + int(designs_mixture(context.physics_spec))
         # the EpsSensitivity (float64 gradients, float32 densities) stays cached until the next solve starts
         # (fdfd_2d._solve drops it before the factorisation); small beside the temporaries
         items = [(ADJOINT_PHASE, f'adjoint sensitivity cache ({n_kept} x float64 + {n_densities} x float32)',
@@ -1778,10 +1815,13 @@ def adjoint_objective_memory_estimate(polarization):
 
 def design_region_memory_estimate(values, n_selected_cells, mesh):
     """FeatureType.memory_estimate of an FDFD design_region (design_density.DesignRegion): the cropped bool mask kept
-    (bounding-box cells); the fresh full-grid domain_mask and the float32 box values as the extra."""
+    (bounding-box cells) and the two material shares of named materials (design_mixture); the
+    fresh full-grid domain_mask and the float32 box values as the extra."""
     box_cells = int(n_selected_cells)
-    return MemoryEstimate.from_items((('design region mask (bool, box)', BOOL_BYTES * box_cells),),
-                                     build_extra=BOOL_BYTES * int(mesh.n_cells) + FLOAT32_BYTES * box_cells)
+    items = [('design region mask (bool, box)', BOOL_BYTES * box_cells)]
+    if values.get('solid_material'):
+        items.append(('shares of the two design materials (2 x float64, box)', 2 * FLOAT64_BYTES * box_cells))
+    return MemoryEstimate.from_items(items, build_extra=BOOL_BYTES * int(mesh.n_cells) + FLOAT32_BYTES * box_cells)
 
 
 def focused_beam_memory_estimate(values, n_selected_cells, mesh):

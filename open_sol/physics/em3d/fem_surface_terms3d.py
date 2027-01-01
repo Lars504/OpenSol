@@ -133,6 +133,7 @@ class SurfaceImpedance3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
     surface_impedance [ohm] (sheets: the sheet impedance, ohm per square; Re < 0 through model_check). Without
     sources (n_excitations 0); as a driven monitor it records the loss 1/2 Re(1 / Z_s) e^H T e [W] of every solved
     column (`losses`)."""
+    record_names = ('losses',)
 
     envelope_safe = True   # e^H T e: the beam-envelope phase cancels pointwise (fem_driven_terms3d header)
 
@@ -318,6 +319,7 @@ class LumpedPort3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
     side along the port axis 0 / 1 / 2), direction sign +1 / -1 (from the - to the + terminal), reference impedance Z0
     [ohm] (complex, Re > 0). One excitation (1 W available power); as a driven monitor it records the port voltage
     and current of every solved column (`voltages`, `currents`)."""
+    record_names = ('voltages', 'currents')
 
     def __init__(self, label, sheet, axis, sign=1, impedance=50.0):
         if axis not in (0, 1, 2) or sign not in (1, -1):

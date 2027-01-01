@@ -7,6 +7,7 @@ import numpy as np
 from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...core.design_density import OBJECTIVE_FEATURE_TYPES
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate,
                                      window_cell_count)
 from ...core.renderer import FieldInfo
@@ -48,7 +49,7 @@ from .definition_feature_validation import (bloch_period_line_issues, electric_d
                                             validate_ez_line_feature, validate_ez_point_feature, validate_far_field,
                                             validate_harmonic_tfsf, validate_hz_line_feature,
                                             validate_hz_point_source, validate_line_feature)
-from .definition_adjoint import adjoint_objective_feature
+from .definition_adjoint import adjoint_objective_feature, intensity_objective_feature
 from .definition_conducting_sheet import conducting_sheet_feature
 from .definition_bloch import (bloch_active_axes, fdfd_bloch_issues, fdfd_bloch_params, fdfd_domain_requirements,
                                is_fdfd_port_feature)
@@ -78,12 +79,13 @@ from .definition_quantum_em import cavity_drive_feature, parametric_source_featu
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
 from .memory_estimates import (FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRAYS, fdfd_eigen_search_flags,
                                fdfd_general_lu, fdfd_memory_estimate, focused_beam_memory_estimate,
-                               has_adjoint_objective, pec_memory_estimate, search_single_basis)
+                               has_adjoint_objective, pec_memory_estimate, search_single_basis, tuned_solves)
 from .placement import PERMITTIVITY_SLOTS
 from .renderer import FDFDRendererEz, FDFDRendererHz
 from .solve_methods_fdfd import FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM, RECYCLED_ITERATIONS_ITEM
 from .solvers.fdfd_2d import FDFDPhysics
 from .solvers.fdfd_2d_fem import FEMFDFDPhysics
+from .wavelength_rerun import WAVELENGTH_RERUN_HELP, follow_wavelength_setting
 
 _Q_ABS_INFO = FieldInfo('q_abs', 'Absorbed power density', unit='W/m^3', cmap='magma')
 
@@ -102,13 +104,15 @@ _BC_HELP = ' '.join((
 _SHIFTED_CELL_FEATURES = ('pec_domain', 'field_probe', 'resonance_table', 'loss_budget')   # local: read no period
 _SETTINGS = boundary_settings_params(_BC_HELP) + (
     Param('wavelength', 'float', DEFAULT_WAVELENGTH, label='Wavelength', unit='m', min=0.0, min_exclusive=True,
+          follows_parameters=True,
           help='Vacuum wavelength lambda0 of a stationary solve (omega = 2 pi C0 / lambda0). The mesh needs >= 10 '
                '(better 20) cells per lambda0 / |n| and, in a lossy material or metal, >= 2 (better 4) per skin depth '
                'lambda0 / (2 pi |Im n|); validation checks both with the complex eps(omega) at every solved '
                'wavelength. A frequency_domain study ignores it (info when not the default) and solves its own '
                'list; eigenfrequency (and the optical solve of optomechanics) takes it as the target. A parameter '
                'sweep over it repeats a coupled stationary solve (e.g. with heat) per value, cold. Typical 0.4e-6 to '
-               '2e-6 m.',
+               '2e-6 m.'
+               + WAVELENGTH_RERUN_HELP,
           tip='Vacuum wavelength at which the field is solved, in metres: 1.55e-6 for 1550 nm.\n\n'
               "A 'Frequency domain' study ignores it and solves its own list of wavelengths; an 'Eigenfrequency' study "
               'looks for the resonances closest to it. The mesh needs at least 10 cells per wavelength inside every '
@@ -617,6 +621,7 @@ def _make_create(polarization, background_targets):
                                  wavelength=first_solved_wavelength(ctx, settings_values),
                                  linear_solver=solvers['linear'], eigen_solver=solvers.get('eigen'))
         write_dispersive_materials(ctx, physics_spec, solver, background_targets)
+        follow_wavelength_setting(ctx, physics_spec, settings_values, solver)
         request_partner_mode_fields(ctx, physics_spec, solver)   # nonlinear_mode_coupling of another physics
         return solver
     return create
@@ -798,7 +803,7 @@ def _line_block_solver_issues(vctx, physics_spec, settings_values, path):
         issues.append(Issue('error', path, f"{BOTH_PERIODIC_TEXT}: assign the sparse_direct solver (Automatic) to "
                                            'the linear role instead'))
     adjoint = vctx.study_type == OPTIMIZATION_STUDY or any(
-        feature.enabled and feature.type == 'adjoint_objective' for feature in physics_spec.features)
+        feature.enabled and feature.type in OBJECTIVE_FEATURE_TYPES for feature in physics_spec.features)
     if adjoint and (settings_values.get('bloch_kx', 0.0) or settings_values.get('bloch_ky', 0.0)):
         issues.append(Issue('info', path, 'with a Bloch phase the operator is not complex symmetric, so the adjoint '
                                           'solves of the gradient cannot reuse the line-block factor: they use a host '
@@ -991,6 +996,7 @@ def _fdfd_physics_type(polarization):
                     result=make_far_field_result_callback(_FAR_FIELD_PARAMS, harmonic_far_field_result),
                     validate=partial(validate_far_field, time_domain=False)),
         adjoint_objective_feature(polarization),
+        intensity_objective_feature(polarization),
         design_region_feature(),
         shape_region_feature(),
         FeatureType('resonance_table', 'Resonance table', 'monitor', 'domain', params=_RESONANCE_TABLE_PARAMS,
@@ -1059,6 +1065,7 @@ def _fdfd_physics_type(polarization):
                       'eigen': eigen_role((EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES), mixed_factorization=True)},
         coordinate_grids=('cartesian', 'polar'),   # polar: definition_polar's rules; spherical has no planar form
         subpixel_smoothing=True,
+        rereads_materials=True,
         conformal_boundaries=True,   # pec_domain cut cells (conformal_pec FDFD weights; 2D Cartesian)
         backends=('gpu', 'cpu'),   # cpu: numpy / scipy assembly, SuperLU and the adjoint
         grids=BOTH_GRIDS,         # triangles: solvers/fdfd_2d_fem (point sources, probes, pec_domain, resonances)
@@ -1168,9 +1175,10 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
                                     factorizations=1.0, eigenpairs=eigenpairs, single_basis=single_basis,
                                     symmetric=symmetric))))))
         return with_band_sweeps(context, resonance_solve, unknowns=unknowns, nnz=nnz, symmetric=symmetric)
-    per_step, rhs = re_solves_per_step(context), float(max(sources, 1))
+    per_step, rhs, adjoints = re_solves_per_step(context), float(max(sources, 1)), 0.0
     if context.study.type == OPTIMIZATION_STUDY:
-        (points, kind, limit), rhs = optimization_evaluations(context), 2.0 * rhs   # + the adjoint solve
+        adjoints, kind, adjoint_limit = optimization_evaluations(context)   # one per design, after its driven solves
+        points, limit = tuned_solves(context, adjoints, adjoint_limit)
     else:
         points, kind, limit = _driven_points(context)
     assembly = te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', points, kind, assembly_ops, limit=limit,
@@ -1178,22 +1186,22 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
     # the line_block block holds the runtime's block axis (the periodic one, else the cheaper)
     block_axis = fdfd_block_axis(int(mesh.nx), int(mesh.ny), settings_values['bc_x_lo'] == 'periodic',
                                  settings_values['bc_y_lo'] == 'periodic', refuse=False)
-    factorizations, solves, recycled = points, points * rhs, ()
+    factorizations, solves, recycled = points, (points + adjoints) * rhs, ()
     # designs and time steps change the operator at one omega: fdfd_2d._solve_linear keeps the first host factor and
     # solves by GMRES on it
     linear = (context.solvers or {}).get('linear')
     if ((per_step or context.study.type == OPTIMIZATION_STUDY)
             and (linear is None or linear.solver_type.name == 'sparse_direct')
             and resolved_back_end(context.solvers) in (None, 'auto', 'scipy_splu') + HOST_DIRECT_BACK_ENDS):
-        re_solves = rhs if per_step else (points - 1.0) * rhs
-        most = rhs if per_step else None if limit is None else (limit - 1.0) * rhs
+        re_solves = rhs if per_step else solves - rhs
+        most = rhs if per_step else None if limit is None else (limit + adjoint_limit - 1.0) * rhs
         recycled = (_recycled_iterations_item(context, unknowns, nnz, re_solves, most, per_step),)
         factorizations, solves, per_step = 1.0, rhs, False
     if (context.study.type == OPTIMIZATION_STUDY and resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
             and fdfd_general_lu(settings_values, context, polarization) and has_adjoint_objective(context)):
         # fdfd_2d._transposed_solve: cuDSS has no LU^T solve, so each evaluation's adjoint refactorises the transpose
         # (the one LU refactorised in place, or a second LU with eps_xy) beside the forward factorisation
-        factorizations = 2.0 * points
+        factorizations = points + adjoints
     # brillouin_scattering scan positions: one more solve each on the kept factor (solve_moved_beam), once after the
     # background stage (never per step or per point)
     scan_solves = 0.0 if context.time_dependent else float(brillouin_scan_solves(context.spec, context.name))

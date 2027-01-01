@@ -685,20 +685,26 @@ Masks and paint order:
 - `reuse_issues` is the one list of what refuses it; `_run_sweep` fails a refused spec through `_fail_sweep_setup`.
 - A study whose run cannot be repeated on a kept build joins `REUSE_REFUSED_STUDIES`.
 - What follows the sweep: a feature value or physics setting flagged `Param.follows_parameters`, or a material value
-  that `_material_follows` accepts.
+  that `_material_follows` accepts. An EM type is repainted only with `PhysicsType.rereads_materials`: set it where
+  every solve reads the arrays afresh, ports and subpixel averages included. A feature that writes the permittivity of
+  its cells sets `FeatureType.writes_materials`.
 - The apply (or create) of a flagged value sets the build value first, then calls `BuildContext.follow_parameters`
   (mechanics: `follow_load`, `follow_held_values`). Followers keep host data only.
 - `follow_parameters` returns whether the value really follows this sweep.
 - Validation: a physics with a following setting that the sweep reaches has its `validate` called at every value
-  (`_followed_setting_problem`). Feature values are not checked against their range per value (materials are): flag
-  only unbounded params, or check the bounds in the setter, whose ValueError fails that value.
+  (`_followed_setting_problem`), and the run logs its warnings per value (`validate.KeptBuildChecks`): a validate must
+  be right for other parameters than the built ones. Feature values are not checked against
+  their range per value (materials are): flag only unbounded params, or check the bounds in the setter, whose
+  ValueError fails that value.
 - `check` only suggests reuse_build (`reuse_suggestion`); a run never switches it on.
 - `state_dependent` on a material property promises that the solver reads the array again on `materials_changed`. A
   coupling that keeps such an array names it in `CouplingType.kept_material_arrays`.
 - The build is kept only if every physics is a `RerunSolver`, every live value found a follower (`unfollowed_values`
   matches the raw spec dict by identity: never pass a copy) and no repaint would overwrite a design region
   (`design_repaints`). Otherwise each value is built, and the log says so.
-- Per later value: take the kept snapshots, `Session.set_sweep_value`, `reset_run_records`, `_run_built`. A failed run
+- A solver that cannot rerun in some models gives `rerun_refusal()`; one whose materials keep what a coupling wrote
+  sets `rerun_refuses_loops` (`refused_reruns`). Both build every value with a log line, they never fail.
+- Per later value: take the kept snapshots, `study._take_values`, `_run_built`. A failed run
   drops the build, the next value builds anew.
 - A custom build callback accepts and passes on `**options` (`live_parameters`), as api's `_BuildRecorder` does.
 - The build sees only the spec of one value (study.sweep None): an estimator asks `definition_helpers.reused_sweep`,
@@ -708,6 +714,14 @@ Masks and paint order:
 - A repainted coefficient of the operator is assembled and set up inside the run: memory estimators book these phases
   when `definition_helpers.material_follows_sweep` says so (potential and heat do; the others still only for
   materials that follow a state).
+
+### Peak search (`peak_search`, `SweepSpec.peak_value`; scripts: `api/peaks`)
+- `PeakSearch` (ask / tell / record) is the one search for a resonance over a parameter; it knows no model. A study that
+  needs one (a retuned optimisation) drives it itself and keeps its `PeakError`: a peak is never a guess.
+- `analytic.fano_fit` is the one line fit with background. A line that one sample alone shows is no line there.
+- In a sweep the values come from a generator (`study._SweepPeak`): nothing in `_run_sweep` may ask for their number
+  beforehand. The failure of a search ends the run as 'partial' with its message, the table stays.
+- The samples of the table are in the order of the runs, not ascending.
 
 ### Continued sweeps (`sweep_continue.py`, SweepSpec.continue_previous)
 - Every value is a build of its own that takes the last state (`ContinuedSweepSolver`); a type that can says so with
@@ -762,6 +776,14 @@ Masks and paint order:
   write, whatever the property (heat k_xx, potential sigma_dc_*). A new one sets `objective_unit`.
 - Robust runs solve 3 scenarios per evaluation, the nominal one last. `optimization_evaluations` already holds that
   factor: a recipe never multiplies it itself.
+- `_DesignProblem.evaluate` returns ln J with objective_scale log: everything shown or stored goes through
+  `problem.reported`, and the optimisers take `scale` / `log_start`.
+- retune: the gradient is right only at the peak (or a window edge) of the J of that physics, scenario by scenario, so
+  nothing may be added to J that depends on the wavelength after `solve_at_resonance`. material_cost does not.
+- J of a retuned design depends on which peak it follows: an evaluation starts from `_peaks_to_follow`, so that trials
+  of one line search stay on one peak. A tuned design takes many driven solves and one adjoint solve: run-time recipes
+  ask `em.memory_estimates.tuned_solves`.
+- q_limit changes the solver (`set_loss_tangent`), which outlives the run: every exit takes it out again.
 - `material_cost` (DesignRegion.cost_terms) enters J and its gradient in the study, never in a physics'
   `eps_sensitivity`.
 - `PulsedDesignSolver` (em_fdtd_3d): a cancel can come inside an evaluation, and `_DesignProblem.restore_last` puts the

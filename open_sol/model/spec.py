@@ -296,7 +296,8 @@ class SweepSpec:
     """spacing 'list': the values in order; 'linear' / 'log': count points from lower to upper. keep_fields (default
     True): keep the snapshots of every sweep value (summary sweep 'snapshots'), False only the last one's. reuse_build:
     build once and re-set the following feature values per value (model.sweep_reuse). continue_previous: every value
-    starts from the converged state of the one before (hysteresis; model.sweep_continue)."""
+    starts from the converged state of the one before (hysteresis; model.sweep_continue). peak_value: after these values
+    the sweep goes on by itself towards the extremum of that derived value (model.peak_search)."""
     parameter: str
     values: list = field(default_factory=list)   # spacing 'list' only (kept, unused otherwise): read point_values()
     keep_fields: bool = True
@@ -306,6 +307,11 @@ class SweepSpec:
     count: int = 5
     reuse_build: bool = False
     continue_previous: bool = False
+    peak_value: str = ''           # derived value whose extremum is searched between the values ('' = no search)
+    peak_kind: str = 'max'         # peak_search.PEAK_KINDS
+    peak_shape: str = 'line'       # peak_search.PEAK_SHAPES
+    peak_tolerance: float = 0.01   # share of the linewidth to which the peak must repeat
+    peak_runs: int = 20            # runs after the listed values at most
 
     def point_values(self) -> list:
         """Sweep values (numbers or expressions) in run order: the listed values, or count evenly / geometrically

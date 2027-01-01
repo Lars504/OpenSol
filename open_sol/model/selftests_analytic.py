@@ -242,6 +242,7 @@ def _check_two_term_fits(results_by_name):
 def _check_multi_peak_fits(results_by_name):
     """Every sub-check pass / fail; error = number of failed sub-checks, tolerance 0."""
     from .analytic import fit_problem, fit_quantities, result_value
+    from .peak_search import PeakSearch
 
     checks = SubChecks()
     add, add_raises = checks.add_relative, checks.add_raises
@@ -301,6 +302,31 @@ def _check_multi_peak_fits(results_by_name):
                lambda: derived('p.peaks', 'T', 'multi_lorentz_fit', fit='center_4', degree=3))
     add_raises('multi_lorentz_too_few_peaks',
                lambda: derived('p.peaks', 'T', 'multi_lorentz_fit', fit='center_1', degree=4))
+    # a Fano line (q 2) on a sloping background, by its samples and by a search
+    center, fwhm = 1.5503e-6, 2.0e-9
+
+    def fano(x):
+        offset = 2.0 * (x - center) / fwhm
+        return 0.3 + 1.0e5 * (x - center) + 0.1 * (2.0 + offset) ** 2 / (1.0 + offset ** 2)
+
+    def searched(function, start, kind='max'):
+        search = PeakSearch(list(start), kind, 'line', 0.01, 20)
+        while (x := search.ask()) is not None:
+            search.tell(x, function(x))
+        return search.record()
+
+    x = np.linspace(1.545e-6, 1.556e-6, 201)
+    results['p.fano'] = _xy(x, T=fano(x))
+    add('fano_fit_center', derived('p.fano', 'T', 'fano_fit', fit='center'), center, _CENTER_RTOL)
+    add('fano_fit_fwhm', derived('p.fano', 'T', 'fano_fit', fit='fwhm'), fwhm, _CENTER_RTOL)
+    found, fine = searched(fano, np.linspace(1.545e-6, 1.556e-6, 6)), np.linspace(center - fwhm, center + fwhm, 200001)
+    add('peak_search_fano_fwhm', found['fwhm'], fwhm, 0.02)
+    checks['peak_search_fano_position'] = {
+        'passed': abs(found['position'] - fine[np.argmax(fano(fine))]) <= 0.02 * fwhm and found['runs'] <= 16,
+        'value': found}
+    add_raises('peak_search_edge', lambda: searched(lambda x: 1.0 / (1.0 + x * x), np.linspace(0.5, 3.0, 6)))
+    add_raises('peak_search_two_lines', lambda: searched(
+        lambda x: 1.0 / (1.0 + (x - 0.75) ** 2) + 1.0 / (1.0 + (x + 0.75) ** 2), np.linspace(-4.0, 4.0, 9)))
     add_raises('pole_fit_needs_re_name', lambda: derived('p.poles', 'w_re * 2', 'pole_fit', fit='q_1', degree=2))
     return checks.result()
 
@@ -822,7 +848,10 @@ ANALYTIC_SELFTEST_CASES = (
                     '/ 5000 with a linear complex background pairing w_re with w_im on a reversed abscissa '
                     '(frequencies 1e-6, Q / width / residue 1e-3, spacing 1e-4), the generated quantity names '
                     '(fit_quantities) and the refusals (degree 0, a line beyond the degree, more lines than maxima, '
-                    'an expression other than one _re name). error = number of failed sub-checks, tolerance 0.',
+                    'an expression other than one _re name). fano_fit of a skewed line on a sloping background (centre '
+                    'and width 1e-6), and peak_search on it: position and width within 2 % of the width in at most 16 '
+                    'runs, and its refusals (peak at the edge, two overlapping lines). error = number of failed '
+                    'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_multi_peak_fits,
         max_wall_time=10.0),

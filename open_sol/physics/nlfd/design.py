@@ -4,7 +4,7 @@ density of the design regions on their cells, and poling regions whose density i
 # region sets its densities, so every source, Jacobian product, carrier and power reads the present design:
 #   drawn     the factor of the build: poling sign (chi(2)), n0^2 or 1 (chi(3)); |sign| on the cells of a poling region.
 #             n0^2 (n2 / beta), the carrier n0 and Miller's chi1 of a following medium are those of the material that
-#             holds chi (eps_max or eps_min of the region and its sigma_e; poles of the cell as painted), never of the
+#             holds chi (the density 1 or 0 one of the region; typed permittivities: poles as painted), never of the
 #             mixture: they are constants of the optimisation.
 #   strength  DesignResponse.strength(rho_bar) = rho_bar^p ('solid') or (1 - rho_bar)^p ('void'), 1 off the regions
 #   scale     d = -1 + 2 rho_bar of a poling region in [-1, 1] (+1 / -1 domains; between: their unresolved average)
@@ -38,7 +38,7 @@ class MediumDesign:
         self.drawn = medium.cell_factor.astype(DTYPE)      # a copy
         self.strength = None      # float32 box, once a density region is linked
         self.scale = None         # float32 box, once a poling region is linked
-        # (box part, bool mask, eps and sigma_e (None: as painted) of the material holding chi) per density region
+        # (box part, bool mask, region, density 0 | 1 of its material holding chi) per density region
         self.carrying = []
         self.medium = replace(medium, cell_factor=self.drawn.copy())
         self.unit = replace(medium, cell_factor=inside.astype(xp.int8))
@@ -213,19 +213,11 @@ class PolingRegion(_LinkedRegion):
             self.density = 0.5 * (1.0 + self.initial_scale * self._periodic_signs(period, duty_cycle, offset))
 
     def _make_strips(self, cells, centres, filter_radius, settings):
-        """One density per grid column (walls along y) or row over the whole box: DesignMap.extruded with one strip cell
-        across, every cell placed at mid height (the filter acts along the axis alone)."""
-        across = 1 - self._axis
+        """One density per grid column (walls along y) or row over the whole box."""
         edges = [self._cell_edges[axis][part.start:part.stop + 1] for axis, part in enumerate(self.box)]
-        edges[across] = edges[across][[0, -1]]
-        centres[across] = np.full(self.n_cells, 0.5 * (edges[across][0] + edges[across][1]))
-        self.map = DesignMap.extruded(np.column_stack(centres), self._cell_areas, *edges, -1.0, 1.0,
-                                      filter_radius=filter_radius, **settings)
-        layout = self.map.layout
-        strips = layout.cell_i if self._axis == 0 else layout.cell_j
-        lookup = np.full(layout.shape[self._axis], -1, dtype=np.int64)
-        lookup[strips] = np.arange(self.n_variables)
-        self._variable = lookup[cells[self._axis] - self.box[self._axis].start]
+        self.map = DesignMap.strips(self._axis, [index - part.start for index, part in zip(cells, self.box)], centres,
+                                    self._cell_areas, edges, -1.0, 1.0, filter_radius=filter_radius, **settings)
+        self._variable = self.map.cell_variable
 
     def _spans(self):
         """(lower, upper) edges [m] of every density along the axis."""
@@ -354,9 +346,7 @@ def _link_strength(nl, medium) -> list:
             continue
         region.links.append(_DesignLink(region, design, 'strength', *common))
         design.factor('strength')
-        pick = medium.design.carrying_value
-        design.carrying.append((common[1], common[2], pick(region.map.eps_min, region.map.eps_max),
-                                None if region.loss is None else pick(*region.loss)))
+        design.carrying.append((common[1], common[2], region, medium.design.carrying_end))
         new.append(region)
     if not new:
         if not linked:
@@ -414,15 +404,19 @@ def medium_permittivity(nl, medium, omega):
     their density hold the material carrying chi (not the present mixture)."""
     materials = nl.domain.materials
     name = 'eps_r' if 'eps_r' in materials.property_names() else 'eps_xx'
-    permittivity = cell_permittivity(materials, name, nl.channel_physics[0].dispersive_regions, float(omega),
+    omega = float(omega)
+    permittivity = cell_permittivity(materials, name, nl.channel_physics[0].dispersive_regions, omega,
                                      xp=nl.xp)[medium.box]
     design = nl.medium_designs.get(medium.name)
     if design is not None and design.carrying:
         present = materials.device_array(name, medium.box)
-        for part, mask, value, conductivity in design.carrying:
-            change = value - present[part]
-            if conductivity is not None:
-                change = change - 1j * (conductivity - materials.device_array('sigma_e', medium.box)[part]) / (
-                    float(omega) * EPS0)
+        for part, mask, region, end in design.carrying:
+            if region.mixture is not None and region.mixture.replaces_poles:
+                nl.xp.copyto(permittivity[part], region.mixture.ends[end].value(name, omega), where=mask)
+                continue
+            change = region.bounds[end] - present[part]
+            if region.mixture is not None:   # a typed loss: the painted poles stay
+                conductivity = materials.device_array('sigma_e', medium.box)[part]
+                change = change - 1j * (region.mixture.ends[end].conductivity - conductivity) / (omega * EPS0)
             nl.xp.copyto(permittivity[part], permittivity[part] + change, where=mask)
     return permittivity

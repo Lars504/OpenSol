@@ -256,6 +256,7 @@ class FarField3D(DrivenMonitor3D):
     the first excitation), else a column label ('sources' or an excitation label); the (theta, phi) grid of n_theta x
     n_phi directions and a cut plane ('xz', 'yz', 'xy') of n_angles directions; exterior: layers outside, open planes
     or a cone (module header); records keyed by omega."""
+    record_names = ('records',)
 
     def __init__(self, label, column=None, n_theta=37, n_phi=72, cut_plane='xz', n_angles=360, exterior=None):
         if cut_plane not in CUT_PLANES:

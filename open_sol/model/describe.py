@@ -26,6 +26,7 @@ from .describe_solvers import role_solver_types
 from .geometry import GEOMETRY_KINDS
 from .layout_rules import RULES as LAYOUT_RULES
 from .meshing import MAX_AXIS_CELLS, MAX_MESH_CELLS
+from .peak_search import PEAK_KINDS, PEAK_START_VALUES
 from .schema import (DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS, GMSH_SIZES_TEXT, INTERFACE_OPERATIONS,
                      INTERFACE_PROJECTIONS, INTERFACE_VARIABLES, ISSUE_LEVELS, MESH_KIND_DEFAULTS, MESH_KINDS,
                      MESH_PARAMS, PARAM_KINDS, RESULT_KIND_DOCS, RESULT_KINDS, SELECTION_KINDS, SOLVER_ROLES,
@@ -591,17 +592,21 @@ _SPEC_FIELD_HELP = {
     'SweepSpec.reuse_build': 'true: build once and run every value on that build. The swept parameter (and its '
                              'dependants) may then reach, with parameters only (no x / y / z / t), only: feature '
                              'values and physics settings whose help says so (loads, held values, voltages, doping, '
-                             'em_eme wavelength, bloch_k of elastic solids and membranes, ...), material values read '
-                             'by no EM type (repainted; not on 3D tensor meshes), derived values, curves and study '
-                             'settings; any other use (geometry, mesh, other '
+                             'wavelength of the frequency-domain EM types and of a harmonic_channel, bloch_k of '
+                             'elastic solids and membranes, ...), material values (repainted; not on 3D tensor meshes, '
+                             'not read by an FDTD, EME or em_fdfd_nonlinear type; of a frequency-domain EM type not '
+                             'with poles in the material, a coupling on the physics or a feature writing its '
+                             'permittivity), derived values, curves and study settings; any other use (geometry, mesh '
+                             '(an auto mesh sized by the wavelength: give it wavelength_min), other '
                              'materials, dispersion, physics / solver / coupling settings, stored cuts), '
                              'time_dependent, optimization and parity_sectors are validation errors, as is a material '
                              'value an enabled coupling reads once and keeps (Curie law, Villari, magneto-elastic '
                              "law; with solver_defaults.model_check 'warning' every value is built). Each value reruns "
                              'from the previous state (nonlinear solids start Newton from it; summary sweep builds = '
                              '1); followed material values are range-checked per value, followed feature values and '
-                             'settings only where their setter checks them. A physics that cannot rerun rebuilds per '
-                             'value (info). false (default): one build per value.',
+                             'settings only where their setter checks them. A physics that cannot rerun, or a loop of '
+                             'couplings through a frequency-domain EM type, rebuilds per value (info). false '
+                             '(default): one build per value.',
     'SweepSpec.continue_previous': 'true: hysteresis. Every value starts from the converged state of the value before '
                                    'it, with its displacement, plastic and creep strain, contact, friction and '
                                    'interface damage, and moves the loads, held values, temperatures and obstacle '
@@ -617,6 +622,28 @@ _SPEC_FIELD_HELP = {
                                    'per value. Refused: a parameter that reaches the geometry, a mesh, the domain or '
                                    'a material, warm_start, reuse_build, parity_sectors, adaptation. false (default): '
                                    'no value depends on another. To speed up an ordinary sweep use warm_start.',
+    'SweepSpec.peak_value': "Name of a derived value whose extremum is searched ('' = off, default). After the sweep "
+                            'values the sweep goes on by itself: each further value is placed where it tells most, '
+                            'between the smallest and the largest sweep value, until the peak is known. The swept '
+                            'parameter may be any one (wavelength, frequency, gap, angle). summary sweep peak: '
+                            '{value_name, position and height (extremum of the curve), center, fwhm, q = |center| / '
+                            'fwhm (a quality factor only for a wavelength or frequency), last_change (between the last '
+                            'two fits), misfit (largest, share of the line height), line (numbers of the fitted line), '
+                            'kind, shape, runs} or {value_name, error}: no peak in the range, one at its edge, two '
+                            'lines that overlap or too few runs give status partial. With reuse_build each value costs '
+                            'a solve. Python: find_peak.',
+    'SweepSpec.peak_kind': f"peak_value: {' | '.join(map(repr, PEAK_KINDS))} (default 'max'; 'min' for a dip, such as "
+                           'the transmission of a ring at resonance).',
+    'SweepSpec.peak_shape': "peak_value: 'line' (default): one Lorentzian or Fano line on a straight background, "
+                            'fitted by least squares (derived value operation fano_fit); it finds a line much narrower '
+                            'than the steps of the sweep as long as its tails show in the values; at least '
+                            f"{PEAK_START_VALUES['line']} sweep values. 'smooth': any single hump (parabolas around the "
+                            'extremum); fwhm where the curve falls to half the maximum (null for a minimum or outside '
+                            f"the range); at least {PEAK_START_VALUES['smooth']} sweep values, and no end may be the "
+                            'extremum.',
+    'SweepSpec.peak_tolerance': 'peak_value: the search ends when position, centre and width change by less than this '
+                                'share of the width between two fits (0 .. 1, default 0.01).',
+    'SweepSpec.peak_runs': 'peak_value: runs after the sweep values at most (default 20; a line usually takes 3 to 8).',
     'DerivedValueSpec.name': 'Identifier, unique among derived values; its key in summary.json derived.',
     'DerivedValueSpec.expression': 'source null: expression of parameters, x, y (3D: z), t and output fields '
                                    '(<physics>_<field>, or <field> when one physics alone provides it); over an '
@@ -692,7 +719,11 @@ _SPEC_FIELD_HELP = {
                             'time); lorentz_fit (y = offset + amplitude / (1 + (2 (x - center) / fwhm)**2), least '
                             'squares, a peak or a dip; window it around one line): '
                             f"{', '.join(FIT_QUANTITIES['lorentz_fit'])} (q = |center| / fwhm, the quality factor "
-                            'of a line versus frequency or wavelength); two_exp_fit (y = amplitude_start exp(-kappa '
+                            'of a line versus frequency or wavelength); fano_fit (y = offset + slope (x - center) + '
+                            '(amplitude + skew s) / (1 + s**2), s = 2 (x - center) / fwhm: a resonance of any phase '
+                            'over a straight background, at least 7 samples): '
+                            f"{', '.join(FIT_QUANTITIES['fano_fit'])} (peak / dip: where the line is largest / "
+                            'smallest, nan when it is not); two_exp_fit (y = amplitude_start exp(-kappa '
                             '(x - x_first)) + amplitude_end exp(kappa (x - x_last)), kappa > 0, amplitudes at the '
                             'outermost samples; an evanescent field between two ends): '
                             f"{', '.join(FIT_QUANTITIES['two_exp_fit'])} (decay_length = 1 / kappa); two_wave_fit "
@@ -1435,7 +1466,8 @@ _RESULTS_NOTES = (
         '[derived_series record or null per sweep value], builds (model builds of the sweep: 1 with '
         'SweepSpec.reuse_build, else one per value), with SweepSpec.keep_fields also snapshot_times [[s] per '
         'value] and snapshot_labels [[text or null] per value] of the kept snapshots (results.npz sweep_snapshot); '
-        'with SweepSpec.continue_previous continued true (rows in run order, values may repeat)}.',
+        'with SweepSpec.continue_previous continued true (rows in run order, values may repeat), with '
+        'SweepSpec.peak_value peak (its record; the values the search added follow the listed ones)}.',
         'derived_series null or {kind xy, x [time s or wavelength m per stored snapshot, in record order], x_label '
         'Time | Wavelength, x_unit, y_label, series {name: [value per point]}, series_units}: every derived value '
         'without a source evaluated on the live state at each snapshot of a time_dependent or frequency_domain run '
@@ -1458,8 +1490,9 @@ _RESULTS_NOTES = (
         'that top-level derived, fields and results belong to, or null.',
         'Study-specific keys, present only when that study ran: optimization {iterations, evaluations, design_cells, '
         'objective_initial, objective_final, continuation_stages, robust, scenario_objectives, eta_sensitivities, '
-        'message; edge_sensitivities with a shape_region; with a minimum width / gap length_scale: see that study} '
-        '(optimization); noise_frequencies [Hz] '
+        'message; edge_sensitivities with a shape_region; with a minimum width / gap length_scale; with retune '
+        'scenario_wavelengths and scenario_linewidths {scenario: {physics: m}}; with q_limit q_limit {limit, '
+        'objective_with_loss, objective_without_loss}: see that study} (optimization); noise_frequencies [Hz] '
         '(thermal_noise; quantum_noise: the analysis frequencies; empty unless completed); quantum {features '
         '[{feature, kind, physics}], optical [{physics, mode, ...}], mechanical [{physics, ...}], ...} (quantum_noise; '
         'its quantum stages add entries); n_modes (mode_analysis: mode snapshots); n_resonances '
@@ -2411,6 +2444,14 @@ _RESULTS_NOTES = (
         "parameters; optimum(result, goal='minimize', limits=None, bounds=None) -> {parameters, results, feasible} of"
         ' the predicted mean (run the model there). save_surrogate(surrogate, path) / load_surrogate(path): JSON, '
         'nothing fitted again.',
+        "find_peak(spec, parameter, value, start, kind='max', shape='line', tolerance=0.01, max_runs=20, "
+        'reuse_build=None, out_dir=None, backend=None, progress=None) -> record: where the derived value is largest '
+        "(kind 'min': smallest) over one parameter (a wavelength, a gap) inside start = (lower, upper) or a list of "
+        'start values, with the linewidth and Q of the line, usually in 8 to 12 runs: a sweep with '
+        'SweepSpec.peak_value, on one build where the parameter allows it. record: position, height, center, fwhm, q, '
+        'last_change, misfit, line, runs, samples, builds. PeakError (open_sol.api) when there is no peak inside the '
+        'range, it lies at the edge, two lines overlap or it does not settle. find_function_peak(function, start, '
+        "kind='max', shape='line', tolerance=0.01, max_runs=20): the same for any function(x).",
         "optimize_parameters(spec, bounds, result, out_dir, goal='minimize', limits=None, evaluations=40, "
         "initial=None, batch=1, tolerance=0.001, kernel='matern52', log=(), start=None, seed=0, reuse_build=False, "
         'backend=None, progress=None) -> record: Bayesian optimisation of the derived value result over bounds '
@@ -2439,6 +2480,15 @@ _RESULTS_NOTES = (
         'NaN = failed}), until finished or the runs are used up; best(), expected_gain, surrogate(). Example: search = '
         "SurrogateSearch({'x': (0, 1)}, 'loss'); rows = search.ask(4); search.tell(rows, {'loss': [f(x) for x, in "
         "rows]}).",
+        'DesignLoop(spec, parameters=None, backend=None, physics=None, log=None): density designs (and shape or poling '
+        'designs) of one em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear physics for an optimiser of your own; a context '
+        'manager. channels (names; a linear physics is one channel, named like the physics), densities (float64, 0 to '
+        '1), set_densities(x), solve(wavelength=None, retune_range=0.0) -> input wavelength [m] (retune_range > 0: at '
+        'the peak of the summed objectives), objectives() -> {channel: J}, gradient(channel=None) -> dJ / d densities '
+        '(None: of the sum), field(channel) -> {ez, hx, hy | hz, ex, ey: complex arrays over positions()}, '
+        "cell_areas(), material_shares(), channel_wavelength(channel), add_objective(channel, function, unit='', "
+        "label='own objective') with function(field) -> (J, {field name: dJ/dfield}), dJ = Re sum(derivative dfield). "
+        'Study settings do not act. Example: examples/em/shg_custom_design_loop.py.',
         'app_page(model, path, points=5, out_dir=None, progress=None, backend=None, max_wall_time=None) -> {path, '
         'runs, n_failed}: run_app over the grid of points values per slider / number input over [min, max] (each '
         'needs both) and every value of a combo / checkbox input (at most 64 runs; run directories out_dir/run_<k>, '
@@ -3254,6 +3304,7 @@ def _physics_entry(physics_type, shared_features):
         'name': physics_type.name, 'label': physics_type.label, 'description': physics_type.description,
         'default_instance_name': physics_type.default_instance_name,
         'supported_studies': list(physics_type.supported_studies),
+        'solved_once_studies': list(physics_type.solved_once_studies),
         'default_study': _plain(physics_type.default_study),
         'backends': list(physics_type.backends),
         'grids': list(physics_type.grids),
@@ -3698,7 +3749,9 @@ def _physics_blocks(entry, shared):
     own = [key for key in entry['features'] if key not in automatic]
     blocks = [[f"## Physics type `{name}` - {entry['label']}"], _text_lines(entry['description'], shared),
               [f"- Default instance name `{entry['default_instance_name']}`; studies "
-               f"{_names_text(entry['supported_studies'])} (default {_value_text(entry['default_study'])})",
+               f"{_names_text(entry['supported_studies'])} (default {_value_text(entry['default_study'])})"
+               + (f"; solved once at the start of {_names_text(entry['solved_once_studies'])}"
+                  if entry['solved_once_studies'] else ''),
                f"- Backends {_names_text(entry['backends'])}; mesh kinds {_names_text(entry['grids'])}; refinement "
                f"indicator fields {_names_text(entry['indicator_fields'])}; dispersion poles "
                f"{'used' if entry['uses_dispersion'] else 'not used'}",

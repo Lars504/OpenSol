@@ -87,7 +87,19 @@ _GRADIENT_CASES = {   # case -> (channel polarisations, settings, objective weig
     'poling_free': ({'p': 'hz', 'sh': 'hz'}, {}, _UNDEPLETED_WEIGHTS, (
         _chi2('chi2', crystal_class='general', d22=_D, orientation='z_cut'),
         _poling(domain_walls='free', filter_radius=20e-9))),
+    # one density per column between two materials with a pole and loss, solved at the peak of J (near 1.66 um)
+    'tuned_columns_of_materials': ({'p': 'ez', 'sh': 'ez'}, {}, {'sh': 1.0}, (
+        _chi2('chi2', **_EZ_CHI2, d33=_D, design_response='solid'),
+        FeatureSpec('design', 'design_region', ['design'], {
+            'void_material': 'clear', 'solid_material': 'dense', 'extrude_axis': 'y', 'filter_radius': 30e-9,
+            'projection_beta': 2.0}),
+        FeatureSpec('pump_intensity', 'intensity_objective', ['design'], {'channel': 'p', 'weight': 1e-4}))),
 }
+_TUNED_CASE, _TUNED_RANGE = 'tuned_columns_of_materials', 200e-9   # m, half range of the input wavelength
+_NAMED_MATERIALS = (   # fictitious: index high enough for a peak of the 0.4 um design inside the range
+    MaterialSpec('clear', properties={'eps_r': _EPS_R}),
+    MaterialSpec('dense', properties={'eps_r': 30.0, 'sigma_e': 500.0},
+                 dispersion=[{'model': 'lorentz', 'delta_eps': 1.0, 'omega_0': 3.2e15, 'gamma': 3e14}]))
 _REAL_CHI2_CASES = ('chi2_depleted_void', 'poling_and_density')   # pump-depleted: the W_k must cancel
 
 
@@ -108,7 +120,8 @@ def _gradient_spec(case):
         domain=DomainSpec(size_x=_N_X * _CELL, size_y=_ROWS * _CELL),
         geometry=[_cell_line('source_line', _SOURCE_CELL, _CELL), _cell_line('objective_line', _OBJECTIVE_CELL, _CELL),
                   _strip('slab', *_SLAB, _CELL), _strip('design', *_DESIGN, _CELL)],
-        materials=[MaterialSpec('medium', properties={'eps_r': _EPS_R}, selection=['all'])],
+        materials=[MaterialSpec('medium', properties={'eps_r': _EPS_R}, selection=['all']),
+                   *(_NAMED_MATERIALS if case == _TUNED_CASE else ())],
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings={**PERIODIC_Y, **settings}, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
         solver_defaults=cpu_defaults(),
@@ -138,13 +151,18 @@ def _check_case(case, seed, checks):
         regions = solver.design_regions
         arrays = tuple(sorted({name for region in regions for name in region.array_names}))
         parts = np.cumsum([0] + [region.n_variables for region in regions])
-        converged = []
+        converged, peaks = [], [None]
 
         def solve(densities):
             for region, start, stop in zip(regions, parts[:-1], parts[1:]):
                 region.set_density(densities[start:stop])
             solver.materials_changed(arrays)
-            solver.solve_design()
+            if case == _TUNED_CASE:   # dJ/d omega = 0 there: the plain gradient is that of the peak value
+                peak = solver.solve_at_resonance(solver.retune_window(_TUNED_RANGE), peaks[-1])   # follows the first
+                converged.append(peak.converged and not peak.at_edge and peak.jumped_from is None)
+                peaks.append(peak)
+            else:
+                solver.solve_design()
             converged.append(solver.cascade.converged)
 
         def objective(densities):
@@ -288,14 +306,17 @@ DESIGN_SELFTESTS = (
     SelfTestCase(
         name='nlfd_design_media_gradient',
         label='NLFD: chi following the density and poling designs, gradient vs finite difference',
-        description='CPU, no model run: five y-periodic strips (4 rows, uniform 10 nm mesh, eps_r 2.25, pump 1.55 um '
+        description='CPU, no model run: six y-periodic strips (4 rows, uniform 10 nm mesh, eps_r 2.25, pump 1.55 um '
                     f'at {_AMPLITUDE:g} V/m, a 65-cell nonlinear slab, 40 design columns inside it, flux objectives '
                     'behind it) are built and solved at random densities in [0.3, 0.7]. chi2_undepleted: hz SHG, '
                     f'design_response solid with exponent {_EXPONENT:g}, filter and projection; chi2_depleted_void: ez '
                     f'SHG with a fictitious d33 = {_DEPLETED_D:g} m/V, pump_depleted newton, design_response void; '
                     'chi3_carriers: SPM with n2 / tpa_beta at the per-cell n0 and free carriers, newton, solid; '
                     'poling_and_density: a strip poling_design (filter, projection) and a design_region on the same '
-                    'cells, newton; poling_free: one density per cell, hz, undepleted. Per region the adjoint '
+                    'cells, newton; poling_free: one density per cell, hz, undepleted; tuned_columns_of_materials: '
+                    'extrude_axis y between two named materials (pole and sigma_e), an intensity_objective of the '
+                    'pump, every solve at the peak of J within '
+                    f'{_TUNED_RANGE * 1e9:g} nm (retune resonance). Per region the adjoint '
                     'directional derivative (dJ/d eps and dJ/d cell_factor through projection and transposed filter) '
                     'along a direction with the sign of the gradient in every density must equal the central '
                     f'difference of re-solved models (step {_STEP:g}) within {_GRADIENT_TOLERANCE:g}. Also: '

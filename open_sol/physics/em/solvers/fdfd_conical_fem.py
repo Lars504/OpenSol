@@ -13,6 +13,7 @@ from ..harmonic import shown_phasor_fields
 from ..renderer_conical import ConicalRenderer
 from ..resonance_mode_shape import conical_triangle_shape
 from ..resonance_shifts import MultiShiftResonances
+from ..wavelength_rerun import WavelengthRerun
 from .fdfd_conical import (CONICAL_MATERIAL_SCHEMA_KEY, CONICAL_PERMITTIVITY_ARRAYS, CONICAL_PERMITTIVITY_SLOTS,
                            CONICAL_POLARIZATION, _real_wavenumber)
 from .fem_em_base import TriangleEMPhysics
@@ -22,7 +23,7 @@ _E_NAMES = tuple(f'e{component}' for component in COMPONENTS)
 _H_NAMES = tuple(f'h{component}' for component in COMPONENTS)
 
 
-class FEMConicalPhysics(MultiShiftResonances, TriangleEMPhysics):
+class FEMConicalPhysics(MultiShiftResonances, WavelengthRerun, TriangleEMPhysics):
     """Resonances of a z-invariant structure at fixed k_z on a fem.domain.TriangleDomain: the n nearest the wavelength
     setting (fem_conical, one assembly per solve); the selected one feeds the per-element state and fem_field (nodal
     values in the element degree)."""
@@ -83,6 +84,9 @@ class FEMConicalPhysics(MultiShiftResonances, TriangleEMPhysics):
         self.n_solves += 1
         self.last_solve_seconds = time.perf_counter() - start
         return self.eigen_solve
+
+    def _forget_solves(self):
+        self._field = self._nodal = None
 
     def mode_shape(self, resonance):
         """ModeShapeSolver hook: resonance_mode_shape of the last eigen solve."""

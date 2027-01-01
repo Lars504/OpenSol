@@ -1,0 +1,254 @@
+{
+ "title": "Photorefractive drift of a lithium niobate ridge waveguide (modes, electric currents, transient)",
+ "description": "The light of a waveguide mode slowly charges up its own lithium niobate ridge, and the field shifts the index of the mode: the photorefractive drift of thin-film devices, over minutes.\n\n### Model\n- `modes` (`em_modes`, triangles): the cross-section of a z-cut ridge (optic axis along y) of `w_ridge` x `h_film` on silica under air; solved once, at the start.\n- `currents` (`electric_currents_transient`, same mesh): the charge. `substrate` grounds the bottom face; the other faces are insulated.\n- `light` (`em_modes_currents_light`): mode 1 at the power `P_light` drives the photovoltaic current b I along y and adds the photoconductivity s I. The light is on from the start and goes off at 1200 s (`waveform`).\n- `back` (`electrostatics_em_pockels`): the field of the charge changes the permittivity through r33 and r13 of the library material.\n- `index_shift` of `modes`: delta n_eff of the mode at every step, to first order (one sum over the cells, no new eigenvalue solve).\n- `beta`, `s` and the dark conductivities are round made-up numbers; measure them for your film (they change by orders of magnitude with doping and process).\n\n### What to look at\n- Curves: `modes.index_shift` rises as the ridge charges, fastest where the light is strongest, and falls back in the dark over eps0 eps / sigma_dark, much more slowly (hours here).\n- Fields: `currents.E_y` in the ridge, limited to about `beta` / `s` = 10 V/um where the light is strong; the charge sits at the top and bottom of the ridge.\n\n### Derived values tab\n| Value | Meaning |\n|---|---|\n| `dn_lit` | index shift just before the light goes off |\n| `dn_end` | index shift at the end of the run |\n\n### Notes\nRuns in some seconds on the cpu. For the steady state switch the study to Stationary and empty the `waveform` of `light` (use `electric_currents` for `currents`, or just run longer). Modes solved anew with the changed index: a `mode_analysis` study with `electric_currents` and a typed `light_intensity`.",
+ "version": 1,
+ "parameters": [
+  {
+   "name": "lam0",
+   "expression": "1.55*um",
+   "description": "wavelength of the light [m]"
+  },
+  {
+   "name": "P_light",
+   "expression": 0.001,
+   "description": "power in the mode [W]; the circulating power in a ring"
+  },
+  {
+   "name": "w_ridge",
+   "expression": "1.2*um",
+   "description": "width of the ridge [m]"
+  },
+  {
+   "name": "h_film",
+   "expression": "0.6*um",
+   "description": "height of the ridge [m]"
+  },
+  {
+   "name": "h_ox",
+   "expression": "0.8*um",
+   "description": "silica below the ridge in the drawing [m]"
+  },
+  {
+   "name": "beta",
+   "expression": 1e-14,
+   "description": "photovoltaic coefficient along y [A/W]; made-up value"
+  },
+  {
+   "name": "s",
+   "expression": 1e-21,
+   "description": "photoconductivity per intensity [S m/W]; made-up value"
+  },
+  {
+   "name": "sigma_ln",
+   "expression": 1e-14,
+   "description": "dark conductivity of the crystal [S/m]; made-up value"
+  },
+  {
+   "name": "sigma_ox",
+   "expression": 1e-15,
+   "description": "conductivity of the silica [S/m]; made-up value"
+  },
+  {
+   "name": "t_off",
+   "expression": 1200.0,
+   "description": "time the light goes off [s]: the number in the waveform of `light` (waveforms take numbers only)"
+  },
+  {
+   "name": "t_end",
+   "expression": 3600.0,
+   "description": "study duration [s]"
+  }
+ ],
+ "domain": {
+  "size_x": "3.6*um",
+  "size_y": "2.2*um"
+ },
+ "geometry": [
+  {
+   "name": "oxide",
+   "kind": "rectangle",
+   "params": {
+    "x0": 0.0,
+    "y0": 0.0,
+    "x1": "3.6*um",
+    "y1": "h_ox"
+   }
+  },
+  {
+   "name": "ridge",
+   "kind": "rectangle",
+   "params": {
+    "x0": "1.8*um - w_ridge/2",
+    "y0": "h_ox",
+    "x1": "1.8*um + w_ridge/2",
+    "y1": "h_ox + h_film"
+   }
+  }
+ ],
+ "selections": [],
+ "materials": [
+  {
+   "name": "air",
+   "library": "air",
+   "properties": {},
+   "dispersion": null,
+   "selection": [
+    "all"
+   ]
+  },
+  {
+   "name": "silica",
+   "library": "silica",
+   "properties": {
+    "sigma_dc": "sigma_ox"
+   },
+   "dispersion": null,
+   "selection": [
+    "oxide"
+   ]
+  },
+  {
+   "name": "crystal",
+   "library": "lithium_niobate_z_cut_cross_section",
+   "properties": {
+    "sigma_dc": "sigma_ln",
+    "photovoltaic_y": "beta",
+    "photoconductivity": "s",
+    "pyroelectric_y": 0.0
+   },
+   "dispersion": null,
+   "selection": [
+    "ridge"
+   ]
+  }
+ ],
+ "physics": [
+  {
+   "name": "modes",
+   "type": "em_modes",
+   "settings": {
+    "wavelength": "lam0",
+    "n_modes": 2,
+    "bc_x_lo": "pec",
+    "bc_x_hi": "pec",
+    "bc_y_lo": "pec",
+    "bc_y_hi": "pec"
+   },
+   "features": [
+    {
+     "name": "mode_table",
+     "type": "mode_table",
+     "selection": [],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "index_shift",
+     "type": "index_shift",
+     "selection": [],
+     "params": {
+      "mode_number": 1
+     },
+     "enabled": true
+    }
+   ],
+   "every": 1,
+   "solvers": {}
+  },
+  {
+   "name": "currents",
+   "type": "electric_currents_transient",
+   "settings": {
+    "time_step": 30.0,
+    "adaptive_time_step": true,
+    "discretization": "quadratic"
+   },
+   "features": [
+    {
+     "name": "substrate",
+     "type": "ground",
+     "selection": [
+      "y_lo"
+     ],
+     "params": {},
+     "enabled": true
+    }
+   ],
+   "every": 1,
+   "solvers": {}
+  }
+ ],
+ "couplings": [
+  {
+   "name": "light",
+   "type": "em_modes_currents_light",
+   "source": "modes",
+   "target": "currents",
+   "params": {
+    "mode_number": 1,
+    "power": "P_light",
+    "waveform": "PULSE(1 0 1200 0 0 1e9 2e9)"
+   },
+   "enabled": true
+  },
+  {
+   "name": "back",
+   "type": "electrostatics_em_pockels",
+   "source": "currents",
+   "target": "modes",
+   "params": {
+    "field_component": "y"
+   },
+   "enabled": true
+  }
+ ],
+ "meshes": [
+  {
+   "name": "triangles",
+   "kind": "triangles",
+   "mode": "nonuniform",
+   "dx": "0.2*um",
+   "refinements": [
+    {
+     "object": "ridge",
+     "dx": "0.1*um"
+    }
+   ]
+  }
+ ],
+ "solvers": [],
+ "solver_defaults": {
+  "backend": "cpu"
+ },
+ "study": {
+  "type": "time_dependent",
+  "settings": {
+   "duration": "t_end",
+   "output_interval": "t_end/12"
+  },
+  "stored_fields": [
+   "currents.V",
+   "currents.E_y"
+  ],
+  "sweep": null
+ },
+ "derived_values": [
+  {
+   "name": "dn_lit",
+   "expression": "values",
+   "selection": [],
+   "operation": "at",
+   "source": "modes.index_shift",
+   "at": "t_off"
+  },
+  {
+   "name": "dn_end",
+   "expression": "values",
+   "selection": [],
+   "operation": "at",
+   "source": "modes.index_shift",
+   "at": "t_end"
+  }
+ ],
+ "analytic_curves": []
+}

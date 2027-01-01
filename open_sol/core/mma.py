@@ -7,7 +7,9 @@ O(n m^2) per dual Newton step, one evaluation of f0, g and their gradients per i
 # (g_i <= y_i, cost c y_i + y_i^2 / 2), so an infeasible start always has a subproblem solution and is driven toward
 # feasibility. For multipliers lam >= 0 the minimiser is explicit, x_j = (L sqrt P + U sqrt Q) / (sqrt P + sqrt Q)
 # clipped to the move limits (P = p_0 + lam^T p, Q likewise) and y_i = max(0, lam_i - c); the concave dual is maximised
-# by a projected Newton iteration in the m multipliers.
+# by a projected Newton iteration in the m multipliers. Where few variables lie between their move limits the slope of
+# the dual has a kink at every one that reaches them and the Newton steps zigzag: after _NEWTON_STEPS a primal-dual
+# interior-point iteration (Svanberg 2007, sec. 5), smooth in the limits, solves the same subproblem.
 import numpy as np
 
 _ASYMPTOTE_START = 0.5      # initial distance of the asymptotes / variable range
@@ -16,9 +18,11 @@ _ASYMPTOTE_RANGE = (0.01, 10.0)                 # limits of that distance / vari
 _ASYMPTOTE_GAP = 0.1        # the variables keep this share of the distance to the asymptotes
 _CONVEXITY = 1e-5           # largest r x variable range; at most 1 % of the mean |gradient| (weak gradients stay)
 _ELASTIC_COST = 1000.0      # c: far above the multipliers of an O(1) objective and O(1) constraints
-_NEWTON_STEPS = 200
+_NEWTON_STEPS = 60           # smooth subproblems take about 10
 _DUAL_TOLERANCE = 1e-9      # residual of the dual optimality / (1 + largest |constraint constant|)
 _DUAL_ACCEPTED = 1e-5       # residual accepted when round-off stops the line search
+_BARRIER_END = 1e-9         # interior-point iteration: last barrier parameter, a tenth of the one before each time
+_BARRIER_STEPS = 100        # its Newton steps per barrier parameter
 
 
 class MovingAsymptotes:
@@ -155,4 +159,77 @@ def _solve_subproblem(smallest, largest, low, high, p_0, q_0, p, q, bound):
         multipliers, (value, slope, x, hessian), error = moved, state, trial_error
     if error <= _DUAL_ACCEPTED * scale:
         return x
-    raise RuntimeError(f'MMA subproblem: the dual iteration stopped at residual {error:.3g} ({count} constraint(s))')
+    return _interior_point(smallest, largest, low, high, p_0, q_0, p, q, bound)
+
+
+def _interior_point(smallest, largest, low, high, p_0, q_0, p, q, bound):
+    """x of the subproblem from its optimality conditions with every complementarity product at a barrier parameter that
+    falls to _BARRIER_END; Newton steps reduced to the m multipliers."""
+    x = 0.5 * (smallest + largest)
+    y, multipliers, slack = np.ones((3, bound.size))
+    lower_force, upper_force = np.maximum(1.0 / (x - smallest), 1.0), np.maximum(1.0 / (largest - x), 1.0)
+    y_force = np.full(bound.size, 0.5 * _ELASTIC_COST)
+    state = (x, y, multipliers, slack, lower_force, upper_force, y_force)
+
+    def conditions(state, barrier):
+        x, y, multipliers, slack, lower_force, upper_force, y_force = state
+        above, below = 1.0 / (high - x), 1.0 / (x - low)
+        p_all, q_all = p_0 + multipliers @ p, q_0 + multipliers @ q
+        return np.concatenate([
+            p_all * above ** 2 - q_all * below ** 2 - lower_force + upper_force,
+            _ELASTIC_COST + y - y_force - multipliers, p @ above + q @ below - y + slack - bound,
+            lower_force * (x - smallest) - barrier, upper_force * (largest - x) - barrier, y_force * y - barrier,
+            multipliers * slack - barrier])
+
+    barrier = 1.0
+    while True:
+        errors = conditions(state, barrier)
+        for _ in range(_BARRIER_STEPS):
+            if np.abs(errors).max() <= 0.9 * barrier:
+                break
+            x, y, multipliers, slack, lower_force, upper_force, y_force = state
+            above, below = 1.0 / (high - x), 1.0 / (x - low)
+            p_all, q_all = p_0 + multipliers @ p, q_0 + multipliers @ q
+            slopes = p * above ** 2 - q * below ** 2
+            from_low, to_high = x - smallest, largest - x
+            x_error = p_all * above ** 2 - q_all * below ** 2 - barrier / from_low + barrier / to_high
+            y_error = _ELASTIC_COST + y - multipliers - barrier / y
+            g_error = p @ above + q @ below - y - bound + barrier / multipliers
+            x_stiffness = (2.0 * (p_all * above ** 3 + q_all * below ** 3) + lower_force / from_low
+                           + upper_force / to_high)
+            y_stiffness = 1.0 + y_force / y
+            matrix = (slopes / x_stiffness) @ slopes.T + np.diag(slack / multipliers + 1.0 / y_stiffness)
+            multiplier_step = np.linalg.solve(matrix, g_error + y_error / y_stiffness
+                                              - slopes @ (x_error / x_stiffness))
+            x_step = -(x_error + multiplier_step @ slopes) / x_stiffness
+            y_step = (multiplier_step - y_error) / y_stiffness
+            steps = (x_step, y_step, multiplier_step,
+                     barrier / multipliers - slack - slack * multiplier_step / multipliers,
+                     barrier / from_low - lower_force - lower_force * x_step / from_low,
+                     barrier / to_high - upper_force + upper_force * x_step / to_high,
+                     barrier / y - y_force - y_force * y_step / y)
+            # at most 99 % of the way to where a positive quantity would vanish
+            ratios = [-x_step / from_low, x_step / to_high,
+                      *(-step / value for value, step in zip(state[1:], steps[1:]))]
+            length = 1.0 / max(1.0, 1.01 * max(float(ratio.max()) for ratio in ratios))
+            size = float(np.linalg.norm(errors))
+            for _ in range(50):
+                trial = tuple(value + length * step for value, step in zip(state, steps))
+                trial_errors = conditions(trial, barrier)
+                if np.linalg.norm(trial_errors) < size:
+                    break
+                length *= 0.5
+            else:
+                break
+            state, errors = trial, trial_errors
+        if barrier < 2.0 * _BARRIER_END:
+            break
+        barrier *= 0.1
+    left = float(np.abs(errors).max())
+    if not left <= _DUAL_ACCEPTED * (1.0 + float(np.max(np.abs(bound)))):   # also NaN
+        unmet = '' if state[1].max() <= 1e-3 else (
+            f'; within one step the constraints cannot be met, they stay {state[1].max():.3g} above their limit: start '
+            'from a design nearer to them')
+        raise RuntimeError(f'MMA subproblem: the iteration stopped at residual {left:.3g} ({bound.size} constraint(s))'
+                           + unmet)
+    return np.clip(state[0], smallest, largest)

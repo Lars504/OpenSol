@@ -505,7 +505,10 @@ def _finished_status(study_summary):
     sweep = study_summary.get('sweep')
     convergence_note = _unconverged_text(study_summary)
     if sweep is not None and sweep['failed']:
-        return 'partial', '; '.join(filter(None, (_sweep_failure_text(sweep), convergence_note)))
+        return 'partial', '; '.join(filter(None, (_sweep_failure_text(sweep), _peak_failure_text(sweep),
+                                                  convergence_note)))
+    if sweep is not None and _peak_failure_text(sweep):   # the values are there, what was asked for is not
+        return 'partial', '; '.join(filter(None, (_peak_failure_text(sweep), convergence_note)))
     parameter_study = study_summary.get('parameter_study')
     if parameter_study is not None:   # its message counts the failed and unconverged runs
         status = 'partial' if 'failed' in parameter_study['table']['status'] else 'completed'
@@ -523,6 +526,12 @@ def _sweep_failure_text(sweep):
     value_text = ', '.join(f"{float(entry['value']):g}" for entry in failed_values)
     return (f"{len(failed_values)}/{len(sweep['values'])} sweep values failed ({sweep['parameter']} = {value_text}; "
             f"NaN / empty results); first error: {failed_values[0]['message']}")
+
+
+def _peak_failure_text(sweep):
+    """Why the peak search of a sweep (SweepSpec.peak_value) found no peak, else ''."""
+    peak = sweep.get('peak')
+    return f"peak search of {peak['value_name']}: {peak['error']}" if peak and 'error' in peak else ''
 
 
 def _unconverged_text(study_summary):
@@ -1053,6 +1062,7 @@ def _sweep_record(sweep, curve_errors, collector):
             **({'resonance_window': list(sweep['resonance_window'])} if 'resonance_window' in sweep else {}),
             **({'builds': int(sweep['builds'])} if 'builds' in sweep else {}),
             **({'continued': True} if sweep.get('continued') else {}),
+            **({'peak': dict(sweep['peak'])} if 'peak' in sweep else {}),
             **({'sector_derived': [{name: list(values) for name, values in per_value.items()}
                                    for per_value in sweep['sector_derived']]} if 'sector_derived' in sweep else {})}
 

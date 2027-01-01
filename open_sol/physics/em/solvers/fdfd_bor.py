@@ -39,6 +39,7 @@ from ..resonance_budget import mark_bound, pencil_budget
 from ..resonance_shape import SHAPE_COLUMNS, cell_shape
 from ..resonance_mode_shape import bor_grid_shape
 from ..resonance_shifts import MultiShiftResonances
+from ..wavelength_rerun import PerSolveRecords
 from ..yee_grid import cpml_grading_cell_size
 from .host_fdfd import SYSTEM_MATERIALS, HostFDFDBase, direct_text
 
@@ -381,6 +382,11 @@ class BORPhysics(MultiShiftResonances, FocusedBeamDrive, HostFDFDBase, PhysicsSo
         self._solution_dirty = True
         if not omega_only:
             self._material_serial += 1
+
+    def _forget_solves(self):
+        super()._forget_solves()
+        self.port_mode_solves = (None, {})
+        self.loss_budgets = self._shapes = self._yee = self.order_sum_info = None
 
     def _refresh_system(self):
         """BORSystem at self.omega and azimuthal_order: a new assembly when materials / omega changed, a new system
@@ -813,9 +819,10 @@ class BORPointCurrent:
         return point_current_rhs(system, self.ix, self.iy, self.component, self.current * scale, order=order)
 
 
-class BORFluxMonitor:
+class BORFluxMonitor(PerSolveRecords):
     """Power [W] through the hi face of a line of cells per driven solve: normal 'z' (annulus over r cells) or 'r'
     (cylinder over z cells), > 0 toward +normal (body_of_revolution.line_flux)."""
+    record_names = ('_power', '_order_power', '_pending')
 
     def __init__(self, normal, line_cell, span_cells):
         self.normal = normal
@@ -857,10 +864,11 @@ class BORFluxMonitor:
         return records[0][0], np.array([record[1] for record in records], dtype=np.float64)
 
 
-class BORForceMonitor:
+class BORForceMonitor(PerSolveRecords):
     """Optical force F_z [N] on everything inside a closed (r, z) cell box per driven solve (body_of_revolution.
     box_force_z): the physical beam's force, so a focused beam drive (the m = 1 standing wave) takes its ring weight
     ring_angle(1) instead of the travelling wave's 2 pi; an order sum adds its signed orders."""
+    record_names = ('_records',)
 
     def __init__(self, r_cells, z_cells):
         self.r_cells = (int(r_cells[0]), int(r_cells[1]))
@@ -900,9 +908,10 @@ class BORForceMonitor:
         return omegas, np.array(values, dtype=np.float64).reshape(-1, 3)
 
 
-class BORNearToFar:
+class BORNearToFar(PerSolveRecords):
     """Equivalent-current samples of a closed (r, z) cell box per driven solve (body_of_revolution.far_field_samples)
     with the azimuthal order solved; mirror_sign +1 / -1 mirrors a box bottom on a pmc / pec z_lo wall."""
+    record_names = ('_samples', '_pending')
 
     def __init__(self, r_cells, z_cells, mirror_sign):
         self.r_cells = (int(r_cells[0]), int(r_cells[1]))

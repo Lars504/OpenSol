@@ -28,7 +28,9 @@ class MaterialGrid:
         self._arrays = {}
         self._parked = set()
         self._together = weakref.WeakSet((self,))   # this grid and those with_own made of it: painted together
-        self.loss_designed = False   # a design region varies sigma_e: sensitivities include dJ/d sigma_e
+        # physics.em.design_mixture.MaterialMixture of the design regions between two whole materials: their poles join
+        # every solver that reads these arrays, and the sensitivities include dJ/d share
+        self.design_mixtures = []
         self.backend = get_backend(backend or default_backend_name())
 
     def use_backend(self, name: str) -> None:

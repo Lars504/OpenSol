@@ -290,7 +290,7 @@ def _objective_memory_estimate(values, n_selected_cells, mesh, context):
 
 DESIGN_FEATURES = (
     FeatureType(DESIGN_REGION, 'Design region', 'domain_condition', 'domain', params=_DESIGN_PARAMS,
-                result_kind='xy', description=_DESIGN_DESCRIPTION, summary=_DESIGN_SUMMARY,
+                writes_materials=True, result_kind='xy', description=_DESIGN_DESCRIPTION, summary=_DESIGN_SUMMARY,
                 apply=_apply_design_region, result=object_result(design_region_result),
                 validate=_validate_design_region, memory_estimate=_design_memory_estimate,
                 memory_estimate_context=True, grids=(TETRAHEDRON_MESH,)),

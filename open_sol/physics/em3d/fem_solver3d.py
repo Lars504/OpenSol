@@ -47,6 +47,7 @@ from ...core.solver_base import PhysicsSolver
 from ...fem.mesh3d import POOR_RADIUS_RATIO
 from ..em.materials import check_pole, material_solution_state, restore_material_solution
 from ..em.resonance_shifts import MultiShiftResonances
+from ..em.wavelength_rerun import WavelengthRerun
 from .fem3d import FEMPhysics3D
 from .fem_absorption3d import element_losses, power_balance_record
 from .fem_adjoint3d import OBJECTIVE_UNITS_3D, adjoint_gradient, is_objective_3d, solve_design
@@ -63,7 +64,7 @@ from .renderer_fem3d import FEMRenderer3D
 _AXIS_VECTORS = {'x': (1.0, 0.0, 0.0), 'y': (0.0, 1.0, 0.0), 'z': (0.0, 0.0, 1.0)}
 
 
-class FEMResonancePhysics3D(MultiShiftResonances, StaticEM3DContract, PhysicsSolver):
+class FEMResonancePhysics3D(MultiShiftResonances, WavelengthRerun, StaticEM3DContract, PhysicsSolver):
     """3D resonances and driven solves on a fem.domain3d.TetrahedronDomain (BoundaryConfig3D faces cpml / pec / pmc /
     mirrors / periodic with Bloch k on matching mesh sides): solve_eigenfrequencies / select_resonance as
     FDFDPhysics3D; solve_harmonic(omega) of the frequency_domain study with add_dipole / add_volume_current sources and
@@ -135,11 +136,29 @@ class FEMResonancePhysics3D(MultiShiftResonances, StaticEM3DContract, PhysicsSol
         omega = float(omega)
         if not (math.isfinite(omega) and omega > 0.0):
             raise ValueError(f'{type(self).__name__} omega must be finite and > 0 [rad/s], got {omega!r}')
+        self._set_omega(omega)
+        self._coupled_scan = True
+
+    def _set_omega(self, omega):
+        """A new omega; not the start of a coupled scan (WavelengthRerun: the wavelength setting)."""
         if omega != self.fem.omega:
             self.fem.omega = omega
             self.fem.system = None   # the eigen assembly belongs to the old target (driven systems are keyed by omega)
             self._solution_current = False
-        self._coupled_scan = True
+
+    def _clear_records(self):
+        self.driven_records = {}
+        for item in (*self.fem.boundary_terms, *self.driven_monitors, *self.harmonic_generations,
+                     *self.nonlinear_mixings):
+            item.clear()
+
+    def _forget_solves(self):
+        self._coupled_scan = self._solution_current = self.driven_shown = False
+        self._power_balance = self.absorption = self._shown_absorbed = self._sensitivity = None
+        self.last_driven_info = None
+        self.n_power_balances = 0
+        self.last_generated_info = {}
+        self.state_revision += 1
 
     @property
     def order(self) -> int:
