@@ -90,6 +90,7 @@ def probe_plots(timeseries):
     stationary-iteration ones vs the 1-based index ('Probe iterations' beside timed ones); preview set while a series
     is a decimated live preview."""
     timed, iterated, iteration_labels, decimated_groups = [], [], set(), set()
+    temperatures = tuple(key_text(key) for key, result in timeseries.items() if (result or {}).get('temperature'))
     for key, result in timeseries.items():
         if result is None or np.size(result['t']) == 0:
             continue
@@ -106,11 +107,13 @@ def probe_plots(timeseries):
             decimated_groups.add(group)
     plots = []
     if timed:
-        plots.append(('Probe values', curve_xy(timed, 'Time', 's', 'Value', preview='timed' in decimated_groups)))
+        plots.append(('Probe values', curve_xy(timed, 'Time', 's', 'Value', preview='timed' in decimated_groups,
+                                               temperatures=temperatures)))
     if iterated:
         x_label = iteration_labels.pop() if len(iteration_labels) == 1 else 'Iteration'
         plots.append(('Probe iterations' if timed else 'Probe values',
-                      curve_xy(iterated, x_label, '', 'Value', preview='iterated' in decimated_groups)))
+                      curve_xy(iterated, x_label, '', 'Value', preview='iterated' in decimated_groups,
+                               temperatures=temperatures)))
     return plots
 
 
@@ -371,13 +374,14 @@ def sweep_info_text(sweep, running):
             + ''.join(f'. {text}' for text in (() if running else band_gap_texts(sweep))))
 
 
-def sweep_view_plots(sweep):
+def sweep_view_plots(sweep, units=None, temperatures=()):
     """([(label, xy or None)], {label: quantity (kind, name, series)}, {label: {series: (swept value, result)}},
-    [error texts]) of every sweep_plots entry of a sweep table (model.result_views.sweep_xy)."""
+    [error texts]) of every sweep_plots entry of a sweep table (model.result_views.sweep_xy; units, temperatures: of
+    the derived values)."""
     plots, quantities, value_results, errors = [], {}, {}, []
     for label, quantity in sweep_plots(sweep):
         try:
-            xy, results = sweep_xy(sweep, *quantity)
+            xy, results = sweep_xy(sweep, *quantity, units=units, temperatures=temperatures)
         except ValueError as exc:
             errors.append(f'{label}: {error_message(exc)}')
             xy, results = None, None

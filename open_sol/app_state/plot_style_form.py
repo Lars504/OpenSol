@@ -1,18 +1,22 @@
 """Settings box of a plot (tabs Axes / Curves / Labels / Exports, plot.js OSPlot.createControls): the PlotStyle editor
 groups with labels, ranges and tooltips, the choice labels, the per-curve choices and defaults of the Curves tab and the
 box's tips. The browser builds the box from `controls_definitions()` (GET /api/plot/controls)."""
-from ..viz.curve_figure import LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, PlotStyle
+from ..viz.common import CELSIUS
+from ..viz.curve_figure import (LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TEMPERATURE_UNITS, TICK_DIRECTIONS,
+                                PlotStyle)
 from .results_plots import SERIES_COLORS
 
 MAX_FIXED_TICKS = 50   # a fixed tick step giving more major ticks than this falls back to automatic
 CHOICES = {'tick_direction': TICK_DIRECTIONS, 'legend_location': LEGEND_LOCATIONS,
-           'scale_bar_location': SCALE_BAR_LOCATIONS}
+           'scale_bar_location': SCALE_BAR_LOCATIONS, 'temperature_unit': TEMPERATURE_UNITS}
+SHARED_FIELDS = ('temperature_unit',)   # one choice for the curves and the canvas (web.app_settings keeps them equal)
 CHOICE_LABELS = {
     'tick_direction': {'in': 'Inside', 'out': 'Outside'},
     'legend_location': {'best': 'Best place', 'upper right': 'Top right', 'upper left': 'Top left',
                         'lower left': 'Bottom left', 'lower right': 'Bottom right', 'outside right': 'Outside right',
                         'none': 'Hidden'},
-    'scale_bar_location': {'lower left': 'Bottom left', 'lower right': 'Bottom right'}}
+    'scale_bar_location': {'lower left': 'Bottom left', 'lower right': 'Bottom right'},
+    'temperature_unit': {'K': 'K', 'C': CELSIUS}}
 # (group title, [(PlotStyle field, label, editor kind, editor options, tooltip)]); kinds: bool, float, int (options
 # 'range' (min, max) and float 'step'), choice (CHOICES), font, text, color (option 'follows': '' = that field's colour)
 LABEL_STYLE_GROUPS = (
@@ -25,7 +29,10 @@ LABEL_STYLE_GROUPS = (
         ('tick_label_size', 'Tick label size (pt)', 'float', {'range': (4.0, 40.0), 'step': 0.5}, ''),
         ('title_size', 'Title size (pt)', 'float', {'range': (4.0, 40.0), 'step': 0.5}, ''),
         ('si_prefix', 'Prefixed units', 'bool', {},
-         'Linear axes show values in a prefixed unit (MHz) instead of powers of ten (1e6 Hz).'))),
+         'Linear axes show values in a prefixed unit (MHz) instead of powers of ten (1e6 Hz).'),
+        ('temperature_unit', 'Temperatures in', 'choice', {},
+         'Unit of temperatures in every curve, in the field view and in exported figures. Differences such as a '
+         'rise, a logarithmic colour scale, tables and exported data stay in K.'))),
     ('Colours', (
         ('foreground', 'Axes and text', 'color', {}, ''),
         ('background', 'Background', 'color', {}, ''))),
@@ -109,6 +116,12 @@ EXPORT_PLOT_TIP = ('Save the plot as shown (size on screen, fonts, curves, ticks
 EXPORT_PATH_TIP = ('File the plot is written to, for this plot only (not saved). Empty: Export plot asks for a file '
                    'every time. Set: Export plot overwrites this file without asking, its ending (.pdf, .svg, .eps, '
                    '.png) choosing the format.')
+SCENE_LIMIT_TIP = ('Lowest and highest {axis} shown, in the unit of the axis. Empty: the whole model. Zooming and panning move the '
+                   'view away from these limits, Fit returns to them. The exported figure shows the same.')
+SCENE_STEP_TIP = ('Distance between the labelled ticks of the {axis} axis, in the unit of the axis. Empty: automatic. Drawn '
+                  f'when the axes are shown (not the scale bar) and there are at most {MAX_FIXED_TICKS} ticks in view.')
+COLORBAR_STEP_TIP = ('Distance between the ticks of the colour bar, in the unit of the field. Empty: automatic, as for a field '
+                     f'whose range would take more than {MAX_FIXED_TICKS} ticks.')
 RESET_CURVES_TIP = ('Clear every curve setting of this plot (visibility, legend text, colour, line, line width, '
                     'marker, marker size)')
 
@@ -143,7 +156,8 @@ def controls_definitions():
             'curve_columns': list(CURVE_COLUMNS), 'curve_defaults': dict(DEFAULT_CURVE_SETTINGS),
             'size_editors': {name: {'min': limits[0], 'max': limits[1], 'step': step}
                              for name, (limits, step) in SIZE_EDITORS.items()},
-            'fonts': list(FONT_SUGGESTIONS), 'max_fixed_ticks': MAX_FIXED_TICKS,
+            'shared_fields': list(SHARED_FIELDS), 'fonts': list(FONT_SUGGESTIONS), 'max_fixed_ticks': MAX_FIXED_TICKS,
             'series_colors': list(SERIES_COLORS),
             'tips': {'curves': CURVES_TIP, 'step': STEP_TIP, 'export_plot': EXPORT_PLOT_TIP,
+                     'scene_limit': SCENE_LIMIT_TIP, 'scene_step': SCENE_STEP_TIP, 'colorbar_step': COLORBAR_STEP_TIP,
                      'export_path': EXPORT_PATH_TIP, 'reset_curves': RESET_CURVES_TIP}}

@@ -7,17 +7,18 @@ from pathlib import Path
 import numpy as np
 
 from ..app_state.markdown_html import markdown_html
-from ..model.analytic import PASSAGES
+from ..model.derived_units import derived_temperatures, derived_units
 from ..model.expressions import error_message
 from ..model.field_data import display_data
-from ..model.parameter_study import CORNERS, result_verdicts, scatter_xy
-from ..model.schema import get_registry, output_field_names
+from ..model.kept_fields import KEPT_RUNS
+from ..model.parameter_study import CORNERS, result_verdicts, run_label, scatter_xy
+from ..viz.common import ZERO_CELSIUS
 from ..viz.curve_viewer import CurvePlot, curve_page_data, write_curve_viewer
 from ..viz.field_viewer import time_label
 from ..viz.film_viewer import FILM_VIEW_KIND
 from ..viz.mode_player import ModePageTooLarge
-from ..viz.page_common import PageParts
-from ..viz.run_page import MET, MISSED, UNKNOWN, Column, Dots, Number, RunPage, limits_text, write_run_page
+from ..viz.page_common import PageParts, figure_settings
+from ..viz.run_page import MET, MISSED, UNKNOWN, ByUnit, Column, Dots, Number, RunPage, limits_text, write_run_page
 from .curve_pages import page_plots, sweep_derived_plots
 
 RUN_PAGE_ENDING = 'page'       # of its file name: '<model file stem>_page.html'
@@ -26,7 +27,6 @@ _LEAST_CASE_BYTES = 2_000_000  # a case gets no less, unless it has less: fewer 
 _CODES_PER_BYTE = 0.6          # part_bytes per embedded byte: base64 (3/4) with the flow vectors beside (4/5)
 _MAX_ROWS = 200                # cases in the table of values
 _MAX_NAMED_RUNS = 40           # runs of a parameter study drawn as points with their names
-_SAME_UNIT_OPERATIONS = ('mean', 'max', 'min', 'last', 'at', 'at_max', 'at_min')   # a value of what they reduce
 _VERDICTS = {1: MET, 0: MISSED, -1: UNKNOWN}
 
 
@@ -41,11 +41,16 @@ def write_results_page(results, path, title=None, geometry=True, max_bytes=None,
                    description=(markdown_html(first), markdown_html(rest)), errors=_errors(summary),
                    warnings=_counted(summary.get('warnings') or []))
     parts, told = PageParts(), []
-    shown = _add_player(results, page, parts, told, geometry, max_bytes or MAX_PAGE_BYTES,
-                        {name: value for name, value in options.items() if value is not None})
-    units = derived_units(results)
-    _add_curves(results, page, parts, told, units)
-    _add_values(results, page, units)
+    options = {name: value for name, value in options.items() if value is not None}
+    if 'temperature_unit' in (options.get('figure') or {}):      # of the whole page, which tells its players
+        figure = dict(options['figure'])
+        page.temperature_unit = figure_settings({'temperature_unit': figure.pop('temperature_unit')})['temperature_unit']
+        options = {**options, 'figure': figure} if figure else {
+            name: value for name, value in options.items() if name != 'figure'}
+    shown = _add_player(results, page, parts, told, geometry, max_bytes or MAX_PAGE_BYTES, options)
+    units, temperatures = derived_units(spec, summary), derived_temperatures(spec, summary)
+    _add_curves(results, page, parts, told, units, temperatures)
+    _add_values(results, page, units, temperatures)
     page.footer = _footer(results, shown)
     if not (parts.parts or page.rows or page.errors):
         page.footer.append('This run stored no field, no curve and no derived value.')
@@ -102,16 +107,17 @@ def _footer(results, shown) -> list:
 
 # ---- the field player ----
 def _add_player(results, page, parts, told, geometry, max_bytes, options) -> list:
-    """Put the film view, the mode shapes or the first field of the run on the page, of a sweep every value whose
-    fields were kept -> the keys shown."""
+    """Put the film view, the mode shapes or the first field of the run on the page, of a sweep or parameter
+    study every value or run whose fields were kept -> the keys shown."""
     kinds = results._result_kinds()
     keys = results._results_of(kinds, FILM_VIEW_KIND) or results._results_of(kinds, 'mode_shapes')
     if not keys:
         keys = results._shown_maps()[:1]
         if results._lacks_mode_shapes():      # (a film has its film_view without asking)
             _tell(page.field_notes, told, 'info', results._modes_lost_text())
-    elif not options and any(results._data.sweep_snapshots) and results._result_kinds()[keys[0]] == FILM_VIEW_KIND:
-        keys += results._shown_maps()[:1]         # of a sweep the film is there for the last value, the field for all
+    elif not options and any(results._data.case_snapshots) and (
+            kinds[keys[0]] == FILM_VIEW_KIND or results._data.summary.get('parameter_study')):
+        keys += results._shown_maps()[:1]   # the film (of a study the modes too) is of the last case, the field of all
     if not keys and (options or max_bytes != MAX_PAGE_BYTES):
         raise ValueError(f"{', '.join(options) or 'max_bytes'}: this run has no field, no mode shapes and no film to "
                          f'apply it to{results._outcome_text()}')
@@ -127,10 +133,10 @@ def _add_player(results, page, parts, told, geometry, max_bytes, options) -> lis
     for text in dict.fromkeys(caught):
         _tell(page.field_notes, told, 'info', text)
     sweep = results._data.summary.get('sweep')
-    if sweep and len(page.cases) > 1 and len(keys) == 1:
-        page.case_name = sweep['parameter']
-    elif len(keys) > 1:
+    if len(keys) > 1:
         page.case_name = 'Show'
+    elif len(page.cases) > 1:
+        page.case_name = sweep['parameter'] if sweep else 'Run'
     return keys
 
 
@@ -140,11 +146,12 @@ def _tell(notes, told, level, text):
 
 
 def _cases(results, key, parts, geometry, options, max_bytes, notes, told) -> list:
-    """[(label, make, snapshots)] of what can be drawn of key: every sweep value whose fields were kept,
-    else the one state there is, named where others were computed; make() adds its page to parts. The values
+    """[(label, make, snapshots)] of what can be drawn of key: every sweep value or run of a
+    parameter study whose fields were kept, else the one state there is, named where others were computed; make() adds its page to parts. The values
     that are missing go to notes."""
     data, summary, kind = results._data, results._data.summary, results._result_kinds().get(key)
-    sweep, is_field = summary.get('sweep'), bool(results._field_matches(key, None))
+    sweep, study = summary.get('sweep'), summary.get('parameter_study')
+    is_field = bool(results._field_matches(key, None))
 
     def export(**more):
         results.export_html(parts, key, geometry=geometry, **options, **more)
@@ -165,43 +172,37 @@ def _cases(results, key, parts, geometry, options, max_bytes, notes, told) -> li
                 'has them.' if left_out else '.'))
             export(fields=groups)
     shown = modes if kind == 'mode_shapes' and not is_field else export
-    if sweep:
-        last, names = summary.get('sweep_index'), [f"{sweep['parameter']} = {value:.6g}" for value in sweep['values']]
+    if sweep or study:
+        if sweep:
+            last, chosen = summary.get('sweep_index'), 'sweep_index'
+            names = [f"{sweep['parameter']} = {value:.6g}" for value in sweep['values']]
+        else:
+            last, chosen = study['run_index'], 'run'
+            names = [run_label(study, index) for index in range(len(study['table']['label']))]
         found, cases = [], []
         if is_field:
             kept = [(index, [entry for entry in snapshots if key in entry.fields])
-                    for index, snapshots in enumerate(data.sweep_snapshots)]
+                    for index, snapshots in enumerate(data.case_snapshots)]
             # the last value of a live 3D run has its whole field, the others their cuts
             whole = last if results.is_live and results.spec.domain.size_z is not None else None
-            cases = [(names[index], export if index == whole else lambda index=index: export(sweep_index=index),
+            cases = [(names[index], export if index == whole else lambda index=index: export(**{chosen: index}),
                       None if index == whole else held) for index, held in kept if held]
             found = [index for index, held in kept if held]
-        elif kind == 'mode_shapes':                       # the player shows every value itself
+        elif sweep and kind == 'mode_shapes':             # the player shows every value itself
             return [('', modes, None)]
         if cases:
             missing = [name for index, name in enumerate(names) if index not in found]
-            if missing:
+            if study and len(names) > KEPT_RUNS:
+                _tell(notes, told, 'info', f'The fields of {len(found)} evenly chosen runs of the {len(names)} were kept '
+                                           'and are shown; the derived values are there for all.')
+            elif missing:
                 notes.append(f"No picture was kept of {', '.join(missing)}.")
             return cases
-        notes.append(f'{key}: of the last value only, a sweep keeps no other.')
-        return [(names[last] if last is not None and last < len(names) else 'last value of the sweep', shown, None)]
-    study = summary.get('parameter_study')
-    if study:
-        notes.append('A parameter study keeps the fields of its last run only.')
-        return [(_run_label(study, study['run_index']), shown, None)]
+        notes.append(f"{key}: of the last {'value' if sweep else 'run'} only, a "
+                     f"{'sweep' if sweep else 'parameter study'} keeps no other.")
+        return [(names[last] if last is not None and last < len(names) else
+                 'last value of the sweep' if sweep else run_label(study, last), shown, None)]
     return [('', shown, None)]
-
-
-def _run_label(study, index) -> str:
-    """'hot corner (T = 400, h = 5)' of a run of a parameter study report; of a run that the study names by a number
-    only its values."""
-    table = study['table']
-    if index is None or index >= len(table['label']):
-        return 'a run that was stopped'
-    values = ', '.join(f'{name} = {column[index]:.6g}' for name, column in table['parameters'].items())
-    if table['kind'][index] in ('corner', 'nominal', 'sample'):
-        return f"{table['label'][index]} ({values})"
-    return values
 
 
 def _make_cases(key, cases, parts, max_bytes, notes, told, strict) -> list:
@@ -280,24 +281,24 @@ def _least_bytes(snapshots, key) -> int:
 
 
 # ---- the curves ----
-def _add_curves(results, page, parts, told, units):
+def _add_curves(results, page, parts, told, units, temperatures):
     """The curves of the run on one curve page: the derived values over the sweep or the studied parameter with the
     limits first, then every other curve and table."""
     summary, plots = results._data.summary, []
     if (summary.get('sweep') or {}).get('derived'):
-        plots += sweep_derived_plots(summary['sweep'], units)
+        plots += sweep_derived_plots(summary['sweep'], units, temperatures)
     study = summary.get('parameter_study')
     if study and len(study['names']) == 1 and study['method'] != CORNERS:
         limited = ((study.get('yield') or {}).get('results') or {})
         for name in sorted(study['statistics'], key=lambda name: name not in limited):      # those with limits first
-            xy = scatter_xy(study, name, study['names'][0])
+            xy = scatter_xy(study, name, study['names'][0], units.get(name, ''))
             if xy is not None:
-                xy['series_units'] = dict.fromkeys(xy['series_units'], units.get(name, ''))
+                xy['temperature'] = name in temperatures
                 plots.append(CurvePlot(f"{name} vs {study['names'][0]}", xy))
     more, failed = page_plots(results)
     if study and results._result_kinds() and any(not plot.label.startswith('Spread of') for plot in more):
         page.curve_notes.append('Results of one run (probes, spectra, tables and the like) are of the last one, '
-                                f"{_run_label(study, study['run_index'])}.")
+                                f"{run_label(study, study['run_index'])}.")
     elif more and summary.get('sweep'):
         page.curve_notes.append(f"Curves that do not name {summary['sweep']['parameter']} are of the last value of the "
                                 'sweep.')
@@ -323,53 +324,7 @@ def _add_curves(results, page, parts, told, units):
 
 
 # ---- the values ----
-def derived_units(results) -> dict:
-    """{derived value: unit} where the program knows it: stated by an output of the app, or the value of a field, a
-    result or a derived curve itself, unchanged by its expression and its operation. Derived values have no unit of
-    their own, so most are not in it."""
-    spec, summary, units = results.spec, results._data.summary, {}
-    if spec is None:
-        return units
-    fields = output_field_names(spec, get_registry()) if spec.derived_values else {}
-    curves = {curve.name: curve.unit for curve in spec.derived_curves}
-    for value in spec.derived_values:
-        expression, unit = str(value.expression).strip(), None
-        if value.over_time in PASSAGES:
-            units[value.name] = 's'
-            continue
-        if value.operation in PASSAGES:
-            digest = (summary.get('results') or {}).get(value.source) or {}
-            unit = 's' if digest.get('kind') == 'timeseries' else digest.get('x_unit')
-        elif value.operation not in _SAME_UNIT_OPERATIONS:
-            continue
-        elif not value.source and expression in fields:
-            digest = (summary.get('fields') or {}).get('.'.join(fields[expression])) or {}
-            unit = None if digest.get('normalised') else digest.get('unit')
-        elif value.source in curves:
-            unit = curves[value.source] if expression in ('values', 'y') else None
-        elif value.source:
-            unit = _result_unit((summary.get('results') or {}).get(value.source) or {}, expression)
-        if unit and unit != '1':
-            units[value.name] = unit
-    for output in spec.app.outputs if spec.app is not None else ():
-        if output.kind == 'value' and output.unit:
-            units[output.source] = output.unit
-    return units
-
-
-def _result_unit(digest, name):
-    """Unit of the samples `name` of a result by its summary digest, None when it has no such samples."""
-    kind = digest.get('kind')
-    if kind == 'timeseries' and name == 'values' or kind in ('flux_spectrum', 'far_field') and name == 'power':
-        return digest.get('unit')
-    if kind == 'xy':
-        return ((digest.get('series') or {}).get(name) or {}).get('unit')
-    if kind == 'table' and name in (digest.get('columns') or ()):
-        return dict(zip(digest['columns'], digest.get('units') or ())).get(name)
-    return None
-
-
-def _add_values(results, page, units):
+def _add_values(results, page, units, temperatures):
     summary = results._data.summary
     sweep, study = summary.get('sweep'), summary.get('parameter_study')
     if sweep:
@@ -377,7 +332,7 @@ def _add_values(results, page, units):
         states = ['failed' if index in failed else 'not converged' if converged is False else ''
                   for index, converged in enumerate(sweep.get('converged') or [None] * len(sweep['values']))]
         _case_table(page, units, [Column(sweep['parameter'])], [[Number(value)] for value in sweep['values']], sweep,
-                    states, {}, None)
+                    states, {}, None, temperatures)
     elif study:
         table, limits = study['table'], ((study.get('yield') or {}).get('results') or {})
         limits = {name: (record['lower'], record['upper']) for name, record in limits.items()}
@@ -386,15 +341,17 @@ def _add_values(results, page, units):
                  for index, label in enumerate(table['label'])]
         states = ['' if state == 'completed' else state.replace('_', ' ') for state in table['status']]
         _case_table(page, units, [Column('Run', text=True), *map(Column, parameters)], heads, table, states, limits,
-                    table['within_limits'] if limits else None)
+                    table['within_limits'] if limits else None, temperatures)
         if limits:
             page.table_notes.insert(0, study['message'])
         if (len(parameters) > 1 or study['method'] == CORNERS) and 'sample' not in table['kind'] \
                 and 1 < len(heads) <= _MAX_NAMED_RUNS:
-            page.dots = [Dots(name, units.get(name, ''), *limits.get(name, (None, None)),
-                              [(_run_label(study, index) if table['kind'][index] not in ('corner', 'nominal')
+            page.dots = [Dots(name, _small(units.get(name, ''), limits.get(name), name in temperatures, 'limit: '),
+                              *limits.get(name, (None, None)),
+                              [(run_label(study, index) if table['kind'][index] not in ('corner', 'nominal')
                                 else heads[index][0], number)
-                               for index, number in enumerate(_numbers(column, limits.get(name), states))])
+                               for index, number in enumerate(_numbers(column, limits.get(name), states,
+                                                                      name in temperatures))])
                          for name, column in table['derived'].items()]
     else:
         derived, references = summary.get('derived') or {}, summary.get('derived_reference') or {}
@@ -402,14 +359,16 @@ def _add_values(results, page, units):
         page.columns = [Column('Value', text=True), Column(''), Column('Unit', text=True),
                         *([Column('Reference'), Column('Relative error')] if references else []),
                         *([Column('At', text=True)] if extremes else [])]
-        page.rows = [[name, Number(value), units.get(name, ''),
-                      *([Number(references[name]), Number(errors.get(name))] if name in references
+        page.rows = [[name, Number(value, '', name in temperatures), _unit(units.get(name, ''), name in temperatures),
+                      *([Number(references[name], '', name in temperatures), Number(errors.get(name))] if name in references
                         else ['', ''] if references else []),
                       *([_extreme_text(extremes.get(name))] if extremes else [])]
                      for name, value in derived.items()]
         for name, digest in (summary.get('results') or {}).items():      # a probe of a stationary run: one number
             if digest.get('kind') == 'timeseries' and digest.get('n_samples') == 1:
-                cells = {'Value': name, '': Number(digest.get('final')), 'Unit': digest.get('unit') or ''}
+                temperature = bool(digest.get('temperature'))
+                cells = {'Value': name, '': Number(digest.get('final'), '', temperature),
+                         'Unit': _unit(digest.get('unit') or '', temperature)}
                 page.rows.append([cells.get(column.name, '') for column in page.columns])
 
 
@@ -418,17 +377,32 @@ def _extreme_text(record) -> str:
     return '' if not record or record.get('time') is None else time_label(record['time'])
 
 
-def _numbers(column, limits, states) -> list:
+def _unit(unit, temperature):
+    return ByUnit(unit, '°C') if temperature else unit
+
+
+def _small(unit, limits, temperature, word=''):
+    """'K, limit: at most 373.15': the unit and the limits of a derived value, of a temperature in both units."""
+    def text(unit, limits):
+        limited = limits_text(*limits) if limits else ''
+        return ', '.join(filter(None, [unit, limited and f'{word}{limited}']))
+    if not temperature:
+        return text(unit, limits)
+    shifted = [None if value is None else round(value - ZERO_CELSIUS, 9) for value in limits or ()]
+    return ByUnit(text(unit, limits), text('°C', shifted))
+
+
+def _numbers(column, limits, states, temperature=False) -> list:
     """Numbers of a derived value per case, with their verdict where it has limits (a case with a state: not known)."""
     values = [None if value is None else float(value) for value in column]
     if not limits:
-        return [Number(value) for value in values]
+        return [Number(value, '', temperature) for value in values]
     verdicts = result_verdicts([np.nan if value is None else value for value in values], limits,
                                [not state for state in states])
-    return [Number(value, _VERDICTS[int(verdict)]) for value, verdict in zip(values, verdicts)]
+    return [Number(value, _VERDICTS[int(verdict)], temperature) for value, verdict in zip(values, verdicts)]
 
 
-def _case_table(page, units, head_columns, heads, table, states, limits, within):
+def _case_table(page, units, head_columns, heads, table, states, limits, within, temperatures):
     """Columns and rows of the values of many cases: a row per case; table: its 'derived', 'reference' and 'error'."""
     columns, cells = list(head_columns), [list(head) for head in heads]
 
@@ -437,10 +411,11 @@ def _case_table(page, units, head_columns, heads, table, states, limits, within)
         for row, entry in zip(cells, entries):
             row.append(entry)
     for name, values in table['derived'].items():
-        small = ', '.join(filter(None, [units.get(name, ''), limits_text(*limits.get(name, (None, None)))]))
-        add(Column(name, small), _numbers(values, limits.get(name), states))
+        temperature = name in temperatures
+        add(Column(name, _small(units.get(name, ''), limits.get(name), temperature)),
+            _numbers(values, limits.get(name), states, temperature))
         if name in (table.get('reference') or {}):
-            add(Column('reference', name), _numbers(table['reference'][name], None, states))
+            add(Column('reference', name), _numbers(table['reference'][name], None, states, temperature))
             add(Column('relative error', name), _numbers(table['error'][name], None, states))
     if within is not None:
         add(Column('All limits', text=True), ['not known' if value is None else 'met' if value else 'missed' for value in within])

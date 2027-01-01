@@ -17,6 +17,7 @@ from . import meshing
 from .definition_helpers import dynamic_material_values
 from .expressions import referenced_names
 from .field_laws import field_law
+from .kept_fields import kept_field_items
 from .geometry import (bounding_box, domain_extent, domain_size_z, expand_entities, resolve_geometry, tagged_objects,
                        z_extent)
 from .schema import (FREE_MESH_KINDS, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY,
@@ -604,7 +605,7 @@ def _guessed(meshes) -> tuple:
     return tuple(name for name, mesh in meshes.items() if meshing.has_estimated_counts(mesh))
 
 
-def _snapshot_count(study) -> tuple:
+def snapshot_count(study) -> tuple:
     """(snapshots one run records, count kind): frequency_response one per frequency ('all') or the last, none with
     'none'; time_dependent per output_interval or n_snapshots (+ the final one); any other study its final one (a
     guess: iterations may record more)."""
@@ -626,7 +627,7 @@ def snapshot_read_items(spec, meshes, study) -> tuple:
     location of its raster once, per snapshot and stored field one read; tensor / tetrahedron meshes not counted."""
     from ..fem.sampling import POINT_CHUNK
     from .definition_helpers import SNAPSHOT_PIXELS, SORT_PASS_BYTES, TRIANGLE_FIELD_PIXELS
-    snapshots, kind = _snapshot_count(study)
+    snapshots, kind = snapshot_count(study)
     if not snapshots:
         return ()
     mesh_of = {physics_spec.name: name for name in meshes for physics_spec in spec.physics_on(name)}
@@ -712,6 +713,8 @@ def estimate_overheads(spec, parameters, registry=None, mesh_estimate=None, prof
     output_items = [TimeItem('run set-up and output', 'run', 1.0, 'guess', (PythonCalls(OUTPUT_CALLS_GUESS),)),
                     TimeItem('host copy of the kept arrays', 'copy', 1.0, 'exact', (Transfer(kept_bytes),))]
     if save_arrays:
+        if not per_run:   # of a sweep or parameter study also the fields of the other runs
+            kept_bytes += sum(size for _, size in kept_field_items(spec, parameters, registry, meshes))
         output_items.append(TimeItem('results.npz pass', 'pass', OUTPUT_HOST_PASSES_GUESS, 'guess',
                                      (HostStream(kept_bytes),)))
     fits = TimeEstimate(tuple(fit_items))

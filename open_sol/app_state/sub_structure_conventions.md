@@ -157,7 +157,10 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
   `sweep_overlay_xy` (model sub file "Curves and derived values"), never an own conversion. Plot names key the overlays.
 - Series colour = position in the whole xy, not in its unit group.
 - A `viz.curve_figure.PlotStyle` is ONE object per settings key, shared by every plot of that kind in the process. So a
-  style value must suit every plot; anything that depends on the data goes to the Axes / Curves tables.
+  style value must suit every plot; anything that depends on the data goes to the Axes / Curves tables. A choice that
+  curves and canvas share is in `plot_style_form.SHARED_FIELDS`: setting one key sets both.
+- The xy key 'temperatures' names the series that are absolute temperatures (shown in degrees C on request);
+  `exportable_xy` drops it. A rise or another difference never goes there.
 - `display_field` is reduced to pixels, so 'Export field data' reads `Session.field(native=True)` again while it can.
   Live frames and snapshots of large windows export resampled, and say so (polar snapshots: the cells they keep).
 - Field moments: every time text goes through `canvas_field.time_text` / `moment_text`, and a field the Field tab shows

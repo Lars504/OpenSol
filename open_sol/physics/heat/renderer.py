@@ -8,7 +8,7 @@ class HeatRenderer(PhysicsRenderer):
 
     name = "heat"
     field_infos = {
-        'T': FieldInfo('T', 'Temperature', unit='K', cmap='inferno', primary=True),
+        'T': FieldInfo('T', 'Temperature', unit='K', cmap='inferno', primary=True, temperature=True),
         'T_rise': FieldInfo('T_rise', 'Temperature rise', unit='K', cmap='inferno'),
         'Q': FieldInfo('Q', 'Coupled heat source', unit='W/m^3', cmap='magma'),
         'Q_ext': FieldInfo('Q_ext', 'Applied heat source', unit='W/m^3', cmap='magma'),

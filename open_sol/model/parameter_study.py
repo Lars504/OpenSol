@@ -109,12 +109,12 @@ class _Resolver:
             return self._result(None)
         self._parameters()
         limits = self._limits()
-        for name in ('nominal_run', 'reuse_build'):
+        for name in ('nominal_run', 'reuse_build', 'keep_fields'):
             if not isinstance(getattr(study, name), bool):
                 self.errors.append(f'{name} must be true or false, got {getattr(study, name)!r}')
         if not self.spec.derived_values:
-            self.errors.append('add a derived value: the study reports their spread, the other results of the runs are '
-                               'not kept')
+            self.errors.append('add a derived value: the study reports their spread; of the other results only '
+                               'the stored fields are kept of each run')
         if self.errors:
             return self._result(None)
         names = list(self.nominal)
@@ -527,6 +527,18 @@ def yield_text(record) -> str:
 
 
 # ---- table and plots of a report ----
+def run_label(report, index) -> str:
+    """'hot corner (T = 400, h = 5)' of a run of a parameter study report; of a run that the study names by a number
+    only its values."""
+    table = report['table']
+    if index is None or index >= len(table['label']):
+        return 'a run that was stopped'
+    values = ', '.join(f'{name} = {column[index]:.6g}' for name, column in table['parameters'].items())
+    if table['kind'][index] in ('corner', 'nominal', 'sample'):
+        return f"{table['label'][index]} ({values})"
+    return values
+
+
 def table_rows(report) -> tuple:
     """(column names, rows) of every run: label, kind, status, the parameters, the derived values, within_limits,
     message."""
@@ -553,8 +565,8 @@ def _limit_values(report, result) -> list:
     return [(f'{side} limit', record[side]) for side in ('lower', 'upper') if record.get(side) is not None]
 
 
-def histogram_xy(report, result):
-    """'xy' result of the histogram of a derived value (its outline, then the limits as vertical lines); None below 2
+def histogram_xy(report, result, unit=''):
+    """'xy' result of the histogram of a derived value in `unit` (its outline, then the limits as vertical lines); None below 2
     values or without a spread."""
     used, values = _used_values(report, result)
     values = values[used]
@@ -567,17 +579,17 @@ def histogram_xy(report, result):
     counts = np.histogram(values, bins=edges)[0]
     curves = [('runs', np.repeat(edges, 2), np.concatenate([[0], np.repeat(counts, 2), [0]]), '')]
     curves += [(name, [value, value], [0, int(counts.max())], '') for name, value in _limit_values(report, result)]
-    return curve_xy(curves, result, '', 'number of runs')
+    return curve_xy(curves, result, unit, 'number of runs')
 
 
-def scatter_xy(report, result, parameter):
-    """'xy' result of a derived value against one parameter, one point per used run (and the limits as horizontal
+def scatter_xy(report, result, parameter, unit=''):
+    """'xy' result of a derived value in `unit` against one parameter, one point per used run (and the limits as horizontal
     lines); None without a point."""
     used, values = _used_values(report, result)
     if not used.any():
         return None
     x = np.asarray(report['table']['parameters'][parameter], dtype=np.float64)[used]
     ends = [float(x.min()), float(x.max())]
-    curves = [('runs', x, values[used], '')]
-    curves += [(name, ends, [value, value], '') for name, value in _limit_values(report, result)]
+    curves = [('runs', x, values[used], unit)]
+    curves += [(name, ends, [value, value], unit) for name, value in _limit_values(report, result)]
     return curve_xy(curves, parameter, '', result)

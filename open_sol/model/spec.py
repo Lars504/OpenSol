@@ -383,6 +383,7 @@ class ParameterStudySpec:
     limits: list = field(default_factory=list)         # ResultLimitSpec
     nominal_run: bool = True                           # samples and corners: first a run at the nominal values
     reuse_build: bool = False                          # as SweepSpec.reuse_build
+    keep_fields: bool = True                           # as SweepSpec.keep_fields, of kept_fields.KEPT_RUNS runs at most
 
     def varied_names(self) -> tuple:
         """Names of the parameters the runs set."""
@@ -455,6 +456,7 @@ class DerivedValueSpec:
     exceeded_size: float | int | str | None = None        # 'exceeded_level': allowed m^2 (3D, axisymmetric m^3)
     exceeded_fraction: float | int | str | None = None    # ... or allowed fraction of the selection
     level: float | int | str | None = None         # 'rises_to' / 'falls_to' (operation, over_time): the value reached
+    unit: str = ''                                 # unit of the value, shown beside it ('' = derived_units)
 
 
 @dataclass

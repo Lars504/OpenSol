@@ -37,7 +37,7 @@ from ..app_state.node_forms import (COUPLING_EVERY_TIP, COUPLING_ROLE_TIPS, COUP
                                     solver_default_values, solver_entries, solver_in_use_text, solver_roles_in_study,
                                     solver_used_by_text)
 from ..app_state.parameter_study import (CORNER_SIGMA_TIP, MAX_SAMPLES_EDIT, MAX_SEED, METHOD_LABELS, METHOD_TIP,
-                                         NOMINAL_TIP, PARAMETER_STUDY_HINT, PARAMETER_STUDY_LABEL,
+                                         KEEP_RUN_FIELDS_LABEL, KEEP_RUN_FIELDS_TIP, NOMINAL_TIP, PARAMETER_STUDY_HINT, PARAMETER_STUDY_LABEL,
                                          PARAMETER_STUDY_TIP, REUSE_TIP, SAMPLES_TIP, SEED_TIP, TOLERANCE_ATTRIBUTES,
                                          VALUE_ATTRIBUTES, parameter_study_blocker, parameter_study_edit,
                                          parameter_study_preview, parameter_study_toggle, shown_tables,
@@ -648,6 +648,8 @@ def _parameter_study_section(form, spec):
         form.add(fields, {'key': 'parameter_study.nominal_run', 'label': 'Run the nominal values first',
                           'kind': 'bool', 'value': study.nominal_run is True, 'tip': NOMINAL_TIP},
                  set_attribute('nominal_run'))
+    form.add(fields, {'key': 'parameter_study.keep_fields', 'label': KEEP_RUN_FIELDS_LABEL, 'kind': 'bool',
+                      'value': study.keep_fields is True, 'tip': KEEP_RUN_FIELDS_TIP}, set_attribute('keep_fields'))
     form.add(fields, {'key': 'parameter_study.reuse_build', 'label': 'Keep the build between runs', 'kind': 'bool',
                       'value': study.reuse_build is True, 'tip': REUSE_TIP}, set_attribute('reuse_build'))
 

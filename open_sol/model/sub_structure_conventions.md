@@ -187,6 +187,9 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   time-dependent run (`Session.run_extremes`), whoever reads it; `derived_value(at_this_state=True)` is the value now.
   A new DerivedValueSpec field that changes the value joins `run_extremes.definition` and
   `results_field.derived_definition`.
+- Units of derived values: `derived_units` is the one rule (the spec's `unit`, else that of a field, result or curve read
+  unchanged, that of the time or x axis for PASSAGES, else none), never a guess from an expression.
+  `derived_temperatures` names the absolute temperatures.
 - A field of a derived value that holds an expression of samples or fields (`expression`, `by`) goes through
   `analytic.derived_names`, the renames of `spec` and `validate`: a new one needs all three.
 - A derived value reads only those listed before it: whoever evaluates a list passes `earlier=`. A series keeps only
@@ -796,7 +799,8 @@ Masks and paint order:
   into a value.
 - Failed or unconverged runs stay in the table, enter no statistic and count as outside the limits (`yield_record`).
 - Warm starts come from the nominal run, never from the previous sample. Records per run stay O(1): a study can have
-  thousands of runs.
+  thousands of runs. Stored fields are kept of at most `kept_fields.KEPT_RUNS` of them (`kept_run_indices`): index
+  `case_snapshots` by run, where a run without fields holds an empty list.
 - Surrogates: a value crosses between parameter units, scaled coordinates and the standardised or log result only by
   `Surrogate.scaled` and `_Output.modelled` / `limits` / `physical`.
 - `extrapolated` tests the range of the runs behind that result, not the search box.

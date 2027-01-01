@@ -61,9 +61,13 @@ function niceUnit(u) { return (u || '').replace(/^u(?=[a-zA-Z])/, 'µ'); }
 const PREFIXES = [[1e12, 'T'], [1e9, 'G'], [1e6, 'M'], [1e3, 'k'], [1, ''], [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p']];
 function prefixable(unit) {
   // no SI prefix on units that start with one (kg, mT, mol), whose first factor has a power (m^2) or that take
-  // none (a.u., dB, deg, rad, %)
-  return !!unit && !/^[TGMkmµunp][A-Za-z]/.test(unit) && !/^[^/]*(\^|²|³)/.test(unit) && !/^(a\.u\.|1|dB|deg|rad|%)$/.test(unit);
+  // none (a.u., dB, deg, rad, %, °C)
+  return !!unit && !/^[TGMkmµunp][A-Za-z]/.test(unit) && !/^[^/]*(\^|²|³)/.test(unit) && !/^(a\.u\.|1|dB|deg|rad|%|°C)$/.test(unit);
 }
+// absolute temperatures (DATA.quantity.temperature, K) are shown as value - temperatureShift in temperatureUnit, by the
+// Plot setting temperature_unit; data, settings and exported numbers stay in K
+const ZERO_CELSIUS = 273.15;
+let temperatureShift = 0;
 function superscript(n) { return String(n).replace(/[-0-9]/g, (ch) => '⁻⁰¹²³⁴⁵⁶⁷⁸⁹'['-0123456789'.indexOf(ch)]); }
 function barScale(lo, hi, unit) {
   // one factor for every tick label of the colour bar, named with the unit: an SI prefix on a plain unit (MPa),
@@ -133,6 +137,7 @@ function saveFigure() {
   for (const k of FILE_KEYS) if (fig[k] !== null) kept[k] = fig[k];
   store(LIMITS_STORE, JSON.stringify(kept));
 }
+function shownLess(k) { return /^color_(min|max)$/.test(k) ? temperatureShift : 0; }   // panel value = stored value * shownPer - shownLess
 function shownPer(k) { return /^[xyz]_/.test(k) || FIGURE_LENGTHS.includes(k) ? 1 / LENGTH_SCALE : 1; }   // panel value per stored value (lengths: m -> length units)
 function bindSettings(changed) {
   // the panel's inputs set fig, then changed(key) applies it
@@ -145,7 +150,7 @@ function bindSettings(changed) {
       if (k in FIGURE_COLORS) value = el.value === 'custom' ? $('fs_contour_custom').value.toLowerCase() : el.value;
       else if (el.tagName === 'SELECT') value = FIGURE_CHOICES[k].includes(el.value) ? el.value : +el.value;   // 'auto' or 4
       else if (el.value.trim() === '') value = null;
-      else value = Number((+el.value / shownPer(k)).toPrecision(7));
+      else value = Number(((+el.value + shownLess(k)) / shownPer(k)).toPrecision(9));
       if (value === null && FIGURE_DEFAULTS[k] !== null) { if (!typing) syncSettings(); return; }   // a size cannot be empty: as before
       if (!validSetting(k, value)) { el.classList.add('bad'); return; }
       if (value === fig[k]) { el.classList.remove('bad'); return; }
@@ -162,7 +167,7 @@ function syncLimitInputs() {
   // the panel's numbers and choices from fig; a min / max pair that leaves nothing is not applied: marked
   for (const k of SETTING_KEYS) {
     const el = $('fs_' + k);
-    el.value = fig[k] === null ? '' : el.tagName === 'SELECT' ? String(fig[k]) : String(Number((fig[k] * shownPer(k)).toPrecision(7)));
+    el.value = fig[k] === null ? '' : el.tagName === 'SELECT' ? String(fig[k]) : String(Number((fig[k] * shownPer(k) - shownLess(k)).toPrecision(7)));
     el.classList.remove('bad');
   }
   const colourBad = fig.color_min !== null && fig.color_max !== null && !(fig.color_max > fig.color_min);
@@ -287,7 +292,41 @@ function project(point, view, proj) {
 // the parts drawn on the overlay canvas around the view, sized by the Plot settings; device px
 const PAD = 16;                                // CSS px between the canvas edge and those parts
 const TOP_SPOT = { top_left: 'left', top_center: 'center', top_right: 'right', top: 'center' };
-function headingHeight() { return fig.title === 'off' ? 0 : 1.85 * fig.title_size * pixelRatio; }
+const META_LINES = 3;                          // of the heading's second text; the last one is cut with an ellipsis
+let measureContext = null;
+function textWidth(font, text) {
+  measureContext = measureContext || document.createElement('canvas').getContext('2d');
+  measureContext.font = font;
+  return measureContext.measureText(text).width;
+}
+function brokenLines(text, font, width, most) {
+  // text in at most `most` lines of that width, broken at spaces
+  const lines = [], fits = (t) => textWidth(font, t) <= width;
+  let line = '';
+  for (const word of text.split(/ +/)) {
+    if (!line || fits(line + ' ' + word)) line = line ? line + ' ' + word : word;
+    else { lines.push(line); line = word; }
+  }
+  lines.push(line);
+  if (lines.length > most) lines.splice(most - 1, Infinity, lines.slice(most - 1).join(' '));
+  return lines.map((t) => {
+    if (fits(t)) return t;
+    while (t.length > 1 && !fits(t + '…')) t = t.slice(0, -1);
+    return t.trimEnd() + '…';
+  });
+}
+function headingLayout() {
+  // the heading as drawn: { main, meta (lines), size (of main), mainFont, metaFont, width, height }, device px. Inside
+  // the canvas whatever its width: main shrinks to fit, meta goes on over META_LINES lines
+  const size = fig.title_size * pixelRatio, room = Math.max(canvas.width - 2 * PAD * pixelRatio, 1);
+  if (fig.title === 'off') return { main: '', meta: [], size: 0, mainFont: '', metaFont: '', width: 0, height: 0 };
+  const font = (px) => '600 ' + px + 'px ' + themeColors.font, metaFont = 0.5 * size + 'px ' + themeColors.font;
+  const shrunk = size * Math.max(0.5, Math.min(1, room / Math.max(textWidth(font(size), heading.main), 1)));
+  const meta = brokenLines(heading.meta, metaFont, room, META_LINES), main = brokenLines(heading.main, font(shrunk), room, 1)[0];
+  const width = Math.max(textWidth(font(shrunk), main), ...meta.map((line) => textWidth(metaFont, line)));
+  return { main, meta, size: shrunk, mainFont: font(shrunk), metaFont, width, height: (1.85 + 0.65 * (meta.length - 1)) * size };
+}
+function headingHeight() { return headingLayout().height; }
 const BAR_FONT_SCALE = 1.3;   // the colour bar's text over the Plot settings font size (the axis ticks')
 function barMetrics() {
   // colour bar: F text px, bar thickness, tick length; height of a horizontal bar (name, bar, ticks, labels) and
@@ -296,10 +335,10 @@ function barMetrics() {
   const labels = 4.2 * F;
   return { F, thick, tick, labels, height: 1.4 * F + thick + tick + 1.25 * F, width: thick + tick + 0.3 * F + labels + 1.6 * F };
 }
-function fitBoxCorners() {
+function fitBoxCorners(span = shownSpan(), middle = [0, 0, 0]) {
   // a 3D view: distance and target such that the projected box corners fill the area the heading, the colour bar,
   // the [A] button and the axis labels leave free, centred in it (refined a few times: perspective is not linear)
-  const tan = Math.tan(15 * Math.PI / 180), half = shownSpan().map((v) => 0.5 * v);
+  const tan = Math.tan(15 * Math.PI / 180), half = span.map((v) => 0.5 * v);
   const px = pixelRatio, F = fig.font_size * px, pad = PAD * px, B = barMetrics(), W = canvas.width, H = canvas.height;
   const bar = fig.colorbar, labels = state.axes ? 4.5 * F : F;
   const top = pad + Math.max(headingHeight(), bar.startsWith('top') ? B.height : 0) + labels;
@@ -311,7 +350,7 @@ function fitBoxCorners() {
     const view = viewMatrix(), proj = projMatrix();
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (let i = 0; i < 8; i++) {
-      const p = [0, 1, 2].map((c) => ((i >> c) & 1) ? half[c] : -half[c]);
+      const p = [0, 1, 2].map((c) => middle[c] + (((i >> c) & 1) ? half[c] : -half[c]));
       const v = [0, 1, 2, 3].map((r) => view[r] * p[0] + view[4 + r] * p[1] + view[8 + r] * p[2] + view[12 + r]);
       const cw = proj[3] * v[0] + proj[7] * v[1] + proj[11] * v[2] + proj[15] * v[3];
       if (!(cw > 1e-9)) return;               // a corner behind the eye: keep the plain fit
@@ -424,13 +463,14 @@ function barTicks(lo, hi, logScale, factor, count) {
 }
 function drawHeading(c) {
   if (fig.title === 'off') return;
-  const px = pixelRatio, size = fig.title_size * px, pad = PAD * px, spot = TOP_SPOT[fig.title];
-  const x = spot === 'left' ? pad : spot === 'right' ? canvas.width - pad : overlayCentre()[0];
+  const px = pixelRatio, size = fig.title_size * px, pad = PAD * px, spot = TOP_SPOT[fig.title], H = headingLayout();
+  const centred = Math.max(pad + 0.5 * H.width, Math.min(overlayCentre()[0], canvas.width - pad - 0.5 * H.width));
+  const x = spot === 'left' ? pad : spot === 'right' ? canvas.width - pad : centred;
   c.textAlign = spot; c.textBaseline = 'top';
-  c.font = '600 ' + size + 'px ' + themeColors.font; c.fillStyle = themeColors.headText;
-  c.fillText(heading.main, x, pad - 0.1 * size);
-  c.font = 0.5 * size + 'px ' + themeColors.font; c.fillStyle = themeColors.axisText;
-  c.fillText(heading.meta, x, pad + 1.2 * size);
+  c.font = H.mainFont; c.fillStyle = themeColors.headText;
+  c.fillText(H.main, x, pad - 0.1 * size + 0.5 * (size - H.size));
+  c.font = H.metaFont; c.fillStyle = themeColors.axisText;
+  H.meta.forEach((line, k) => c.fillText(line, x, pad + (1.2 + 0.65 * k) * size));
 }
 function drawColorbar(c, { lo, hi, logScale, label, unit, stops, named = false, beyond = [false, false] }) {
   // the bar of the limits [lo, hi], its name (label, unit) and colour stops; home = the Plot settings place; dragged
@@ -443,8 +483,12 @@ function drawColorbar(c, { lo, hi, logScale, label, unit, stops, named = false, 
   const S = decadeTicks ? { factor: 1, unit: unit || '' } : barScale(lo, hi, unit);   // decades: labelled 10ⁿ
   const name = named ? label : label + (S.unit ? ' (' + S.unit + ')' : '') + (logScale ? ', log scale' : '');
   const upright = where === 'left' || where === 'right', centred = where === 'top' || where === 'bottom';
+  // an upright bar starts below a heading that reaches over it
+  const H0 = headingLayout(), spot = TOP_SPOT[fig.title], side = pad + B.width + gap;
+  const clear = { left: where === 'left', right: where === 'right', center: 2 * (0.5 * W - side) < H0.width }[spot];
+  const top = upright && H0.height && (clear || H0.width > W - pad - side) ? pad + H0.height + gap : pad;
   const length = Math.min(fig.colorbar_length !== null ? fig.colorbar_length * (upright ? H : W)
-    : (upright ? 0.7 * H : centred ? 0.5 * W : Math.min(18 * F, 0.45 * W)), (upright ? H : W) - 2 * pad);
+    : (upright ? 0.7 * H : centred ? 0.5 * W : Math.min(18 * F, 0.45 * W)), upright ? H - pad - top : W - 2 * pad);
   const ticks = barTicks(lo, hi, logScale, S.factor, Math.max(2, Math.min(8, Math.round(length / (5 * F)))));
   const [cx, cy] = overlayCentre(), taken = [];
   const point = (x, y, dx, dy, colour) => { const w = 0.5 * B.thick;       // the pointed end at the middle (x, y) of a side
@@ -481,7 +525,7 @@ function drawColorbar(c, { lo, hi, logScale, label, unit, stops, named = false, 
   }
   // upright: from the canvas edge inwards the turned name, the labels, the ticks, the bar (lowest value at the bottom)
   const right = where === 'right', dir = right ? 1 : -1;
-  const homeY = Math.max(pad, Math.min(cy - 0.5 * length, H - pad - length));
+  const homeY = Math.max(top, Math.min(cy - 0.5 * length, H - pad - length));
   const homeLeft = right ? W - pad - B.width : pad;   // the block: bar, ticks, labels and turned name, B.width wide
   const [left, y0] = placePart(MOVABLE.colorbar, homeLeft, homeY, B.width, length), y1 = y0 + length;
   const barX = right ? left : left + B.width - B.thick, tickX = right ? barX + B.thick : barX;

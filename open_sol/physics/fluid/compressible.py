@@ -156,7 +156,8 @@ class GasRenderer(PhysicsRenderer):
     field_infos = {
         'density': FieldInfo('density', 'Density', unit='kg/m^3', cmap='viridis', primary=True, parity='even'),
         'pressure': FieldInfo('pressure', 'Pressure', unit='Pa', cmap='viridis', parity='even'),
-        'temperature': FieldInfo('temperature', 'Temperature', unit='K', cmap='inferno', parity='even'),
+        'temperature': FieldInfo('temperature', 'Temperature', unit='K', cmap='inferno', parity='even',
+                                 temperature=True),
         'mach': FieldInfo('mach', 'Mach number', unit='1', cmap='viridis', parity='even'),
         'u_abs': FieldInfo('u_abs', 'Flow speed |u|', unit='m/s', cmap='viridis', parity='even'),
         'u_x': FieldInfo('u_x', 'Velocity x', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_x'),

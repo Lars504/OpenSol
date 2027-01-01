@@ -9,8 +9,8 @@ import numpy as np
 from ..core.constants import C0, FACES, TENSOR_MESH
 from ..core.mesh import has_uniform_spacing
 from ..core.renderer import primary_field_info
-from .common import (color_limits, edges_from_centers, length_unit, normalised_db, probe_spectrum, safe_ratio,
-                     time_unit)
+from .common import (color_limits, edges_from_centers, length_unit, nearly_uniform, normalised_db, probe_spectrum,
+                     safe_ratio, time_unit)
 
 def _new_figure(figsize):
     """A Figure outside pyplot: never switches the user's backend or joins pyplot's registry (garbage-collected when
@@ -219,7 +219,7 @@ def _draw_cells(ax, values, extent, scale, cmap, vmin, vmax, x_edges=None, y_edg
 def _draw_triangles(ax, triangulation, extent, scale, cmap, vmin, vmax, contours=0):
     """Draw a FieldData.triangulation (nodes [m], triangles, node values) by Gouraud tripcolor (P2: four linear
     sub-triangles per element), clipped to extent [m]; triangles with a non-finite node value are left out;
-    contours > 0 adds that many tricontour lines between vmin and vmax."""
+    contours > 0 adds that many tricontour lines between vmin and vmax, none on a nearly uniform field."""
     from matplotlib.tri import Triangulation
     nodes, triangles, node_values = triangulation
     nodes = np.asarray(nodes, dtype=np.float64)
@@ -232,7 +232,7 @@ def _draw_triangles(ax, triangulation, extent, scale, cmap, vmin, vmax, contours
     shown_values = np.where(finite, node_values, 0.0)   # the 0 fill reaches only hidden triangles
     mesh = Triangulation(nodes[:, 0] / scale, nodes[:, 1] / scale, triangles, mask=hidden)
     mappable = ax.tripcolor(mesh, shown_values, shading='gouraud', cmap=cmap, vmin=vmin, vmax=vmax)
-    if contours > 0 and vmax > vmin:
+    if contours > 0 and vmax > vmin and not nearly_uniform(vmin, vmax):
         ax.tricontour(mesh, shown_values, levels=np.linspace(vmin, vmax, int(contours) + 2)[1:-1],
                       colors=_contour_color(cmap), linewidths=0.5)
     x0, x1, y0, y1 = extent
@@ -243,9 +243,12 @@ def _draw_triangles(ax, triangulation, extent, scale, cmap, vmin, vmax, contours
 
 
 def _colorbar(ax, mappable, label, size='3%'):
+    from matplotlib.ticker import ScalarFormatter
     from mpl_toolkits.axes_grid1 import make_axes_locatable
     cax = make_axes_locatable(ax).append_axes('right', size=size, pad=0.08)
     colorbar = ax.figure.colorbar(mappable, cax=cax)
+    if isinstance(colorbar.ax.yaxis.get_major_formatter(), ScalarFormatter):   # digits enough, never '+3.433e2' over
+        colorbar.ax.ticklabel_format(axis='y', useOffset=False)               # the title
     if label:
         colorbar.set_label(label)
     return colorbar

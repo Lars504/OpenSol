@@ -296,7 +296,7 @@ def profile_plots(profile) -> list:
     info = profile['info']
     return [(profile.get('curve') or 'drawn line',
              curve_xy([(info.label, profile['distance'], profile['values'], info.shown_unit)], DISTANCE_AXIS, 'm',
-                      info.label, **profile_extras(profile)))]
+                      info.label, temperatures=(info.label,) if info.temperature else (), **profile_extras(profile)))]
 
 
 def profile_analytic_name(profile) -> str:

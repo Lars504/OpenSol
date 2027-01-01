@@ -41,6 +41,7 @@ from .meshing import element_meshes_kept
 from .definition_helpers import SNAPSHOT_BYTE_LIMIT, SNAPSHOT_PIXELS, around_resonance, wavelength_range_issues
 from .expressions import evaluate_parameters, evaluate_scalar
 from .field_access import cut_plane
+from .kept_fields import KeptFields, snapshot_bytes
 from .schema import (FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS,
                      STATIONARY_STUDY, TIME_DEPENDENT_STUDY, Issue, Param, StudyType, get_registry, known_physics,
                      memory_check_level, node_label, resolve_values, solver_backend)
@@ -923,7 +924,7 @@ class _SweepTable:
                       'derived_extremes': [],   # per value: the run's derived_extremes, or None
                       'builds': 0,   # model builds of the sweep (1 with reuse_build; sectors: every sector build)
                       **{name: [] for name in columns}}
-        self.kept_fields = _KeptSweepFields(emit) if spec.study.sweep.keep_fields else None
+        self.kept_fields = KeptFields(lambda text: emit(LogEvent('warning', text)), 'sweep value') if spec.study.sweep.keep_fields else None
         if self.kept_fields is not None:
             self.table['snapshots'] = []   # per value: its host Snapshots ([] for a failed value)
         if around_resonance(spec.study.settings or {}):
@@ -1090,34 +1091,6 @@ def sweep_table_copy(table):
                   {name: list(column) for name, column in value.items()} if isinstance(value, dict)
                   else list(value) if isinstance(value, list) else value)
             for key, value in table.items()}
-
-
-def _snapshot_bytes(snapshots):
-    return sum(held.stored_bytes for snapshot in snapshots
-               for fields in [snapshot.fields, *snapshot.cuts, snapshot.segments] for held in fields.values())
-
-
-class _KeptSweepFields:
-    """SweepSpec.keep_fields: the host Snapshots of every sweep value within SNAPSHOT_BYTE_LIMIT in total; past it
-    only each value's final snapshot is kept (one warning)."""
-
-    def __init__(self, emit):
-        self._emit = emit
-        self._stored_bytes = 0
-        self._finals_only = False
-
-    def take(self, snapshots):
-        """List of the snapshots kept of one value (read before its session closes), without their solutions (they
-        need that session's solvers)."""
-        snapshots = [replace(snapshot, solutions={}) for snapshot in snapshots]
-        if not self._finals_only and self._stored_bytes + _snapshot_bytes(snapshots) > SNAPSHOT_BYTE_LIMIT:
-            self._finals_only = True
-            self._emit(LogEvent('warning', f'kept sweep snapshots exceed {SNAPSHOT_BYTE_LIMIT / 2**30:.0f} GB: from '
-                                           'this value on only the final snapshot of each value is kept'))
-        if self._finals_only:
-            snapshots = snapshots[-1:]
-        self._stored_bytes += _snapshot_bytes(snapshots)
-        return snapshots
 
 
 def _fail_sweep_setup(spec, registry, build, emit, on_session, setup_failure, what='sweep'):
@@ -3190,7 +3163,7 @@ class _SnapshotRecorder:
         self._unread_lines = set()   # names of _segments that _segment could not read
         self._told_too_fine = False
         self._last_reads = {}   # (key, cut index) | ('segment', name) -> the last FieldData / LineProfile read
-        self._stored_bytes = _snapshot_bytes(session.snapshots)
+        self._stored_bytes = snapshot_bytes(session.snapshots)
         self.full = False
 
     @run_times.timed(run_times.OUTPUT_STEP, 'snapshots')
@@ -3227,7 +3200,7 @@ class _SnapshotRecorder:
         session.snapshots.append(Snapshot(time=float(session.time), fields=fields, label=label, cuts=cuts,
                                           segments=segments,
                                           solutions=self._solutions(final, blank_physics, selections or {})))
-        self._stored_bytes += _snapshot_bytes(session.snapshots[-1:])
+        self._stored_bytes += snapshot_bytes(session.snapshots[-1:])
         if not (final or self.full) and self._stored_bytes > SNAPSHOT_BYTE_LIMIT:
             self.full = True
             self._emit(LogEvent('warning', f'stored snapshots exceed {SNAPSHOT_BYTE_LIMIT / 2**30:.0f} GB; '

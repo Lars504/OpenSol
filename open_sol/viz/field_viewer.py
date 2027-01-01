@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from .common import time_unit
+from .common import NEARLY_UNIFORM, time_unit
 from .mode_player import _b64, length_scale
 from .page_common import FIGURE_MATERIALS, OUTER_FACES, PageParts, figure_rules, figure_settings, write_data_page
 
@@ -142,6 +142,7 @@ class ViewerQuantity:
     unit: str = ''
     signed: bool = False                 # True: diverging colour maps, limits symmetric about 0
     phase: bool = False                  # an angle in rad on (-pi, pi]: an odd mirror image shifts it by pi
+    temperature: bool = False            # an absolute temperature in K: the page can show it in degrees Celsius
 
 
 @dataclass(eq=False)
@@ -1207,10 +1208,10 @@ def viewer_data(frames, quantity, title='', subtitle='', frame_kind='labelled', 
         'figure': figure or None,
         'figure_rules': figure_rules(),
         'quantity': {'label': quantity.label, 'unit': quantity.unit, 'signed': bool(quantity.signed),
-                     'phase': bool(quantity.phase)},
+                     'phase': bool(quantity.phase), 'temperature': bool(quantity.temperature)},
         'layers': [_layer_geometry(layer, scale) for layer in first],
         'frames': packed, 'frame_kind': frame_kind if len(packed) > 1 else 'single',
-        'range': [low, high],
+        'range': [low, high], 'nearly_uniform': NEARLY_UNIFORM,
         'view': None if view is None else [float(view[0]), float(view[1])],
         'geometry': geometry_entry,
         'mirrors': _mirror_data(mirrors, scale),

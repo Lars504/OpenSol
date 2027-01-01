@@ -184,6 +184,11 @@
                 ['parameter_study', 'Parameter study'], ['iterations', 'Iterations'], ['profile', 'Line profile']];
   const ALWAYS_SHOWN = new Set(['field', 'profile']);
   const views = [];   // every PlotView (redrawn when shown / when the results change)
+  let temperatureUnit = null;   // the drawn curves' (PlotStyle): the server converts them
+  styleStore.on((style) => {
+    if (temperatureUnit !== null && style.temperature_unit !== temperatureUnit) for (const view of views) view.requestRedraw();
+    temperatureUnit = style.temperature_unit;
+  });
 
   function setMessage(text, bad) {
     if (!R.msg) return;
@@ -700,8 +705,8 @@
       // the canvas field view's mesh
       if (typeof OS.canvasShowFieldMesh === 'function') OS.canvasShowFieldMesh(F.mesh.checked);
     } });
-    F.keptSel = el('select', { title: T.sweep_value_tip, onchange: () => onKeptValue() });
-    F.keptLabel = el('span', { text: 'Sweep value' });
+    F.keptSel = el('select', { onchange: () => onKeptValue() });
+    F.keptLabel = el('span');
     F.slider = el('input', { type: 'range', min: '0', max: '0', value: '0', step: '1', disabled: true,
                              oninput: () => { snapshotLabel(); if (F.frames && framesMatch()) showFrame(Number(F.slider.value)); },
                              onchange: () => { showCanvas(); if (!(F.frames && framesMatch())) scheduleSnapshot(); } });
@@ -763,6 +768,8 @@
     }
     fillSelect(F.keptSel, keptItems(), newResults ? '' : F.keptSel.value);   // new results: their current state
     F.keptLabel.hidden = F.keptSel.hidden = v.kept_values.length < 2;
+    F.keptLabel.textContent = v.kept_texts.caption;
+    F.keptSel.title = v.kept_texts.tip;
     // only when the snapshots it addresses changed: a reload after an edit keeps the slider, the replay and its frames
     if (newResults || sliderKey() !== F.sliderKey) setupSlider();
     if (selection()) sendLiveField(selection());
@@ -1318,15 +1325,16 @@
     VW.note.classList.toggle('res-error', !!bad);
   }
 
-  // the sweep slider's stops, in sweep order: the session's own value reads the session (every field, not only the
-  // stored ones); a session of no kept value (a cancelled last value) is a stop of its own at the end
+  // the stops of the slider over sweep values or the runs of a parameter study, in their order: the session's own
+  // value reads the session (every field, not only the stored ones); a session of no kept value (a cancelled last
+  // value) is a stop of its own at the end
   function viewerStops() {
     const values = R.views.kept_values.filter((k) => k.index !== null);
     if (!values.length) return [];
-    const stops = values.map((k) => ({ index: k.index, kept: k.session ? null : k.index, parameter: k.parameter,
+    const stops = values.map((k) => ({ index: k.index, kept: k.session ? null : k.index,
                                        text: `${k.label} (${k.index + 1})` }));
     if (!values.some((k) => k.session)) {
-      stops.push({ index: null, kept: null, parameter: values[0].parameter,
+      stops.push({ index: null, kept: null,
                    text: R.views.kept_values.find((k) => k.index === null).label });
     }
     return stops;
@@ -1335,7 +1343,7 @@
   function setViewerKept(kept) {   // the slider and its text to sweep value `kept` (an index; null: the session)
     if (!VW.stops.length) { VW.kept = null; return; }
     const at = VW.stops.findIndex((stop) => stop.kept === kept || (kept !== null && stop.index === kept));
-    if (at < 0) throw new Error(`results.js: the Viewer has no sweep value ${kept}`);
+    if (at < 0) throw new Error(`results.js: the Viewer has no sweep value or run ${kept}`);
     VW.kept = VW.stops[at].kept;
     VW.slider.value = String(at);
     VW.sweepText.textContent = VW.stops[at].text;
@@ -1349,7 +1357,7 @@
     VW.stops = viewerStops();
     VW.sweepRow.hidden = VW.stops.length < 2;
     VW.slider.max = String(Math.max(0, VW.stops.length - 1));
-    VW.sweepName.textContent = VW.stops.length ? `Sweep ${VW.stops[0].parameter}:` : '';
+    VW.sweepName.textContent = VW.stops.length ? R.views.kept_texts.slider : '';
     setViewerKept(!newResults && VW.stops.some((stop) => stop.kept === VW.kept) ? VW.kept : null);
     const v = R.views, before = VW.field.value, key = (f) => `${f.physics}.${f.name}`;
     const films = v.film_views.map((f) => el('option', { value: f.key, text: f.text }));

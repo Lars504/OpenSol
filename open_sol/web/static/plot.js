@@ -139,6 +139,9 @@
         try { reply = await OS.post('/api/settings', {key, value: changes}); }
         catch (e) { if (report) report(`Plot settings: ${e.message}`); throw e; }
         this.accept(reply.value);
+        if (Object.keys(changes).some((name) => defs().shared_fields.includes(name))) {   // stored in every plot style
+          for (const other of stores.values()) if (other !== this && other.promise) { other.promise = null; await other.load(); }
+        }
       },
       reset(names) { return this.set(Object.fromEntries(names.map((name) => [name, null]))); },
       on(fn) {
@@ -1468,7 +1471,8 @@
   function shortNumber(value) { return Number.isFinite(value) ? trimNumber(value.toPrecision(4)) : ''; }
 
   function createControls(container, options) {
-    checkKeys(options, ['store', 'mode', 'logAxes', 'onLog', 'onCurves', 'onExport', 'chooseExport', 'onExportPath'],
+    checkKeys(options, ['store', 'mode', 'logAxes', 'onLog', 'onCurves', 'onExport', 'chooseExport', 'onExportPath',
+                        'viewForm'],
               'controls option');
     const D = defs();
     const store = options.store;
@@ -1754,7 +1758,7 @@
         }})),
       styleForm(D.groups.exports));
     const pages = scene
-      ? {Axes: styleForm([...D.groups.axes, ...D.groups.scale_bar]), Labels: styleForm(D.groups.labels),
+      ? {Axes: node('div', {cls: 'osp-groups'}, options.viewForm(D.tips), styleForm([...D.groups.axes, ...D.groups.scale_bar])), Labels: styleForm(D.groups.labels),
          Exports: exportsPage}
       : {Axes: node('div', {}, axesGrid, styleForm(D.groups.axes)), Curves: curvesPage,
          Labels: styleForm(D.groups.labels), Exports: exportsPage};

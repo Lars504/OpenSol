@@ -372,8 +372,9 @@ def park_probe_rows(min_rows=PROBE_PARK_ROWS) -> None:
         table.park(min_rows)
 
 
-def probe_result(probe, unit: str = '') -> dict:
-    """Timeseries result dict of a FieldProbe: numpy 't' [s] and 'values', plus component name and unit."""
+def probe_result(probe, unit: str = '', temperature=False) -> dict:
+    """Timeseries result dict of a FieldProbe: numpy 't' [s] and 'values', plus component name and unit; temperature:
+    absolute temperatures (FieldInfo.temperature), noted as 'temperature': True."""
     times, values = probe.get_data()
     return {'kind': 'timeseries', 't': times, 'values': values,
-            'component': probe.field_component, 'unit': unit}
+            'component': probe.field_component, 'unit': unit, **({'temperature': True} if temperature else {})}

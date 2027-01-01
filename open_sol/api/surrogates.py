@@ -208,7 +208,7 @@ def _run_rows(spec, names, rows, derived_names, directory, reuse_build, backend,
     study_spec = spec.copy()
     study_spec.study.parameter_study = ParameterStudySpec(
         [VariedParameterSpec(name, values=[float(value) for value in rows[:, index]])
-         for index, name in enumerate(names)], LIST, reuse_build=reuse_build)
+         for index, name in enumerate(names)], LIST, reuse_build=reuse_build, keep_fields=False)
     results = run(study_spec, out_dir=directory, save_arrays=False, snapshots=False, backend=backend,
                   progress=progress, raise_on_failure=False)
     try:

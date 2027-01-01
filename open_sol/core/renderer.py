@@ -26,6 +26,9 @@ class FieldInfo:
     normalised: str = ''     # of a field read while a solved mode is shown: what the shape is scaled to ('peak |u| = 1
     #                          m', model.mode_scale); '' = a real amplitude. `unit` stays that of the scaled values
 
+    temperature: bool = False   # an absolute temperature in K, everywhere (no 0 outside a material): displays may show
+    #                             it in degrees Celsius; a rise, a change or an amplitude is none
+
     @property
     def shown_unit(self) -> str:
         """The unit every display writes: 'm', for a mode shape 'm at peak |u| = 1 m'."""

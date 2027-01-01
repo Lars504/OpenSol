@@ -71,6 +71,9 @@ def _check_runs(results_by_name):
         checks.add(f'{name}: runs', table['kind'][0] == 'nominal' and set(table['status']) == {'completed'}
                    and report['counts']['runs'] == len(rise) - 1 and not report['partial'], report['message'])
         checks.add_relative(f'{name}: live run', results.summary()['derived']['rise_max'], rise[-1], _EXACT)
+        hottest = [float(np.max(results.run_field(label, 'T').values)) - 300.0 for label in table['label']]
+        checks.add_error(f'{name}: kept field of every run', float(np.max(np.abs(np.array(hottest) / exact - 1.0))),
+                         _RISE_TOLERANCE + 1e-6 * 300.0 / float(np.min(exact)))   # float32 T
         if name == _MONTE_CARLO:
             statistics = report['statistics']['rise_max']
             checks.add_relative('mean', statistics['mean'], float(np.mean(exact[1:])), _RISE_TOLERANCE)
@@ -88,6 +91,7 @@ def _check_runs(results_by_name):
 def _check_samples(_results):
     """Moments and correlation of a seeded sample within 4 standard errors, stratification of the Latin hypercube, the
     distributions against their closed forms."""
+    from .kept_fields import KEPT_RUNS, kept_run_indices
     from .sampling import Marginal, correlation_factor, correlation_matrix, normal_cdf, normal_scores
     checks = SubChecks()
     names, n = ('a', 'b'), 4000
@@ -105,6 +109,9 @@ def _check_samples(_results):
         checks.add(f'{label} strata', np.array_equal(strata, np.tile(np.arange(n)[:, None], (1, 2))))
     # reordered ranks: the correlation of the values misses the target by the non-linearity of the scores only
     checks.add_error('hypercube correlation', abs(float(np.corrcoef(scores.T)[0, 1]) - 0.6), 0.05)
+    many = kept_run_indices(1000)
+    checks.add('runs whose fields are kept', kept_run_indices(5) == [0, 1, 2, 3, 4] and len(many) == KEPT_RUNS
+               and many[0] == 0 and many[-1] == 999 and max(np.diff(many)) - min(np.diff(many)) <= 1, many)
     full = np.ones((3, 3))
     checks.add('semidefinite factor', np.allclose(correlation_factor(full) @ correlation_factor(full).T, full))
 

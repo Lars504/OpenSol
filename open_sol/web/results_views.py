@@ -39,7 +39,9 @@ from ..app_state.results_tabs import (FFT_DECIMATED_NOTE, PROBE_PREVIEW_NOTE, cu
 from ..app_state.results_text import (BUILD_FAILED_REASON, RUN_DROPPED_REASON, RUN_NOTE, refinement_text,
                                       study_lost_reason, sweep_step_text)
 from ..model.analytic import built_parameters, field_on_elements, is_wavelength_xy, parameters_with, split_key
+from ..model.derived_units import derived_temperatures, derived_units
 from ..model.result_views import curve_error_notes, evaluate_derived_curves, fetch_feature_results
+from ..viz.common import CELSIUS, ZERO_CELSIUS
 from ..viz.result_plots import in_shown_units, table_row_texts, xy_series_groups
 
 VIEWS = ('probes', 'fft', 'spectra', 'far_field', 'xy', 'derived_series', 'derived_curves', 'sweep', 'convergence',
@@ -236,6 +238,18 @@ class ResultsState:
             if self.parameters is not None:
                 return dict(self.parameters)
         return built_parameters(bridge.results_spec or document_spec, bridge.last_study_summary)
+
+    def derived_units(self, spec):
+        """model.derived_units of spec's derived values, those of a result by the results fetched last."""
+        return derived_units(spec, self._fetched_summary())
+
+    def derived_temperatures(self, spec):
+        """model.derived_units.derived_temperatures, as derived_units."""
+        return derived_temperatures(spec, self._fetched_summary())
+
+    def _fetched_summary(self):
+        with self.lock:
+            return {'results': {key_text(key): result for key, result in self.results.items()}}
 
     def timeseries(self, results, key):
         """Fetched timeseries of key, else its live preview, else None."""
@@ -470,6 +484,8 @@ def _derived_series_view(context, request):
     xy = (context.study or {}).get('derived_series')
     plots = [] if not xy else [('Derived values along the study', {
         **xy, 'x': np.asarray(xy['x'], dtype=np.float64),
+        'series_units': {name: context.units.get(name, '') for name in xy['series']},
+        'temperatures': tuple(context.temperatures & set(xy['series'])),
         'series': {name: np.asarray(values, dtype=np.float64) for name, values in xy['series'].items()}})]
     return View(plots, markers=lambda name, xy, s: True,
                 note=lambda name, xy: _run_note(context, 'Derived values of the fields at every stored time or '
@@ -499,7 +515,8 @@ def _sweep_view(context, request):
     with context.state.lock:
         live_sweep = context.state.live_sweep
     sweep = study_sweep or live_sweep
-    plots, quantities, value_results, errors = sweep_view_plots(sweep) if sweep else ([], {}, {}, [])
+    plots, quantities, value_results, errors = (
+        sweep_view_plots(sweep, context.units, context.temperatures)) if sweep else ([], {}, {}, [])
     curve_spec = context.curve_spec
 
     def overlays(name, xy):
@@ -542,7 +559,7 @@ def _parameter_study_view(context, request):
     lines."""
     report = parameter_study_report(context.study)
     names = set() if not report else {f'Spread of {name}' for name in report['statistics']}
-    return View(parameter_study_plots(report),
+    return View(parameter_study_plots(report, context.units, context.temperatures),
                 markers=lambda name, xy, s: s == 'runs' and name not in names,
                 reference=lambda name, xy, s: s != 'runs',
                 series_dash=lambda name, xy, position, s: 'solid' if name in names else 'none',
@@ -671,7 +688,8 @@ def build_context(app, state, bridge, refusal, read_field=None):
         app=app, state=state, results=results, study=bridge.last_study_summary, build=bridge.last_build_summary,
         refusal=refusal, curves_of=curves_of, derived_values=derived_values, derived_curves=derived_curves,
         curve_spec=curve_spec, parameters=state.curve_parameters(bridge, document_spec), running=running,
-        tabs=tab_keys(bridge.last_build_summary, wavelength_keys), read_field=read_field)
+        tabs=tab_keys(bridge.last_build_summary, wavelength_keys), read_field=read_field,
+        units=state.derived_units(curve_spec), temperatures=state.derived_temperatures(curve_spec))
 
 
 # ---- compared data (Compare data) ----
@@ -720,9 +738,21 @@ class ComparedFiles:
 
 
 # ---- payload ----
-def view_payload(app, view, compared=(), unmatched_files=()):
+def _in_celsius(xy, lines):
+    """(xy, overlay lines) with the absolute temperatures among the series (xy['temperatures'], in K) in degrees C; a
+    line of such a series, or of a plot of temperatures alone, goes along. A rise stays in K."""
+    hot = set(xy['temperatures'])
+    shown = dict(xy, series={name: np.asarray(values, dtype=np.float64) - ZERO_CELSIUS if name in hot else values
+                             for name, values in xy['series'].items()},
+                 series_units={**(xy.get('series_units') or {}), **dict.fromkeys(hot, CELSIUS)})
+    return shown, [dict(line, y=line['y'] - ZERO_CELSIUS) if line['series'] in hot
+                   or line['series'] is None and hot == set(xy['series']) else line for line in lines]
+
+
+def view_payload(app, view, compared=(), unmatched_files=(), celsius=False):
     """JSON of a View: per plot its axis texts, unit groups, series (stored float64 x / y, colour, markers),
-    overlay lines and errors tagged by series / group, compared curves per group, note, export stem."""
+    overlay lines and errors tagged by series / group, compared curves per group, note, export stem. celsius: the
+    absolute temperatures in degrees C (the PlotStyle's temperature_unit; exported data stay in K)."""
     run_plots = {name: xy for name, xy in view.plots if xy is not None}
     stored = {}
 
@@ -741,6 +771,9 @@ def view_payload(app, view, compared=(), unmatched_files=()):
                           'overlays': [], 'overlay_errors': [], 'compared': [], 'compared_errors': {},
                           'export_stem': file_stem(view.export_stem(name) if view.export_stem else name)})
             continue
+        overlays, overlay_errors = view.overlays(name, xy) if view.overlays is not None else ([], [])
+        if celsius and xy.get('temperatures'):
+            xy, overlays = _in_celsius(xy, overlays)
         groups = xy_series_groups(xy)
         x_display, x_label, x_units = xy_axis(xy)
         shared_x = store(x_display)
@@ -768,14 +801,18 @@ def view_payload(app, view, compared=(), unmatched_files=()):
             y_label, y_units = axis_label(label, unit)
             group_json.append({'unit': unit, 'text': unit_group_text(unit, names), 'y_label': y_label,
                                'y_units': y_units, 'series': list(names)})
-            lines, error = compared_lines(compared, name, run_plots, unit, x_label, x_units)
+            # the compared data are in K: those of the series of this group alone, where temperatures have their own
+            lines, error = compared_lines(compared, name, run_plots, 'K' if unit == CELSIUS else unit, x_label, x_units)
+            if unit == CELSIUS:
+                lines = [(*line[:4], line[4] - ZERO_CELSIUS) for line in lines]
+            others = tuple(f'{other} (' for other in xy['series'] if celsius and group_of[other] != index)
+            lines = [line for line in lines if not (others and line[2].startswith(others))]
             for set_index, position, line_name, x, y in lines:
                 compared_json.append({'group': index, 'set': set_index, 'name': line_name, 'x': store(x),
                                       'y': store(y), 'color': SERIES_COLORS[position % len(SERIES_COLORS)],
                                       'dash': COMPARED_DASHES[set_index % len(COMPARED_DASHES)]})
             if error:
                 compared_errors[index] = error
-        overlays, overlay_errors = view.overlays(name, xy) if view.overlays is not None else ([], [])
         plots.append({
             'name': str(name), 'empty': False, 'x_label': x_label, 'x_units': x_units,
             'log_x': bool(xy.get('log_x', False)), 'log_y': bool(xy.get('log_y', False)),

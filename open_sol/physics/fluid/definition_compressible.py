@@ -140,7 +140,8 @@ def _apply_probe(ctx, solver, feature_spec, values, selection):
 
 
 def _probe_result(session, solver, probe, feature_spec, options):
-    return probe_result(probe, unit=PROBE_QUANTITIES[probe.field_component])
+    return probe_result(probe, unit=PROBE_QUANTITIES[probe.field_component],
+                        temperature=probe.field_component == 'temperature')
 
 
 # ---- validation (CPU only) ----
