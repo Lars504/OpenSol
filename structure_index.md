@@ -29,27 +29,27 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/eme/: lines 1165-1186
 - open_sol/physics/fluid/: lines 1188-1219
 - open_sol/physics/heat/: lines 1221-1265
-- open_sol/physics/magnetic/: lines 1267-1436
-- open_sol/physics/mechanics/: lines 1438-1732
-- open_sol/physics/membrane/: lines 1734-1770
-- open_sol/physics/migration/: lines 1772-1780
-- open_sol/physics/moisture/: lines 1782-1790
-- open_sol/physics/nlfd/: lines 1792-1828
-- open_sol/physics/particles/: lines 1830-1838
-- open_sol/physics/pde/: lines 1840-1852
-- open_sol/physics/potential/: lines 1854-1951
-- open_sol/physics/semiconductor/: lines 1953-2028
-- open_sol/physics/species/: lines 2030-2039
-- open_sol/physics/superfluid/: lines 2041-2171
-- open_sol/plane_wave/: lines 2173-2179
-- open_sol/quantum/: lines 2181-2198
-- open_sol/quantum_well/: lines 2200-2207
-- open_sol/rcwa/: lines 2209-2218
-- open_sol/solvers/: lines 2220-2250
-- open_sol/thin_film/: lines 2252-2258
-- open_sol/times_report/: lines 2260-2268
-- open_sol/viz/: lines 2270-2289
-- open_sol/web/: lines 2291-2330
+- open_sol/physics/magnetic/: lines 1267-1439
+- open_sol/physics/mechanics/: lines 1441-1735
+- open_sol/physics/membrane/: lines 1737-1773
+- open_sol/physics/migration/: lines 1775-1783
+- open_sol/physics/moisture/: lines 1785-1793
+- open_sol/physics/nlfd/: lines 1795-1831
+- open_sol/physics/particles/: lines 1833-1841
+- open_sol/physics/pde/: lines 1843-1855
+- open_sol/physics/potential/: lines 1857-1954
+- open_sol/physics/semiconductor/: lines 1956-2031
+- open_sol/physics/species/: lines 2033-2042
+- open_sol/physics/superfluid/: lines 2044-2174
+- open_sol/plane_wave/: lines 2176-2182
+- open_sol/quantum/: lines 2184-2201
+- open_sol/quantum_well/: lines 2203-2210
+- open_sol/rcwa/: lines 2212-2221
+- open_sol/solvers/: lines 2223-2253
+- open_sol/thin_film/: lines 2255-2261
+- open_sol/times_report/: lines 2263-2271
+- open_sol/viz/: lines 2273-2292
+- open_sol/web/: lines 2294-2333
 
 ## open_sol/
 
@@ -1290,17 +1290,19 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_h3d.py`: Model-layer definition of the 'magnetic_fields_h_transient_3d' physics type (3D H formulation of time-domain magnetics on tetrahedra, with model mirror planes, periodic / sector conditions and an infinite-element layer: E-J power-law ...
 - `definition_h_ac.py`: Model-layer definition of the 'magnetic_fields_h_ac' physics type (time-harmonic 2D H formulation on triangles, planar or axisymmetric (r, z), linear conductors: settings, features, validation, estimates, scalars) and its selftest loader; ...
 - `definition_h_ac3d.py`: Model-layer definition of the 'magnetic_fields_h_ac_3d' physics type (time-harmonic 3D H formulation on tetrahedra, linear conductors: settings, features, validation, estimates, scalars) and its selftest loader; registered by ...
+- `definition_h_winding.py`: Model-layer 'winding' feature of magnetic_fields_h_transient (h_winding.py: a homogenised series winding of tapes or wires): its Params, how its domains become turns (winding_cells), its validation, its turn table and the number of turns ...
 - `definition_homogenization.py`: FeatureTypes of the coil matrices and the homogenized windings / cores (added to the magnetic definitions' feature tuples): 'inductance_matrix' (magnetostatics on triangles, magnetostatics_3d on tetrahedra), 'impedance_matrix' ...
 - `definition_linear_sliding3d.py`: The 'linear_sliding_interface' feature of magnetic_fields_transient_3d (solver: add_linear_sliding_interface, linear_sliding3d): a mover of any shape that slides along a window axis at a prescribed speed or by its equation of motion (names ...
 - `definition_london.py`: London superconductors in the harmonic A types (london.py): the setting and material Params, validation, scalar names and memory items magnetic_fields_ac and magnetic_fields_ac_3d share
 - `definition_machine.py`: Model-layer vocabulary of the rotating-machine post-processing shared by magnetic_fields_transient (with a moving_band, time-dependent and periodic steady state) and magnetic_fields_transient_3d (with a sliding_interface): the ...
 - `definition_magnetostatics.py`: Model-layer definition of the 'magnetostatics' physics type (settings, features, material vocabulary, validation, memory estimate, scalars) plus its templates and selftests; registered through definition.py
-- `definition_magnets.py`: Model-layer vocabulary of the nonlinear magnet law (magnet_law.py), the initial Jiles-Atherton magnetisation and the 'superconductor' feature (superconductor.py): the material Params shared by magnetostatics (triangles), magnetostatics_3d ...
+- `definition_magnets.py`: Model-layer vocabulary of the nonlinear magnet law (magnet_law.py) and the initial Jiles-Atherton magnetisation: the material Params shared by magnetostatics (triangles), magnetostatics_3d (tetrahedra), magnetic_fields_transient and ...
 - `definition_motion2d.py`: Model-layer definition of the 2D 'moving_conductor' feature of magnetic_fields_transient and magnetic_fields_ac on triangles (solver side: motion2d; the 3D feature: definition_motion3d): its FeatureType (moving_conductor_feature_2d), ...
 - `definition_motion3d.py`: Model-layer definition of the 3D 'moving_conductor' feature (solver side: motion3d): the pieces magnetic_fields_transient_3d and magnetic_fields_ac_3d share (Params, the motion text, the apply call, the validation of the axis and of shared ...
 - `definition_periodic.py`: Model-layer rules of magnetic_fields_transient under the periodic_steady_state study (harmonic balance, periodic_fem.py): the refused features and the external circuit's netlist checks (validate) and the memory items of the per-order ...
 - `definition_periodic3d.py`: Model-layer rules of magnetic_fields_transient_3d under the periodic_steady_state study (harmonic balance, periodic_fem3d.py): the refused choices (the table periodic_scope3d), the drives' common base frequency and the external circuit's ...
 - `definition_sliding3d.py`: The 'sliding_interface' feature of magnetic_fields_transient_3d (solver: add_sliding_interface, sliding3d): a rotor turning at a prescribed speed or by its equation of motion (with end stops and a return spring: definition_band_travel), ...
+- `definition_superconductor.py`: Model-layer vocabulary of the 'superconductor' feature (superconductor.py: the E-J power law), shared by magnetic_fields_transient, magnetic_fields_h_transient and magnetic_fields_h_transient_3d: its Params, how their expressions and ...
 - `definition_transient.py`: Model-layer definition of the 'magnetic_fields_transient' physics type (2D time-domain magnetics, planar A_z or axisymmetric A_phi, with eddy currents, saturating curves, Jiles-Atherton hysteresis, permanent magnets, stranded coils and ...
 - `definition_transient3d.py`: Model-layer definition of the 'magnetic_fields_transient_3d' physics type (3D time-domain magnetics with eddy currents by the vector potential on Nedelec edge elements, tetrahedra only: settings, faces with waveforms, stranded coils driven ...
 - `definition_transient_homogenization.py`: Model-layer pieces of the magnetic_fields_transient and magnetic_fields_transient_3d laminated cores and litz coils (transient_homogenization.py in the solvers): the laminated_core feature type (the AC type's params plus n_modes), the litz ...
@@ -1323,6 +1325,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `h_harmonic_common.py`: What the time-harmonic H-formulation solvers share (magnetic_fields_h_ac on triangles, h_harmonic, and magnetic_fields_h_ac_3d on tetrahedra, h_harmonic3d): HarmonicHFormulation, a mixin placed before the transient solver class each of ...
 - `h_hysteresis.py`: Jiles-Atherton hysteresis of both H formulations (h_formulation.py, h_formulation3d.py): the law driven by H (B(H), no inversion) and its magnetic term at the points of the Whitney mass
 - `h_saturation.py`: Saturable (nonlinear, isotropic, anhysteretic) permeability of both H formulations (h_formulation.py, h_formulation3d.py): the magnetic term of the per-step functional over the saturating window elements, evaluated at the points of a rule ...
+- `h_winding.py`: Windings of magnetic_fields_h_transient ('winding' feature) and the per-step record of its transport conductors.
 - `harmonic_analysis.py`: Harmonic analysis of time-domain results (magnetic_fields_transient, _3d; plain numpy, no model imports): Fourier amplitude and phase per harmonic over whole periods of step samples (harmonic_table for recorded series), RunningHarmonics ...
 - `harmonic_balance.py`: Harmonic-balance numerics of the periodic steady state (periodic_fem.py; plain numpy, no model imports): drive spectra of the waveforms.Waveform kinds and of the external circuits' sources (core.circuit_sources.SourceSpec: SIN, PULSE, PWM ...
 - `harmonic_losses.py`: Losses of periodic winding currents in a linear magnetic model (HarmonicLosses; numpy only): the currents' Fourier orders k f drive the time-harmonic solver one by one, the time averages of different orders add up
