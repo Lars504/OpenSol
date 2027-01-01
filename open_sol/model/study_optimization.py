@@ -12,13 +12,14 @@ import time
 import numpy as np
 
 from ..core import run_times
-from ..core.design_density import DESIGN_FEATURE_TYPES, POLING_FEATURE, POLING_LENGTHS_TEXT
+from ..core.design_density import (DESIGN_FEATURE_TYPES, OBJECTIVE_FEATURE_TYPES, POLING_FEATURE,
+                                   POLING_LENGTHS_TEXT)
 from ..core.iteration_log import IterationStream, record as iteration_record
 from ..core.length_scale import LengthScaleConstraint
 from ..core.mirror import unfold_faces
 from .schema import OPTIMIZATION_STUDY, Issue, Param, StudyType, feature_path
-from .solver_hooks import (AdjointSolver, DesignAdjointSolver, DesignFollowingSolver, HarmonicAdjointSolver,
-                           PulsedDesignSolver)
+from .solver_hooks import (AdjointSolver, ArtificialLossSolver, DesignAdjointSolver, DesignFollowingSolver,
+                           HarmonicAdjointSolver, PulsedDesignSolver, ResonanceTunedSolver)
 from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _LiveFeed, _log_solve_summaries,
                     _scipy_issues, _SnapshotRecorder, _SolverWarnings, _StageProgress, run_clock)
 from .volume_limit import VOLUME_FEASIBLE, VolumeLimit, constrained_ascent, volume_issues
@@ -27,7 +28,6 @@ STUDY_NAME = OPTIMIZATION_STUDY
 _DESIGN_FEATURE = 'design_region'          # = physics.em.definition_design feature type (em_eme, nlfd, diffusion too)
 _SHAPE_FEATURE = 'shape_region'            # = model.definition_shape (em_fdfd_ez / _hz, em_fdtd_3d, em_eme_3d)
 _DENSITY_FEATURES = (_DESIGN_FEATURE, POLING_FEATURE)   # with a filter and a projection (poling: em_fdfd_nonlinear)
-_OBJECTIVE_FEATURE = 'adjoint_objective'   # = physics.em.definition_adjoint / eme / model.definition_diffusion_design
 _PHYSICS_TEXT = ('em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme / em_eme_3d / em_fdfd_3d (tetrahedra) / '
                  'em_fdtd_3d / heat / electric_currents / electrostatics / solid_mechanics (triangles) / '
                  'solid_mechanics_3d (tetrahedra)')
@@ -39,6 +39,11 @@ _OBJECTIVE_FLOOR = 1e-30                   # |J| (W/m, em_eme 1) of the initial 
 ROBUST_CHOICES = ('none', 'mean', 'worst')
 _ROBUST_SHIFT_SIGNS = {'none': (0.0,), 'mean': (1.0, -1.0, 0.0), 'worst': (1.0, -1.0, 0.0)}
 _SCENARIO_NAMES = {1.0: 'eroded', -1.0: 'dilated', 0.0: 'nominal'}
+# retune: every scenario solved at the wavelength of its own peak (physics.em.resonance_tuning)
+RETUNE_CHOICES = ('none', 'resonance')
+OBJECTIVE_SCALES = ('linear', 'log')
+_RETUNED_PHYSICS = ('em_fdfd_ez', 'em_fdfd_hz', 'em_fdfd_nonlinear')   # ResonanceTunedSolver, ArtificialLossSolver
+_RETUNE_SOLVE_FACTOR = 3   # run-time estimate: a tuned scenario (about 5 driven solves and the adjoint) per plain one
 # minimum width / gap phase: MMA after the last L-BFGS-B stage (which takes bounds only), at the final beta
 _LENGTH_MOVE = 0.1            # largest density change per iteration (sharp projection: small steps)
 _LENGTH_FEASIBLE = 0.05       # constraint value counted as satisfied (g <= 0 wanted; 1 = one more tolerated ridge)
@@ -50,9 +55,9 @@ _SHAPE_LENGTHS_TEXT = ('minimum_width / minimum_gap do not apply to a shape_regi
 
 def _objective_unit_text(solvers):
     """' <unit>' of J when every physics declares one objective_unit ('W/m' FDFD, 'K' heat, 'V' potentials; '' for
-    '1', em_eme power fractions), ' (mixed units)' when they differ (J is then their weighted sum)."""
+    '1', em_eme power fractions), ' (mixed units)' when they differ ('' of one physics: its own do)."""
     units = {getattr(solver, 'objective_unit', 'W/m') for solver in solvers.values()}
-    if len(units) > 1:
+    if len(units) > 1 or '' in units:
         return ' (mixed units)'
     unit = units.pop()
     return '' if unit == '1' else f' {unit}'
@@ -85,7 +90,8 @@ class _DesignProblem:
     setting and chains dJ/d eps of every physics reading a region's arrays back to that region's densities."""
 
     def __init__(self, session, solvers, max_iterations, recorder, live, emit, control, service, robust='none',
-                 eta_shift=0.0, robust_sharpness=20.0, edge_shift=0.0, method='L-BFGS-B'):
+                 eta_shift=0.0, robust_sharpness=20.0, edge_shift=0.0, method='L-BFGS-B', retune_range=0.0,
+                 objective_scale='linear'):
         self.runner = session.runner
         self.solvers = solvers
         # each FDFD physics' wavelength setting; a DesignAdjointSolver (em_fdfd_nonlinear) solves its own channels
@@ -139,6 +145,16 @@ class _DesignProblem:
                                      '[0, 1]: lower the shift or move projection_eta toward 0.5')
         self.robust_normaliser = None   # KS soft-min scale: max |J| over the scenarios of the first evaluation
         self.scenario_objectives = {}   # {scenario name: J} of the last evaluation
+        self.log_scale = objective_scale == 'log'   # evaluate() then gives ln J (robust: combines the ln J_s)
+        self.log_start = 0.0                        # ln J of the initial design (L-BFGS-B sees ln(J / J0))
+        self.windows, self.peaks = {}, {}           # {physics: omega window}, {(scenario name, physics): peak}
+        self.peak_warnings = set()
+        if retune_range > 0.0:
+            for name, solver in solvers.items():
+                if not isinstance(solver, ResonanceTunedSolver):
+                    raise ValueError(f"retune 'resonance' needs {' / '.join(_RETUNED_PHYSICS)} physics; '{name}' "
+                                     'cannot follow a resonance')
+                self.windows[name] = solver.retune_window(retune_range)
         self.recorder, self.live, self.emit = recorder, live, emit
         self.control, self.service = control, service
         self.solver_warnings = _SolverWarnings(solvers, emit)
@@ -182,7 +198,7 @@ class _DesignProblem:
                     if self.robust != 'none':
                         region.set_scenario(self.nominal_etas[index], sign, self.eta_shift, self.edge_shift)
                     region.set_density(densities[self.offsets[index]:self.offsets[index + 1]])
-                objective, eps_gradients = self._solve_written_design()
+                objective, eps_gradients = self._solve_written_design(_SCENARIO_NAMES[sign])
                 parts = []
                 for region, eps_gradient in zip(self.regions, eps_gradients):
                     part = region.density_gradient(eps_gradient)
@@ -199,15 +215,40 @@ class _DesignProblem:
         for region, eps_gradient in zip(self.regions, eps_gradients):   # the nominal scenario's dJ/d eps
             region.record_sensitivity(eps_gradient)
         self.scenario_objectives = {_SCENARIO_NAMES[sign]: value for sign, value in zip(self.shift_signs, objectives)}
-        objective, gradient = self._combined(objectives, gradients)
+        objective, gradient = (self._combined(*self._logarithms(objectives, gradients)) if self.log_scale
+                               else self._combined(objectives, gradients))
         self.n_evaluations += 1
         self.last = (np.array(densities, dtype=np.float64), objective, gradient)
         self.snapshot_current = False
         self.solver_warnings.check()
         self._progress(f'Iteration {self.iteration + 1}, evaluation {self.n_evaluations}: J = '
-                       f'{objective:.6g}{self.unit_text}{self.scenario_text()}')
+                       f'{self.reported(objective):.6g}{self.unit_text}{self.scenario_text()}')
         self.live.update()
         return objective, gradient
+
+    def _logarithms(self, objectives, gradients):
+        """(ln J_s, d ln J_s / d densities) per scenario; ValueError unless every J_s > 0."""
+        for sign, value in zip(self.shift_signs, objectives):
+            if not value > 0.0:   # also NaN
+                raise ValueError(f'objective_scale log needs J > 0, but the {_SCENARIO_NAMES[sign]} design gives J = '
+                                 f'{value:.6g}{self.unit_text}: use linear, or an objective that is a positive power '
+                                 '(no negative weight, no cost above the signal)')
+        return [math.log(value) for value in objectives], [gradient / value
+                                                           for gradient, value in zip(gradients, objectives)]
+
+    def reported(self, value) -> float:
+        """J [unit of J] of an evaluate() value: exp with the log scale (robust mean: the geometric mean)."""
+        return math.exp(value) if self.log_scale else value
+
+    def set_scale(self, initial):
+        """Scale of the optimiser's objective from the initial design's value; False when J is too small for one."""
+        if self.log_scale:
+            self.log_start = initial
+        elif abs(initial) > _OBJECTIVE_FLOOR:
+            self.scale = 1.0 / abs(initial)
+        else:
+            return False
+        return True
 
     def pulse_checkpoint(self, text):
         """Between chunks of a PulsedDesignSolver's steps: cancel / pause, progress and its warnings."""
@@ -240,22 +281,45 @@ class _DesignProblem:
         self.robust, self.shift_signs = 'none', _ROBUST_SHIFT_SIGNS['none']
         self.last = None   # the same densities may have been solved through the filter before
         try:
-            return self.evaluate(densities)[0]
+            return self.reported(self.evaluate(densities)[0])
         finally:
             self.robust, self.shift_signs, self.scenario_objectives = kept
             for region, sensitivity in zip(self.regions, sensitivities):
                 region.eta_sensitivity = sensitivity
 
-    def _solve_written_design(self):
+    def _solve_at_peak(self, name, solver, scenario):
+        """Solve a physics at the peak of its J near its wavelength, from that of this scenario's design before."""
+        peak = solver.solve_at_resonance(self.windows[name], self.peaks.get((scenario, name)))
+        self.peaks[scenario, name] = peak
+        if not peak.converged and (scenario, name) not in self.peak_warnings:
+            self.peak_warnings.add((scenario, name))
+            self.emit(LogEvent('warning', f"'{name}', {scenario} design, {peak.wavelength:.9g} m (evaluation "
+                                          f'{self.n_evaluations + 1}): the search for the peak of J did not settle, so '
+                                          'the gradient at the best wavelength found is not quite that of the peak; '
+                                          'said once per scenario'))
+
+    def warn_edges(self):
+        """Name the scenarios of the last evaluation that were tuned to the edge of their window."""
+        for (scenario, name), peak in self.peaks.items():
+            if peak.at_edge:
+                self.emit(LogEvent('warning', f"'{name}', {scenario} design: J still rises at the edge of retune_range "
+                                              f'({peak.wavelength:.9g} m), so it is tuned to that edge, not to a '
+                                              'resonance (raise retune_range, or start from a design that resonates '
+                                              'inside it)'))
+
+    def _solve_written_design(self, scenario):
         """(J, [dJ/d eps per design cell of each region]) of the densities the regions wrote: every physics solved
-        and its eps sensitivity (one transposed solve per channel when it has objectives) gathered per region."""
+        (retune: at the peak of this scenario) and its eps sensitivity (one transposed solve per channel when it has
+        objectives) gathered per region."""
         for solver in self.solvers.values():
             solver.materials_changed(self.written_arrays)
         objective = 0.0
         eps_gradients = [np.zeros(region.n_cells) for region in self.regions]
         for name, solver in self.solvers.items():
             with run_times.work(name):
-                if name in self.omegas:
+                if name in self.windows:
+                    self._solve_at_peak(name, solver, scenario)
+                elif name in self.omegas:
                     solver.solve_harmonic(self.omegas[name])
                 else:
                     solver.solve_design()
@@ -281,22 +345,39 @@ class _DesignProblem:
                 raise ValueError(f'optimization: the {_SCENARIO_NAMES[sign]} gradient dJ/d density has '
                                  f'{int(np.count_nonzero(~np.isfinite(gradient)))} non-finite values ({scenarios})')
         if self.robust == 'worst' and self.robust_normaliser is None:
-            largest = float(np.max(np.abs(objectives)))
+            largest = 1.0 if self.log_scale else float(np.max(np.abs(objectives)))   # ln J: p per factor e
             self.robust_normaliser = largest if largest > _OBJECTIVE_FLOOR else 1.0
         sharpness = self.robust_sharpness / self.robust_normaliser if self.robust == 'worst' else 0.0
         return robust_combination(self.robust, objectives, gradients, sharpness)
 
     def scenario_text(self):
         """'' (robust 'none') or ' (eroded a, dilated b, nominal c)' of the last evaluation."""
-        if self.robust == 'none' or not self.scenario_objectives:
+        if not self.scenario_objectives or self.robust == 'none' and not self.windows:
             return ''
-        parts = ', '.join(f'{name} {value:.6g}' for name, value in self.scenario_objectives.items())
+        parts = ', '.join(f'{name} {value:.6g}{self._wavelength_text(name)}'
+                          for name, value in self.scenario_objectives.items())
         return f' ({parts})'
+
+    def _wavelength_text(self, scenario):
+        found = [f'{self.peaks[scenario, name].wavelength * 1e9:.7g}' for name in self.windows
+                 if (scenario, name) in self.peaks]
+        return f" at {' / '.join(found)} nm" if found else ''
+
+    def tuning_summary(self) -> dict:
+        """Run summary entries of a retuned run: {scenario: {physics: m}} of the last evaluation."""
+        if not self.windows:
+            return {}
+        entries = {'scenario_wavelengths': {}, 'scenario_linewidths': {}}
+        for (scenario, name), peak in self.peaks.items():
+            entries['scenario_wavelengths'].setdefault(scenario, {})[name] = peak.wavelength
+            entries['scenario_linewidths'].setdefault(scenario, {})[name] = (peak.wavelength * peak.linewidth
+                                                                             / peak.omega)
+        return entries
 
     def scaled(self, densities):
         """scipy objective: (-J scale, -dJ/d densities scale) (L-BFGS-B minimises)."""
         objective, gradient = self.evaluate(np.asarray(densities, dtype=np.float64))
-        return -self.scale * objective, -self.scale * gradient
+        return -self.scale * (objective - self.log_start), -self.scale * gradient
 
     def accept(self, densities):
         """L-BFGS-B iteration callback: the accepted iterate (solved again only if the last trial was elsewhere)."""
@@ -307,6 +388,7 @@ class _DesignProblem:
     def record(self, objective, detail=''):
         """History point of every region and one snapshot labelled 'iteration k: J = ...' (+ ' W/m' unless em_eme);
         detail goes into the log line."""
+        objective = self.reported(objective)
         for region in self.regions:
             region.record(self.iteration, objective)
         iteration_record(self.iteration_stream, self.iteration, objective)
@@ -383,8 +465,8 @@ class _LengthScalePhase:
 
     def _check_resolution(self, layout):
         shortest = min(length for length in (self.width, self.gap) if length > 0.0)
-        x_widths, y_widths = layout.widths
-        cells = shortest / max(float(x_widths.max()), float(y_widths.max()))
+        cells = shortest / max(float(widths.max()) for axis, widths in enumerate(layout.widths)
+                               if layout.strip_axis in (None, axis))
         if cells < 1.0:
             raise ValueError(f'the shortest requested length ({shortest:g} m) is {cells:.2g} cells of a design region: '
                              'the mesh cannot resolve it; refine the mesh there')
@@ -438,7 +520,7 @@ class _LengthScalePhase:
         """(densities, J) of the finished design the solvers end on: `densities` when every region passes the
         measurement (or clean-up is off), else the cleaned 0 / 1 designs of all regions."""
         problem = self.problem
-        objective, _ = problem.evaluate(densities)
+        objective = problem.reported(problem.evaluate(densities)[0])
         checks = self._measure()
         passed = all(check['passed'] for check in checks)
         self.summary.update(passed_before_cleanup=passed, objective_before_cleanup=objective, cleaned=False)
@@ -503,7 +585,8 @@ def _run_optimization(session, values, emit, control, service):
     problem = _DesignProblem(session, solvers, planned_iterations, recorder, live, stage_emit, control, service,
                              robust=values['robust'], eta_shift=values['robust_eta_shift'],
                              robust_sharpness=values['robust_sharpness'], edge_shift=values['robust_edge_shift'],
-                             method=method)
+                             method=method, objective_scale=values['objective_scale'],
+                             retune_range=values['retune_range'] if values['retune'] != 'none' else 0.0)
     volume = VolumeLimit(problem, values['volume_limit']) if values['volume_limit'] > 0.0 else None
     lengths = _LengthScalePhase(session, problem, values, emit, volume) if limits_length else None
     pulsed = [solver for solver in solvers.values() if isinstance(solver, PulsedDesignSolver)]
@@ -524,9 +607,17 @@ def _run_optimization(session, values, emit, control, service):
                           f'region(s), {method} up to {max_iterations} iterations{stage_text}{volume_text}{robust_text}'
                           f"{length_text}; "
                           f"physics {', '.join(solvers)}"))
+    q_limit, q_summary = values['q_limit'], None
+    if q_limit > 0.0:
+        for name, solver in solvers.items():
+            if not isinstance(solver, ArtificialLossSolver):
+                raise ValueError(f"q_limit needs {' / '.join(_RETUNED_PHYSICS)} physics; '{name}' cannot carry the "
+                                 'artificial loss')
     status, stage_messages = 'completed', []
     initial_objective = final_objective = float('nan')
     try:
+        for solver in solvers.values() if q_limit > 0.0 else ():
+            solver.set_loss_tangent(1.0 / q_limit)
         densities = problem.initial_densities()
         for stage in range(stages):
             if stages > 1:
@@ -537,15 +628,14 @@ def _run_optimization(session, values, emit, control, service):
                 emit(LogEvent('info', f'continuation stage {stage + 1}/{stages}: projection beta = {beta_factor:.4g} '
                                       'x the design_region projection_beta'))
             if stage == 0:
-                initial_objective, _ = problem.evaluate(densities)
+                initial_value, _ = problem.evaluate(densities)
+                initial_objective = problem.reported(initial_value)
                 _log_solve_summaries(solvers, emit, ' (initial design)')
-                if abs(initial_objective) > _OBJECTIVE_FLOOR:
-                    problem.scale = 1.0 / abs(initial_objective)
-                else:
+                if not problem.set_scale(initial_value):
                     emit(LogEvent('warning', f'J of the initial design is {initial_objective:.3g}{problem.unit_text}: '
                                              'the objective is not scaled, and a zero gradient leaves the design '
                                              'unchanged'))
-                problem.record(initial_objective)
+                problem.record(initial_value)
             else:   # the stage start at its beta (the optimiser's first call reuses it: no extra solve)
                 problem.evaluate(densities)
             if volume is not None:
@@ -560,26 +650,43 @@ def _run_optimization(session, values, emit, control, service):
                          'ftol': values['tolerance'], 'gtol': 0.0})
             densities = np.asarray(result.x, dtype=np.float64)
             stage_messages.append(f'stage {stage + 1}: {result.message}' if stages > 1 else str(result.message))
-        final_objective, _ = problem.evaluate(densities)   # no solve when current
+        final_objective = problem.reported(problem.evaluate(densities)[0])   # no solve when current
         emit(LogEvent('info', f'{method} stopped after {problem.iteration} iteration(s), {problem.n_evaluations} '
                               f"evaluations: {'; '.join(stage_messages)}; J {initial_objective:.6g} -> "
                               f'{final_objective:.6g}{problem.unit_text}'))
         if lengths is not None:
-            densities, final_objective = lengths.finish(lengths.optimise(densities))
+            densities = lengths.optimise(densities)
+        if q_limit > 0.0:
+            q_summary, final_objective = _drop_artificial_loss(problem, solvers, densities, q_limit, emit)
+        if lengths is not None:
+            densities, final_objective = lengths.finish(densities)
     except Cancelled:
         status = 'cancelled'
         problem.restore_last()
         if problem.last is not None:
-            final_objective = problem.last[1]
+            final_objective = problem.reported(problem.last[1])
+        if q_limit > 0.0 and q_summary is None:
+            emit(LogEvent('warning', f'cancelled with the artificial loss of q_limit {q_limit:g} still in the solved '
+                                     'state: the J reported and the fields shown include it'))
+            q_summary = {'limit': q_limit, 'objective_with_loss': final_objective, 'objective_without_loss': math.nan}
+    except BaseException:   # the solvers outlive this run
+        _remove_artificial_loss(solvers, q_limit)
+        raise
     finally:
         for solver in pulsed:   # the solvers outlive this run's control
             solver.configure_design_pulses(values['auto_shutoff'], values['max_duration'])
     message = '; '.join(stage_messages)
     if not problem.snapshot_current and problem.last is not None:   # the state differs from the last snapshot
-        recorder.record(final=True, label=f'final: J = {problem.last[1]:.6g}{problem.unit_text}')
+        recorder.record(final=True, label=f'final: J = {problem.reported(problem.last[1]):.6g}'
+                                          f'{problem.unit_text}')
     live.update(final=True)
+    _remove_artificial_loss(solvers, q_limit)   # still in after a cancel only
+    problem.warn_edges()
     _log_solve_summaries(solvers, emit, ' (last evaluation)')
     length_summary = {} if lengths is None else {'length_scale': lengths.summary}
+    length_summary.update(problem.tuning_summary())
+    if q_limit > 0.0:
+        length_summary['q_limit'] = q_summary
     if volume is not None and problem.last is not None:
         length_summary['volume_limit'] = entry = volume.summary(problem.last[0])
         fills = ', '.join(f'{fill:.4g}' for fill in entry['fill_fractions'])
@@ -600,13 +707,30 @@ def _run_optimization(session, values, emit, control, service):
                              'message': message, **length_summary}}
 
 
+def _remove_artificial_loss(solvers, q_limit):
+    if q_limit > 0.0:
+        for solver in solvers.values():
+            solver.set_loss_tangent(0.0)
+
+
+def _drop_artificial_loss(problem, solvers, densities, q_limit, emit):
+    """Solve the finished design without the loss of q_limit -> ('q_limit' entry of the run summary, its J)."""
+    with_loss = problem.reported(problem.evaluate(densities)[0])
+    _remove_artificial_loss(solvers, q_limit)
+    problem.last = None   # the same densities without the loss: another J
+    without_loss = problem.reported(problem.evaluate(densities)[0])
+    emit(LogEvent('info', f'artificial loss of q_limit {q_limit:g} taken out of the finished design: J '
+                          f'{with_loss:.6g} -> {without_loss:.6g}{problem.unit_text}{problem.scenario_text()}'))
+    return {'limit': q_limit, 'objective_with_loss': with_loss, 'objective_without_loss': without_loss}, without_loss
+
+
 def _validate_optimization(vctx, values):
     """Errors without scipy, without an enabled design / shape region, poling design or adjoint_objective feature, and
     for enabled couplings."""
     issues = _scipy_issues(STUDY_NAME, 'L-BFGS-B')
     enabled_types = {feature.type for physics in vctx.spec.physics for feature in physics.features if feature.enabled}
     for feature_types, role in (((*DESIGN_FEATURE_TYPES, POLING_FEATURE), 'the cells it may change'),
-                                ((_OBJECTIVE_FEATURE,), 'what it maximises')):
+                                (OBJECTIVE_FEATURE_TYPES, 'what it maximises')):
         if enabled_types.isdisjoint(feature_types):
             issues.append(Issue('error', ('study',), f"the optimization study needs an enabled "
                                                      f"{' or '.join(feature_types)} feature on an {_PHYSICS_TEXT} "
@@ -622,6 +746,7 @@ def _validate_optimization(vctx, values):
                                                 'poling_design sets a projection_beta > 0 (the stages only scale it)'))
     if values['robust'] != 'none':
         issues += _robust_issues(vctx, values)
+    issues += _tuning_issues(vctx, values)
     if values['minimum_width'] > 0.0 or values['minimum_gap'] > 0.0:
         issues += _length_issues(vctx, values)
     if values['volume_limit'] > 0.0:
@@ -695,6 +820,32 @@ def _robust_issues(vctx, values):
             if eta is not None and not (eta - shift >= 0.0 and eta + shift <= 1.0):
                 issues.append(Issue('error', path, f'robust_eta_shift {shift:g} moves projection_eta {eta:g} out of '
                                                    '[0, 1]: lower the shift or move projection_eta toward 0.5'))
+    return issues
+
+
+def _tuning_issues(vctx, values):
+    """Errors of retune and q_limit: a physics type without them, a range of 0, a plane wave box under q_limit."""
+    issues, asked = [], [name for name, used in (("retune 'resonance'", values['retune'] != 'none'),
+                                                 ('q_limit', values['q_limit'] > 0.0)) if used]
+    if not asked:
+        return issues
+    for physics in vctx.spec.physics:
+        if physics.type not in _RETUNED_PHYSICS:
+            issues.append(Issue('error', ('physics', physics.name), f"{' and '.join(asked)} of the optimization study: "
+                                                                    f"{' / '.join(_RETUNED_PHYSICS)} only"))
+            continue
+        kinds = [feature for feature in physics.features if feature.enabled]
+        if values['retune'] != 'none' and physics.type == 'em_fdfd_nonlinear' and sum(
+                feature.type == 'harmonic_channel' and feature.params.get('definition') != 'combination'
+                for feature in kinds) != 1:
+            issues.append(Issue('error', ('physics', physics.name), "retune 'resonance' tunes one laser: it needs "
+                                                                    'exactly one input harmonic_channel'))
+        if values['q_limit'] > 0.0:
+            issues += [Issue('error', feature_path(physics, feature), 'q_limit makes every material lossy, which a '
+                             'plane wave box does not allow: drive with a line_source, gaussian_beam or mode_source')
+                       for feature in kinds if feature.type == 'plane_wave_tfsf']
+    if values['retune'] != 'none' and not values['retune_range'] > 0.0:
+        issues.append(Issue('error', ('study',), "retune 'resonance' needs retune_range > 0"))
     return issues
 
 
@@ -819,11 +970,56 @@ _OPTIMIZATION_PARAMS = (
                '1e-12 to 1e-11 s.',
           tip='Only for the 3D time-domain model: the longest simulated time of one pulse.'),
     LIVE_UPDATE_PARAM,
+    Param('retune', 'choice', 'none', label='Wavelength of each solve', choices=RETUNE_CHOICES,
+          choice_labels=(('none', 'Fixed (the wavelength of the model)'),
+                         ('resonance', 'Tuned to the resonance of each design')),
+          help="'resonance' (em_fdfd_ez / _hz, em_fdfd_nonlinear with one input channel): every design solved, and in "
+               'a robust run each of the eroded, dilated and nominal ones, is solved at the wavelength within '
+               'retune_range where its own J peaks, as with a laser tuned to the finished device; generated channels '
+               'follow their combination. Right when the laser (or a heater on the device) is tuned after fabrication '
+               'and only the peak height matters. Wrong for a device that must work at one fixed wavelength, with '
+               'others on the same laser, or for two resonances that must coincide at a given wavelength: keep none, '
+               'which makes robust runs lower Q until every scenario covers that wavelength. The gradient is the '
+               'plain one at the peak (dJ/d omega = 0 there). First a Krylov model of the field over the range finds '
+               'the strongest resonance, then about 3 to 6 solves per scenario and evaluation follow the peak; Bloch '
+               'wave vectors, n2 reference wavelengths and material values quoted at a wavelength stay. Summary '
+               'optimization: scenario_wavelengths and scenario_linewidths [m] per physics.',
+          tip='Fixed solves every version of the design at the wavelength of the model. Tuned lets each version use '
+              'its own resonance, which is right if you can tune the laser to the finished device. Without it, small '
+              'fabrication errors move a sharp resonance away and the optimiser can only make it broader.'),
+    Param('retune_range', 'float', 1e-8, label='Tuning range', unit='m', min=0.0, min_exclusive=True,
+          visible_if=(('retune', ('resonance',)),),
+          help='The peak is looked for within the wavelength of the model -+ this. Take the tuning range of the laser, '
+               'above the shift the robust edge move causes and below the distance to the next resonance (of several '
+               'the one with the strongest field in the design is followed). A peak outside: the edge is used, with a '
+               'warning.',
+          tip='How far the wavelength may move to either side of the one in the model.'),
+    Param('objective_scale', 'choice', 'linear', label='Scale of the objective', choices=OBJECTIVE_SCALES,
+          choice_labels=(('linear', 'Linear'), ('log', 'Logarithmic')),
+          help='log: the optimiser works on ln J, whose slope does not grow with J: for resonant designs, where J '
+               'spans decades (conversion grows as Q^2 and more). The best design stays the same, robust mean becomes '
+               'the geometric mean, robust worst compares ratios (its sharpness per factor e). Needs J > 0 in every '
+               'design solved (no negative weight); a material_cost is taken from J first. tolerance is then the '
+               'relative change of J. J is reported in its own unit.',
+          tip='Logarithmic helps when the objective can grow by factors of ten or more, as in resonators: each step '
+              'then counts as a percentage.'),
+    Param('q_limit', 'float', 0.0, label='Quality factor limit', unit='1', min=0.0,
+          help='0 = none. > 0 (em_fdfd_ez / _hz / _nonlinear, no eps_xy): the optimiser sees every material with an '
+               'extra loss tangent of 1 / q_limit at every channel, so 1 / Q = 1 / Q_design + 1 / q_limit and a '
+               'resonance much sharper than the limit gains nothing: smoother steps and designs that tolerate '
+               'errors. The loss is taken out of the finished design (before the check of minimum widths), which is '
+               'solved again: summary optimization q_limit {limit, objective_with_loss, objective_without_loss}. It '
+               'also damps the path between source and objective by about exp(-k n L / q_limit): keep lines close or '
+               'the limit well above 2 pi n L / wavelength. History and snapshots before the end include it. Typical '
+               '100 to 1e4. Without retune the sharper final resonance may sit beside the wavelength.',
+          tip='Keeps the optimiser from building extremely sharp resonances: it works as if the materials absorbed a '
+              'little. The extra absorption is removed at the end. 0 switches it off.'),
 )
 _DESCRIPTION = (
     'Density-based topology optimisation over the design_region features and shape optimisation over the parameters of '
     'the shape_region features (em_fdfd_ez, em_fdfd_hz, em_fdtd_3d, em_eme_3d; both kinds may run together): '
-    'maximises J = the sum of weight * quantity of every adjoint_objective of every physics (weight -1 minimises), '
+    'maximises J = the sum of weight * quantity of every adjoint_objective and intensity_objective of every physics '
+    '(weight -1 minimises), '
     'each physics at its own wavelength setting '
     '(several physics of one polarisation at different wavelengths share the permittivity arrays: one design region '
     'serves a broadband objective). Densities rho in [0, 1] are filtered, projected and mapped to eps (see '
@@ -863,10 +1059,12 @@ _DESCRIPTION = (
     'minus this), n_violations, grayness}; objective_final is J of the design the solvers hold (cleaned: the nominal J '
     'of the 0 / 1 design) and the design_region results list the violations. export_layout(design=...) writes the '
     'finished design to GDSII / DXF / SVG. The gradient is exact for '
-    'the discrete model except on source, port and objective lines (keep design regions off them); sigma_e, poles '
-    'and mu_r of design cells are not optimised. em_fdfd_nonlinear: design_region writes eps_r, eps_xx, eps_yy; '
-    'objectives of its channels; the adjoint is one transposed solve per channel in reverse order (undepleted) or the '
-    'transposed fixed point by GMRES (pump_depleted; no free carriers, and iteration_method newton with a chi3 '
+    'the discrete model except on source, port and objective lines (keep design regions off them); mu_r of design '
+    'cells is not optimised, sigma_e and poles only with sigma_e_min / sigma_e_max or void_material / solid_material '
+    'of a design_region. retune resonance, objective_scale log and q_limit (em_fdfd_ez / _hz / _nonlinear; log: every '
+    'physics) are for resonant designs: see the settings. em_fdfd_nonlinear: design_region writes eps_r, eps_xx, '
+    'eps_yy; objectives of its channels; the adjoint is one transposed solve per channel in reverse order (undepleted) '
+    'or the transposed fixed point by GMRES (pump_depleted; no free carriers, and iteration_method newton with a chi3 '
     'medium); the strength of a chi2_medium / chi3_medium follows the density with its design_response, and '
     'poling_design makes the domain sign of chi2 media a design (densities per strip or cell, no permittivity, no '
     'minimum lengths; default stored field "<physics>.poling"). em_eme (polarization ez or hz, section_tolerance 0): '
@@ -900,7 +1098,9 @@ def _time_counts(values):
     per_stage = iterations + 2 if values['volume_limit'] > 0.0 else _EVALUATIONS_PER_ITERATION * iterations
     return {'iterations': iterations * stages + extra,
             'evaluations': 1 + stages * per_stage + extra,
-            'scenarios': len(_ROBUST_SHIFT_SIGNS[values['robust']]), 'max_duration': float(values['max_duration'])}
+            'scenarios': len(_ROBUST_SHIFT_SIGNS[values['robust']]) * (
+                _RETUNE_SOLVE_FACTOR if values['retune'] != 'none' else 1),
+            'max_duration': float(values['max_duration'])}
 
 
 def _length_scale_selftests():

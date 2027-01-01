@@ -45,7 +45,7 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, EIGENFREQ
                      GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, NONLINEAR_STUDY, OPTOMECHANICAL_STUDIES,
                      SOURCE_FREE_DERIVED_OPERATIONS, INTERFACE_PROJECTIONS, INTERFACE_SIDES, INTERFACE_VARIABLES,
                      FREE_MESH_KINDS, MESH_KIND_DEFAULTS, MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS, MODEL_CHECKS,
-                     GYRATION_PROPERTY_NAMES, PERMITTIVITY_PROPERTY_NAMES, PRECISIONS, SELECTION_KINDS,
+                     GYRATION_PROPERTY_NAMES, PERMITTIVITY_PROPERTY_NAMES, PRECISIONS, SELECTION_KINDS, known_physics,
                      SOURCE_DERIVED_OPERATIONS, SOLVER_BACKENDS, SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES,
                      THERMAL_NOISE_STUDY, Issue, ValidationContext, check_value, conformal_boundaries_physics,
                      coupling_role_text, coupling_type_accepts, coupling_writes, default_precision_ignored,
@@ -580,6 +580,19 @@ class _Validator:
             elif selection.side != '':
                 self.error(path, "side applies to 'interface' selections only; clear it")
 
+    def _materials_named_by_features(self) -> frozenset:
+        """Names of the materials a feature refers to by a 'ref' Param (a design region's materials, a laminate's
+        layers)."""
+        named = set()
+        for physics_spec, physics_type in known_physics(self.spec, self.registry):
+            for feature_type in physics_type.features:
+                keys = [param.name for param in feature_type.params if param.ref_kind == 'material']
+                if keys:
+                    named.update(feature.params.get(key) for feature in physics_spec.features for key in keys
+                                 if feature.enabled and feature.type == feature_type.name
+                                 and isinstance(feature.params, dict))
+        return frozenset(name for name in named if isinstance(name, str))
+
     def _check_selection(self, path, selection, kind, *entity_rules, outside_quiet=False, point_advice=''):
         """'selection: ...' errors at path for an entity list (_entity_problems; entity_rules: object_kinds,
         allow_outer_faces, allow_interior), then the empty-object warnings of its domain / boundary objects; returns
@@ -765,7 +778,7 @@ class _Validator:
                 self._check_unread_properties(path, properties, property_params, *present_reads, ignored)
             self._check_table_opt_outs(path, material.library, properties)
             problems, expanded = self._check_selection(path, material.selection, 'domain', outside_quiet=True)
-            if expanded == [] and not problems:
+            if expanded == [] and not problems and material.name not in self._materials_named_by_features():
                 self.warning(path, 'not assigned to any domain; it has no effect')
             if ignored and expanded and not problems:
                 self._check_ignored_properties(path, material, properties, merged[index][1], ignored,

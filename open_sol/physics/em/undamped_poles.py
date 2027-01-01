@@ -41,7 +41,7 @@ def undamped_susceptibility(regions, omega, cells):
             inside &= (index >= extent.start) & (index < extent.stop)
         # outside cells look up entry 0 of the crop; `inside` drops them
         local = tuple(xp.where(inside, index - extent.start, 0) for index, extent in zip(cells, box))
-        total += chi * (inside & mask[local])
+        total += chi * xp.where(inside, mask[local], 0)   # bool mask, or the shares of a design material (float)
     return total
 
 

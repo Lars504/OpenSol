@@ -482,3 +482,19 @@ def check_study_hooks(physics_name, solver, study_type):
                            f'({protocol.__name__})' for protocol in protocols)
     raise TypeError(f"physics '{physics_name}' lists the {study_type.name} study, but its solver "
                     f'{type(solver).__name__} has no {missing}')
+
+
+@runtime_checkable
+class ResonanceTunedSolver(Protocol):
+    """A driven harmonic solver whose laser may follow the design (optimization retune 'resonance'; em_fdfd_ez / _hz /
+    _nonlinear): retune_window(half_range [m], omega) -> the omega window about its wavelength setting, or omega;
+    solve_at_resonance(window, previous) solves where its J peaks in it and returns a peak with omega, wavelength,
+    linewidth [rad/s], solves, at_edge and converged (previous: the peak of the design before)."""
+    def retune_window(self, half_range, omega=None): ...
+    def solve_at_resonance(self, window, previous=None): ...
+
+
+@runtime_checkable
+class ArtificialLossSolver(Protocol):
+    """A harmonic solver that can carry a uniform artificial loss tangent (optimization q_limit)."""
+    def set_loss_tangent(self, value): ...

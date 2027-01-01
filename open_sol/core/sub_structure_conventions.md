@@ -420,6 +420,10 @@ Shared map:
   volumes.
 - Size density vectors by `n_variables` and dJ/d value arrays by `n_cells`; they differ for extruded designs. The chain
   rule of the map sums over the columns.
+- A 2D `DesignRegion` with `extrude_axis` has one variable per row or column (`DesignMap.strips`); its layout has a
+  `strip_axis`, along which lengths, kernel and resolution do not count.
+- `DesignRegion.mixture` (EM, two materials with poles) writes its arrays itself; `bounds` is then the only valid pair
+  of numbers, and dJ/d value arrives as `cell_gradients[MIXTURE_GRADIENT]`, per cell of share.
 - `region.plane` gives the grid axes of a planar design in the order of the layout ((0, 1) xy, (2, 0) zx). Whatever maps
   layout axes to model axes reads it; the fab export takes xy only.
 - `map.layout_density(density)` is the only definition of the drawn shape. `map.layout` None means free 3D densities: no
@@ -437,8 +441,9 @@ Shape designs:
 - A method called on `region.map` exists on both DesignMap and ShapeMap. Fabrication scenarios go through
   `region.set_scenario`, never `map.projection_eta`.
 - Shares and derivatives read the same `_pieces`. J has a kink where an axis-parallel edge lies on a grid line.
-- "Has a design" tests `DESIGN_FEATURE_TYPES`. "Has a design variable" (study, layout export) also names
-  `POLING_FEATURE`, which writes no material array and may share cells with a design region.
+- "Has an objective" tests `OBJECTIVE_FEATURE_TYPES`, "has a design" `DESIGN_FEATURE_TYPES`. "Has a design variable"
+  (study, layout export) also names `POLING_FEATURE`, which writes no material array and may share cells with a
+  design region.
 
 Adjoint:
 - `coefficient_gradients` needs the partial of every c-dependent term, or the owner refuses the adjoint for it

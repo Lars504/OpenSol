@@ -711,12 +711,14 @@ class EMEPhysics(EMEBase):
         return PERMITTIVITY_ARRAYS[self.polarization]
 
     def add_design_region(self, mask, eps_min, eps_max, initial_density=0.5, filter_radius=0.0, projection_beta=0.0,
-                          projection_eta=0.5):
-        """Density design region (_design_arrays) on the window cells of a run-backend bool (nx, ny) mask; ValueError
-        when it touches the first or last window slice (the ports) or overlaps an earlier region."""
+                          projection_eta=0.5, extrude_axis=None):
+        """Density design region (_design_arrays) on the window cells of a run-backend bool (nx, ny) mask (extrude_axis
+        'x' / 'y': one density per column along it); ValueError when it touches the first or last window slice (the
+        ports) or overlaps an earlier region."""
         check_backend_array(mask, self._zeros.shape, np.bool_, 'Design region mask', xp=self.domain.xp)
         region = DesignRegion(self.domain, mask, self._design_arrays, eps_min, eps_max, initial_density, filter_radius,
-                              projection_beta, projection_eta, objective_unit=self.objective_unit)
+                              projection_beta, projection_eta, objective_unit=self.objective_unit,
+                              extrude_axis=extrude_axis)
         window = self.domain.physical_window()[self._axis_index]
         along = region.box[self._axis_index]
         if along.start <= window.start or along.stop >= window.stop:

@@ -17,6 +17,7 @@ class DesignLayout:
         self.y_edges = np.asarray(y_edges, dtype=np.float64)
         self.filter_radius = float(filter_radius)
         self.filter_entries = filter_entries
+        self.strip_axis = None   # 0 | 1: strips following one another along it, one cell across (a 2D cross-section)
         self.n_cells = int(self.cell_i.size)
         self.shape = (self.x_edges.size - 1, self.y_edges.size - 1)
 
@@ -24,6 +25,13 @@ class DesignLayout:
     def widths(self) -> tuple:
         """(x widths, y widths) [m] of the box columns / rows."""
         return np.diff(self.x_edges), np.diff(self.y_edges)
+
+    @property
+    def lateral_widths(self) -> tuple:
+        """Per axis lengths are measured along ((x, y), or the one of a strip design): the width [m] of each layout
+        cell."""
+        widths = [axis_widths[index] for axis_widths, index in zip(self.widths, (self.cell_i, self.cell_j))]
+        return tuple(widths) if self.strip_axis is None else (widths[self.strip_axis],)
 
     @property
     def centres(self) -> tuple:

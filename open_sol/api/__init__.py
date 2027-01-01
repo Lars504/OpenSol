@@ -5,7 +5,8 @@ layout_lines_model (the line parameters of its interconnect), load_circuit / sav
 run_circuit / run_circuit_variation / tune_circuit_heaters (a photonic circuit file: spectrum or data link, random
 chips and corners, heater powers), fit_surrogate / save_surrogate / load_surrogate, optimize_parameters,
 optimize_function and SurrogateSearch (a fast approximate model of a parameter study; the best parameters of a model, or
-of any Python function, in few runs; the proposals of that search alone).
+of any Python function, in few runs; the proposals of that search alone), DesignLoop (solves, objectives per frequency
+channel and their gradients of a 2D density design for an optimiser of your own).
 run and live Results use the GPU on the calling thread: never mix them with a GUI BackendWorker in one process.
 This facade re-exports the public names of the submodules (app, common, check_report, run_pipeline, results, pages,
 photonic_circuits, surrogates, selftest_runner); code patching one of their internals patches the submodule that looks it
@@ -16,6 +17,7 @@ from ..model.study import (BuildFailed, Built, LogEvent, Progress, StudyFailed, 
 from ..model.templates import template_entries
 from .app import app_page, run_app
 from .check_report import check, profile_machine
+from .design_loop import DesignLoop
 from .common import (API_REFERENCE_PATH, API_TEMPLATES_PATH, export_layout, import_layout, load,
                      read_process_stack, save, scene_figure, template, write_process_stack)
 from .layout_check import check_layout
@@ -35,7 +37,7 @@ __all__ = ['API_REFERENCE_PATH', 'API_TEMPLATES_PATH', 'BUILTIN_SELFTESTS', 'des
            'load_circuit', 'save_circuit', 'check_circuit', 'run_circuit', 'run_circuit_variation',
            'tune_circuit_heaters', 'save_circuit_result', 'photonic_component_catalogue',
            'fit_surrogate', 'save_surrogate', 'load_surrogate', 'optimize_parameters', 'optimize_function',
-           'SurrogateSearch',
+           'SurrogateSearch', 'DesignLoop',
            'selftest', 'selftest_examples', 'profile_machine', 'Results', 'RunError', 'RunMemoryError',
            'ProgressPrinter', 'run_app', 'app_page',
            # run() progress events (open_sol.model.study dataclasses)

@@ -7,6 +7,7 @@ import numpy as np
 from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...core.design_density import OBJECTIVE_FEATURE_TYPES
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate,
                                      window_cell_count)
 from ...core.renderer import FieldInfo
@@ -48,7 +49,7 @@ from .definition_feature_validation import (bloch_period_line_issues, electric_d
                                             validate_ez_line_feature, validate_ez_point_feature, validate_far_field,
                                             validate_harmonic_tfsf, validate_hz_line_feature,
                                             validate_hz_point_source, validate_line_feature)
-from .definition_adjoint import adjoint_objective_feature
+from .definition_adjoint import adjoint_objective_feature, intensity_objective_feature
 from .definition_conducting_sheet import conducting_sheet_feature
 from .definition_bloch import (bloch_active_axes, fdfd_bloch_issues, fdfd_bloch_params, fdfd_domain_requirements,
                                is_fdfd_port_feature)
@@ -792,7 +793,7 @@ def _line_block_solver_issues(vctx, physics_spec, settings_values, path):
         issues.append(Issue('error', path, f"{BOTH_PERIODIC_TEXT}: assign the sparse_direct solver (Automatic) to "
                                            'the linear role instead'))
     adjoint = vctx.study_type == OPTIMIZATION_STUDY or any(
-        feature.enabled and feature.type == 'adjoint_objective' for feature in physics_spec.features)
+        feature.enabled and feature.type in OBJECTIVE_FEATURE_TYPES for feature in physics_spec.features)
     if adjoint and (settings_values.get('bloch_kx', 0.0) or settings_values.get('bloch_ky', 0.0)):
         issues.append(Issue('info', path, 'with a Bloch phase the operator is not complex symmetric, so the adjoint '
                                           'solves of the gradient cannot reuse the line-block factor: they use a host '
@@ -983,6 +984,7 @@ def _fdfd_physics_type(polarization):
                     result=make_far_field_result_callback(_FAR_FIELD_PARAMS, harmonic_far_field_result),
                     validate=partial(validate_far_field, time_domain=False)),
         adjoint_objective_feature(polarization),
+        intensity_objective_feature(polarization),
         design_region_feature(),
         shape_region_feature(),
         FeatureType('resonance_table', 'Resonance table', 'monitor', 'domain', params=_RESONANCE_TABLE_PARAMS,

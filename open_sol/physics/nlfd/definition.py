@@ -13,8 +13,10 @@ from difflib import SequenceMatcher
 
 from ...core import time_estimate as te
 from ...core.constants import C0, ETA0, FACES
-from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     SOLVER_ITEM_PREFIX, MemoryEstimate, combine)
+from ...core.design_density import OBJECTIVE_FEATURE_TYPES
+from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES,
+                                     FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, SOLVER_ITEM_PREFIX, MemoryEstimate,
+                                     combine)
 from ...core.mirror import MIRROR_SIGNS
 from ...core.solve_method import HeldObject
 from ...model.definition_helpers import (DIRECT_LINEAR_ROLE, optimization_evaluations, resolved_back_end,
@@ -36,7 +38,7 @@ from ..em.definition_feature_validation import bloch_period_line_issues, conduct
 from ..em.library_nonlinear import (MATERIAL_CHOICE, check_library_data, validated_library_values, with_library_chi2,
                                     with_library_chi3, with_library_raman)
 from ..em.materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
-from ..em.memory_estimates import ASSEMBLY_PHASE, designs_loss, fdfd_memory_estimate
+from ..em.memory_estimates import ASSEMBLY_PHASE, designs_mixture, fdfd_memory_estimate, retune_items
 from ..em.placement import PERMITTIVITY_SLOTS
 from .adjoint import ADJOINT_MAX_PRODUCTS
 from .continuation import SWEEP_BUFFERS
@@ -83,7 +85,7 @@ _FDFD_TYPES = {'ez': EM_FDFD_EZ, 'hz': EM_FDFD_HZ}
 # offered: an unknown-feature error; focused_beam is the brillouin_scattering illumination, whose drive contract reads
 # one FDFDPhysics; design_region acts on the shared arrays, not per channel)
 _CHANNEL_FEATURE_NAMES = ('point_source', 'line_source', 'gaussian_beam', 'plane_wave_tfsf', 'mode_source',
-                          'field_probe', 'flux_monitor', 'mode_monitor', 'far_field', 'adjoint_objective')
+                          'field_probe', 'flux_monitor', 'mode_monitor', 'far_field', *OBJECTIVE_FEATURE_TYPES)
 # channel source params that follow a reused sweep build (Param.follows_parameters): the FDFD source re-set in place by
 # its set_amplitude(*values of its amplitude_params) (fdfd_sources / fdfd_ports phasors; point_source: the names of every
 # excitation, the built phasor follows its own). A new entry needs such an in-place setter, never a rebuilt source: the
@@ -103,6 +105,10 @@ _POWER_PARAMS = {'mode_source': 'power'}   # W/m: peak |E| <= sqrt(4 eta0 P / la
 # ---- channels (CPU; validation, memory estimate and create share them) ----
 def _enabled_features(physics_spec, feature_type):
     return [feature for feature in physics_spec.features if feature.enabled and feature.type == feature_type]
+
+
+def _has_objective(physics_spec) -> bool:
+    return any(_enabled_features(physics_spec, name) for name in OBJECTIVE_FEATURE_TYPES)
 
 
 def _channel_specs(physics_spec, parameters):
@@ -639,7 +645,7 @@ def _channel_feature_type(name):
                    + _merged_help(ez_type.description, hz_type.description))
     if ez_type.category == 'source':
         description = f'{description} {_ABSOLUTE_AMPLITUDE_TEXT}'
-    adjoint = name == 'adjoint_objective'
+    adjoint = name in OBJECTIVE_FEATURE_TYPES
     if adjoint:
         description = f'{description} {_CASCADE_ADJOINT_TEXT}'
     return FeatureType(name, ez_type.label, ez_type.category, ez_type.selection_kind,
@@ -1548,7 +1554,7 @@ def _time_estimate(settings_values, mesh, context):
             items.append(te.TimeItem(DEPLETED_ADJOINT_ITEM, 'sweep', outer[0] * sweeps_per_gradient, 'guess',
                                      tuple(density) + krylov_double, limit=outer[0] * (ADJOINT_MAX_PRODUCTS + 2.0),
                                      counter=physics_counter + ('adjoint_sweeps',)))
-    elif _enabled_features(physics_spec, 'adjoint_objective'):
+    elif _has_objective(physics_spec):
         not_estimated = ('adjoint sensitivity (computed when eps_sensitivity is read)',)
     refactorized = 0.0 if recycles else recycled_count   # Kerr re-solves on a factor GMRES cannot recycle
     linear = context.solver_work('linear', unknowns=n_cells, nnz=nnz, value_bytes=COMPLEX128_BYTES,
@@ -1636,9 +1642,9 @@ def _memory_estimate(settings_values, mesh, context):
                            (f'Kerr operator terms ({kerr_arrays} x complex128)',
                             kerr_arrays * COMPLEX128_BYTES * n_cells)]
     adjoint_run, adjoint_transient = [], []
-    if _enabled_features(physics_spec, 'adjoint_objective'):   # one EpsSensitivity per physics (eps_r, eps_xx, eps_yy
+    if _has_objective(physics_spec):   # one EpsSensitivity per physics (eps_r, eps_xx, eps_yy
         # + float32 density), computed when read
-        n_gradients = 3 + int(designs_loss(physics_spec))   # sigma_e of a design_region with a loss
+        n_gradients = 3 + int(designs_mixture(physics_spec))   # its share gradient
         adjoint_run.append((f'cascade adjoint gradients ({n_gradients} x float64 + float32)',
                             (n_gradients * FLOAT64_BYTES + FLOAT32_BYTES) * n_cells))
         temporaries = _CASCADE_ADJOINT_TEMPORARIES
@@ -1661,12 +1667,17 @@ def _memory_estimate(settings_values, mesh, context):
     else:   # undepleted: the float64 total, its float32 cast and one hz channel's collocated centre fields
         absorbed_items = [('absorbed power', 'absorbed-power temporaries (float64 + float32 + hz centre fields)',
                            (FLOAT64_BYTES + FLOAT32_BYTES + (2 * COMPLEX128_BYTES if n_hz_sources else 0)) * n_cells)]
+    tag = SOLVER_ITEM_PREFIX.format(role='linear')   # one channel's search at a time: the largest system
+    search_items = retune_items(
+        context, n_cells, (5 * COMPLEX128_CSR_ENTRY_BYTES + INT32_BYTES) * n_cells,
+        max(sum(size for label, size in part.run_items if not label.startswith((_CHANNEL_SOLUTION_ITEM, tag)))
+            for part in raw_parts))
     run_items = [store_item, *source_items, areas_item, *iteration_items, *adjoint_run]
-    transient_items = [density_item, *adjoint_transient, *absorbed_items]
+    transient_items = [density_item, *adjoint_transient, *absorbed_items, *search_items]
     estimate = combine(parts + [MemoryEstimate.from_items(items, run_items=run_items, transient_items=transient_items)])
     # the solve method's labels per step (the channels' FDFD items by what they hold: _channel_step_labels)
     labels = _channel_step_labels(raw_parts, parts)
-    labels['solve'].append(store_item[0])
+    labels['solve'] += [store_item[0]] + [HeldObject(label, until='solve') for _, label, _ in search_items]
     labels.update(
         sources=[label for label, _ in source_items] + [HeldObject(density_item[1], until='sources')],
         iterate=[HeldObject(label, until='iterate') for label, _ in iteration_items],
@@ -1759,10 +1770,11 @@ _DESCRIPTION = (
     'powers are absolute and per unit z length (2D SHG efficiency P_2w / P_w^2 in m/W). Each channel factorises its '
     'own operator (host SuperLU, MUMPS or PARDISO memory adds up per channel). Studies: nonlinear_frequency_domain '
     '(one snapshot per channel), optimization (design_region on the shared permittivity and, with design_response, the '
-    'strength of the media on its cells; poling_design for the domain signs of chi2 media; adjoint_objective on the '
-    'channels; pump_depleted needs newton with a chi3 medium). Output fields of the shown channel: phasors of both '
-    'polarisations (the other reads 0), nonlinear_polarization_abs |P_NL|, poling, carrier_density (0 without '
-    'carriers), eps_sensitivity (adjoint of the adjoint_objective features), design_density. Couplings: permittivity '
+    'strength of the media on its cells; poling_design for the domain signs of chi2 media; adjoint_objective and '
+    'intensity_objective on the channels; pump_depleted needs newton with a chi3 medium). Output fields of the shown '
+    'channel: phasors of both polarisations (the other reads 0), nonlinear_polarization_abs |P_NL|, poling, '
+    'carrier_density (0 without carriers), eps_sensitivity (adjoint of the adjoint_objective features), '
+    'design_density. Couplings: permittivity '
     'writers (thermo-optic) act on every channel; em_heat_joule reads the absorbed power of every channel (linear '
     'q_abs plus the exact TPA and free-carrier absorption, the same for picard and newton) into a background heat '
     'physics (solution feedback rounds); em_semiconductor_two_photon_generation hands the pairs of two-photon '

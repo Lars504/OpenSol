@@ -9,6 +9,7 @@ Each script prepends the repo root to `sys.path` (redundant after `pip install -
 `python examples/<folder>/<name>.py` (scripts exist in `em`, `mechanics`, `multiphysics` and `semiconductor` and as
 `headless_run.py`; the other folders hold model files only). The scripts run on the GPU (cupy), except
 `multiphysics/quantum_lumped_modes.py` (CPU, numpy and scipy only, no field solve),
+`em/shg_custom_design_loop.py` (CPU, prints only),
 `multiphysics/silicon_pn_modulator_eye.py` and `semiconductor/quantum_well_laser.py` (CPU, need scipy) and
 `mechanics/phononic_stub_resonator_ports.py` (3D tetrahedra, host sparse direct, needs scipy), and write their PNG
 figures to `<name>_out/` next to the script (git-ignored), whatever the working directory.
@@ -195,6 +196,7 @@ values and how far to trust them.
 | [em/silicon_double_bus_ring_circuit.py](em/silicon_double_bus_ring_circuit.py) | A complete ring filter from one simulated coupler: runs the half-ring coupler (3D FDTD `port_sweep`, a few minutes; `--reuse` reads the last run), joins its S matrix twice with `api.run_circuit` and compares resonance spacing and group index with a measured ring (30.0 nm, 4.18). Saves the through and drop spectra, the Touchstone files and the circuit files. Model: [em/silicon_ring_coupler_port_sweep_3d.json](em/silicon_ring_coupler_port_sweep_3d.json). |
 | [em/silicon_grating_coupler_3d.py](em/silicon_grating_coupler_3d.py) | How much light a silicon grating coupler puts into a fibre: runs the grating (3D FDTD, about 11 minutes estimated; `--coarse` for a first look, `--reuse` reads the last run), takes the complex field 1 um above the film and overlaps it with the tilted Gaussian mode of the fibre for all angles and positions. Prints the best angle, efficiency, bandwidth and where the rest of the light goes, next to published simulated losses of uniform gratings (3.6 to 4.7 dB); saves spectrum and alignment map. Model: [em/silicon_grating_coupler_3d.json](em/silicon_grating_coupler_3d.json). |
 | [em/fibre_supercontinuum.py](em/fibre_supercontinuum.py) | White light from a 50 fs pulse in 15 cm of photonic crystal fibre (Dudley, Genty and Coen 2006: 835 nm, 10 kW, nine orders of dispersion, Raman response, self-steepening) with `open_sol.circuit.NonlinearGuide` on the CPU, no model file. Prints soliton order, fission length, the phase-matched blue wave (616 nm by hand), the width of the spectrum and the photon balance; saves the spectrum along the fibre. Not run yet; its expected numbers are hand estimates. |
+| [em/shg_custom_design_loop.py](em/shg_custom_design_loop.py) | An optimisation loop of your own with `api.DesignLoop`: the second harmonic of the inverse-designed metasurface (template `shg_metasurface_optimization` on a coarse mesh) per hot spot of the pump in the film, an objective the script defines itself by its derivative with respect to the field. A few ascent steps, then the gradient against a finite difference (1.06883 and 1.06896). CPU, about 2 seconds. |
 
 ## Superfluid helium films (GUI model files, need scipy, cpu backend)
 
