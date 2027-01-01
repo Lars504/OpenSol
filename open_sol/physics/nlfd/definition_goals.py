@@ -19,24 +19,29 @@ NONLINEAR_OPTICS_GOALS = GoalTable(
           'the guide, each alone: two channels (`combination` 2 x pump) and `poling` of `chi2_medium` for a poled '
           'crystal. A pump that loses power needs `coupling_mode` `pump_depleted`, in 3D `nonlinear_mixing` instead '
           'of `harmonic_generation`.',
-          ('em/analytic_nlfd_qpm_sinc2', 'em/analytic_nlfd_shg_depleted_tanh', 'em/fem_shg_beam_envelope_3d')),
+          ('em/analytic_nlfd_qpm_sinc2', 'em/analytic_nlfd_shg_depleted_tanh', 'em/fem_shg_beam_envelope_3d'),
+          ('ridge_waveguide_second_harmonic', 'ridge_waveguide_modes', 'ppln_slab_shg')),
      Goal('shg_ring', 'Second harmonic in a ring resonator: which azimuthal order matches, threshold',
-          (GoalStep(('em_modes',), (MODE_ANALYSIS_STUDY, FREQUENCY_DOMAIN_STUDY), ('shg_overlap', 'loss_budget')),
+          (GoalStep(('em_modes',), (MODE_ANALYSIS_STUDY, FREQUENCY_DOMAIN_STUDY), 
+                    ('shg_overlap', 'ring_dispersion', 'loss_budget')),
            GoalStep(('em_fdfd_ez',), (EIGENFREQUENCY_STUDY,), ('nonlinear_mode_coupling', 'loss_budget'))),
           'Cross-section of the ring with its `bend_radius`; `ring_crystal` of `shg_overlap` says whether the crystal '
           'turns with the guide (c axis vertical) or stays `fixed` (c axis in the plane). Read `ring_order`, '
-          '`ring_mismatch` and `ring_efficiency`; `loss_budget` gives the linewidths. A ring or cavity drawn from '
-          'above needs two physics of the same kind, one per resonance: `nonlinear_mode_coupling` names the other in '
-          '`partner_physics` and gives `coupling_rate` and `threshold_power`.'),
+          '`ring_mismatch`, `ring_efficiency` and `ring_coupling`; `ring_dispersion` gives `fsr` and `d2`, `loss_budget` '
+          'the linewidths. A ring or cavity drawn from above needs two physics of the same kind, one per resonance: '
+          '`nonlinear_mode_coupling` names the other in `partner_physics` and gives `coupling_rate` and '
+          '`threshold_power`.', (), ('ring_resonator_modes',)),
      Goal('shg_metasurface', 'Second harmonic from a metasurface, grating or thin nonlinear film (2D unit cell)',
           (GoalStep(_PLANAR, (NONLINEAR_STUDY,),
-                    ('harmonic_channel', 'chi2_medium', 'surface_chi2', 'sheet_nonlinearity', 'line_source',
-                     'flux_monitor')),),
-          'One period with `periodic` faces, a `line_source` across it as the plane wave and a `flux_monitor` of the '
-          'harmonic channel on each side. The pump is set by the `amplitude` of its field. `surface_chi2` is for '
-          'metals, `sheet_nonlinearity` for 2D materials. In 3D a cell with periodic ports cannot generate harmonics '
-          'yet.',
-          ('em/analytic_nlfd_surface_chi2_grazing', 'em/analytic_nlfd_sheet_shg_thg')),
+                    ('harmonic_channel', 'chi2_medium', 'surface_chi2', 'sheet_nonlinearity', 'mode_source',
+                     'line_source', 'flux_monitor', 'mode_monitor')),),
+          'One period with `periodic` faces. A `mode_source` across the whole period launches a plane wave of a given '
+          '`power` (intensity x period), one way only; a `line_source` is set by the `amplitude` of its field and sends '
+          'light both ways. `flux_monitor` of the harmonic channel on each side gives the harmonic power, `mode_monitor` '
+          'there its share in each diffraction order. `surface_chi2` is for metals, `sheet_nonlinearity` for 2D '
+          'materials. In 3D a cell with periodic ports cannot generate harmonics yet.',
+          ('em/analytic_nlfd_surface_chi2_grazing', 'em/analytic_nlfd_sheet_shg_thg'),
+          ('second_harmonic_metasurface',)),
      Goal('shg_design', 'Find the shape or the poling that makes the most second harmonic (inverse design)',
           (GoalStep(_PLANAR, (OPTIMIZATION_STUDY,),
                     ('harmonic_channel', 'chi2_medium', 'line_source', 'adjoint_objective', 'design_region',
@@ -49,12 +54,15 @@ NONLINEAR_OPTICS_GOALS = GoalTable(
           (GoalStep(('em_fdfd_ez', 'heat'), (FREQUENCY_DOMAIN_STUDY,),
                     ('mode_source', 'mode_monitor', 'em_heat_joule', 'heat_em_thermo_optic',
                      'out_of_plane_convection')),
+           GoalStep(('heat', 'em_modes'), (MODE_ANALYSIS_STUDY,),
+                    ('thermal_impedance', 'heat_source', 'heat_em_thermo_optic')),
            GoalStep(('em_modes',), (MODE_ANALYSIS_STUDY, FREQUENCY_DOMAIN_STUDY), ('loss_budget',))),
-          'Seen from above. `em_heat_joule` heats with what the light loses in the material: only `sigma_e` and poles '
+          'First seen from above. `em_heat_joule` heats with what the light loses in the material: only `sigma_e` and poles '
           'count, not radiation, so set the absorption and not the whole measured loss. `heat_em_thermo_optic` moves '
           'the resonance with `dndT`; `out_of_plane_convection` stands for the oxide below. List the wavelengths from '
           'blue to red: each starts from the temperature of the one before, which gives the thermal triangle; the '
-          'other way round gives the other branch. `loss_budget` on the cross-section splits the linewidth into '
-          '`linewidth_absorption` and the rest.',
-          ('multiphysics/tfln_ring_thermo_optic',))),
+          'other way round gives the other branch. The cross-section gives the same numbers in seconds: '
+          '`thermal_impedance` the rise per watt and how fast it comes, the mode with and without `heat_source` the '
+          'shift. `loss_budget` splits the linewidth into `linewidth_absorption` and the rest.',
+          ('multiphysics/tfln_ring_thermo_optic',), ('ring_resonator_heating',))),
     ('harmonic', 'shg', 'nonlinear', 'poling', 'ring', 'metasurface'))

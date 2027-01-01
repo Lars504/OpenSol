@@ -38,6 +38,7 @@ from ..mode_dispersion import (RingDispersionMonitor, dispersion_lost_text, disp
 from ..index_sensitivity import IndexSensitivityMonitor, grid_wall_traces
 from ..mode_fields import GridModePoints
 from ..mode_follow import ModeFollow
+from ..mode_perturbation import IndexShiftMonitor
 from ..nonlinear_overlap import ShgOverlapMonitor
 from ..renderer import ModeRenderer
 from ..resonance_budget import guided_mode_budget
@@ -131,6 +132,10 @@ class _ModeStudyMixin(WavelengthRerun):
         self.total_solve_seconds = 0.0
         self.n_solves = 0
         self.n_modes_found = 0        # summed over every solve (work_counters)
+        # stationary / time_dependent studies (definition_mode_shift.SOLVED_ONCE_STUDIES; set by the definition): the
+        # first step() or coupled index solves the modes once; permittivity_writes counts the later index changes
+        self.solves_in_step = False
+        self.permittivity_writes = 0
 
     def set_follow_mode(self, number):
         """Follow mode `number` of the first solve by its field: it keeps that number in every later one (0: off)."""
@@ -174,11 +179,34 @@ class _ModeStudyMixin(WavelengthRerun):
         measurable here and mix a degenerate pair in another way)."""
         self.omega = self.setting_omega
         self.modes, self.mode_dispersions, self.guided = [], [], []
+        if self.solves_in_step:
+            self.solved_omega = None   # the new run solves its modes
         self._logged_messages.clear()
         for monitor in self.monitors:
             clear = getattr(monitor, 'clear', None)
             if clear is not None:
                 clear()
+
+    def step(self, t: float = None, dt: float = None):
+        """Stationary / time_dependent studies (solves_in_step): the one solve of the run, then the monitors that follow
+        the index; else nothing (the modes are solved by the mode_analysis / frequency_domain hooks)."""
+        if not self.solves_in_step:
+            return
+        self._solve_once_per_run()
+        for monitor in self.monitors:
+            follow = getattr(monitor, 'follow', None)
+            if follow is not None:
+                follow(t)
+
+    def _solve_once_per_run(self):
+        if self.solved_omega is None:
+            self._solve()
+
+    def _index_changes(self):
+        """Before a coupling writes a permittivity: the modes of this run are those of the index at its start."""
+        if self.solves_in_step:
+            self._solve_once_per_run()
+        self.permittivity_writes += 1
 
     def solve_harmonic(self, omega):
         """Solve at `omega` [rad/s] (frequency_domain study hook) and select mode_index."""
@@ -323,6 +351,11 @@ class _ModeStudyMixin(WavelengthRerun):
     def _follow_text(self) -> str:
         return '' if self.mode_follow is None else self.mode_follow.text()
 
+    def add_index_shift(self, mode_number=1):
+        """First-order index shift of mode `mode_number` by later permittivity changes
+        (mode_perturbation.IndexShiftMonitor)."""
+        return self._add_monitor(IndexShiftMonitor(self, mode_number))
+
     def _stencil_text(self) -> str:
         """' with the dispersion' / ' with the group index' / '' of the solve summary."""
         if self.dispersion_step is not None:
@@ -348,8 +381,8 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
     counts_undamped_poles = True   # index couplings: n0 with chi(omega) of the undamped poles (em.index_reference)
     # Attribute set of FDFDPhysics (domain, polarization, boundary_config, sources, monitors, dispersive_regions,
     # pec_cells, finalize_warnings, permittivity_arrays, enable_q_accum, solved_omega, n_solves), so placement,
-    # couplings and the Visualizer treat it alike. Every hook call re-solves (materials are read fresh); step never
-    # solves. Monitors follow record(physics) after every solve.
+    # couplings and the Visualizer treat it alike. Every hook call re-solves (materials are read fresh); step solves
+    # once, in studies without a hook of its own. Monitors follow record(physics) after every solve.
     # A LineBlockSolver as shifted_solver factors the shift-invert operators instead of host SuperLU: the solve's own
     # operators (omega and, with group_index, omega (1 +- step)) and, in a frequency_domain study
     # (plan_harmonic_frequencies), those of the next planned wavelengths, up to MAX_BATCH_WAVELENGTHS operators per
@@ -435,11 +468,6 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
     def prepare(self, domain):
         return
 
-    def step(self, t: float = None, dt: float = None):
-        """Nothing: modes are solved only by the mode_analysis / frequency_domain hooks (scripts: solve_modes() /
-        solve_harmonic(omega))."""
-        return
-
     def dt_limit(self) -> float:
         return math.inf
 
@@ -459,6 +487,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         eps_yy_update); the next solve reads it."""
         if name not in MODE_PERMITTIVITY_SLOTS:
             raise ValueError(f"ModePhysics accepts sources {', '.join(MODE_PERMITTIVITY_SLOTS)}; got '{name}'")
+        self._index_changes()
         xp = self.domain.xp
         xp.copyto(getattr(self.domain.materials, MODE_PERMITTIVITY_SLOTS[name]), xp.asarray(array, dtype=DTYPE))
         self._material_serial += 1
@@ -488,6 +517,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
             self.finalize_warnings.append(issue[1])
 
     def materials_changed(self, names) -> None:
+        self.permittivity_writes += 1
         self._material_serial += 1   # every solve reads the MaterialGrid afresh; a kept line-block batch is stale
 
     def renderer(self):

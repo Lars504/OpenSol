@@ -8,7 +8,7 @@ from ...core.kernels import twin
 from ..em.index_reference import in_plane_reference_indices, reference_index
 
 POCKELS_ARRAYS = {'eps_r_update': 'r_zz', 'eps_xx_update': 'r_xx', 'eps_yy_update': 'r_yy'}   # index slot -> r array
-# field_component -> electrostatics state field (E_z: the 3D solvers only)
+# field_component -> state field of the electrostatics or electric currents (E_z: the 3D solvers only)
 APPLIED_FIELDS = {'x': 'E_x', 'y': 'E_y', 'z': 'E_z'}
 # index slot -> (r_I1, r_I2) of the in-plane tensor row I (= solver.POCKELS_TENSOR_ARRAYS, optional arrays)
 POCKELS_TENSOR_ROWS = {'eps_xx_update': ('pockels_r11', 'pockels_r12'), 'eps_yy_update': ('pockels_r21', 'pockels_r22'),
@@ -64,8 +64,9 @@ _pockels_z_index_shift = twin('potential.pockels_z_index_shift', cp.ElementwiseK
 
 def make_pockels_transform(slot):
     """CouplingTerm transform (applied field E_k, electrostatics solver, EM solver) -> full-grid dn of index slot
-    `slot` from r_ii E_k and every allocated tensor column (the third only where the solver has E_z: 3D); ValueError
-    when the MaterialGrid has no r array (no electrostatics schema registered)."""
+    `slot` from r_ii E_k and every allocated tensor column (the third only where the solver has E_z: 3D); None
+    (nothing injected) when no material sets a coefficient (the electric current types allocate the r arrays only then;
+    validation warns)."""
     coefficient_name = POCKELS_ARRAYS[slot]
     tensor_names = POCKELS_TENSOR_ROWS[slot]
     z_name = POCKELS_Z_ROWS[slot]
@@ -74,8 +75,7 @@ def make_pockels_transform(slot):
         materials = electrostatics.domain.materials
         names = materials.property_names()
         if coefficient_name not in names:
-            raise ValueError(f"the Pockels transform needs the MaterialGrid array {coefficient_name}, which only an "
-                             'electrostatics physics registers')
+            return None
         n0 = reference_index(materials, slot)
         coefficient = getattr(materials, coefficient_name)
         in_plane, along_z = any(name in names for name in tensor_names), z_name in names

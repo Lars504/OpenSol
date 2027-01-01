@@ -43,7 +43,8 @@ DEFORMED_TYPES = (PDE_TYPE_NAME, GENERAL_PDE_TYPE_NAME, WEAK_PDE_TYPE_NAME, ELEC
 # material properties of electric_currents_transient whose elements may move but not deform (= the refusals of
 # PotentialTransientFEMPhysics._check_deformed_materials; its field-dependent eps_dc is judged there only)
 _RIGID_PROPERTIES = ('relaxation_delta_eps', 'debye_poles', 'lorentz_poles', 'eps_dc_loss', 'drude_tau', 'ferro_ps',
-                     'pyroelectric_x', 'pyroelectric_y', 'pyroelectric_z', 'seebeck')
+                     'pyroelectric_x', 'pyroelectric_y', 'pyroelectric_z', 'seebeck', 'photovoltaic_x',
+                     'photovoltaic_y', 'photovoltaic_z')
 _JOULE_COUPLINGS = ('currents_ac_heat_joule', 'currents_transient_heat_joule')   # = definitions_acdc
 _WEAK_BOUNDARY_FEATURE = 'weak_boundary'     # = physics.pde.definition_forms._BOUNDARY_FEATURE
 _RATE_NAME = re.compile(r'\b[uvw]t\b')       # first rates ut, vt, wt (= physics.pde time_derivative_names)

@@ -9,47 +9,47 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/app_state/: lines 77-130
 - open_sol/circuit/: lines 132-146
 - open_sol/core/: lines 148-237
-- open_sol/coupling/: lines 239-317
-- open_sol/fem/: lines 319-434
-- open_sol/gui/: lines 436-472
-- open_sol/io/: lines 474-483
-- open_sol/laser/: lines 485-492
-- open_sol/materials/: lines 494-563
-- open_sol/mesh_study/: lines 565-575
-- open_sol/method_compare/: lines 577-586
-- open_sol/model/: lines 588-753
-- open_sol/photonic_circuit/: lines 755-774
-- open_sol/photonic_link/: lines 776-790
-- open_sol/physics/: lines 792-796
-- open_sol/physics/acoustics/: lines 798-851
-- open_sol/physics/ale/: lines 853-859
-- open_sol/physics/em/: lines 861-1016
-- open_sol/physics/em/solvers/: lines 1018-1042
-- open_sol/physics/em3d/: lines 1044-1143
-- open_sol/physics/eme/: lines 1145-1166
-- open_sol/physics/fluid/: lines 1168-1199
-- open_sol/physics/heat/: lines 1201-1245
-- open_sol/physics/magnetic/: lines 1247-1413
-- open_sol/physics/mechanics/: lines 1415-1709
-- open_sol/physics/membrane/: lines 1711-1747
-- open_sol/physics/migration/: lines 1749-1757
-- open_sol/physics/moisture/: lines 1759-1767
-- open_sol/physics/nlfd/: lines 1769-1803
-- open_sol/physics/particles/: lines 1805-1813
-- open_sol/physics/pde/: lines 1815-1827
-- open_sol/physics/potential/: lines 1829-1922
-- open_sol/physics/semiconductor/: lines 1924-1996
-- open_sol/physics/species/: lines 1998-2007
-- open_sol/physics/superfluid/: lines 2009-2139
-- open_sol/plane_wave/: lines 2141-2147
-- open_sol/quantum/: lines 2149-2166
-- open_sol/quantum_well/: lines 2168-2175
-- open_sol/rcwa/: lines 2177-2186
-- open_sol/solvers/: lines 2188-2218
-- open_sol/thin_film/: lines 2220-2226
-- open_sol/times_report/: lines 2228-2236
-- open_sol/viz/: lines 2238-2257
-- open_sol/web/: lines 2259-2298
+- open_sol/coupling/: lines 239-318
+- open_sol/fem/: lines 320-435
+- open_sol/gui/: lines 437-473
+- open_sol/io/: lines 475-484
+- open_sol/laser/: lines 486-493
+- open_sol/materials/: lines 495-564
+- open_sol/mesh_study/: lines 566-576
+- open_sol/method_compare/: lines 578-587
+- open_sol/model/: lines 589-754
+- open_sol/photonic_circuit/: lines 756-775
+- open_sol/photonic_link/: lines 777-791
+- open_sol/physics/: lines 793-797
+- open_sol/physics/acoustics/: lines 799-852
+- open_sol/physics/ale/: lines 854-860
+- open_sol/physics/em/: lines 862-1020
+- open_sol/physics/em/solvers/: lines 1022-1046
+- open_sol/physics/em3d/: lines 1048-1147
+- open_sol/physics/eme/: lines 1149-1170
+- open_sol/physics/fluid/: lines 1172-1203
+- open_sol/physics/heat/: lines 1205-1249
+- open_sol/physics/magnetic/: lines 1251-1417
+- open_sol/physics/mechanics/: lines 1419-1713
+- open_sol/physics/membrane/: lines 1715-1751
+- open_sol/physics/migration/: lines 1753-1761
+- open_sol/physics/moisture/: lines 1763-1771
+- open_sol/physics/nlfd/: lines 1773-1808
+- open_sol/physics/particles/: lines 1810-1818
+- open_sol/physics/pde/: lines 1820-1832
+- open_sol/physics/potential/: lines 1834-1929
+- open_sol/physics/semiconductor/: lines 1931-2003
+- open_sol/physics/species/: lines 2005-2014
+- open_sol/physics/superfluid/: lines 2016-2146
+- open_sol/plane_wave/: lines 2148-2154
+- open_sol/quantum/: lines 2156-2173
+- open_sol/quantum_well/: lines 2175-2182
+- open_sol/rcwa/: lines 2184-2193
+- open_sol/solvers/: lines 2195-2225
+- open_sol/thin_film/: lines 2227-2233
+- open_sol/times_report/: lines 2235-2243
+- open_sol/viz/: lines 2245-2264
+- open_sol/web/: lines 2266-2305
 
 ## open_sol/
 
@@ -261,6 +261,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definitions_membrane.py`: Coupling type solid_mechanics -> membrane: solid_membrane_tension, the relaxed plane-stress film stress times its thickness (N_ij = h sigma_ij per element) overwriting the membrane's coupled tension slots; discovered and registered by ...
 - `definitions_mhd.py`: Magnetohydrodynamic coupling types in the inductionless (low magnetic Reynolds number) approximation between a flow (laminar_flow in 2D, fluid_flow_3d in 3D) and electric_currents (flow_currents_motional_emf, currents_flow_lorentz_force); ...
 - `definitions_migration.py`: Coupling types of electromigration: currents_migration_wind (electric field of electric_currents), heat_migration_temperature (temperature and its gradient of heat) and solid_migration_stress (hydrostatic stress of a solid as the start ...
+- `definitions_mode_light.py`: Coupling type em_modes_currents_light: the light of a waveguide mode at a given power -> the light_intensity of the electric currents (photovoltaic current, photoconductivity); discovered and registered by definitions.register
 - `definitions_moisture.py`: Coupling types of dissolved water: heat_moisture_temperature (heat T into moisture_transport) and moisture_solid_swelling (the free strain beta C of moisture_transport into a solid); discovered and registered by definitions.register.
 - `definitions_phase_change.py`: Coupling type heat -> EM: heat_em_phase_change, the heat temperature history driving the phase_change_medium features (physics/em/phase_change.py) of an in-plane EM physics; discovered and registered by definitions.register.
 - `definitions_piezo.py`: Coupling type electrostatics_acoustics_piezo (piezoelectric drive: the electrostatics E into the elastic_waves electric_field_x / _y slots; two-way by default: the bound charge of the strain back into the electrostatics, re-solved inside ...
@@ -888,6 +889,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_feature_validation.py`: CPU-only feature validation of the 2D EM types (placement on the MeshEstimate as the runtime looks cells up: lines, boxes, wall-pinned rows, mode lines, TFSF / mode-source interfaces, source media); physics validation: definition_common.
 - `definition_harmonic_fdtd.py`: Validation of em_fdtd_ez / _hz in a frequency_domain study (harmonic FDTD, harmonic_fdtd.py): one shared pulsed waveform, study wavelengths inside its band (accumulator memory: memory_estimates, E8).
 - `definition_material_fit.py`: Validation of the 'nk_fit' dispersion entries (A7): each material's fit as an Issue and the model's optical band against its fit range (CPU; the fits are cached in materials.fitted_library_poles).
+- `definition_mode_shift.py`: em_modes beside a model that evolves (stationary and time_dependent studies, SOLVED_ONCE_STUDIES): the index_shift feature, the first-order index change of a mode by the couplings' permittivity changes, and the rules of such a run.
 - `definition_modes.py`: Model definition of 'em_modes' (full-vector cross-section modes: settings, material vocabulary, mode table / dispersion features) on definition_common, with its templates and self-tests; definition.register calls register.
 - `definition_nonlinear.py`: C5 model features of the FDTD types em_fdtd_ez / _hz: 'nonlinear_medium' (chi2 with poling, Kerr, two-photon absorption and TPA free carriers; solvers/fdtd_nonlinear) and 'gain_medium' (four-level gain; solvers/fdtd_gain) on the selected ...
 - `definition_phase_change.py`: C5 model feature 'phase_change_medium' of the in-plane EM types (em_fdtd_* / em_fdfd_*): a crystallinity state (physics/em/phase_change.py) whose mixed amorphous / crystalline permittivity replaces eps / sigma_e on the selected cells, ...
@@ -896,6 +898,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_resonance.py`: EM resonance_monitor (A6) over the shared row of model.definition_resonance: the ResonanceProbe declarations of the FDTD EM types (em_fdtd_ez / _hz here, em_fdtd_3d through em_resonance_probe), the EM source pulse ends, and register() for ...
 - `definition_sparameters.py`: Model feature 'sparameters' of the mode-port EM types (em_fdfd_ez / _hz, em_fdtd_ez / _hz, em_fdfd_bor, em_fdtd_bor): the S-matrix column of the one mode_source over the named mode_monitor ports, or (the 2D Cartesian types, no source_port) ...
 - `definition_sphere.py`: Model definition of 'em_fdfd_sphere' (spherically symmetric FDFD: the radial equation of each multipole term on a spherical (r, theta) or 1D spherical domain, exact outgoing-wave boundary; spherical_multipoles, solvers/fdfd_sphere) with ...
+- `device_templates.py`: Templates of photonic devices drawn as a cross-section (em_modes): a ridge waveguide, its second harmonic, a ring resonator and the heating of a ring by the light it absorbs; every dimension is a model parameter.
 - `dispersion.py`: Complex permittivity eps(omega) of the FDTD material arrays in the exp(+j omega t) convention (lossy: Im < 0), one component at a time; H_z face values come from yee_grid.face_average of eps, sigma_e and the mask weights.
 - `effective_index.py`: Effective-index (2.5D) collapse of a vertical layer stack (B4): the guided mode of the stack, solved by the A3 slab mode solver on a fine 1D grid across the layers, gives n_eff; a 2D top view then uses eps = n_eff^2
 - `eigenfrequency.py`: A6 eigenfrequency solve of an assembled FDFD system (host numpy / scipy; with an own cuDSS factor the operator applications and the Krylov-Schur basis run on the GPU, cupy inside the solver): shift-invert Arnoldi about the target omega; ...
@@ -928,6 +931,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mode_dispersion.py`: Group-velocity dispersion of cross-section modes (em_modes setting 'dispersion'): the five-point frequency stencil omega (1 + s h), s = -2..2, of each mode followed by overlap, the coefficients n_group, beta2, D and beta3 it gives, the ...
 - `mode_fields.py`: Complex fields of em_modes modes at points that carry their integration weights, on grids (cell centres) and triangles (quadrature points): one read for overlap integrals, the nonlinear overlap and Results.mode_fields.
 - `mode_methods.py`: Solve methods (core.solve_method) of the cross-section mode and conical physics: em_modes on tensor and triangle meshes (mode_analysis, frequency_domain) and em_fdfd_conical (driven solves, resonance search), built by their memory ...
+- `mode_perturbation.py`: What a solved em_modes mode does to, and feels from, the cells of its cross-section: its light intensity per cell (em_modes_currents_light) and its first-order index change by a change of the permittivity (feature index_shift), on grids ...
 - `mode_ports.py`: Slab-mode ports of the 2D FDTD engines (A3): port-line extraction for slab_modes, the one-sided TFSF ModeSource and the ModeMonitor; ModePortSetup.apply(engine, materials) solves a port's modes (finalize or the first step) and re-solves ...
 - `monitors.py`: Field probes, DFT monitors, flux monitors, and NF2FF for 2D FDTD; the near-to-far transform of the box face phasors (near_to_far_pattern) is shared with the FDFD HarmonicNearToFar.
 - `nonlinear_coupling.py`: Vacuum coupling rates between solved optical resonances of 2D FDFD physics (em_fdfd_ez / _hz, tensor grids): chi2 parametric rates (degenerate and non-degenerate), Kerr self-, cross-phase and four-wave-mixing rates per photon, and the ...
@@ -1780,6 +1784,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_raman.py`: Raman response of the chi3_medium feature of em_fdfd_nonlinear: its params, the split of the given chi(3) into an instantaneous and a delayed part, and its validation (imported by definition.py; the physics is in raman.py).
 - `definition_sheets.py`: Model features of the NLFD-chi nonlinear sheets: surface_chi2 (isotropic-surface chi_s(2) on the interface of a domain selection) and sheet_nonlinearity (2D-material chi_s(2) / sigma(3) on an axis-aligned line), their validation, memory ...
 - `design.py`: Design variables of the nonlinear media (optimization study): chi(2) / chi(3) media whose strength follows the density of the design regions on their cells, and poling regions whose density is the domain sign of chi(2) media.
+- `device_templates.py`: Template of an etched second-harmonic metasurface: one period of ridges in a nonlinear film under a plane wave, every dimension a model parameter.
 - `iteration.py`: Solve schedules of the NLFD-chi channels: the undepleted rank-ordered cascade, the pump-depleted block Gauss-Seidel fixed point with under-relaxation, Anderson acceleration and source continuation, and the pump-depleted Newton-Krylov solve ...
 - `media.py`: Device bulk media of the NLFD-chi solver: one chi(n) tensor in model axes on the bounding box of its selection, times a per-cell factor (chi(2) poling sign +1 / -1; chi(3) n0^2 of the n2 / beta conversion or 1; 0 outside), plus the ...
 - `media_params.py`: Params and tensor forms shared by the chi2_medium / chi3_medium features of em_fdfd_nonlinear and em_fdfd_3d (tetrahedra): the crystal classes with 'material' (library data) and their labels, the component table of a general chi(3) and the ...
@@ -1845,6 +1850,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_hall.py`: Features hall_effect and anisotropic_magnetoresistance of electric_currents (law, signs and spaces: hall.py): Params, application, validation, slot text and estimates.
 - `definition_line_parameters.py`: Model layer of the 'line_parameters' feature of electric_currents_ac (no cupy): R, L, G and C per length of coupled lines over frequency from one cross-section (line_parameters.LineProblem), their modes, the S parameters of a length and ...
 - `definition_matrices.py`: Terminal-matrix features of the potential physics (model layer, no cupy): the 'admittance_matrix' FeatureType of electric_currents_ac (the Maxwell admittance Y = G + j omega C of every terminal, the impedance Z = Y^-1 when a ground exists, ...
+- `definition_photovoltaic.py`: Model-layer pieces of impressed currents and light (photovoltaic.py) shared by the definitions of electric_currents and electric_currents_transient: the material properties, the slot text, the impressed_current and light_intensity ...
 - `definition_pyroelectric.py`: Model-layer pieces of the pyroelectric polarisation P = p dT (pyroelectric.py) shared by the definitions of electrostatics and electric_currents_transient: the slot texts, the temperature_change features, the material validation, the ...
 - `definition_shells.py`: The 'current_shell' feature of electric_currents, electrostatics, electric_currents_ac and electric_currents_transient on triangles and tetrahedra: a thin conducting / dielectric shell (or a stack of layers) on the selected boundaries ...
 - `definition_terminals.py`: Terminal features of electric_currents / electrostatics (model layer, no cupy; definition.py wires them in): the drive choice of the voltage / terminal features (voltage | floating | charge in electrostatics, voltage | floating | current ...
@@ -1875,6 +1881,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mhd.py`: Motional currents of the inductionless (low magnetic Reynolds number) MHD couplings on the electric_currents solvers: the 'motional_drive' slot (u x B and B), its EMF as a drive of the potential solve, the Lorentz force density J x B and ...
 - `moving_geometry.py`: Moving mesh of electric_currents_ac and electric_currents_transient on element meshes (moving_mesh_deformation): MovingMeshHost, the shared part of PotentialACFEMPhysics and PotentialTransientFEMPhysics, and ElementStretch, how elements ...
 - `open_boundaries.py`: Open boundaries of the potential types on element meshes: the 'infinite_elements' and 'periodic_condition' features of electrostatics / electric_currents (triangles and tetrahedra; infinite_elements also a 'cartesian' frame of planar ...
+- `photovoltaic.py`: Impressed volume currents and the effect of light on a crystal's currents, on the element meshes of electric_currents (solver_fem.py) and electric_currents_transient (solver_transient_fem.py): J = (sigma_dc + s I) E + dD/dt + J_0 + b I, ...
 - `piezoresistive.py`: Piezoresistivity of electric_currents on element meshes: the relative resistivity change tensor Delta of a solid's stress / strain (the transform of coupling solid_currents_piezoresistive) and the conductivity it leaves.
 - `pockels.py`: Pockels (linear electro-optic) index shift of the electrostatics_em_pockels coupling: dn_ii = -1/2 n0_ii^3 (r_ii E_k + r_i1 E_x + r_i2 E_y) per E13 index slot of the EM target (the tensor terms when allocated), n0 from index_reference; 3D ...
 - `pyroelectric.py`: Pyroelectric polarisation of the electric physics: P = p dT per element, p [C/(m^2 K)] the material vector pyroelectric_x / _y / _z on the model axes (r, z on an axisymmetric mesh: x is r, y is z) and dT = T - T_ref [K] from the ...

@@ -396,6 +396,8 @@ class PhysicsType:
     # inject_source slot name -> (unit, meaning) shown by describe; iterates / joins / `in` as the names, in order
     source_slots: dict = field(default_factory=dict)
     supported_studies: tuple = ()      # 'time_dependent', 'stationary', 'frequency_domain', 'mode_analysis'
+    # studies it also joins without a study hook of its own: solved once, in its first step(), at the start of the run
+    solved_once_studies: tuple = ()
     default_study: dict = field(default_factory=dict)   # StudySpec fields applied when it is the first physics
     uses_dispersion: bool = False
     # frequency-domain EM type: index couplings take n0 = sqrt(eps + chi(omega) of the undamped poles) (its solver's
@@ -987,12 +989,14 @@ class GoalStep:
 
 @dataclass(frozen=True)
 class Goal:
-    """A row of a GoalTable: what is wanted -> steps, text (what to read, what limits it) and example models."""
+    """A row of a GoalTable: what is wanted -> steps, text (what to read, what limits it), example models
+    and templates."""
     name: str                 # identifier: describe goals.<name>
     label: str                # what is wanted, in the words one would search for
     steps: tuple              # GoalSteps, in the order they are run
     text: str                 # names of features, settings, columns in `backticks`: model.describe_goals checks them
     examples: tuple = ()      # '<folder>/<file stem>' below examples/
+    templates: tuple = ()     # keys of register_template: models to start from
 
 
 @dataclass(frozen=True)

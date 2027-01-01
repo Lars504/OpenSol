@@ -3293,6 +3293,7 @@ def _physics_entry(physics_type, shared_features):
         'name': physics_type.name, 'label': physics_type.label, 'description': physics_type.description,
         'default_instance_name': physics_type.default_instance_name,
         'supported_studies': list(physics_type.supported_studies),
+        'solved_once_studies': list(physics_type.solved_once_studies),
         'default_study': _plain(physics_type.default_study),
         'backends': list(physics_type.backends),
         'grids': list(physics_type.grids),
@@ -3737,7 +3738,9 @@ def _physics_blocks(entry, shared):
     own = [key for key in entry['features'] if key not in automatic]
     blocks = [[f"## Physics type `{name}` - {entry['label']}"], _text_lines(entry['description'], shared),
               [f"- Default instance name `{entry['default_instance_name']}`; studies "
-               f"{_names_text(entry['supported_studies'])} (default {_value_text(entry['default_study'])})",
+               f"{_names_text(entry['supported_studies'])} (default {_value_text(entry['default_study'])})"
+               + (f"; solved once at the start of {_names_text(entry['solved_once_studies'])}"
+                  if entry['solved_once_studies'] else ''),
                f"- Backends {_names_text(entry['backends'])}; mesh kinds {_names_text(entry['grids'])}; refinement "
                f"indicator fields {_names_text(entry['indicator_fields'])}; dispersion poles "
                f"{'used' if entry['uses_dispersion'] else 'not used'}",
