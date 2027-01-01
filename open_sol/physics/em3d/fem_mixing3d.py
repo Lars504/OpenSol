@@ -551,7 +551,7 @@ class NonlinearMixing3D:
             if record.converged:
                 return record, restarted
             failure = (f'{record.method} stopped after {record.sweeps} sweeps at a relative change '
-                       f'{record.residual:.3g} > tolerance {record.tolerance:g}')
+                       f'{record.residual:.3g} > tolerance {record.tolerance:g} ({record.stop_reason})')
         text = (f"nonlinear mixing '{self.label}' at pump power {self.powers[number]:.6g} W: {failure}"
                 f"{' (also after a cold restart)' if number > 0 else ''}; try method 'newton', relaxation < 1, a finer "
                 'power_sweep (natural continuation) or more max_iterations')

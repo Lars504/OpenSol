@@ -10,7 +10,7 @@ from ..core.constants import DTYPE, FACES_3D, TRIANGLE_MESH
 from ..viz.display_reduce import default_reduction, pixel_reduction, point_bins, reduce_points_into
 from .definition_helpers import TRIANGLE_FIELD_PIXELS
 from .field_access import SHARP_TURN, ElementAccess, evaluated_points as _evaluated, mode_volume_ratio, outline_void
-from .field_data import FieldData
+from .field_data import ElementValues, FieldData
 from .interface_sampling import interface_selection
 
 KEPT_RASTERS = 4   # raster / window point sets kept per access (oldest dropped)
@@ -34,6 +34,7 @@ class TriangleAccess(ElementAccess):
         super().__init__(view)
         self._display_triangulations = {}   # (id(mesh), order) -> read-only (nodes, triangles) shared by every FieldData
         self._active_triangles = {}   # as _display_triangulations -> (element mask, read-only bool per triangle)
+        self._element_grids = {}   # (id(mesh), order, elements) -> (elements, dofs rows, weights, centroids, areas)
         self._wall_points = []   # (LocatedPoints, void elements, those of _located_outside), newest last
         self._raster_points = {}   # (n_u, n_v) -> read-only (n_u n_v, 2) pixel centres of field() / display_field()
         self._window_points = {}   # (x centres, y centres bytes) -> read-only window centres of values_on_window
@@ -123,6 +124,7 @@ class TriangleAccess(ElementAccess):
                 self._raster_points.pop(next(iter(self._raster_points)))
         location = self._located_outside(renderer, component, dofs, points)
         values = fem_evaluate(dofs, coefficients, points, location=location).reshape(n_u, n_v)
+        elements = self._element_means(renderer, component, dofs, coefficients)
         triangulation = active = None
         if dofs.order > 0:   # node values = the coefficients: locating the nodes of a graded mesh took seconds
             dofs, coefficients = self.fem_field(renderer, component, drawn=True)
@@ -139,7 +141,8 @@ class TriangleAccess(ElementAccess):
         info = self.field_info(physics, component)
         field_data = FieldData(physics, component, np.ascontiguousarray(values, dtype=np.float32),
                                (x_min, x_max, y_min, y_max), info, self.view.time, renderer.time_label(),
-                               mesh=self.domain.mesh_name, triangulation=triangulation, active_triangles=active)
+                               mesh=self.domain.mesh_name, triangulation=triangulation, active_triangles=active,
+                               elements=elements)
         if mode is None:
             return field_data
         reduced, reduction = self._node_reduced(values, dofs, coefficients, triangulation, (n_u, n_v), mode,
@@ -157,15 +160,49 @@ class TriangleAccess(ElementAccess):
         rows = rows[rows >= 0]
         return coefficients[dofs.element_dofs[rows]], lambda row: dofs.dof_points()[dofs.element_dofs[rows[row]]]
 
-    def _active_of(self, renderer, component, dofs, key):
-        """FieldData.active_triangles of a display triangulation (kept under its key while the elements stay): the
-        renderer's field_elements within the elements of the field's own dof map; None: not known."""
+    def _element_means(self, renderer, component, dofs, coefficients):
+        """FieldData.elements: the mean of the FE field over each window element that holds it (degree-4 rule, as the
+        derived values), from the element's own coefficients."""
+        mesh = dofs.mesh
+        held, _known = self._present_elements(renderer, component, dofs)
+        held = held & (np.asarray(mesh.pml_faces) == 0)
+        key = (id(mesh), dofs.order, dofs.geometry_order, np.packbits(held).tobytes())
+        grid = self._element_grids.get(key)
+        if grid is None:
+            from ..fem.elements import element_geometry, lagrange_values
+            from ..fem.quadrature import triangle_rule
+            rule, elements = triangle_rule(4), np.flatnonzero(held)
+            geometry = element_geometry(mesh, elements, rule.points, 2)
+            weights = rule.weights[None, :] * geometry.determinant   # (m, points)
+            areas = weights.sum(axis=1)
+            weights /= areas[:, None]
+            centroids = np.einsum('mq,mqc->mc', weights, geometry.points)
+            for array in (areas, centroids):
+                array.setflags(write=False)
+            grid = self._element_grids[key] = (elements, weights @ lagrange_values(dofs.order, rule.points), centroids,
+                                               areas)
+            while len(self._element_grids) > KEPT_RASTERS:
+                self._element_grids.pop(next(iter(self._element_grids)))
+        elements, weights, centroids, areas = grid
+        local = coefficients[dofs.element_dofs[np.asarray(dofs.element_position)[elements]]]
+        return ElementValues(np.einsum('mn,mn->m', weights, local).astype(np.float32), centroids, areas)
+
+    def _present_elements(self, renderer, component, dofs):
+        """(bool per element: the field is there, False when nothing tells): the renderer's field_elements within the
+        elements of the field's own dof map."""
         read = getattr(renderer, 'field_elements', None)
         elements = None if read is None else read(component)
         covered = np.asarray(dofs.element_position) >= 0
-        if elements is None and covered.all():
+        if elements is None:
+            return covered, not covered.all()
+        return covered & np.asarray(elements, dtype=bool), True
+
+    def _active_of(self, renderer, component, dofs, key):
+        """FieldData.active_triangles of a display triangulation (kept under its key while the elements stay); None:
+        not known."""
+        elements, known = self._present_elements(renderer, component, dofs)
+        if not known:
             return None
-        elements = covered if elements is None else covered & np.asarray(elements, dtype=bool)
         kept = self._active_triangles.get(key)
         if kept is None or not np.array_equal(kept[0], elements):
             active = np.tile(elements, 1 if dofs.order == 1 else 4)   # the order of fem.sampling.display_triangulation

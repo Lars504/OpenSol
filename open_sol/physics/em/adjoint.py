@@ -144,6 +144,7 @@ class EpsSensitivity:
     # L-BFGS-B builds its curvature pairs from differences of successive gradients (nearly equal late in a run), where
     # float32 rounding is noise rather than the adjoint's smooth model error; and the cache is not at the device peak
     # (alive in the adjoint phase beside its complex128 temporaries, dropped before the next factorisation)
+    # with a design region that writes its loss also sigma_e -> dJ/d sigma_e per cell (loss_gradient)
     cell_gradients: dict
     density: object          # float32 (nx, ny) dJ/d eps_r per cell area [W/m^3] (hz: eps_xx + eps_yy terms)
     off_diagonal_density: object = None   # hz: float32 (nx, ny) dJ/d eps_xy per cell area [W/m^3]; else None
@@ -271,10 +272,22 @@ def _assembled_xy_cells(physics, wall_rows, shape):
     return kept
 
 
+def loss_is_designed(materials) -> bool:
+    """True when a design region writes sigma_e of this MaterialGrid: the sensitivities then hold dJ/d sigma_e too."""
+    return materials.loss_designed
+
+
+def loss_gradient(cotangent, omega):
+    """dJ/d sigma_e [W/m per S/m] of a complex cell cotangent c, dJ = 2 Re(c d eps), with eps = eps' - j sigma_e /
+    (omega eps0)."""
+    return (2.0 / (omega * EPS0)) * cotangent.imag
+
+
 def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face_cotangents=None,
                            off_diagonal=False):
     """{array: float64 (nx, ny) dJ/d eps} = -2 Re(lam^T dA u) for the adjoint lam (nx, ny); hz options: face_currents
-    whose rhs W J is differentiated, face_cotangents of face fields (dt at fixed u), off_diagonal adds 'eps_xy'."""
+    whose rhs W J is differentiated, face_cotangents of face fields (dt at fixed u), off_diagonal adds 'eps_xy'; a
+    designed loss adds 'sigma_e' (subpixel deltas average the real eps and the poles only: no part of it)."""
     system = physics.system
     grid = physics.domain.grid
     shape = (grid.nx, grid.ny)
@@ -282,13 +295,14 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
     for axis, outer, _, _, _ in wall_rows:
         cell_row(forward, axis, outer)[...] = 0
     smoothing = physics.subpixel_smoothing
+    with_loss = loss_is_designed(physics.domain.materials)
     if system.polarization == 'ez':
         cotangent = (-(system.omega / C0) ** 2) * (adjoint * forward)
         gradient = 2.0 * cotangent.real
         if smoothing is not None:   # the interface cells hold the averaged eps of their two materials' cells
             gradient += 2.0 * smoothing.delta_transpose('cells', cotangent, physics.domain.materials,
                                                         system.omega).real
-        return {'eps_r': gradient}
+        return {'eps_r': gradient, **({'sigma_e': loss_gradient(cotangent, system.omega)} if with_loss else {})}
     image_signs = physics.domain.xp.zeros(shape, dtype=np.complex128)
     for axis, outer, _, _, sign in wall_rows:
         cell_row(image_signs, axis, outer)[...] = sign
@@ -336,7 +350,10 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
             cotangent_pieces.append((None if scaled_cotangent is None else -scaled_cotangent, full_curls[index]))
     along_xx, along_yy = along_cotangents
     if not coupled:
-        return _with_smoothing({'eps_xx': 2.0 * along_xx.real, 'eps_yy': 2.0 * along_yy.real}, smoothing_parts)
+        gradients = {'eps_xx': 2.0 * along_xx.real, 'eps_yy': 2.0 * along_yy.real}
+        if with_loss:
+            gradients['sigma_e'] = loss_gradient(along_xx + along_yy, system.omega)
+        return _with_smoothing(gradients, smoothing_parts)
     # dJ = -2 Re(lam^T dA u) holds +2 Re((D_e^T lam)^T dX curl); t holds -scale dX c': pair p and q of each X
     x_from_y_pairs = [(residual_pieces[1][0], residual_pieces[0][1])]
     y_from_x_pairs = [(residual_pieces[0][0], residual_pieces[1][1])]
@@ -353,7 +370,7 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
     gyration = system.cell_gyration
     if eps_xy is None and gyration is None:
         # eps_xy = g = 0: the diagonal terms decouple, d eta_xy / d eps_xy = d eta_yx / d eps_xy = -1 / (eps_xx eps_yy)
-        gradients = {'eps_xx': 2.0 * along_xx.real, 'eps_yy': 2.0 * along_yy.real}
+        cotangent_xx, cotangent_yy = along_xx, along_yy
         xy_cotangent = -(cotangent_xy + cotangent_yx) / (eps_xx * eps_yy)
     else:
         # entries c+ = eps_xy + j g (eta_xy = -c+ / det), c- = eps_xy - j g, q = c+ c- = eps_xy^2 + g^2, det = eps_xx
@@ -364,13 +381,16 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
         determinant_squared = determinant * determinant
         # d eta_xy / d eps_xx = c+ eps_yy / det^2 (eta_yx alike with c-)
         eta_share = (cotangent_xy * xy_entry + cotangent_yx * yx_entry) / determinant_squared
-        gradients = {'eps_xx': 2.0 * (along_xx + along_yy * product / (eps_xx * eps_xx) + eta_share * eps_yy).real,
-                     'eps_yy': 2.0 * (along_yy + along_xx * product / (eps_yy * eps_yy) + eta_share * eps_xx).real}
+        cotangent_xx = along_xx + along_yy * product / (eps_xx * eps_xx) + eta_share * eps_yy
+        cotangent_yy = along_yy + along_xx * product / (eps_yy * eps_yy) + eta_share * eps_xx
         real_xy = 0.0 if eps_xy is None else eps_xy   # dq / d eps_xy = 2 eps_xy
         xy_cotangent = (-2.0 * real_xy * (along_xx / eps_yy + along_yy / eps_xx)
                         - (cotangent_xy * (determinant + 2.0 * real_xy * xy_entry)
                            + cotangent_yx * (determinant + 2.0 * real_xy * yx_entry)) / determinant_squared)
         del xy_entry, yx_entry, product, determinant, determinant_squared, eta_share
+    gradients = {'eps_xx': 2.0 * cotangent_xx.real, 'eps_yy': 2.0 * cotangent_yy.real}
+    if with_loss:
+        gradients['sigma_e'] = loss_gradient(cotangent_xx + cotangent_yy, system.omega)
     if off_diagonal:
         gradients['eps_xy'] = 2.0 * xy_cotangent.real * _assembled_xy_cells(physics, wall_rows, shape)
     return _with_smoothing(gradients, smoothing_parts)
@@ -384,10 +404,10 @@ def _with_smoothing(gradients, smoothing_parts):
 
 
 def sensitivity_density(domain, gradients):
-    """float32 (nx, ny) sum of the cell gradients per cell area [W/m^3] (the eps_sensitivity field)."""
+    """float32 (nx, ny) sum of the cell permittivity gradients per cell area [W/m^3] (the eps_sensitivity field)."""
     widths_x, widths_y = domain.cell_widths()
     cell_areas = domain.xp.asarray(np.outer(widths_x, widths_y))
-    return (sum(gradients.values()) / cell_areas).astype(DTYPE)
+    return (sum(values for name, values in gradients.items() if name != 'sigma_e') / cell_areas).astype(DTYPE)
 
 
 def _summed_face_currents(physics):
@@ -401,6 +421,11 @@ def _summed_face_currents(physics):
             if part is not None:
                 totals[index] = part if totals[index] is None else totals[index] + part
     return None if all(part is None for part in totals) else tuple(totals)
+
+
+def gradient_arrays(physics) -> tuple:
+    """Names of the cell_gradients of a 2D FDFD sensitivity (an FDFDPhysics or NLFD physics)."""
+    return (*physics.permittivity_arrays, *(('sigma_e',) if loss_is_designed(physics.domain.materials) else ()))
 
 
 def eps_sensitivity(physics, wall_rows) -> EpsSensitivity:
@@ -417,7 +442,7 @@ def eps_sensitivity(physics, wall_rows) -> EpsSensitivity:
     total, cell_part, face_parts, weighted = objective_cotangents(physics)
     if not weighted:
         return EpsSensitivity(total, float(system.omega), {name: xp.zeros(shape, dtype=xp.float64)
-                                                           for name in physics.permittivity_arrays},
+                                                           for name in gradient_arrays(physics)},
                               xp.zeros(shape, dtype=DTYPE), xp.zeros(shape, dtype=DTYPE) if hz else None)
     source = adjoint_source(physics, cell_part, face_parts, wall_rows)
     del cell_part

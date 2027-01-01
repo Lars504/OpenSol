@@ -33,7 +33,7 @@ from ...core.backend import array_module_of
 from ...core.constants import EPS0, HBAR, MU0
 from ...core.model_check import model_check_of
 from ..em.adjoint import (EpsSensitivity, _summed_face_currents, adjoint_source, objective_cotangents,
-                          permittivity_gradients, sensitivity_density)
+                          gradient_arrays, permittivity_gradients, sensitivity_density)
 from ..em.harmonic import face_mean_at_centres
 from ..em.yee_grid import cell_row
 from .iteration import _scale_blocks, block_norms, real_gmres
@@ -307,7 +307,7 @@ def cascade_sensitivity(nonlinear_physics):
         return EpsSensitivity(0.0, None, {}, xp.zeros(shape, dtype=xp.float32))
     objectives = [objective_cotangents(physics) for physics in nl.channel_physics]
     total = sum(entry[0] for entry in objectives)
-    gradients = {name: xp.zeros(shape, dtype=xp.float64) for name in nl.permittivity_arrays}
+    gradients = {name: xp.zeros(shape, dtype=xp.float64) for name in gradient_arrays(nl)}
     if not any(entry[3] for entry in objectives):
         return EpsSensitivity(total, reference_omega, gradients, xp.zeros(shape, dtype=xp.float32))
     _check_differentiable(nl)

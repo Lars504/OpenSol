@@ -238,7 +238,8 @@ def search_beside(search, matvec, first, start_vectors):
 
 class AnswerSearch(NamedTuple):
     """What search_answer found: every pair at the tolerance that is not outside (the caller ranks and cuts them), the
-    pairs thrown away, applications, whether every search settled, pairs at the tolerance, pairs asked for."""
+    pairs thrown away, applications, whether every search settled, pairs at the tolerance, pairs asked for, the
+    smallest |theta| among those (every pair above it was seen)."""
     theta: np.ndarray
     vectors: np.ndarray
     n_outside: int
@@ -246,6 +247,7 @@ class AnswerSearch(NamedTuple):
     settled: bool
     n_accurate: int
     n_wanted: int
+    reach: float
 
 
 def judged_search_fits(n_unknowns, wide, default_basis, subspace_size=0) -> bool:
@@ -301,4 +303,5 @@ def search_answer(eigen_solver, matvec, start_vector, n_answer, value_of, value_
     # one eigen solve for the counters, completed_vectors' applications too
     eigen_solver.operator_applications, eigen_solver.n_eigen_solves = counted + applications + more, solves + 1
     return AnswerSearch(theta, vectors, int(np.count_nonzero(judge.share > judge.share_limit)), applications + more,
-                        settled and complete, int(np.count_nonzero(judge.relative <= judge.tolerance)), n_wanted)
+                        settled and complete, int(np.count_nonzero(judge.relative <= judge.tolerance)), n_wanted,
+                        float(np.min(np.abs(judge.theta))))

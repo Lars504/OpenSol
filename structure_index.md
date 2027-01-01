@@ -8,48 +8,48 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 60-75
 - open_sol/app_state/: lines 77-130
 - open_sol/circuit/: lines 132-146
-- open_sol/core/: lines 148-236
-- open_sol/coupling/: lines 238-316
-- open_sol/fem/: lines 318-433
-- open_sol/gui/: lines 435-471
-- open_sol/io/: lines 473-482
-- open_sol/laser/: lines 484-491
-- open_sol/materials/: lines 493-562
-- open_sol/mesh_study/: lines 564-574
-- open_sol/method_compare/: lines 576-585
-- open_sol/model/: lines 587-752
-- open_sol/photonic_circuit/: lines 754-773
-- open_sol/photonic_link/: lines 775-789
-- open_sol/physics/: lines 791-795
-- open_sol/physics/acoustics/: lines 797-850
-- open_sol/physics/ale/: lines 852-858
-- open_sol/physics/em/: lines 860-1013
-- open_sol/physics/em/solvers/: lines 1015-1039
-- open_sol/physics/em3d/: lines 1041-1140
-- open_sol/physics/eme/: lines 1142-1163
-- open_sol/physics/fluid/: lines 1165-1196
-- open_sol/physics/heat/: lines 1198-1242
-- open_sol/physics/magnetic/: lines 1244-1410
-- open_sol/physics/mechanics/: lines 1412-1706
-- open_sol/physics/membrane/: lines 1708-1744
-- open_sol/physics/migration/: lines 1746-1754
-- open_sol/physics/moisture/: lines 1756-1764
-- open_sol/physics/nlfd/: lines 1766-1799
-- open_sol/physics/particles/: lines 1801-1809
-- open_sol/physics/pde/: lines 1811-1823
-- open_sol/physics/potential/: lines 1825-1918
-- open_sol/physics/semiconductor/: lines 1920-1992
-- open_sol/physics/species/: lines 1994-2003
-- open_sol/physics/superfluid/: lines 2005-2135
-- open_sol/plane_wave/: lines 2137-2143
-- open_sol/quantum/: lines 2145-2162
-- open_sol/quantum_well/: lines 2164-2171
-- open_sol/rcwa/: lines 2173-2182
-- open_sol/solvers/: lines 2184-2214
-- open_sol/thin_film/: lines 2216-2222
-- open_sol/times_report/: lines 2224-2232
-- open_sol/viz/: lines 2234-2253
-- open_sol/web/: lines 2255-2294
+- open_sol/core/: lines 148-237
+- open_sol/coupling/: lines 239-317
+- open_sol/fem/: lines 319-434
+- open_sol/gui/: lines 436-472
+- open_sol/io/: lines 474-483
+- open_sol/laser/: lines 485-492
+- open_sol/materials/: lines 494-563
+- open_sol/mesh_study/: lines 565-575
+- open_sol/method_compare/: lines 577-586
+- open_sol/model/: lines 588-753
+- open_sol/photonic_circuit/: lines 755-774
+- open_sol/photonic_link/: lines 776-790
+- open_sol/physics/: lines 792-796
+- open_sol/physics/acoustics/: lines 798-851
+- open_sol/physics/ale/: lines 853-859
+- open_sol/physics/em/: lines 861-1017
+- open_sol/physics/em/solvers/: lines 1019-1043
+- open_sol/physics/em3d/: lines 1045-1144
+- open_sol/physics/eme/: lines 1146-1167
+- open_sol/physics/fluid/: lines 1169-1200
+- open_sol/physics/heat/: lines 1202-1246
+- open_sol/physics/magnetic/: lines 1248-1414
+- open_sol/physics/mechanics/: lines 1416-1710
+- open_sol/physics/membrane/: lines 1712-1748
+- open_sol/physics/migration/: lines 1750-1758
+- open_sol/physics/moisture/: lines 1760-1768
+- open_sol/physics/nlfd/: lines 1770-1805
+- open_sol/physics/particles/: lines 1807-1815
+- open_sol/physics/pde/: lines 1817-1829
+- open_sol/physics/potential/: lines 1831-1924
+- open_sol/physics/semiconductor/: lines 1926-1998
+- open_sol/physics/species/: lines 2000-2009
+- open_sol/physics/superfluid/: lines 2011-2141
+- open_sol/plane_wave/: lines 2143-2149
+- open_sol/quantum/: lines 2151-2168
+- open_sol/quantum_well/: lines 2170-2177
+- open_sol/rcwa/: lines 2179-2188
+- open_sol/solvers/: lines 2190-2220
+- open_sol/thin_film/: lines 2222-2228
+- open_sol/times_report/: lines 2230-2238
+- open_sol/viz/: lines 2240-2259
+- open_sol/web/: lines 2261-2300
 
 ## open_sol/
 
@@ -203,6 +203,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mma.py`: Method of moving asymptotes (Svanberg, Int
 - `model_check.py`: Refusals of models that could still be computed, and their override. solver_defaults.model_check (a level of MODEL_CHECKS) decides: 'error' raises, 'warning' runs the model and reports what may be wrong with its result.
 - `monitors.py`: FieldProbe: time trace of one field component at one grid cell, buffered on the field's backend, its probe_result dict, and the step-graph sample tables (ProbeRows; FieldProbeRows: every FieldProbe of an engine in one launch).
+- `nonlinear_crystals.py`: Second-order susceptibility tensors of crystals (numpy only): the d_il of a crystal class, Voigt d -> rank-3 chi(2), crystal cuts, rotation of a tensor; shared by the nonlinear frequency-domain physics and the mode overlaps.
 - `picklable_error.py`: PicklableError: base of the exceptions whose __init__ does not take their args, so that they can be sent between processes
 - `power_balance.py`: Power balance of the driven solves of a frequency-domain solver: work in = power out + losses, the worst solve kept for the run summary (conservation check driven_power_balance).
 - `raman.py`: Delayed Raman response of a medium in the frequency domain (numpy only): the damped-oscillator spectrum H(Omega) of the two-time model of silica and of a Raman line given by its shift and width.
@@ -895,6 +896,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_resonance.py`: EM resonance_monitor (A6) over the shared row of model.definition_resonance: the ResonanceProbe declarations of the FDTD EM types (em_fdtd_ez / _hz here, em_fdtd_3d through em_resonance_probe), the EM source pulse ends, and register() for ...
 - `definition_sparameters.py`: Model feature 'sparameters' of the mode-port EM types (em_fdfd_ez / _hz, em_fdtd_ez / _hz, em_fdfd_bor, em_fdtd_bor): the S-matrix column of the one mode_source over the named mode_monitor ports, or (the 2D Cartesian types, no source_port) ...
 - `definition_sphere.py`: Model definition of 'em_fdfd_sphere' (spherically symmetric FDFD: the radial equation of each multipole term on a spherical (r, theta) or 1D spherical domain, exact outgoing-wave boundary; spherical_multipoles, solvers/fdfd_sphere) with ...
+- `device_templates.py`: Templates of photonic devices drawn as a cross-section (em_modes): a ridge waveguide, its second harmonic, a ring resonator and the heating of a ring by the light it absorbs; every dimension is a model parameter.
 - `dispersion.py`: Complex permittivity eps(omega) of the FDTD material arrays in the exp(+j omega t) convention (lossy: Im < 0), one component at a time; H_z face values come from yee_grid.face_average of eps, sigma_e and the mask weights.
 - `effective_index.py`: Effective-index (2.5D) collapse of a vertical layer stack (B4): the guided mode of the stack, solved by the A3 slab mode solver on a fine 1D grid across the layers, gives n_eff; a 2D top view then uses eps = n_eff^2
 - `eigenfrequency.py`: A6 eigenfrequency solve of an assembled FDFD system (host numpy / scipy; with an own cuDSS factor the operator applications and the Krylov-Schur basis run on the GPU, cupy inside the solver): shift-invert Arnoldi about the target omega; ...
@@ -916,6 +918,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `fibre_coupling.py`: Fibre-to-chip butt coupling of cross-section modes (em_modes feature 'fibre_coupling'): Gaussian and step-index LP01 fibre modes (LP01 from its Bessel dispersion relation), the power coupling of a solved mode with a fibre mode at a lateral ...
 - `fields.py`: Fields2D_Ez (E_z, H_x, H_y) and Fields2D_Hz (H_z, E_x, E_y) field sets of 2D FDTD, plus collocate_to_centres.
 - `focused_beam.py`: One-sided focused-beam incident fields of the 2D FDFD (em_fdfd_ez / _hz): a Gaussian angular spectrum of discrete plane waves of the uniform line medium focused at a point, its values on the TFSF rows of a line and its exact discrete ...
+- `guided_modes.py`: Which cross-section modes are guided: the index where radiation starts (leak_index), the guided mark, and the search that goes on below the first shift until the guided modes asked for are found (complete_search; em_modes on both meshes).
 - `harmonic.py`: Materials and losses at one angular frequency for the harmonic EM solvers (FDFD, harmonic FDTD): complex eps / mu per cell, the H_z face-current right-hand side, absorbed power density and the assembled HarmonicSystem.
 - `harmonic_fdtd.py`: Harmonic FDTD (A4a): a window-sized running DFT of an EMPhysics at the frequency_domain study wavelengths, divided by the shared source spectrum S(omega) into phasors of the FDFD convention, plus the window field energy that ends the pulse.
 - `index_reference.py`: Shared reference index n0 of the E13 'index' slots: n0 per permittivity component in the MaterialGrid, the slot -> (permittivity array, n0 array) map and the eps = (n0 + dn)^2 kernels
@@ -924,11 +927,12 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `materials.py`: EM MaterialGrid arrays per polarisation (register_em_arrays), the DrudePole / LorentzPole dispersion poles (AxisPole: one acting on a single permittivity entry) and the TFSF box outline warnings.
 - `memory_estimates.py`: CPU memory estimators (E8) of the EM physics types and their allocating features, counted from the engines' allocations: fields, coefficients, CPML psi slabs, poles on their boxes, loss accumulators, DFT / line spectra, point traces, ...
 - `mode_dispersion.py`: Group-velocity dispersion of cross-section modes (em_modes setting 'dispersion'): the five-point frequency stencil omega (1 + s h), s = -2..2, of each mode followed by overlap, the coefficients n_group, beta2, D and beta3 it gives, the ...
+- `mode_fields.py`: Complex fields of em_modes modes at points that carry their integration weights, on grids (cell centres) and triangles (quadrature points): one read for overlap integrals, the nonlinear overlap and Results.mode_fields.
 - `mode_methods.py`: Solve methods (core.solve_method) of the cross-section mode and conical physics: em_modes on tensor and triangle meshes (mode_analysis, frequency_domain) and em_fdfd_conical (driven solves, resonance search), built by their memory ...
 - `mode_ports.py`: Slab-mode ports of the 2D FDTD engines (A3): port-line extraction for slab_modes, the one-sided TFSF ModeSource and the ModeMonitor; ModePortSetup.apply(engine, materials) solves a port's modes (finalize or the first step) and re-solves ...
 - `monitors.py`: Field probes, DFT monitors, flux monitors, and NF2FF for 2D FDTD; the near-to-far transform of the box face phasors (near_to_far_pattern) is shared with the FDFD HarmonicNearToFar.
 - `nonlinear_coupling.py`: Vacuum coupling rates between solved optical resonances of 2D FDFD physics (em_fdfd_ez / _hz, tensor grids): chi2 parametric rates (degenerate and non-degenerate), Kerr self-, cross-phase and four-wave-mixing rates per photon, and the ...
-- `nonlinear_overlap.py`: Coupled-mode SHG overlap of em_modes cross-section modes (host numpy): kappa = sum A conj(e_2w) 
+- `nonlinear_overlap.py`: Coupled-mode SHG overlap of em_modes cross-section modes (host numpy): kappa = int conj(e_2w) 
 - `open_norm.py`: The open-cavity (unconjugated) norm x^T M x of a solved optical resonance and when it does not exist (host numpy); the derivation is in the header of physics/mechanics/optomechanics_open.py.
 - `operators.py`: Yee difference operators of the 2D FDTD stencil for frequency-domain solvers (A1) and the FDFD Helmholtz assembly; numpy / scipy or cupy / cupyx
 - `optical_trap.py`: Optical trap of a sphere (em_fdfd_sphere optical_trap): the angular spectrum of an aplanatic objective focusing an x-polarised Gaussian pupil through a planar interface (immersion medium -> sample medium), its vector spherical wave ...
@@ -998,7 +1002,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_quantum.py`: Model-run self-tests of the quantum-facing EM features against closed forms: loss_budget on em_fdfd_ez / _hz (uniformly lossy closed cavity: all absorption; leaky Fabry-Perot slab: radiation, two plane-wave ports, uniform loss tangent), ...
 - `selftests_resonance.py`: Self-tests of the FDTD resonance_monitor (A6): core.resonance harmonic inversion of a synthetic damped-sinusoid signal (CPU) and the ring-down of a lossy PEC cavity against its exact discrete Yee resonances, single-point, joint and on a ...
 - `selftests_resonance_region.py`: Self-tests of the resonance region energy fraction: eigenfrequency.solve_resonances and fem.harmonic_resonances on two decoupled Dirichlet chains (CPU, no model run), and the em_fdfd_ez resonance_table region on a PEC box split by a ...
-- `selftests_shg_overlap.py`: Self-tests of the em_modes shg_overlap feature (nonlinear_overlap): plane-wave modes of a fully periodic anisotropic cross-section as a model run with the Voigt contraction, and the fixed ring crystal on CPU; exact references.
+- `selftests_shg_overlap.py`: Self-tests of the em_modes shg_overlap feature (nonlinear_overlap): plane-wave modes of a fully periodic anisotropic cross-section with the Voigt contraction, a slab guide between mirror faces on a grid and on triangles, and the fixed ring ...
 - `selftests_sphere.py`: Self-tests of the spherically symmetric FDFD (em_fdfd_sphere): CPU checks of physics/em/spherical_multipoles (Mie coefficients and cross sections of a dielectric sphere, a PEC sphere cavity vs Bessel zeros, dipole powers in vacuum and the ...
 - `selftests_step_blocks.py`: em_fdtd_step_blocks: the gpu advance_steps graphs (runs of quiet steps replayed as one graph, fdtd_2d_base _advance_block) must reproduce the per-step path bit for bit; registered through selftests_backend.
 - `selftests_symmetry.py`: Model-run self-tests of the symmetry tools of the 2D EM types: mirror unfolding and totals (half vs full domain, symmetry 2.5), TFSF boxes opening onto a mirror plane (FDFD and FDTD), parity sectors (inside one study, with a parameter ...
@@ -1773,9 +1777,11 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition.py`: Model definition of the NLFD-chi physics type 'em_fdfd_nonlinear' (registry-discovered): harmonic channels, chi(2) / chi(3) media, the em_fdfd_ez / _hz sources and monitors re-registered per channel, validation, memory estimate, register.
 - `definition_continuation.py`: Model feature power_sweep of the NLFD-chi physics: the sources of one channel swept through a list of powers or along the solution curve (continuation.py); its params, validation, result and the estimate factors (imported by definition.py).
 - `definition_design.py`: Model side of the design variables of the nonlinear media (design.py): the design_response params of chi2_medium / chi3_medium with their checks and estimates, the design_region checks of nonlinear sheets on design cells, and the feature ...
+- `definition_goals.py`: What to combine for nonlinear optics: the goal table of second-harmonic generation and of the heating of a ring by its own light (describe goals).
 - `definition_raman.py`: Raman response of the chi3_medium feature of em_fdfd_nonlinear: its params, the split of the given chi(3) into an instantaneous and a delayed part, and its validation (imported by definition.py; the physics is in raman.py).
 - `definition_sheets.py`: Model features of the NLFD-chi nonlinear sheets: surface_chi2 (isotropic-surface chi_s(2) on the interface of a domain selection) and sheet_nonlinearity (2D-material chi_s(2) / sigma(3) on an axis-aligned line), their validation, memory ...
 - `design.py`: Design variables of the nonlinear media (optimization study): chi(2) / chi(3) media whose strength follows the density of the design regions on their cells, and poling regions whose density is the domain sign of chi(2) media.
+- `device_templates.py`: Template of an etched second-harmonic metasurface: one period of ridges in a nonlinear film under a plane wave, every dimension a model parameter.
 - `iteration.py`: Solve schedules of the NLFD-chi channels: the undepleted rank-ordered cascade, the pump-depleted block Gauss-Seidel fixed point with under-relaxation, Anderson acceleration and source continuation, and the pump-depleted Newton-Krylov solve ...
 - `media.py`: Device bulk media of the NLFD-chi solver: one chi(n) tensor in model axes on the bounding box of its selection, times a per-cell factor (chi(2) poling sign +1 / -1; chi(3) n0^2 of the n2 / beta conversion or 1; 0 outside), plus the ...
 - `media_params.py`: Params and tensor forms shared by the chi2_medium / chi3_medium features of em_fdfd_nonlinear and em_fdfd_3d (tetrahedra): the crystal classes with 'material' (library data) and their labels, the component table of a general chi(3) and the ...

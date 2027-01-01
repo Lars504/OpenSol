@@ -287,9 +287,11 @@ def _check_result_warnings(_results_by_name):
         found = [(event.level, event.message) for event in events]
         events.clear()
         return found
-    log(LogEvent('warning', "physics 'film': coarse at 2 m"))
+    for _build in range(2):   # of two sweep values: said once
+        log(LogEvent('warning', "physics 'film': coarse at 2 m", of_build=True))
     log(LogEvent('info', 'thin'))
-    lines()
+    found = lines()
+    checks.add('builds_say_a_line_once', len(found) == 2, found)
     results = {'film.a': {**table, 'warnings': ['thin', 'coarse at 2 m'], 'notes': ['by hand']},
                'film.b': {**table, 'warnings': ('thin',)}, 'film.c': table}
     tell_result_warnings(session('late', finished=False), results)

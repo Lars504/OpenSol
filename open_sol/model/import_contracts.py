@@ -423,10 +423,11 @@ CONTRACTS = (
              allowed=(('coupling.standard', 'physics.heat.coupling'),
                       ('coupling.slot_sum', 'physics.em.index_reference'),
                       ('coupling.index_terms', 'physics.em.index_reference'))),
-    Contract('nlfd_tables_numpy_only', 'nlfd mixing / raman / tensors / sheets import only core.constants, core.raman '
-             '(numpy only) and each other at module level (GUI thread)', scope='module',
+    Contract('nlfd_tables_numpy_only', 'nlfd mixing / raman / tensors / sheets import only core.constants, core.raman, '
+             'core.nonlinear_crystals (numpy only) and each other at module level (GUI thread)', scope='module',
              importers=('physics.nlfd.mixing', 'physics.nlfd.raman', 'physics.nlfd.tensors', 'physics.nlfd.sheets'),
-             only=('core.constants', 'core.raman', 'physics.nlfd.mixing', 'physics.nlfd.tensors')),
+             only=('core.constants', 'core.raman', 'core.nonlinear_crystals', 'physics.nlfd.mixing',
+                   'physics.nlfd.tensors')),
     Contract('crystal_tensors_numpy_only', 'materials.crystal_tensors imports no package module at module level',
              importers=('materials.crystal_tensors',), scope='module', only=()),
 )

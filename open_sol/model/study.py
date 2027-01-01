@@ -157,6 +157,7 @@ class LiveResults:
 class LogEvent:
     level: str      # 'info' | 'warning' | 'error'
     message: str
+    of_build: bool = False   # said by a build: a later build of the same study does not repeat it (_WarningLog)
 
     def __str__(self):
         return f'[{self.level}] {self.message}'
@@ -577,7 +578,7 @@ def _build_session(spec, emit, on_session, build, registry, live_parameters):
         if registry is None:
             registry = get_registry()
         options = {'live_parameters': frozenset(live_parameters)} if live_parameters else {}
-        session = build(spec, registry=registry, log=_log_to(emit), **options)
+        session = build(spec, registry=registry, log=_log_to(emit, of_build=True), **options)
         session.pool_baseline_bytes = baseline_bytes
         session.pool_baseline_free_bytes = baseline_free_bytes
         session.external_baseline_bytes = external_baseline_bytes
@@ -833,7 +834,7 @@ class _SweepTable:
                       'reference': {name: [] for name in self.reference_names},   # also failed values (parameters)
                       'error': {name: [] for name in self.reference_names},
                       'results': [], 'failed': [],   # failed: [{index, value, message, memory_shortage}], NaN / {}
-                      'converged': [],   # per value: fixed_point converged, None (failed value or no fixed point)
+                      'converged': [],   # per value: run_convergence, None (failed value or no iteration)
                       'derived_series': [],   # per value: the run's derived_series xy, or None
                       'builds': 0,   # model builds of the sweep (1 with reuse_build; sectors: every sector build)
                       **{name: [] for name in columns}}
@@ -850,6 +851,7 @@ class _SweepTable:
         self.first_build_failure = None   # ... of the first value whose build failed
         self.out_of_memory = False        # some value's session was closed after a GPU OOM
         self.shortages = []               # MemoryShortage or None of every failed value
+        self.picks = {}                   # result key -> (sweep value, 'picked' text) of the last computed value
 
     def computed(self, index, value, summary) -> bool:
         """Record a computed value's run summary (a cancelled one too) -> True when it was cancelled (no row)."""
@@ -874,11 +876,11 @@ class _SweepTable:
         """Append a value's row (summary None: a failed value, NaN / {} entries; session: the computed value's, whose
         snapshots keep_fields takes; columns: the extra columns' entries), then emit SweepValueDone."""
         table = self.table
-        fixed_point = None if summary is None else summary.get('fixed_point')
         table['values'].append(value)
-        table['converged'].append(None if fixed_point is None else fixed_point['converged'])
+        table['converged'].append(None if summary is None else run_convergence(summary)[0])
         _append_derived_row(table, self.derived_names, self.reference_names, self.spec, value_spec,
                             {} if summary is None else summary['derived'])
+        self._tell_new_pick(value, results or {})
         table['results'].append({} if results is None else results)
         table['derived_series'].append(None if summary is None else summary.get('derived_series'))
         if 'resonance_window' in table:
@@ -888,6 +890,20 @@ class _SweepTable:
         if self.kept_fields is not None:
             table['snapshots'].append([] if summary is None else self.kept_fields.take(session.snapshots))
         self.emit(SweepValueDone(index, self.count, self.parameter, value, sweep_table_copy(table)))
+
+    def _tell_new_pick(self, value, results):
+        """Warning where a feature that picks one of several solutions (result 'picked': a text that names it) picks
+        another one than at the last computed value."""
+        for key, result in results.items():
+            picked = result.get('picked') if isinstance(result, dict) else None
+            if not picked:
+                continue
+            before = self.picks.get(key)
+            if before is not None and before[1] != picked:
+                self.emit(LogEvent('warning', f'sweep {self.parameter} = {value:g}, {key}: {picked} is taken here, '
+                                              f'{before[1]} at {before[0]:g}: the curve over the sweep joins two '
+                                              'different solutions'))
+            self.picks[key] = (value, picked)
 
     def finish(self, status, session, on_session):
         """-> the last computed value's summary + summed runs, status and 'sweep' / 'sweep_index'; when the last
@@ -3282,6 +3298,22 @@ def _read_sources(physics):
                 solver.read_sources()
 
 
+def run_convergence(summary) -> tuple:
+    """(True / False, None without an iterative solve that records it; [what did not converge]) of a study summary:
+    its fixed point and its nonlinear optics solves (not a power sweep, which tells it per point)."""
+    fixed_point, unconverged = summary.get('fixed_point'), []
+    solves = {name: record for name, record in (summary.get('nonlinear_solve') or {}).items()
+              if record['mode'] != 'undepleted' and 'power_sweep' not in record}
+    if fixed_point is not None and not fixed_point['converged']:
+        unconverged.append(f"fixed point did not converge in {fixed_point['iterations']} iterations (relative change "
+                           f"{fixed_point['relative_change']:.2e} > tolerance {fixed_point['tolerance']:.2e})")
+    for name, record in solves.items():
+        if not record['converged']:
+            unconverged.append(f"nonlinear solve of '{name}' did not converge (residual {record['residual']:.2e} > "
+                               f"tolerance {record['tolerance']:.2e}): {record['stop_reason']}")
+    return (None if fixed_point is None and not solves else not unconverged), unconverged
+
+
 class _SolverWarnings:
     """Logs the first unconverged solve of each physics in a run (solvers with n_unconverged / last_warning) and the
     entries a solver appends to its runtime_warnings list during the run."""
@@ -3311,18 +3343,25 @@ class _SolverWarnings:
 
 class _WarningLog:
     """emit callback of one run_study: passes every event on and remembers the messages, so that what the computed
-    results of its sessions have to say is told once (tell_result_warnings). A StudyFailed gets the record of times
-    (core.run_times.RunTimes), wherever it comes from."""
+    results of its sessions have to say is told once (tell_result_warnings). A line that several builds of the run say
+    in the same words (a sweep value, a run of a parameter study) is passed on once. A StudyFailed gets the record of
+    times (core.run_times.RunTimes), wherever it comes from."""
 
     def __init__(self, emit, times=None):
         self._emit = emit
         self._times = times
         self._messages = {}       # message -> level, but for those of tell()
+        self._build_lines = set()    # (level, message) of the builds
         self.rounding_told = False   # _tell_rounding: one of its warnings per run
         self._growing_told = set()   # levels of growing_modes.growing_line in the log
         self._told = {}           # lines of tell() -> level: equal texts of two results are two lines
 
     def __call__(self, event):
+        if isinstance(event, LogEvent) and event.of_build:
+            line = event.level, event.message
+            if line in self._build_lines:
+                return
+            self._build_lines.add(line)
         if isinstance(event, LogEvent) and self._messages.get(event.message) != 'warning':
             self._messages[event.message] = event.level
         if self._times is not None and isinstance(event, StudyFailed):
@@ -3878,10 +3917,10 @@ def _fixed_point_fraction(iteration, max_iterations, first_change, relative_chan
     return min(fraction, 1.0)
 
 
-def _log_to(emit):
+def _log_to(emit, of_build=False):
     """log(level, message) callback (BuildContext.log) that emits LogEvents."""
     def log(level, message):
-        emit(LogEvent(level, message))
+        emit(LogEvent(level, message, of_build))
     return log
 
 

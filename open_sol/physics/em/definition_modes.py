@@ -9,7 +9,7 @@ from ...core.mirror import MIRROR_SIGNS
 from ...core.model_check import reported_elsewhere
 from ...model.definition_helpers import eigen_factorization, eigen_role, selected_material_sets, superlu_size_issues
 from ...model.schema import (MODE_ANALYSIS_STUDY, THERMAL_NOISE_STUDY, FeatureType, Issue, Param, PhysicsType,
-                             SolverRole, feature_path, refusal_issue)
+                             SolverRole, feature_path, refusal_issue, resolve_values)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, MIXED_FACTORIZATIONS
 from ...solvers.line_block import factor_solve_ops
 from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY, FREQUENCY_DOMAIN_STUDY,
@@ -20,17 +20,19 @@ from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EM
                                 first_solved_wavelength, kept_line_block_factors, make_validate_physics, mesh_kind,
                                 object_result, other_em_physics_labels, physics_counter, raw_settings,
                                 resolved_solved_wavelengths, role_counter,
-                                scipy_issues, shortest_solved_wavelength, source_slot_docs, unused_wavelength_issues,
+                                scipy_issues, source_slot_docs, unused_wavelength_issues,
                                 write_dispersive_materials)
 from .cross_section_modes import (BEND_MODELS, GROUP_TARGETED_APPLICATIONS, LINE_BLOCK_BOTH_PERIODIC_TEXT,
                                   cpml_cross_section, group_targeted, judged_mode_search, line_block_axis,
                                   mode_default_basis, mode_eigen_count, pml_basis, size_issue_for)
 from .definition_bloch import bloch_active_axes, bloch_params, fdfd_bloch_issues, fdfd_domain_requirements
 from .definition_quantum_em import cavity_drive_feature, modes_loss_budget_feature, quantum_readout_feature
+from .device_templates import DEVICE_TEMPLATES
 from .fibre_coupling import (FIBRE_MODES, FIBRE_POLARIZATIONS, LP11_CUTOFF_V, fibre_coupling_bytes,
                              fibre_coupling_result, gaussian_fibre, step_index_fibre)
+from .library_nonlinear import library_d_tensor, library_issues
 from .fem_modes import (DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, FEM_LU_FILL_FACTOR, PERIODIC_TEXT,
-                        estimated_transverse_unknowns, estimated_unknowns)
+                        estimated_transverse_unknowns, estimated_unknowns, fem_mode_bytes, sample_basis_bytes)
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_ARRAYS
 from .memory_estimates import (cross_section_row_entries, fem_modes_polished, modes_memory_estimate,
                                pec_memory_estimate)
@@ -38,7 +40,8 @@ from .mode_dispersion import (DEFAULT_DISPERSION_STEP, DISPERSION_STEP_CONSEQUEN
                               DISPERSION_STEP_MULTIPLES, DISPERSION_STEP_SOFT_LIMITS, ring_dispersion_result)
 from .mode_methods import DETACHED_FACTORISATIONS_ITEM, FEM_MODE_ASSEMBLY_ITEM, MODE_ASSEMBLY_ITEM
 from .definition_mode_shift import INDEX_SHIFT, SOLVED_ONCE_STUDIES, solved_once_issues
-from .nonlinear_overlap import RING_CRYSTALS, VOIGT_NAMES, shg_overlap_result, voigt_tensor
+from .nonlinear_overlap import (RING_CRYSTALS, VOIGT_NAMES, parity_tensors, shg_overlap_result, turning_share,
+                                voigt_tensor)
 from .renderer import ModeRenderer
 from .roughness_loss import (AUTOCORRELATIONS, BEND_CONSEQUENCE, BEND_MESSAGE, WALL_SETS, roughness_loss_bytes,
                              roughness_loss_result)
@@ -87,17 +90,21 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
     Param('n_modes', 'int', 4, label='Number of modes', min=1, max=100,
           help='Modes kept per solve: the eigen-solve finds the 2 n_modes + 10 beta^2 nearest the target (k0 '
                'n_eff_guess)^2 (n_modes + 4 on a lossless cross-section without bend or n_eff_guess, back to 2 n_modes '
-               '+ 10 when PML modes leave too few), drops PML modes (> half their |H|^2 in PML), ranks by descending '
-               'Re(beta^2), ties by descending Im (= descending Re n_eff for low-loss guided modes; evanescent modes '
-               'last) and keeps up to n_modes (fewer near cutoff or when most candidates are PML modes). 2-10 typical.',
+               '+ 10 when PML modes leave too few), drops PML modes (> half their |H|^2 in PML) and ranks by descending '
+               'Re(beta^2) (= descending Re n_eff), ties by descending Im. With a cpml face guided modes come first '
+               '(mode_table column guided), then the leaky ones; while fewer than n_modes guided modes are known the '
+               'search goes on at lower indices (up to 6 more shifts, each a factorisation) down to the index where '
+               'radiation into the surroundings starts. Fewer guided modes than n_modes: a run-log warning says whether '
+               'no more exist. 2-10 typical.',
           tip='How many modes to compute, from the most strongly guided one down.\n\n'
-              'Fewer may be found when the guide supports fewer. 2 to 10 is typical.'),
+              'Fewer may be found when the guide supports fewer; the log then says so. 2 to 10 is typical.'),
     Param('n_eff_guess', 'float', None, label='Effective index guess', unit='1', min=0.0, min_exclusive=True,
           optional=True,
           help='Shift-invert target sigma = (k0 n_eff_guess)^2: the modes with n_eff^2 nearest it. Empty: the largest '
                'Re sqrt(eps mu) over non-PEC cells and all three components at the solve wavelength (before any bend '
-               'map): the most strongly guided modes. Lower it for higher-order modes; set it near the expected value '
-               'for a surface plasmon or a mode far below the core index.',
+               'map): the most strongly guided modes; the search then reaches the lower ones by itself (n_modes). Set it '
+               'near the expected value for a surface plasmon or a leaky mode far below the core index, or to skip the '
+               'modes above it: those are not looked for.',
           tip='Effective index near which the modes are searched.\n\n'
               'Empty searches below the highest refractive index of the cross-section, which finds the most strongly '
               'guided modes. Set it to reach higher-order modes.'),
@@ -183,9 +190,11 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
                'the square of the vector error). Materials one value per element (at its centroid). pec / '
                'antisymmetric faces fix tangential E on the window edge, pmc / symmetric are natural (mirror plane = '
                'window edge, no ghost); a cpml face gets mesh pml_layers structured element layers, pml_cells x the '
-               'maximum element size thick, pml_* stretch, pec outer side (pml_kappa_max 1 suits leaky modes, the '
-               'default 15 evanescent tails); pec_domain removes its elements (E = 0 on their outline). On triangles '
-               'periodic faces, bend_radius, shg_overlap, bend_overlap, a line_block shifted solver and thermal_noise '
+               'maximum element size thick, pml_* stretch, pec outer side (pml_kappa_max 1 suits leaky modes, a '
+               'large one evanescent tails; it is lowered where a stretched element would exceed half (linear) or one '
+               '(quadratic) wavelength of the densest material there, which gives modes of single elements: the run log '
+               'names the value used); pec_domain removes its elements (E = 0 on their outline). On triangles '
+               'periodic faces, bend_radius, bend_overlap, a line_block shifted solver and thermal_noise '
                '/ optomechanics / quantum_noise studies are validation errors; no subpixel smoothing or conformal '
                'boundaries.',
           tip='Order of the finite elements when the mesh is made of triangles: quadratic is far more accurate per '
@@ -267,7 +276,10 @@ _MODE_SCALARS = (
     'the |H|^2 in PML cells: kept modes < 0.5; above ~1e-2 the PML shapes the mode: widen the cladding), delta_beta '
     '(beta_forward - beta_backward [1/m] of gyration_x / gyration_y materials; 0 without them), beta2 (d^2 Re beta / '
     'd omega^2 [s^2/m], > 0 normal dispersion), dispersion_parameter (D = -(2 pi C0 / lambda^2) beta2 [ps/(nm km)], '
-    '> 0 anomalous), beta3 (d^3 Re beta / d omega^3 [s^3/m]) (these three NaN unless the dispersion setting)')
+    '> 0 anomalous), beta3 (d^3 Re beta / d omega^3 [s^3/m]) (these three NaN unless the dispersion setting), guided '
+    '(1: Re n_eff above the index where radiation into the surroundings behind a cpml face starts, the largest slab-mode '
+    'or bulk index along the edge of the window, and pml_fraction <= 0.1; 0: a leaky mode or one of the layer, whose '
+    'index and loss depend on the window; without cpml every propagating mode is guided)')
 _MODE_TABLE_DESCRIPTION = (
     "Modes of the last solve (frequency_domain: the last wavelength). Result 'table', one row per mode, ranked as "
     f'n_modes: mode_number, {_MODE_SCALARS}, selected (the mode_number setting); extras wavelength [m], selected_mode. '
@@ -277,8 +289,8 @@ _MODE_DISPERSION_DESCRIPTION = (
     "Scalars of one mode versus vacuum wavelength. Result 'xy' (x = wavelength [m], ascending; one point per solved "
     'wavelength, a mode_analysis study gives one; a re-solved wavelength keeps its latest), series = the mode_table '
     'scalar columns (n_eff, n_eff_imag, loss_db_per_cm, n_group, te_fraction, effective_area, pml_fraction, '
-    'delta_beta, beta2, dispersion_parameter, beta3) and overlap (|overlap| with the mode followed at the previous '
-    'solve, 1 at the first; well below 1 = the mode changed character or crossed another); extras frequency [Hz], '
+    'delta_beta, beta2, dispersion_parameter, beta3, guided) and overlap (|overlap| with the mode followed at the '
+    'previous solve, 1 at the first; well below 1 = the mode changed character or crossed another); extras frequency [Hz], '
     'wavelength [m], mode_number. The first solve finding mode_number modes picks that rank; later solves follow the '
     'largest overlap, keeping identity where modes swap order (solve order: the frequency_domain wavelengths list, '
     'else wavelength_start to wavelength_stop). NaN rows while the mode is not found.')
@@ -292,33 +304,55 @@ _MODE_DISPERSION_PARAMS = (
 
 
 _SHG_TEXT = (
-    "Coupled-mode second-harmonic generation of a 3D waveguide from its cross-section modes. Result 'xy' versus pump "
-    'vacuum wavelength [m] (one point per solve): after every em_modes solve at omega it solves the 2 omega modes '
-    '(same materials, walls, bend and eigen solver: ~2x the time) and pairs rank pump_mode (omega) with rank '
-    'harmonic_mode (2 omega), no tracking. Series: n_eff_pump, n_eff_harmonic, delta_beta = Re beta(2 omega) - 2 Re '
-    'beta(omega) [1/m], coherence_length = pi / |delta_beta| and poling_period = 2 pi / |delta_beta| [m] (NaN at '
-    'delta_beta = 0), overlap = |kappa| [V^2/W^1.5], kappa = int conj(e_2w) . (d : e_w e_w) dA over the selected '
-    'domains (1 W modes, cell-centre fields), efficiency = (omega eps0 / 2)^2 |kappa|^2 [%/(W cm^2)] (P_2w = '
-    'efficiency P_w^2 L^2 phase matched, times sinc^2(delta_beta L / 2) otherwise; a plane-wave mode of area A gives '
-    '8 pi^2 d^2 / (eps0 c n_w^2 n_2w lambda^2 A)), efficiency_qpm = (2 / pi)^2 efficiency (first-order QPM, 50 % '
-    'duty). Convention: exp(j (omega t - beta z)), P(2 omega)_i = eps0 sum_jk d_ijk E_j E_k, d = chi2 / 2 as Voigt '
-    'd_il in MODEL axes (x, y cross-section, z along the guide): rotate crystal values yourself, e.g. x-cut lithium '
-    'niobate, c axis along x, TE modes: d11 = d33(LN) ~ 2.5e-11 m/V, d12 = d13 = d31(LN) ~ -4.6e-12 m/V. The mesh must '
-    'resolve the 2 omega modes (>= 10 cells per lambda / (2 n)); mirror faces and Bloch k != 0 are validation errors '
-    '(the integrand has no single parity); loss enters only through Re beta. Bend: kappa is the physical overlap per '
-    'arc length at bend_reference_x (where delta_beta and L are measured): exact integrates s dA with E_phi = E_z / '
-    's, conformal s^2 dA with the fields taken as physical (exact for E along y). ring_crystal local: d in the local '
-    'frame (x radial, y vertical, z along the guide), turning with the guide: right for terms invariant under '
-    'rotations about y (d33, d31, d15 of a z-cut crystal, c axis along y). ring_crystal fixed (bend only; x- or y-cut '
-    'ring): d given at the reference cross-section (phi = 0), crystal fixed while the guide turns about y: local '
-    'd(phi) = Q(phi) Q Q : d, Q rows (cos phi, 0, sin phi), (0, 1, 0), (-sin phi, 0, cos phi), phi = z / R (signed R, '
-    'z the arc at x_ref); kappa(phi) = sum_m=-3..3 kappa_m exp(j m phi) (exact from 8 azimuths), order m phase '
-    'matched when delta_beta R + m = 0. Extra series: azimuthal_mismatch = delta_beta R [1] (nu_2w - 2 nu_w), '
-    'ring_order m* = round(-delta_beta R) (NaN when |m*| > 3), ring_mismatch = delta_beta + m* / R [1/m], '
-    'ring_overlap = |kappa_m*|, ring_efficiency = (omega eps0 / 2)^2 |kappa_m*|^2 [%/(W cm^2)] (0 when |m*| > 3; '
-    'P_2w = ring_efficiency P_w^2 L^2 sinc^2(ring_mismatch L / 2) over an arc L), ring_overlap_minus3 .. '
-    'ring_overlap_plus3 = |kappa_m| [V^2/W^1.5]; overlap / efficiency stay those at phi = 0. E.g. x-cut LN, TE: '
-    'kappa(phi) ~ cos^3 phi: orders +-1 (3/8) and +-3 (1/8) of kappa(0).')
+    'Coupled-mode second-harmonic generation of a 3D waveguide from its cross-section modes, on tensor and triangles '
+    "meshes, with or without mirror faces. Result 'xy' versus pump vacuum wavelength [m] (one point per solve): after "
+    'every em_modes solve at omega it solves n_harmonic_modes modes at 2 omega (same materials at their own 2 omega '
+    'values, mesh, walls, bend, eigen solver) and computes the overlap of the pump mode with each. harmonic_mode '
+    'empty: the series belong to the guided 2 omega mode of the largest overlap (without a guided one: of all), else '
+    'to that number. Series: n_eff_pump, n_eff_harmonic, delta_beta = Re beta(2 omega) - 2 Re beta(omega) [1/m], '
+    'coherence_length = pi / |delta_beta| and poling_period = 2 pi / |delta_beta| [m] (NaN at delta_beta = 0), overlap '
+    '= |kappa| [V^2/W^1.5], kappa = int conj(e_2w) . (d : e_w e_w) dA over the selected domains (1 W modes; physical E '
+    'at the cell centres or at quadrature points of the triangles), efficiency = (omega eps0 / 2)^2 |kappa|^2 [%/(W '
+    'cm^2)] (P_2w = efficiency P_w^2 L^2 phase matched, times sinc^2(delta_beta L / 2) otherwise; a plane-wave mode of '
+    'area A gives 8 pi^2 d^2 / (eps0 c n_w^2 n_2w lambda^2 A)), efficiency_qpm = (2 / pi)^2 efficiency (first-order '
+    'QPM, 50 % duty), last harmonic_mode, harmonic_te_fraction, harmonic_guided (of the chosen mode: a step shows a '
+    'change of mode, which the run log also warns of) and group_velocity_mismatch = (n_g(2 omega) - n_g(omega)) / c '
+    '[s/m] (pulses of length tau walk off after tau / |it|; group indices from the stored energy, no further solve). '
+    "Table of every 2 omega mode of the last solve: Results.rows('<physics>', '<feature>'), a list of dicts (raw: "
+    "result['table'] = columns, units, rows): harmonic_mode, n_eff, n_eff_imag, guided, te_fraction, shape (e.g. TE00: "
+    'larger transverse E component, its sign changes along x and y), overlap, efficiency, delta_beta, poling_period, '
+    'group_velocity_mismatch, parity (mirror faces only), ring_order and ring_overlap (ring_crystal fixed), '
+    'ring_coupling (bend), chosen; per sweep value: Results.sweep_rows. Guided modes first, each group by descending '
+    'n_eff. Convention: exp(j (omega t - beta z)), P(2 omega)_i = eps0 sum_jk d_ijk E_j E_k, d = chi2 / 2 as Voigt '
+    'd_il in MODEL axes (x, y cross-section, z along the guide). No d_il typed: the d_il of the library material under '
+    "the selection, turned as its index data: c axis along x for '<name>_x_cut' entries (crystal x up, guide along "
+    'crystal y), along y for entries with c out of the chip, along z (the guide) otherwise; the log gives them in '
+    'model axes with the wavelength they were measured at (used unchanged at any other one, warning beyond 10 %). '
+    'Typed values replace all of them, e.g. x-cut lithium niobate, TE modes: d11 = d33(LN) ~ -2.5e-11 m/V, d12 = d13 = '
+    'd31(LN) ~ -4.6e-12 m/V. The mesh must resolve the 2 omega modes (>= 10 cells per lambda / (2 n): validation '
+    'warns, an auto mesh is sized for it); loss enters only through Re beta. Mirror faces: E_j E_k has one parity '
+    'whatever the pump mode, so each d_ijk couples to one parity of 2 omega modes; one 2 omega solve per parity that d '
+    'has entries of (x-cut or z-cut crystals of class 3m: two about x), all in one table. Bloch k != 0 is a validation '
+    'error. Bend: kappa is the physical overlap per arc length at bend_reference_x (where delta_beta and L are '
+    'measured): exact integrates s dA with E_phi = E_z / s, conformal s^2 dA with the fields taken as physical (exact '
+    'for E along y). ring_coupling = g [rad/s], series and table, of a ring resonator of radius |bend_radius| with one '
+    'pump and one 2 omega resonance: H = hbar g (b a^dag^2 + b^dag a^2), |a|^2, |b|^2 photons: db/dt = -j g a^2, da/dt '
+    '= -2 j g a^dag b (the g of nonlinear_mode_coupling); g = sqrt(hbar omega / 2) (omega eps0 / 2) |kappa| v_g(omega) '
+    'sqrt(v_g(2 omega) / (2 pi |R|)), for amplitudes normalised to energy (|a|^2 in J) g / sqrt(hbar omega / 2) [1/(s '
+    'J^1/2)]. It holds when the azimuthal orders match (azimuthal_mismatch = delta_beta R = 0 for a crystal that turns '
+    'with the guide or a z-cut one, ring_mismatch = 0 for a fixed one); a ring poled at first order with 50 % duty has '
+    '2 / pi of it. ring_crystal local: d in the local frame (x radial, y vertical, z along the guide), turning with '
+    'the guide: right for terms invariant under rotations about y (d33, d31, d15 of a z-cut crystal, c axis along y); '
+    'validation warns when d is not. ring_crystal fixed (bend only; x- or y-cut ring): d given at the reference '
+    'cross-section (phi = 0), crystal fixed while the guide turns about y: local d(phi) = Q(phi) Q Q : d, Q rows (cos '
+    'phi, 0, sin phi), (0, 1, 0), (-sin phi, 0, cos phi), phi = z / R (signed R, z the arc at x_ref); kappa(phi) = '
+    'sum_m=-3..3 kappa_m exp(j m phi) (exact from 8 azimuths), order m phase matched when delta_beta R + m = 0. Extra '
+    'series: azimuthal_mismatch = delta_beta R [1] (nu_2w - 2 nu_w), ring_order m* = round(-delta_beta R) (NaN when '
+    '|m*| > 3), ring_mismatch = delta_beta + m* / R [1/m], ring_overlap = |kappa_m*|, ring_efficiency = (omega eps0 / '
+    '2)^2 |kappa_m*|^2 [%/(W cm^2)] (0 when |m*| > 3; P_2w = ring_efficiency P_w^2 L^2 sinc^2(ring_mismatch L / 2) '
+    'over an arc L), ring_overlap_minus3 .. ring_overlap_plus3 = |kappa_m| [V^2/W^1.5]; ring_coupling then takes '
+    'kappa_m* (0 when |m*| > 3), the largest overlap is that of the largest |kappa_m|, and overlap / efficiency stay '
+    'those at phi = 0. E.g. x-cut LN, TE: kappa(phi) ~ cos^3 phi: orders +-1 (3/8) and +-3 (1/8) of kappa(0).')
 
 
 def _shg_params():
@@ -327,13 +361,20 @@ def _shg_params():
         Param('pump_mode', 'int', 1, label='Pump mode', min=1,
               help='Rank (as mode_table) of the pump mode of each em_modes solve; must not exceed n_modes.',
               tip='Which computed mode carries the pump light: 1 is the most strongly guided one.'),
-        Param('harmonic_mode', 'int', 1, label='Second-harmonic mode', min=1,
-              help='Rank of the 2 omega mode among the n_harmonic_modes; must not exceed n_harmonic_modes.',
-              tip='Which mode at the doubled frequency receives the generated light: 1 is the most strongly guided '
-                  'one.'),
+        Param('harmonic_mode', 'int', None, label='Second-harmonic mode', min=1, optional=True,
+              help='Number of the 2 omega mode of the series in the table of the feature (guided ones first, by '
+                   'descending n_eff); must not exceed n_harmonic_modes. Empty: at each solve the guided mode with the '
+                   'largest overlap, and a run-log warning where that becomes another mode. A number follows no mode '
+                   'either: the order changes with geometry and wavelength.',
+              tip='Which mode at the doubled frequency receives the generated light.\n\n'
+                  'Empty takes the one that couples best to the pump. A number picks it from the list of all modes '
+                  'found there, 1 being the most strongly guided one.'),
         Param('n_harmonic_modes', 'int', 4, label='Modes at the second harmonic', min=1, max=100,
-              help='Modes kept by the 2 omega solve (as n_modes).',
-              tip='How many modes to compute at the doubled frequency.'),
+              help='Modes kept by the 2 omega solve (as n_modes; with mirror faces per parity). Only modes found are '
+                   'compared, so enough to include the phase-matched one: a guide with one pump mode often has 10 at 2 '
+                   'omega.',
+              tip='How many modes to compute at the doubled frequency.\n\n'
+                  'The guide carries more modes there than at the pump, and only the computed ones are compared.'),
         Param('harmonic_n_eff_guess', 'float', None, label='Second-harmonic index guess', unit='1', min=0.0,
               min_exclusive=True, optional=True,
               help='n_eff_guess of the 2 omega solve; empty = the largest index of the cross-section at 2 omega.',
@@ -351,17 +392,64 @@ def _shg_params():
         # one help for all 18 (no name in it), so describe prints them as one entry
         *(Param(name, 'float', 0.0, label=name, unit='m/V',
                 help='Voigt d_il in model axes: i = polarisation component, l = field pair (1, 2, 3 = x, y, z; 4 yz, '
-                     '5 xz, 6 xy); 1 pm/V = 1e-12 m/V.',
+                     '5 xz, 6 xy); 1 pm/V = 1e-12 m/V. All 18 left 0: the values of the library material under the '
+                     'selection, turned to its cut; one typed value replaces them all.',
                 tip=f'Nonlinear coefficient {name} in metres per volt (x, y across the guide, z along it): 1 pm/V is '
-                    '1e-12.')
+                    '1e-12.\n\nLeave all of them 0 to use the values of the library material.')
           for name in VOIGT_NAMES),
     )
 
 
+def _shg_d_tensor(spec, feature_spec, values):
+    """(d (3, 3, 3) [m/V] in model axes, text on its library source, '' for typed values) of shg_overlap values; typed
+    d_il win over the library's; ValueError when there are neither."""
+    if any(values.get(name) for name in VOIGT_NAMES):
+        return voigt_tensor(values), ''
+    name, data, d_tensor = library_d_tensor(spec, feature_spec.selection)
+    axis = f'c axis along {data.optic_axis}' if data.optic_axis else 'crystal axes along the model axes'
+    return d_tensor, (f"d of library material '{name}' (class {data.crystal_class}, {axis}; measured by second-harmonic "
+                      f'generation of {data.wavelength * 1e6:.4g} um, used unchanged)')
+
+
 def _apply_shg_overlap(ctx, solver, feature_spec, values, selection):
-    return solver.add_shg_overlap(voigt_tensor(values), ctx.domain_mask(selection.entities), values['pump_mode'],
+    try:
+        d_tensor, source = _shg_d_tensor(ctx.spec, feature_spec, values)
+    except ValueError as exc:   # validation has warned
+        d_tensor, source = voigt_tensor(values), f'no d ({exc})'
+    return solver.add_shg_overlap(d_tensor, ctx.domain_mask(selection.entities), values['pump_mode'],
                                   values['harmonic_mode'], values['n_harmonic_modes'], values['harmonic_n_eff_guess'],
-                                  values['ring_crystal'])
+                                  values['ring_crystal'], source)
+
+
+def _shg_solve_counts(settings_values, context) -> list:
+    """2 omega solves per pump solve of each enabled shg_overlap (estimates): one per harmonic parity that its d couples
+    to (mirror faces)."""
+    axes = sorted({face[0] for face in FACES if settings_values.get(f'bc_{face}') in MIRROR_SIGNS})
+    counts = []
+    for feature in context.physics_spec.features:
+        if not feature.enabled or feature.type != 'shg_overlap':
+            continue
+        try:
+            values = resolve_values(_shg_params(), feature.params, context.parameters)
+            counts.append(len(parity_tensors(_shg_d_tensor(context.spec, feature, values)[0], axes)))
+        except (ValueError, TypeError):   # no d: one solve; values that do not resolve are reported by validation
+            counts.append(1)
+    return counts
+
+
+def _mesh_wavelengths(spec, physics_spec, settings_values, parameters, registry):
+    """Wavelengths [m] the mesh must resolve: the solved ones and, with an shg_overlap, half of each; None as
+    all_solved_wavelengths."""
+    wavelengths = all_solved_wavelengths(spec, physics_spec, settings_values, parameters, registry)
+    if not wavelengths or not any(feature.enabled and feature.type == 'shg_overlap' for feature in physics_spec.features):
+        return wavelengths
+    return [*wavelengths, *(0.5 * wavelength for wavelength in wavelengths)]
+
+
+def _shortest_mesh_wavelength(spec, physics_spec, settings_values, parameters, registry):
+    """PhysicsType.shortest_wavelength: min of _mesh_wavelengths, or None."""
+    wavelengths = _mesh_wavelengths(spec, physics_spec, settings_values, parameters, registry)
+    return min(wavelengths) if wavelengths else None
 
 
 def _converted_wavelengths(spec, physics_spec, settings_values, parameters, registry):
@@ -373,38 +461,69 @@ def _converted_wavelengths(spec, physics_spec, settings_values, parameters, regi
 
 
 def _validate_shg_overlap(vctx, physics_spec, feature_spec, values):
-    """Errors: mirror faces, pump_mode above n_modes, harmonic_mode above n_harmonic_modes; warning: all d_il 0."""
+    """Errors: pump_mode above n_modes, harmonic_mode above n_harmonic_modes, a fixed ring crystal without a bend; the
+    library d_il (library_issues); warnings: no d_il at all, a crystal that does not turn with a ring."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
     settings = vctx.values(EM_MODES.settings, raw_settings(physics_spec))
     if settings is not None:
-        mirrors = [face for face in FACES if settings.get(f'bc_{face}') in MIRROR_SIGNS]
-        if mirrors:
-            issues.append(Issue('error', path, f"shg_overlap needs the whole cross-section, but {', '.join(mirrors)} "
-                                               'is a mirror (the overlap integrand has no single parity); use pec, '
-                                               'pmc, cpml or periodic faces'))
         if values['pump_mode'] > settings['n_modes']:
             issues.append(Issue('error', path, f"pump_mode {values['pump_mode']} exceeds n_modes {settings['n_modes']}"))
+        mirrors = [face for face in ('x_lo', 'x_hi') if settings.get(f'bc_{face}') in MIRROR_SIGNS]
+        if mirrors and settings['bend_radius'] != 0.0:
+            issues.append(Issue('error', path, f"{' / '.join(mirrors)} is a mirror face while bend_radius is set: a bent "
+                                               'guide is not symmetric about a plane across its radius, so the overlap '
+                                               'would be that of no real ring; model the whole cross-section'))
         if values['ring_crystal'] == 'fixed' and settings['bend_radius'] == 0.0:
             issues.append(Issue('error', path, "ring_crystal 'fixed' needs a bent guide (bend_radius != 0): a straight "
                                                'guide sees the crystal from one direction only; use local'))
-    if values['harmonic_mode'] > values['n_harmonic_modes']:
+    if values['harmonic_mode'] is not None and values['harmonic_mode'] > values['n_harmonic_modes']:
         issues.append(Issue('error', path, f"harmonic_mode {values['harmonic_mode']} exceeds n_harmonic_modes "
                                            f"{values['n_harmonic_modes']}"))
-    if not any(values.get(name) for name in VOIGT_NAMES):
-        issues.append(Issue('warning', path, 'every d_il is 0: the efficiency is 0 (delta_beta and the indices are '
-                                             'still reported)'))
+    try:
+        d_tensor, source = _shg_d_tensor(vctx.spec, feature_spec, values)
+    except ValueError as exc:
+        return issues + [Issue('warning', path, 'every d_il is 0 and there are no library values, so the efficiency is 0 '
+                                                f'(delta_beta and the indices are still reported): {exc}')]
+    if source:
+        issues += library_issues(vctx.spec, path, feature_spec.selection, 2,
+                                 resolved_solved_wavelengths(vctx, physics_spec, EM_MODES))
+    if settings is not None and settings['bend_radius'] != 0.0 and values['ring_crystal'] == 'local':
+        share = turning_share(d_tensor)
+        if share > _TURNING_SHARE:
+            issues.append(Issue('warning', path, 'the crystal of a chip does not turn with the ring, and this d '
+                                                 f'changes by up to {100.0 * share:.2g} % of its largest entry with the '
+                                                 "azimuth: ring_crystal 'local' holds for one short arc; for the whole "
+                                                 "ring (phase matching, ring_coupling) use 'fixed'"))
     return issues
 
 
-def _shg_memory_estimate(values, n_selected_cells, mesh):
-    """Host: the 2 omega modes (6 complex128 fields each), two centre-field sets, the area and mask; the 2 omega factor
-    is built after the pump solve's is freed, so the physics estimate covers it."""
+def _shg_memory_estimate(values, n_selected_cells, mesh, context):
+    """Host arrays of ShgOverlapMonitor._harmonic_modes: the 2 omega modes of every parity (kept until the next solve
+    for the comparison with it), the reader's points and materials at both frequencies, the fields of the pump and one
+    2 omega mode there and the products of the overlap tensor in the selection; the 2 omega factor is built after the pump
+    solve's is freed, so the physics estimate covers it."""
+    from .mode_fields import QUADRATURE_DEGREE   # estimates only
+    from ...fem.quadrature import triangle_rule
+    settings = resolve_values(EM_MODES.settings, raw_settings(context.physics_spec), context.parameters)
+    n_solves = max(_shg_solve_counts(settings, context))   # of several features the largest: an upper figure
+    n_modes = n_solves * int(values.get('n_harmonic_modes', 4))
     n_cells = int(mesh.n_cells)
-    n_modes = int(values.get('n_harmonic_modes', 4))
+    if mesh.kind == TRIANGLE_MESH:
+        per_cell, order = len(triangle_rule(QUADRATURE_DEGREE).weights), DISCRETIZATION_ORDERS[settings['discretization']]
+        mode_bytes = fem_mode_bytes(mesh, order)
+        # 4 per element at omega, 2 omega and the steps of their group indices, and the bases at the points
+        materials = 6 * 4 * COMPLEX128_BYTES * n_cells + sample_basis_bytes(n_cells, order, per_cell)
+    else:
+        per_cell, mode_bytes = 1, 6 * COMPLEX128_BYTES * n_cells
+        materials = 2 * 7 * COMPLEX128_BYTES * n_cells
+    points = per_cell * n_cells
     return MemoryEstimate.from_items((), build_extra=n_cells, host_items=[   # build: the device selection mask
-        (f'shg_overlap 2 omega modes ({n_modes} x 6 components)', 6 * n_modes * COMPLEX128_BYTES * n_cells),
-        ('shg_overlap centre fields, area and mask', (12 * COMPLEX128_BYTES + FLOAT64_BYTES + 1) * n_cells)])
+        (f'shg_overlap 2 omega modes (2 x {n_modes}: this solve and the one before)', 2 * n_modes * mode_bytes),
+        ('shg_overlap points (x, y, weight, cell, energy slopes) and materials', 10 * FLOAT64_BYTES * points + materials),
+        ('shg_overlap fields of two modes (12 x complex128) at the points', 12 * COMPLEX128_BYTES * points),
+        ('shg_overlap products in the selection (17 x complex128)',
+         17 * COMPLEX128_BYTES * per_cell * int(n_selected_cells)), ('shg_overlap selection', n_cells)])
 
 
 _BEND_OVERLAP_TEXT = (
@@ -728,7 +847,7 @@ _FEATURES = (
                         'percent per watt and square centimetre, the phase mismatch and the poling period for quasi '
                         'phase matching. The selected domains are the nonlinear crystal.',
                 apply=_apply_shg_overlap, result=object_result(shg_overlap_result), validate=_validate_shg_overlap,
-                memory_estimate=_shg_memory_estimate),
+                memory_estimate=_shg_memory_estimate, memory_estimate_context=True, grids=BOTH_GRIDS),
     FeatureType('bend_overlap', 'Straight-to-bend overlap', 'monitor', None, params=_BEND_OVERLAP_PARAMS,
                 result_kind='table', description=_BEND_OVERLAP_TEXT,
                 summary='Loss at the junction between a straight and a bent waveguide: how well each bent mode '
@@ -795,7 +914,10 @@ _DESCRIPTION = (
     'dominant transverse E is real positive at its peak (the lowest-index cell of mirror-equal peaks). Degenerate '
     'pairs (HE11 of a round fibre, TE11 / TM11 of a metal pipe) come back as arbitrary, not necessarily orthogonal, '
     'combinations. Outputs (the displayed mode = mode_number setting, at cell centres, face / corner components '
-    'averaged): components = real parts, sz = 1/2 Re(E_x H_y* - E_y H_x*) (power flow along z; its window integral '
+    'averaged): components = real parts (E_z and H_z of a lossless guide are imaginary, so theirs is ~0), on request '
+    '(read live, or stored by the study setting stored_fields) <component>_re, _im, _abs, _phase; '
+    'Results.mode_fields(mode): the complex E and H of any mode at points with integration weights, for overlap '
+    'integrals; sz = 1/2 Re(E_x H_y* - E_y H_x*) (power flow along z; its window integral '
     'equals 1 W only to discretisation order and misses any PML share); state fields e_intensity and sz. No absorbed '
     'power: not an em_heat_joule source. Studies: mode_analysis (one solve at the wavelength setting after any '
     'background heat / current solve, one snapshot per mode), frequency_domain (one solve per wavelength). '
@@ -993,7 +1115,7 @@ _SCALAR_OUTPUTS_HELP = (
     'gyration_x / gyration_y (0 without them; NaN for an evanescent mode); L_pi = pi / |delta_beta_<k>|.')
 
 _SHARED_VALIDATE = make_validate_physics(MODE_PERMITTIVITY_SLOTS, time_domain=False,
-                                         solved_wavelengths=all_solved_wavelengths)
+                                         solved_wavelengths=_mesh_wavelengths)
 
 
 def _validate_physics(vctx, physics_spec, settings_values):
@@ -1020,11 +1142,19 @@ MODE_ASSEMBLY_BYTES_PER_ENTRY = 800
 # (memory_estimates.cross_section_row_entries): 9 = coupled, b = 2 unknowns per grid point make nested-dissection flops
 # b^3 (n / b)^1.5 = b^1.5 n^1.5 and fill ~ b n log n (theory, as definition_bor's b = 3); 5 = two scalar grids of n / 2
 MODE_LU_SCALES = {9: (2.0 ** 1.5, 2.0), 5: (2.0 ** -0.5, 1.0)}
+_TURNING_SHARE = 0.01   # change of d around a ring (share of its largest entry) that is warned of with ring_crystal local
 _DETACHED_FEATURES = ('shg_overlap', 'bend_overlap')   # each: one more SuperLU eigen-solve per mode solve
 # ... of a triangles mesh: host bytes per stored entry of one fem_modes assembly (quadrature-point coefficients, six
 # blocks, restriction, the shifted operator) and Python calls; uncalibrated (compare the solve infos' assembly_seconds)
 FEM_MODE_ASSEMBLY_BYTES_PER_ENTRY = 2000
 FEM_MODE_ASSEMBLY_CALLS = 400
+
+
+def _detached_solves(settings_values, context) -> float:
+    """Eigen-solves per mode solve of the shg_overlap (_shg_solve_counts) and bend_overlap features."""
+    others = sum(1 for feature in context.physics_spec.features
+                 if feature.enabled and feature.type in _DETACHED_FEATURES and feature.type != 'shg_overlap')
+    return float(others + sum(_shg_solve_counts(settings_values, context)))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -1043,8 +1173,7 @@ def _time_estimate(settings_values, mesh, context):
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     steps = _stencil_steps(settings_values)   # group index omega (1 +- step), dispersion omega (1 + s h)
     main = 1.0 + steps
-    detached = float(sum(1 for feature in context.physics_spec.features
-                         if feature.enabled and feature.type in _DETACHED_FEATURES))
+    detached = _detached_solves(settings_values, context)
     # the assembly forms all 9 entries per row before it drops the vanishing h_x - h_y ones
     assembly = (te.HostStream(MODE_ASSEMBLY_BYTES_PER_ENTRY * 9 * unknowns), te.PythonCalls(200))
     solves = te.TimeEstimate((te.TimeItem(MODE_ASSEMBLY_ITEM, 'solve', points, 'exact',
@@ -1109,16 +1238,18 @@ def _time_estimate(settings_values, mesh, context):
 
 def _triangle_time_estimate(settings_values, mesh, context):
     """em_modes on a triangles mesh: per mode solve one FEM assembly (+ 2 with group_index: the perturbation pencils)
-    and one eigen-solve (with dispersion + 4 full solves of len(modes) + 2 modes, each its assembly and factor) of the
-    estimated unknowns (host SuperLU priced at FEM_LU_FILL_FACTOR x the 2D curve, uncalibrated; the
-    arpack_shift_invert recipe leaves cuDSS in 2D unestimated); a polished mixed LDL^T prices its complex64 basis."""
+    and one eigen-solve (with dispersion + 4 full solves of len(modes) + 2 modes, each its assembly and factor; one per 2
+    omega solve of shg_overlap) of the estimated unknowns (host SuperLU priced at FEM_LU_FILL_FACTOR x the 2D curve,
+    uncalibrated; the arpack_shift_invert recipe leaves cuDSS in 2D unestimated); a polished mixed LDL^T prices its complex64 basis."""
     order = DISCRETIZATION_ORDERS[settings_values['discretization']]
     unknowns = float(estimated_unknowns(int(mesh.n_elements), int(mesh.n_edges), int(mesh.n_nodes), order))
     nnz = FEM_ENTRIES_PER_ROW[order] * unknowns
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     # dispersion: a full solve per stencil frequency; group_index: the Hellmann-Feynman pencils at omega (1 +- step)
-    extra_solves = float(len(DISPERSION_STEP_MULTIPLES)) if settings_values['dispersion'] else 0.0
-    assemblies = 1.0 + (extra_solves if extra_solves else 2.0 if settings_values['group_index'] else 0.0)
+    stencil_solves = float(len(DISPERSION_STEP_MULTIPLES)) if settings_values['dispersion'] else 0.0
+    detached = _detached_solves(settings_values, context)
+    assemblies = 1.0 + detached + (stencil_solves if stencil_solves else 2.0 if settings_values['group_index'] else 0.0)
+    extra_solves = stencil_solves + detached
     assembly = (te.HostStream(FEM_MODE_ASSEMBLY_BYTES_PER_ENTRY * nnz), te.PythonCalls(FEM_MODE_ASSEMBLY_CALLS))
     solves = te.TimeEstimate((te.TimeItem(FEM_MODE_ASSEMBLY_ITEM, 'solve', points, 'exact',
                                           tuple((assemblies, op) for op in assembly),
@@ -1168,7 +1299,7 @@ EM_MODES = PhysicsType(
     counts_undamped_poles=True,
     create=_create,
     domain_requirements=fdfd_domain_requirements,   # bloch faces where bloch_kx / bloch_ky != 0
-    shortest_wavelength=shortest_solved_wavelength,
+    shortest_wavelength=_shortest_mesh_wavelength,
     validate=_validate_physics,
     memory_estimate=modes_memory_estimate,
     time_estimate=_time_estimate,
@@ -1228,4 +1359,6 @@ def register(registry):
         pn_phase_shifter_electrostatics_spec,
         summary='The doped silicon rib waveguide of the prescribed-carrier phase shifter, but the electric potential '
                 'between the two contacts is solved first and the carriers follow it. Three bias voltages.')
+    for template in DEVICE_TEMPLATES:
+        registry.register_template(*template)
     registry.register_selftests(_selftest_cases)

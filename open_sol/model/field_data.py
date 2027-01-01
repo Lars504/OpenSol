@@ -13,6 +13,36 @@ COORDINATE_AXES = ('x', 'y', 'z')
 PLANE_AXES = {'z': ('x', 'y'), 'y': ('x', 'z'), 'x': ('y', 'z')}   # in-plane (u, v) axes of a cut normal to axis
 
 
+@dataclass(eq=False)
+class ElementValues:
+    """A field on a triangle mesh as one number per element: values float32 (m,), its mean over each element of the
+    window that holds the field (elements of walls, holes and absorbing layers are left out), each side of a material
+    outline with its own; centroids float64 (m, 2) [m] and areas float64 (m,) [m^2] of those elements (read-only, shared
+    by the fields and snapshots of a mesh; curved elements: of the curved shape)."""
+    values: np.ndarray
+    centroids: np.ndarray
+    areas: np.ndarray
+
+    def integrate(self, weight=None) -> float:
+        """Integral over the elements of field(x, y) w(x, y) dx dy; weight: None (1), a function w(x, y) of the
+        centroid arrays [m], or an array (m,). Exact in the field alone; a weight is taken at the centroids, so the
+        error falls with the square of the element size. Axisymmetric models: include the ring, w = 2 pi x."""
+        return float(np.sum(np.asarray(self.values, dtype=np.float64) * self._weights(weight)))
+
+    def mean(self, weight=None) -> float:
+        """integrate(weight) / the integral of the weight."""
+        return self.integrate(weight) / float(np.sum(self._weights(weight)))
+
+    def _weights(self, weight):
+        if weight is None:
+            return self.areas
+        weights = np.asarray(weight(*self.centroids.T) if callable(weight) else weight, dtype=np.float64)
+        if weights.shape not in ((), self.areas.shape):
+            raise ValueError(f'the weight has shape {weights.shape}: give a function w(x, y) of arrays, or one number '
+                             f'per element {self.areas.shape}')
+        return weights * self.areas
+
+
 @dataclass
 class FieldData:
     """Host copy of one field over the physical window; values[i, j] = (u, v) along `axes` ((x, y) unless a 3D side
@@ -48,13 +78,16 @@ class FieldData:
                                           # field, False in walls and holes of its physics (node values there: 0, NaN or
                                           # older ones); None: not known (older saves, no solution, or a physics that
                                           # does not tell)
+    elements: ElementValues | None = None   # triangle meshes: the field's mean per element, with centroids and areas
+                                          # (weighted integrals); None: other meshes, older saves
     keeps_cells = False   # True: a stored polar / spherical field with its (r, angle) cells (mapped_fields)
 
     @property
     def stored_bytes(self) -> int:
-        """Host bytes it holds of its own: values, triangle node values (every FieldData of a mesh view shares the
-        nodes and triangles) and the display image's values."""
+        """Host bytes it holds of its own: values, triangle node and element values (every FieldData of a mesh view
+        shares the nodes, triangles, centroids and areas) and the display image's values."""
         return (self.values.nbytes + (0 if self.triangulation is None else np.asarray(self.triangulation[2]).nbytes)
+                + (0 if self.elements is None else self.elements.values.nbytes)
                 + (0 if self.display is None else self.display.values.nbytes))
 
     # model.mapped_fields.MappedFieldData keeps its cells through these; dataclasses.replace paints its picture
@@ -66,7 +99,10 @@ class FieldData:
 
     def blank(self):
         """Copy whose values (and display image) are NaN."""
-        return replace(self, values=np.full_like(self.values, np.nan),
+        elements = self.elements
+        if elements is not None:
+            elements = replace(elements, values=np.full_like(elements.values, np.nan))
+        return replace(self, values=np.full_like(self.values, np.nan), elements=elements,
                        display=None if self.display is None else self.display.blank())
 
     def painted(self):
@@ -75,7 +111,7 @@ class FieldData:
 
     def native_cells(self):
         """The field(native=True) form: the (r, angle) cells of a stored polar / spherical field that keeps them; else
-        itself."""
+        itself (a triangle mesh: its cells are `elements`, beside the picture in values)."""
         return self
 
 

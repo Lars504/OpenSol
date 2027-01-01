@@ -159,7 +159,8 @@ def nonlinear_method(*, channels, order, n_cells, back_end, symmetric, settings,
             'iterate', 'Correct all channels together (Newton-Krylov)',
             'The pump also feels the conversion, so all stored fields are corrected at once: each Newton step takes a '
             'few GMRES rounds, each solving the nonlinear channels once more on their own factors. It stops when the '
-            f'fields change by less than {tolerance:.3g} (at most {limit} steps{ramped}).' + swept,
+            f'fields change by less than {tolerance:.3g} (at most {limit} steps{ramped}), or gives up, with a warning, '
+            'when its steps no longer bring them closer.' + swept,
             terms=('newton', 'newton_krylov'), creates=tuple(labels['iterate']),
             work=(NEWTON_PRODUCTS_ITEM,), equation=_NEWTON_EQUATION, symbols=_NEWTON_SYMBOLS, diagram='newton'))
     elif pump_depleted:

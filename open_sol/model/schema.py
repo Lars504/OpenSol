@@ -983,12 +983,14 @@ class GoalStep:
 
 @dataclass(frozen=True)
 class Goal:
-    """A row of a GoalTable: what is wanted -> steps, text (what to read, what limits it) and example models."""
+    """A row of a GoalTable: what is wanted -> steps, text (what to read, what limits it), example models
+    and templates."""
     name: str                 # identifier: describe goals.<name>
     label: str                # what is wanted, in the words one would search for
     steps: tuple              # GoalSteps, in the order they are run
     text: str                 # names of features, settings, columns in `backticks`: model.describe_goals checks them
     examples: tuple = ()      # '<folder>/<file stem>' below examples/
+    templates: tuple = ()     # keys of register_template: models to start from
 
 
 @dataclass(frozen=True)
@@ -2146,9 +2148,10 @@ MESH_PARAMS = (
     Param('h_min', 'float', None, label='Minimum element size', unit='m', min=0.0, min_exclusive=True,
           visible_if=(('kind', FREE_MESH_KINDS),), optional=True,
           tip='Smallest element size the mesher may make, for example at sharp corners or tight curves. Empty: a '
-              'hundredth of the maximum element size.',
-          help='Triangles / tetrahedra: smallest element size (> 0, <= the maximum size); null = the maximum size '
-               '(dx, or the auto size) / 100.'),
+              'hundredth of the maximum element size, or the smallest size you give below, whichever is smaller.',
+          help='Triangles / tetrahedra: smallest element size (> 0, <= the maximum size and every size of the '
+               'refinements, size_points and face_sizes: error otherwise); null = the maximum size (dx, or the auto '
+               'size) / 100, or the smallest of those sizes where one is smaller.'),
     Param('curvature_factor', 'float', 0.3, label='Curvature factor', unit='1', min=0.0, min_exclusive=True,
           visible_if=(('kind', FREE_MESH_KINDS),),
           tip='Element edges along a curved boundary are at most this fraction of its radius of curvature: '

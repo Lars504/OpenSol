@@ -1638,8 +1638,8 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
     """em_modes on a triangles mesh (solvers/modes_fem, fem_modes): 2 float32 per-element state fields; host SuperLU
     (or a per-solve cuDSS LDL^T: external), blocks, Arnoldi basis, sample bases, mode candidates, display fields."""
     from ...solvers.device_matrices import device_matrix_bytes, device_product_bytes
-    from .fem_modes import (DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, SAMPLE_POINTS, cudss_operator_bytes,
-                            estimated_transverse_unknowns, estimated_unknowns, operator_bytes,
+    from .fem_modes import (DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, cudss_operator_bytes,
+                            estimated_transverse_unknowns, estimated_unknowns, fem_mode_bytes, operator_bytes,
                             sample_basis_bytes)
     order = DISCRETIZATION_ORDERS[settings_values.get('discretization', 'quadratic')]
     n_elements = int(mesh.n_elements)
@@ -1650,7 +1650,7 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
                                       pml_basis)
     n_eigen = max(mode_eigen_count(n_modes, transverse), 1)   # fem_modes.solve_fem_modes asks the wide 2 n + 10 too
     # candidates of one solve are built as modes before the PML / rank selection: coefficients + 4 sample fields
-    mode_bytes = COMPLEX128_BYTES * (unknowns + 4 * SAMPLE_POINTS * n_elements)
+    mode_bytes = fem_mode_bytes(mesh, order)
     factorization = eigen_factorization(context.solvers, unknowns)
     on_device = factorization in CUDSS_FACTORIZATIONS
     polish = fem_modes_polished(factorization, unknowns)   # fem_modes.solve_fem_modes: a complex64 basis
@@ -1679,8 +1679,8 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
     blocks_item = ('assembled blocks and shifted operator (sparse complex128)', operator_bytes(unknowns, order))
     bases_item = ('quadrature-point bases', sample_basis_bytes(n_elements, order))   # the layout's, kept
     candidates_item = (f'mode candidates ({n_eigen})', n_eigen * mode_bytes)
-    display_item = ('nodal display fields (10 x float64)',
-                    10 * FLOAT64_BYTES * (int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)))
+    display_item = ('nodal display fields (34 x float64)',
+                    34 * FLOAT64_BYTES * (int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)))
     host_items = factor_items + [blocks_item, bases_item, candidates_item, display_item]
     if settings_values.get('dispersion'):   # modes_fem._solve_once: the main modes stay beside each stencil solve's
         host_items.append((f'modes kept across the dispersion stencil ({n_modes})', n_modes * mode_bytes))
@@ -1747,18 +1747,26 @@ def far_field_memory_estimate(values, n_selected_cells, mesh):
                                        2 * n_wavelengths * COMPLEX128_BYTES * outline_samples),))
 
 
+def designs_loss(physics_spec) -> bool:
+    """Whether an enabled design_region varies the loss of its cells (sigma_e_min / sigma_e_max set): its sensitivities
+    hold one more float64 gradient."""
+    return any(feature.enabled and feature.type == 'design_region'
+               and (feature.params or {}).get('sigma_e_max') is not None for feature in physics_spec.features)
+
+
 def adjoint_objective_memory_estimate(polarization):
     """FeatureType.memory_estimate of an FDFD adjoint_objective (adjoint.eps_sensitivity): ADJOINT_PHASE items of the
     one transposed solve all objectives share (its own phase per feature, so the largest counts once)."""
     n_gradients, n_densities, n_temporaries = (1, 1, 6) if polarization == 'ez' else (2, 2, 18)
     n_mean_maps = 0 if polarization == 'ez' else 4   # adjoint._eta_cotangent: 2 entries per row each
 
-    def estimate(values, n_selected_cells, mesh):
+    def estimate(values, n_selected_cells, mesh, context):
         n_cells = int(mesh.n_cells)
+        n_kept = n_gradients + int(designs_loss(context.physics_spec))
         # the EpsSensitivity (float64 gradients, float32 densities) stays cached until the next solve starts
         # (fdfd_2d._solve drops it before the factorisation); small beside the temporaries
-        items = [(ADJOINT_PHASE, f'adjoint sensitivity cache ({n_gradients} x float64 + {n_densities} x float32)',
-                  (n_gradients * FLOAT64_BYTES + n_densities * FLOAT32_BYTES) * n_cells),
+        items = [(ADJOINT_PHASE, f'adjoint sensitivity cache ({n_kept} x float64 + {n_densities} x float32)',
+                  (n_kept * FLOAT64_BYTES + n_densities * FLOAT32_BYTES) * n_cells),
                  (ADJOINT_PHASE, f'adjoint solve temporaries ({n_temporaries} x complex128)',
                   n_temporaries * COMPLEX128_BYTES * n_cells)]
         if n_mean_maps:
@@ -1770,7 +1778,7 @@ def adjoint_objective_memory_estimate(polarization):
 
 def design_region_memory_estimate(values, n_selected_cells, mesh):
     """FeatureType.memory_estimate of an FDFD design_region (design_density.DesignRegion): the cropped bool mask kept
-    (bounding-box cells); the fresh full-grid domain_mask and the float32 box eps values as the extra."""
+    (bounding-box cells); the fresh full-grid domain_mask and the float32 box values as the extra."""
     box_cells = int(n_selected_cells)
     return MemoryEstimate.from_items((('design region mask (bool, box)', BOOL_BYTES * box_cells),),
                                      build_extra=BOOL_BYTES * int(mesh.n_cells) + FLOAT32_BYTES * box_cells)

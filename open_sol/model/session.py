@@ -10,7 +10,7 @@ import numpy as np
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import pool_used_bytes
 from ..core.model_check import model_check_of
-from ..core.solver_base import ResultNotApplicable, ResultNotSolved
+from ..core.solver_base import ResultNotApplicable, ResultNotSolved, drop_attributes
 from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, derived_names, is_curve_source, result_value, split_key
 from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export
 from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar
@@ -284,13 +284,18 @@ class Session:
         for snapshot in self.snapshots:   # kept solutions need the solvers (and free their host copies)
             snapshot.solutions = {}
         self.live_selections.clear()
-        context = self.context
+        # objects that refer to themselves (a solver through its sources, ports and design regions, a domain through its
+        # point store, a context through its masks) or to this session (mesh views, which share its snapshots)
+        context, owned = self.context, [*self.physics.values(), *self.domains.values(), *self._mesh_views.values()]
         if context is not None:
-            for mesh_context in [context, *context.other_meshes.values()]:
+            mesh_contexts = [context, *context.other_meshes.values()]
+            owned += mesh_contexts
+            for mesh_context in mesh_contexts:
                 if mesh_context.domain is not None:
                     mesh_context.release_caches()
                 mesh_context.material_regions = []
                 mesh_context.sim = mesh_context.domain = None
+            owned += [built.runtime for records in context.solver_records.values() for built in records.values()]
             context.release_shared()   # solver runtimes, grid transfers, time updates hold device data
             context.other_meshes = {}
         if self.sim is not None:
@@ -301,6 +306,7 @@ class Session:
         self._access = None
         self._mesh_views.clear()
         self._window_transfers.clear()
+        drop_attributes(owned)
         self.domains = {}
         self.domain = self.sim = self.runner = self.context = None
         self.closed = True
@@ -734,6 +740,20 @@ class Session:
         if values.shape != (len(points),):
             raise ValueError(f"values_at '{physics}.{field_name}': {values.shape} values for {len(points)} points")
         return values
+
+    def mode_fields(self, mode=1, physics=None):
+        """mode_fields.ModeFields (complex E and H at points with integration weights) of mode number `mode` of an em_modes
+        physics (physics: its name, None: the only one), of its last solve; Results.mode_fields."""
+        self._require_open()
+        names = [name for name, solver in self.physics.items() if hasattr(solver, 'complex_mode_fields')]
+        if physics is None and len(names) != 1:
+            raise ValueError('mode_fields: ' + (f"name one of the em_modes physics {', '.join(names)} (physics=)"
+                                                if names else 'this model has no em_modes physics'))
+        name = names[0] if physics is None else physics
+        if name not in names:
+            raise ValueError(f"mode_fields: physics '{name}' is no em_modes physics of this model"
+                             + (f" ({', '.join(names)})" if names else ''))
+        return self.physics[name].complex_mode_fields(mode)
 
     def feature_result(self, physics, feature, **options) -> dict:
         """FeatureType.result of an enabled, built feature, or of a PhysicsType.automatic_results entry (a model feature

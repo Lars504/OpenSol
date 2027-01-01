@@ -17,6 +17,7 @@ from ..core.shared_file import retry_on_windows_sharing
 from ..viz.display_reduce import DisplayReduction
 from ..model.field_data import one_value
 from ..model.geometry import DomainMap
+from ..model.field_data import ElementValues
 from ..model.mapped_fields import MappedFieldData, MappedGrid, mapped_field
 from ..model.parameter_study import table_rows
 from ..model.session import PLANE_AXES, FieldData, LineProfile, Snapshot
@@ -106,6 +107,7 @@ class FieldRecord:
     mesh: str = ''              # model mesh the field lives on (S7.2)
     triangulation: tuple | None = None   # triangle meshes: FieldData.triangulation (nodes, triangles, node values)
     active_triangles: np.ndarray | None = None   # FieldData.active_triangles
+    elements: ElementValues | None = None        # FieldData.elements
     keeps_cells = False                  # as FieldData.keeps_cells
 
     @property
@@ -122,7 +124,7 @@ class FieldRecord:
                          self.time, self.time_label, x_centers=0.5 * (x_edges[:-1] + x_edges[1:]),
                          y_centers=0.5 * (y_edges[:-1] + y_edges[1:]), plane=self.plane, axes=_plane_axes(self.plane),
                          mesh=self.mesh, triangulation=self.triangulation,
-                         active_triangles=self.active_triangles)
+                         active_triangles=self.active_triangles, elements=self.elements)
 
     def native_cells(self) -> FieldData:
         """The field(native=True) form."""
@@ -141,7 +143,7 @@ class MappedFieldRecord(FieldRecord):
         self.x_edges = np.linspace(extent[0], extent[1], n_u + 1)
         self.y_edges = np.linspace(extent[2], extent[3], n_v + 1)
         self.time, self.time_label, self.plane, self.mesh = stored.time, stored.time_label, stored.plane, stored.mesh
-        self.triangulation = self.active_triangles = None
+        self.triangulation = self.active_triangles = self.elements = None
 
     @property
     def values(self):
@@ -613,7 +615,8 @@ def _record_entry(record, prefix, arrays, digests):
     entry.update(info=asdict(record.info), time=record.time, time_label=record.time_label, plane=record.plane,
                  mesh=record.mesh,
                  triangulation=_triangulation_entry(record.triangulation, prefix, arrays, digests),
-                 active_triangles=_active_entry(record.active_triangles, arrays, digests))
+                 active_triangles=_active_entry(record.active_triangles, arrays, digests),
+                 elements=_elements_entry(record.elements, prefix, arrays, digests))
     return entry
 
 
@@ -662,7 +665,8 @@ def _snapshot_field_entries(fields, prefix, arrays, digests):
                         'display': _display_entry(field_data, f'{prefix}{key}/', arrays),
                         'triangulation': _triangulation_entry(field_data.triangulation, f'{prefix}{key}/', arrays,
                                                               digests),
-                        'active_triangles': _active_entry(field_data.active_triangles, arrays, digests)}
+                        'active_triangles': _active_entry(field_data.active_triangles, arrays, digests),
+                        'elements': _elements_entry(field_data.elements, f'{prefix}{key}/', arrays, digests)}
     return entries
 
 
@@ -760,6 +764,32 @@ def _active_entry(active, arrays, digests):
         digest = digests['active', id(active)] = hashlib.sha256(flags.tobytes()).hexdigest()[:16]
         arrays[f'active_triangles/{digest}'] = flags[:1] if flags.all() else flags
     return digest
+
+
+def _elements_entry(elements, field_prefix, arrays, digests):
+    """Metadata of FieldData.elements: its values go to field_prefix + 'element_values', its centroids and areas to
+    'elements/<digest>/', written once per distinct set of elements; None without."""
+    if elements is None:
+        return None
+    identity = ('elements', id(elements.centroids), id(elements.areas))   # the objects stay alive during the save
+    digest = digests.get(identity)
+    if digest is None:
+        centroids = np.ascontiguousarray(elements.centroids, dtype=np.float64)
+        areas = np.ascontiguousarray(elements.areas, dtype=np.float64)
+        digest = digests[identity] = hashlib.sha256(centroids.tobytes() + areas.tobytes()).hexdigest()[:16]
+        arrays[f'elements/{digest}/centroids'], arrays[f'elements/{digest}/areas'] = centroids, areas
+    arrays[field_prefix + 'element_values'] = one_value(np.asarray(elements.values, dtype=np.float32))
+    return digest
+
+
+def _read_elements(field_entries, field_prefix, npz):
+    """FieldData.elements of an _elements_entry; None: no triangle mesh, or a save older than the entry."""
+    digest = field_entries.get('elements')
+    if digest is None:
+        return None
+    values, areas = npz[field_prefix + 'element_values'], npz[f'elements/{digest}/areas']
+    return ElementValues(np.repeat(values, len(areas)) if len(values) == 1 else values,
+                         npz[f'elements/{digest}/centroids'], areas)
 
 
 def _read_active(field_entries, npz):
@@ -886,7 +916,8 @@ def _field_record(prefix, field_entries, npz, grids):
                        float(field_entries['time']), field_entries['time_label'], _plane(field_entries),
                        mesh=str(field_entries['mesh']),
                        triangulation=_read_triangulation(field_entries['triangulation'], prefix, npz),
-                       active_triangles=_read_active(field_entries, npz))
+                       active_triangles=_read_active(field_entries, npz),
+                       elements=_read_elements(field_entries, prefix, npz))
 
 
 class ResultsArchive:
@@ -980,6 +1011,7 @@ def _snapshot_fields(entries, prefix, snapshot_time, npz, array_names, grids):
             mesh=str(field_entries['mesh']),
             triangulation=_read_triangulation(field_entries['triangulation'], field_prefix, npz),
             active_triangles=_read_active(field_entries, npz),
+            elements=_read_elements(field_entries, field_prefix, npz),
             reduction=_reduction(field_entries.get('reduction')))   # older saves: none recorded
         display = field_entries.get('display')   # older saves: none (values shown as they are)
         if display is not None:

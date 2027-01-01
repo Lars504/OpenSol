@@ -1,9 +1,10 @@
 """Model definition of the FDFD 'design_region' and 'shape_region' features (em_fdfd_ez / em_fdfd_hz): the density- or
 outline-parametrised permittivity an optimization study (model.study_optimization) varies; core.design_density and
 core.shape_map hold the maps and their chain rules, model.definition_shape the params of the outline."""
-from ...model.definition_helpers import preview_selection_mask
+from ...model.definition_helpers import evaluates_to, preview_selection_mask, selected_material_data
 from ...model.definition_shape import (SHAPE_DESCRIPTION, SHAPE_PARAMS, SHAPE_REGION, SHAPE_SUMMARY, model_reach,
                                        shape_outline, validate_shape)
+from ...model.geometry import expand_entities
 from ...model.schema import OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path
 from ...core.design_density import DESIGN_FEATURE_TYPES, design_region_result
 from ...core.shape_map import shape_region_result
@@ -20,8 +21,9 @@ _PARAMS = (
           tip='Permittivity of the design area where the design is empty, usually the cladding: 2.085 for glass '
               'at 1550 nm.'),
     Param('eps_max', 'float', 12.08, label='Permittivity at density 1', unit='1', min=1.0,
-          help="Solid, e.g. silicon 12.08 at 1.55 um. sigma_e, poles and mu_r of design cells stay the material's, "
-               'not optimised: paint a lossless, non-dispersive material.',
+          help="Solid, e.g. silicon 12.08 at 1.55 um. Poles, mu_r and (without sigma_e_min / sigma_e_max, where "
+               "offered) sigma_e of design cells stay the painted material's whatever the density, empty parts "
+               'included: paint a lossless, non-dispersive material.',
           tip='Permittivity of the design area where the design is filled, usually the core material: 12.08 for '
               'silicon at 1550 nm.'),
     Param('initial_density', 'float', 0.5, label='Initial density', unit='1', min=0.0, max=1.0,
@@ -44,10 +46,24 @@ _PARAMS = (
           help='eta of the projection: filtered densities above it move toward 1; 0.5 neutral, lower dilates.',
           tip='Fill level that separates empty from filled when sharpening is on. 0.5 is neutral.'),
 )
+# of the types whose adjoint differentiates sigma_e (em_fdfd_ez, em_fdfd_hz, em_fdfd_nonlinear)
+_LOSS_HELP = ('sigma_e [S/m] of the design cells: sigma_e_min + rho_bar (sigma_e_max - sigma_e_min), its gradient '
+              'included. Set both or neither (empty: the loss of the painted material in every design cell, filled or '
+              "not). From an absorption coefficient alpha [1/m]: sigma_e = alpha n eps0 c; from eps = eps' - j eps'': "
+              "sigma_e = omega eps0 eps''.")
+_LOSS_PARAMS = (
+    Param('sigma_e_min', 'float', None, label='Conductivity at density 0', unit='S/m', min=0.0, optional=True,
+          help=_LOSS_HELP, tip='Optical loss of the design area where it is empty, as a conductivity; 0 for a clear '
+                               'cladding. Fill in both loss values or leave both empty.'),
+    Param('sigma_e_max', 'float', None, label='Conductivity at density 1', unit='S/m', min=0.0, optional=True,
+          help='See sigma_e_min.', tip='Optical loss of the design area where it is filled, as a conductivity. '
+                                       'Needed when the core material absorbs.'),
+)
 _DESCRIPTION = (
     'Density design region on the selected domains (window cells only): each cell has a density rho in [0, 1], '
     'filtered and projected to rho_bar, and gets eps = eps_min + rho_bar (eps_max - eps_min) (em_fdfd_ez: eps_r; '
-    'em_fdfd_hz: eps_xx and eps_yy), overwriting the material permittivity. The optimization study varies rho to '
+    'em_fdfd_hz: eps_xx and eps_yy), overwriting the material permittivity (sigma_e_min / sigma_e_max: sigma_e the '
+    'same way). The optimization study varies rho to '
     'maximise the adjoint_objective sum J; other studies solve the initial_density design. Regions of one physics '
     'must not share cells; keep them off source, port and objective lines and the cells past their hi faces (inexact '
     "gradient there). Output field design_density = rho_bar (0 outside). Result 'xy' versus iteration (0 = initial, "
@@ -127,6 +143,56 @@ def _optimization_overlap_issues(vctx, physics_spec, feature_spec, path):
     return issues
 
 
+def design_object_materials(vctx, names):
+    """(name, material, its properties, its dispersion) of the last material drawn on each named object (those without
+    one left out)."""
+    for name in names:
+        owner = None
+        for material, properties, dispersion in selected_material_data(vctx.spec):
+            try:
+                entities = expand_entities(vctx.spec, material.selection)
+            except (ValueError, KeyError, TypeError):   # reported at the material
+                continue
+            if name in entities or 'all' in entities:
+                owner = material, properties, dispersion
+        if owner is not None:
+            yield name, *owner
+
+
+def design_loss(values):
+    """(sigma_e at density 0, at density 1) of resolved design_region params, None when empty or not offered."""
+    loss = values.get('sigma_e_min'), values.get('sigma_e_max')
+    return None if loss == (None, None) else loss
+
+
+def painted_loss_issues(vctx, physics_spec, feature_spec, values, follows) -> list:
+    """Warnings for the absorption and the poles of the material painted on the design objects: they stay in every
+    design cell whatever the density. follows: the type offers sigma_e_min / sigma_e_max."""
+    if vctx.study_type != OPTIMIZATION_STUDY:
+        return []
+    try:
+        names = expand_entities(vctx.spec, feature_spec.selection)
+    except (ValueError, KeyError, TypeError):   # reported by the selection checks
+        return []
+    lossy, dispersive = {}, {}
+    for name, material, properties, poles in design_object_materials(vctx, names):
+        if poles:
+            dispersive.setdefault(material.name)
+        if design_loss(values) is None and evaluates_to(properties.get('sigma_e'), vctx.parameters,
+                                                         lambda value: value != 0.0):
+            lossy.setdefault(material.name)
+    issues, path = [], feature_path(physics_spec, feature_spec)
+    advice = ("set sigma_e_min and sigma_e_max to let the loss follow the design" if follows else
+              'this physics type cannot let the loss follow the design, so paint a lossless material (sigma_e 0) '
+              'unless both materials absorb alike')
+    for found, what, remedy in ((lossy, 'the loss (sigma_e)', advice),
+                                (dispersive, 'the pole dispersion', 'paint a material without poles')):
+        if found:
+            issues.append(Issue('warning', path, f"{what} of {', '.join(map(repr, found))} stays in every design cell "
+                                                 f'whatever its density, empty parts included: {remedy}'))
+    return issues
+
+
 def _validate_design_region(vctx, physics_spec, feature_spec, values):
     """Info outside an optimization study; warning for equal permittivities (nothing to optimise); in an optimization
     study errors for overlapping design regions and warnings for fixed lines crossing the region."""
@@ -141,14 +207,22 @@ def _validate_design_region(vctx, physics_spec, feature_spec, values):
     if values.get('eps_min') == values.get('eps_max'):
         issues.append(Issue('warning', path, f"eps_min equals eps_max ({values.get('eps_min')!r}): the density does "
                                              'not change the permittivity, so there is nothing to optimise'))
-    return issues
+    loss = design_loss(values)
+    if loss is not None and None in loss:
+        issues.append(Issue('error', path, 'set both sigma_e_min and sigma_e_max (the loss follows the density) or '
+                                           'neither (it stays that of the painted material)'))
+    elif loss is not None and values.get('eps_min') == values.get('eps_max'):
+        issues.append(Issue('error', path, 'sigma_e_min / sigma_e_max need eps_min and eps_max to differ'))
+    return issues + painted_loss_issues(vctx, physics_spec, feature_spec, values, follows='sigma_e_min' in values)
 
 
 def _apply_design_region(ctx, solver, feature_spec, values, selection):
+    loss = design_loss(values)
     return solver.add_design_region(ctx.domain_mask(selection.entities), values['eps_min'], values['eps_max'],
                                     initial_density=values['initial_density'], filter_radius=values['filter_radius'],
                                     projection_beta=values['projection_beta'],
-                                    projection_eta=values['projection_eta'])
+                                    projection_eta=values['projection_eta'],
+                                    **({} if loss is None else {'loss': loss}))
 
 
 def _validate_shape_region(vctx, physics_spec, feature_spec, values):
@@ -156,7 +230,7 @@ def _validate_shape_region(vctx, physics_spec, feature_spec, values):
     if vctx.study_type == OPTIMIZATION_STUDY:
         issues += _optimization_overlap_issues(vctx, physics_spec, feature_spec,
                                                feature_path(physics_spec, feature_spec))
-    return issues
+    return issues + painted_loss_issues(vctx, physics_spec, feature_spec, values, follows=False)
 
 
 def _apply_shape_region(ctx, solver, feature_spec, values, selection):
@@ -173,9 +247,11 @@ def shape_region_feature():
                        validate=_validate_shape_region, memory_estimate=design_region_memory_estimate)
 
 
-def design_region_feature():
-    """FeatureType 'design_region' of the em_fdfd_* types."""
-    return FeatureType('design_region', 'Design region', 'domain_condition', 'domain', params=_PARAMS,
+def design_region_feature(loss=True):
+    """FeatureType 'design_region' of the em_fdfd_* types; loss: with the params of a loss that follows the density (the
+    solver's add_design_region takes it)."""
+    return FeatureType('design_region', 'Design region', 'domain_condition', 'domain',
+                       params=_PARAMS + (_LOSS_PARAMS if loss else ()),
                        result_kind='xy', description=_DESCRIPTION, summary=_SUMMARY, apply=_apply_design_region,
                        result=object_result(design_region_result), validate=_validate_design_region,
                        memory_estimate=design_region_memory_estimate)

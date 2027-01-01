@@ -762,18 +762,17 @@ def object_parts(spec) -> dict:
     consumed, masks = consumed_objects(spec), mask_objects(spec)
     parts = {}
 
-    def visit(chain):
+    pending = [(obj.name,) for obj in reversed(spec.geometry) if obj.name not in consumed]
+    while pending:   # depth first
+        chain = pending.pop()
+        if len(chain) > 1:
+            parts[f'{chain[0]}{PART_SEPARATOR}{chain[-1]}'] = chain
         obj = objects[chain[-1]]
         kind = GEOMETRY_KINDS.get(obj.kind)
         if kind is None or not kind.composite or not isinstance(obj.params, dict):
-            return
-        for name in composite_inputs(kind, obj.params):
-            if name in objects and name not in masks and name not in chain:   # a cycle: reported by resolve_geometry
-                parts[f'{chain[0]}{PART_SEPARATOR}{name}'] = (*chain, name)
-                visit((*chain, name))
-    for obj in spec.geometry:
-        if obj.name not in consumed:
-            visit((obj.name,))
+            continue
+        pending.extend((*chain, name) for name in reversed(list(composite_inputs(kind, obj.params)))
+                       if name in objects and name not in masks and name not in chain)   # a cycle: resolve_geometry
     return parts
 
 
@@ -881,25 +880,20 @@ def line_entities(spec) -> list:
 def expand_entities(spec, entities) -> list:
     """Replace named selections by their entities (recursively, dedup, order kept); ValueError on a cycle."""
     selections = {selection.name: selection for selection in spec.selections}
-    expanded, seen = [], set()
-
-    def visit(name, path):
+    expanded = {}   # name -> None, in order
+    pending = [(name, ()) for name in reversed(list(entities))]   # depth first; no recursive closure (a cycle per call)
+    while pending:
+        name, path = pending.pop()
         if not isinstance(name, str):
             raise ValueError(f'entity names must be text, got {name!r}')
         selection = selections.get(name)
         if selection is None:
-            if name not in seen:
-                seen.add(name)
-                expanded.append(name)
-            return
+            expanded[name] = None
+            continue
         if name in path:
-            raise ValueError('selection cycle: ' + ' -> '.join(path[path.index(name):] + [name]))
-        for child in selection.entities:
-            visit(child, path + [name])
-
-    for name in entities:
-        visit(name, [])
-    return expanded
+            raise ValueError('selection cycle: ' + ' -> '.join([*path[path.index(name):], name]))
+        pending.extend((child, (*path, name)) for child in reversed(list(selection.entities)))
+    return list(expanded)
 
 
 def material_selections(spec, failed=None) -> list:
