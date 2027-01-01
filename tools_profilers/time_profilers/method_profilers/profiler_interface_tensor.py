@@ -44,8 +44,7 @@ from unittest import mock
 
 import numpy as np
 
-from _common import Report, argument_parser, peak_device_bytes, timed_repeats
-from tools_profilers.time_profilers import runners
+from _common import Report, argument_parser, clock, peak_device_bytes, timed_repeats
 
 PERIOD = 1e-6                              # L and a [m]; everything scales with it
 EPS = 12.0                                 # layers and spheres, in air
@@ -205,11 +204,11 @@ def frequency_run(engine, start, omega, backend) -> Run:
     interval = max(1, int(period / SAMPLES_PER_PERIOD))
     n_samples = math.ceil(N_PERIODS * period / interval)
     signal = xp.empty(n_samples, dtype=np.float64)
-    started = runners._clock(backend)
+    started = clock(backend)
     for sample in range(n_samples):
         advance(engine, interval)
         signal[sample] = sum(xp.vdot(field, weight) for field, weight in pairs)
-    seconds = runners._clock(backend) - started
+    seconds = clock(backend) - started
     signal = to_host(signal)
     if not np.isfinite(signal).all():
         raise RuntimeError('the fields are not finite: the run is unstable')
@@ -705,9 +704,9 @@ def stability_table(cells, steps, options):
             first, first_peak = leapfrog_invariant(engine)
             seconds, changes, peaks = 0.0, [], []
             for _ in range(STABILITY_PARTS):
-                started = runners._clock(options.backend)
+                started = clock(options.backend)
                 advance(engine, per_part)
-                seconds += runners._clock(options.backend) - started
+                seconds += clock(options.backend) - started
                 value, peak = leapfrog_invariant(engine)
                 changes.append(value / first - 1.0)
                 peaks.append(peak / first_peak)

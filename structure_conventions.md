@@ -49,9 +49,9 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   of a model against each other (time, memory, results). `open_sol/times_report/`: the times of all runs of a
   self-test, `times`, where they went, and the run history (first, previous, current run of every model).
 - `examples/`: model files and scripts, indexed by `examples/README.md`; no sub file.
-- `tools_profilers/time_profilers/`, `tools_profilers/memory_profilers/`: developer benchmarks. They call private
-  functions of open_sol that no self-test checks: grep there after you change a signature. open_sol never imports them
-  (they are not in the pip package).
+- `tools_profilers/`: developer scripts for the few questions that `run --timing`, `compare` and `times` cannot answer;
+  its README.md says which tool answers what. They call private functions of open_sol that no self-test checks: grep
+  there after you change a signature. open_sol never imports them (they are not in the pip package).
 - `experiments/`: the user's private models, not in the repository; no self-test reads them.
 
 ## 2. Read always
