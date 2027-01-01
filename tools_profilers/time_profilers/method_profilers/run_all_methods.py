@@ -7,12 +7,13 @@ python run_all_methods.py [--only SUBSTRING ...] [--quick] [--backend gpu|cpu] [
 import argparse
 import json
 import os
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
-from _common import HERE, JSON_NAME, MARKDOWN_NAME, REPORT_MARKER, add_common_arguments
-from tools_profilers.time_profilers.case_profilers.run_all_profilers import run_command
+from _common import HERE, JSON_NAME, MARKDOWN_NAME, REPORT_MARKER, REPOSITORY, add_common_arguments
 
 LOG_NAME = 'run_all_methods.log'
 ERROR_LINES = 12   # last lines of a failed script's stderr shown here (all of it is in the log)
@@ -31,6 +32,37 @@ def script_command(script, options) -> list:
 def report_folders(stdout) -> list:
     """Folders of the reports a script made (its REPORT_MARKER lines)."""
     return [Path(line[len(REPORT_MARKER):].strip()) for line in stdout.splitlines() if line.startswith(REPORT_MARKER)]
+
+
+def run_command(command, timeout, on_line):
+    """(return code, None when killed after `timeout` s; stdout; stderr) of `command` run from the repository;
+    on_line sees each stdout line as it arrives."""
+    from open_sol.method_compare.runner import own_group, stop_process   # on Windows a kill misses a venv's interpreter
+    process = subprocess.Popen(command, cwd=REPOSITORY, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               errors='replace', **own_group())
+    stderr_lines = []
+    stderr_reader = threading.Thread(target=lambda: stderr_lines.extend(process.stderr), daemon=True)
+    stderr_reader.start()
+    killed = threading.Event()
+
+    def kill():
+        killed.set()
+        stop_process(process)
+    timer = threading.Timer(timeout, kill) if timeout else None
+    if timer is not None:
+        timer.start()
+    stdout_lines = []
+    try:
+        for line in process.stdout:
+            stdout_lines.append(line)
+            on_line(line)
+        process.wait()
+    finally:
+        if timer is not None:
+            timer.cancel()
+        stop_process(process)   # of use when this script itself stops (Ctrl+C): the command goes with it
+    stderr_reader.join()
+    return (None if killed.is_set() else process.returncode), ''.join(stdout_lines), ''.join(stderr_lines)
 
 
 def failure_text(return_code, folders, timeout):

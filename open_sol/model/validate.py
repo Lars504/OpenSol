@@ -17,7 +17,7 @@ from ..materials import REGISTRY as MATERIAL_LIBRARY, TABLE_KINDS, crystal_axis_
 from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESULT_KINDS, CURVE_VARIABLES,
                        DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, FOLLOWED_ROW,
                        RATIO_SERIES, RESULT_SAMPLE_NAMES, ROW_DERIVED_OPERATIONS, SEGMENT_SAMPLINGS, complex_fit_series,
-                       curve_variables, field_on_tetrahedra, fit_problem, is_curve_source, is_segment_3d,
+                       curve_variables, field_on_elements, fit_problem, is_curve_source, is_segment_3d,
                        split_curve_input, split_key)
 from .braced_text import text_names
 from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_NAMES, ExpressionError,
@@ -28,16 +28,18 @@ from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, e
 from .definition_sensor import needed_derived_values
 from .interface_sampling import interface_selection, partner_component
 from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, POLAR_CURVE_KIND, POLAR_CURVE_MOST, PRINTED_KIND,
-                       SAMPLED_KINDS, SHEET_KIND, SPLINE_MAX_VERTICES, VARIED_KIND, array_overlap,
+                       SAMPLED_KINDS, SHEET_KIND, SPLINE_MAX_VERTICES, VARIED_KIND,
                        boundary_entities, bounding_box, box_window, composite_inputs, is_array_copy,
                        consumed_objects, domain_entities, domain_map, domain_object_rasterizer, expand_entities,
                        interface_entities, line_entities, mask_objects, material_paint_order, object_parts,
                        paint_material_index, point_entities,
                        preview_pixel_centers, rasterize, rasterize_box, rasterize_window, resolve_geometry,
-                       Z_PARAM_NAMES, uses_copy_index, value_parameters, varied_members, varied_overlap,
+                       Z_PARAM_NAMES, uses_copy_index, value_parameters, varied_members,
                        z_param_set)
 from .estimates import estimate_model, internal_error_text
 from .app import app_issues
+from .mesh_objects import loose_faces
+from .shape_contact import array_overlap, varied_overlap
 from .meshing import (MESH_ESTIMATE_ERRORS, PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT_DIVISOR,
                       backend_memory, boundary_config_difference_text, element_mesh_bytes, estimate_meshes,
                       awaits_built_mesh, fitted_memory_estimate, has_estimated_counts, largest_adjacent_ratio,
@@ -1646,6 +1648,8 @@ class _Validator:
             self.warning(path, f"mesher 'builtin' ignores the edge sizes the physics ask for along "
                                f"{', '.join(repr(name) for name in sorted(mesh.sizing.edge_sizes))} (e.g. electrode "
                                "edges): refine those objects (per-axis sizes) or use mesher 'gmsh'")
+        if mesh.kind == TETRAHEDRON_MESH and mesh.sizing.axis_edges:
+            self._check_loose_faces(path, mesh_spec, mesh.sizing)
         for axis in mesh.custom_axes:   # custom edges / segments are not graded by max_ratio
             axis_spec = next(entry for entry in mesh_spec.axes if entry.axis == axis)
             raw_limit = next(value for value in (axis_spec.max_ratio, mesh_spec.max_ratio,
@@ -1663,6 +1667,30 @@ class _Validator:
             self.info(path, f'auto mesh without a wave physics on it: base size ~{base_dx:.4g} m (longest domain '
                             f'side / {PHYSICS_BASE_DIVISOR:g}), the objects its physics use refined to their smallest '
                             f'side / {PHYSICS_OBJECT_DIVISOR:g} (set wavelength_min for the wavelength rule)')
+
+    def _check_loose_faces(self, path, mesh_spec, sizing):
+        """Warning per mesh naming the objects whose faces the planes of builtin tetrahedra miss
+        (mesh_objects.loose_faces)."""
+        sizes = (*(self.vctx.domain_size or ()), self.vctx.size_z)
+        if len(sizes) != 3 or any(size is None for size in sizes):
+            return
+        features = [feature.selection for physics in self.spec.physics_on(mesh_spec.name)
+                    for feature in physics.features
+                    if feature.enabled and isinstance(feature.selection, (list, tuple))]
+        found = loose_faces(self.spec, self.vctx.shapes, sizing.axis_edges, (0.0, 0.0, 0.0, *map(float, sizes)),
+                            features)
+        if not found:
+            return
+        listed = []
+        for name, axis, position, shift, cells, error in sorted(found, key=lambda entry: -entry[4])[:4]:
+            volume = '' if error is None else f', volume {100.0 * error:+.1f} %'
+            listed.append(f"'{name}' (its face {axis} = {position:.4g} m "
+                          f'moves by {shift:.3g} m = {cells:.2g} cells{volume})')
+        more = f' and {len(found) - 4} more objects' if len(found) > 4 else ''
+        self.warning(path, f"mesher 'builtin': {', '.join(listed)}{more}: no element faces there, the run has the "
+                           "object at the shifted size (faces closer than dx / 4 share a plane"
+                           f"{', and the periodic_shift needs equal cells along x' if sizing.periodic_shift else ''}"
+                           "). Use a refinement on the object in mode 'nonuniform', a smaller dx, or mesher 'gmsh'")
 
     def _check_element_floor(self, path, mesh_spec, mesh):
         """Warning when an automatic element size of an object is below h_min (a typed one lowers an unset h_min, and is
@@ -1741,9 +1769,9 @@ class _Validator:
         if not self._check_gmsh_found(path, mesh_spec, note) and builtin and not mesh_spec.film_only:
             self.info(path, "mesher 'builtin': rectilinear bricks split into 6 tetrahedra each (no slivers at any "
                             'aspect ratio), graded like a tensor mesh along whole axes (refinements with per-axis '
-                            'sizes, face_sizes, per-axis options; then flat object faces are element faces, else '
-                            'equal cubes); curved objects are tagged per element (a staircase; h_min unused); mesher '
-                            "'gmsh' follows curved and slanted walls, sheets and CAD solids")
+                            'sizes, face_sizes, per-axis options), flat object faces on element faces; curved objects '
+                            "are tagged per element (a staircase; h_min unused); mesher 'gmsh' follows curved and "
+                            'slanted walls, sheets and CAD solids')
         self._model_wide_flags_info(path, TETRAHEDRON_MESH, 'gmsh elements follow the object surfaces')
 
     def _check_unconformed_primitives(self, path):
@@ -3229,7 +3257,8 @@ class _Validator:
                              f"components: {', '.join(f'{physics_name}.{name}' for name in x_components) or 'none'}")
             return
         stored = self.spec.study.stored_fields
-        if curve.snapshot is not None and stored and f'{physics_name}.{partner}' not in stored:
+        if (curve.snapshot is not None and stored and f'{physics_name}.{partner}' not in stored
+                and not field_on_elements(self.spec, physics_name)):
             self.warning(path, f"projection: the y component '{physics_name}.{partner}' is not a stored field of the "
                                'study, so the snapshot profile fails')
 
@@ -3322,7 +3351,7 @@ class _Validator:
     def _check_curve_cut(self, path, curve):
         """Errors at path for a line curve plane (3D models only, a number, not with a 3D segment, with a snapshot only
         on tetrahedra) or snapshot (an int or a label); a warning when the snapshot field of a 2D-form line is not
-        among explicit stored fields (the profile of a 3D segment and of a line on tetrahedra is stored with every
+        among explicit stored fields (the profile of a 3D segment and of a line on an element mesh is stored with every
         snapshot); an error for a sampling other than
         SEGMENT_SAMPLINGS or trilinear without a 3D segment."""
         if curve.sampling not in SEGMENT_SAMPLINGS:
@@ -3330,9 +3359,9 @@ class _Validator:
                              f'{short_repr(curve.sampling)}')
         elif curve.sampling != 'nearest' and not is_segment_3d(curve.line):
             self.error(path, f"sampling '{curve.sampling}' applies to a 3D segment line [x0, y0, z0, x1, y1, z1] "
-                             "only (a line in a cut samples its containing cells); set sampling 'nearest'")
+                             "only (other lines read the solution or its cells); set sampling 'nearest'")
         segment = is_segment_3d(curve.line)
-        profile_stored = segment or field_on_tetrahedra(self.spec, str(curve.field).partition('.')[0])
+        profile_stored = segment or field_on_elements(self.spec, str(curve.field).partition('.')[0])
         if segment and curve.plane is not None:
             self.error(path, 'plane: a 3D segment line gives its own z; clear plane')
         if curve.plane is not None:

@@ -24,8 +24,8 @@ from .sources import (NEGLIGIBLE_AMPLITUDE, VELOCITY_COMPONENTS, HeatPulseSource
 # between them
 STEP_GRAPHS = True
 _MAX_STEP_GRAPHS = 12   # graph keys kept (stale ones belong to a replaced dt / configuration / probe buffer / tables)
-# advance_ticks (the runner hand-off): this many fixed steps in a row replay as ONE graph (gpu). Measure first: the
-# acoustics example profiler with 8 / 32 / 128 (larger = fewer replays, longer captures); 1 = one graph per step
+# advance_ticks (the runner hand-off): this many fixed steps in a row replay as ONE graph (gpu). Measure first: a
+# pulsed example with 8 / 32 / 128 here (larger = fewer replays, longer captures); 1 = one graph per step
 STEP_GRAPH_TICKS = 32
 # gpu: a pulsed velocity / volume source whose active window ends within this many steps gets a device table of its
 # per-step values (fixed scatter launches inside the step graphs); later or unbounded windows inject eagerly

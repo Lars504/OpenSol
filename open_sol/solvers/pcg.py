@@ -75,9 +75,12 @@ ITERATION_QUANTITIES = {'rhs': 'relative residual |b - A x| / |b|',
 # still open after CG_ITERATIONS_PER_AXIS_CELL x sqrt(n) iterations (more than a uniform 2D mesh needs: graded cells,
 # contrasts) continues on the hierarchy, and that solver binds no Jacobi again; an (a) bind has no budget (its
 # smoother-only hierarchy is a polynomial in the same Jacobi: more products per iteration, never fewer in all).
-# MULTIGRID_MIN_UNKNOWNS: the Jacobi / multigrid crossover of setup + one solve (solver_profiler heat_2d, gpu, warm:
-# Jacobi 13.1 / multigrid 16.5 ms at 4096 unknowns, 21.1 / 18.0 ms at 1e4: crossover ~6.5e3), kept below it so the
-# outer-graded heated-dot selftest (~5.6e3 cells) keeps testing the hierarchy (<= 3 ms per solve lost up to 6.5e3)
+# MULTIGRID_MIN_UNKNOWNS: the Jacobi / multigrid crossover of setup + one solve (square plate with an inclusion that
+# conducts 100 x better, tolerance 1e-8, gpu, warm: Jacobi 13.1 / multigrid 16.5 ms at 4096 unknowns, 21.1 / 18.0 ms at
+# 1e4: crossover ~6.5e3), kept below it so the outer-graded heated-dot selftest (~5.6e3 cells) keeps testing the
+# hierarchy (<= 3 ms per solve lost up to 6.5e3). To time it again, 'This step' of: python -m open_sol compare
+# examples/heat/multigrid_square_plate_poisson.json --step solver:heat:linear --choices "pcg:double/*" --backends gpu
+# --scan dx_mesh=a_plate/64,a_plate/80,a_plate/100 (its tolerance is 1e-11)
 MULTIGRID_JACOBI_BINDS = True          # False: always the hierarchy
 MULTIGRID_MIN_UNKNOWNS = 4000
 # A same-pattern factorize of a 'multigrid' CSR keeps the earlier hierarchy (lagged setup; counter

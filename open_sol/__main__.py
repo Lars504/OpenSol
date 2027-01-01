@@ -1658,7 +1658,7 @@ def _curve_error_text(record):
     if not record.get('n_points'):
         return f"not compared ({record.get('note') or 'no finite points'})"
     return (f"max relative error {_number(record.get('max'))}, rms {_number(record.get('rms'))} over "
-            f"{record['n_points']} points")
+            f"{record['n_points']} points{'; ' + record['note'] if record.get('note') else ''}")
 
 
 def _digest_text(digest):

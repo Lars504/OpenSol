@@ -17,6 +17,7 @@ from ...model.definition_periodic import enabled_periodic, periodic_faces
 from ...model.expressions import evaluate_scalar
 from ...model.geometry import bounding_box, expand_entities, z_extent
 from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...model.shape_contact import contact_of
 from .definition_matrices import MATRIX_SOLVE_PHASE, matrix_tables, node_subckt_export, subckt_pin_issues
 from .solver import HELD_DRIVES, HeldRegion
 from .solver_fem import FEMHeldRegion
@@ -241,34 +242,36 @@ def drive_issues(vctx, physics_spec, feature_spec, values, kind) -> list:
                                                f"cut {', '.join(reached)}: its image there carries the opposite "
                                                'potential, so the tied electrode would be held at 0; keep it off '
                                                'the cut'))
-    return issues + _contact_issues(vctx, physics_spec, feature_spec, faces, boxes, window, drive, path)
+    return issues + _contact_issues(vctx, physics_spec, feature_spec, entities, faces, boxes, window, drive, path)
 
 
-def _contact_issues(vctx, physics_spec, feature_spec, faces, boxes, window, drive, path) -> list:
+def _contact_issues(vctx, physics_spec, feature_spec, entities, faces, boxes, window, drive, path) -> list:
     """Warning per enabled voltage-driven held feature this electrode may touch: outer faces meeting at an edge or
-    corner (element meshes: a shared node), objects whose boxes touch, or an object reaching the other's outer
-    face."""
+    corner (element meshes: a shared node), objects that touch or overlap (shape_contact), or an object reaching the
+    other's outer face."""
     element_mesh = mesh_kind_of(vctx, physics_spec) in FREE_MESH_KINDS
     issues = []
-    for other, entities in enabled_feature_entities(vctx, physics_spec, HELD_FEATURES):
+    for other, other_entities in enabled_feature_entities(vctx, physics_spec, HELD_FEATURES):
         if other is feature_spec or other.name == feature_spec.name or drive_of(other) != 'voltage':
             continue
-        other_faces, other_boxes = _faces_and_boxes(vctx, entities)
+        other_faces, other_boxes = _faces_and_boxes(vctx, other_entities)
         reasons = []
         if element_mesh and any(face != other_face and _OPPOSITE[face] != other_face
                                 for face in faces for other_face in other_faces):
             reasons.append('their outer faces meet at an edge or corner')
-        if any(_boxes_touch(box, other_box) for box in boxes for other_box in other_boxes):
-            reasons.append('the bounding boxes of their objects touch or overlap')
+        met = contact_of(vctx, entities, other_entities)
+        if met is not None:
+            reasons.append(met.text)
         if window is not None and (any(_box_reaches(box, face, window) for box in boxes for face in other_faces)
                                    or any(_box_reaches(box, face, window) for box in other_boxes for face in faces)):
             reasons.append("an object reaches the other's outer face")
         if reasons:
-            issues.append(Issue('warning', path, f"the drive-{drive} electrode may touch voltage '{other.name}' "
-                                                 f"({'; '.join(reasons)}): a shared node or cell shorts them "
-                                                 '(triangle and tetrahedron meshes refuse it at build, rectangular '
-                                                 'cells hold both at their own potentials one cell apart); keep a '
-                                                 'gap'))
+            sure = len(reasons) > 1 or met is None or met.kind != 'unknown'
+            issues.append(Issue('warning', path, f"the drive-{drive} electrode {'touches' if sure else 'may touch'} "
+                                                 f"voltage '{other.name}' ({'; '.join(reasons)}): a shared node or "
+                                                 'cell shorts them (triangle and tetrahedron meshes refuse it at '
+                                                 'build, rectangular cells hold both at their own potentials one cell '
+                                                 'apart); keep a gap'))
     return issues
 
 
@@ -289,11 +292,6 @@ def _faces_and_boxes(vctx, entities):
             continue
         boxes.append(box)
     return faces, boxes
-
-
-def _boxes_touch(first, second) -> bool:
-    """True when two closed boxes share a point (touching faces count)."""
-    return all(lo <= other_hi and other_lo <= hi for (lo, hi), (other_lo, other_hi) in zip(first, second))
 
 
 def _box_reaches(box, face, window) -> bool:

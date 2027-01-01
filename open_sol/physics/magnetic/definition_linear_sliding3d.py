@@ -163,7 +163,8 @@ def _mesh_issues(vctx, path, segments, direction) -> list:
     if float(np.ptp(widths)) > _CELL_RTOL * float(widths.mean()):
         return [Issue('error', path, f'the {widths.size} mesh cells along {direction} are {float(widths.min()):.4g} .. '
                                      f'{float(widths.max()):.4g} m long: the sliding surface needs equal ones (no '
-                                     f'refinement along the travel), {free}')]
+                                     f'refinement along the travel, and a dx that puts the object faces across it on '
+                                     f'equal cells), {free}')]
     if segments and widths.size % int(round(segments)):
         return [Issue('error', path, f'segments {int(round(segments))} must divide the {widths.size} mesh cells along '
                                      f'{direction}')]

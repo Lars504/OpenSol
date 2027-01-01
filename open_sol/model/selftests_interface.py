@@ -1,14 +1,16 @@
 """Self-tests of interface-aware sampling (outline samples, one-sided least-squares extrapolation on
-Cartesian and polar windows) and of max / min over mirror images; registered by model.study.register."""
+Cartesian and polar windows), of line curves on triangles and of max / min over mirror images; registered by
+model.study.register."""
 import math
 from types import SimpleNamespace
 
 import numpy as np
 
-from .schema import EIGENFREQUENCY_STUDY, SelfTestCase
+from ..core.constants import TRIANGLE_MESH
+from .schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
 from .selftest_helpers import scaled_worst_result
-from .spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
-                   SelectionSpec, SolverDefaultsSpec, StudySpec)
+from .spec import (AnalyticCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec,
+                   ModelSpec, PhysicsSpec, SelectionSpec, SolverDefaultsSpec, StudySpec)
 
 _PHYSICS = 'em'
 
@@ -273,7 +275,59 @@ def _check_mirror_extremes(results_by_name):
                                half_integral=float(np.sum(values)) * cell_area)
 
 
+# ---- line_curves_on_triangles: a plate capacitor whose dielectric layer is thinner than two pixels of the field's
+# picture; E_y along the layer's upper face from its own elements on either side, exact for linear potentials ----
+_PLATES = {'V': 100.0, 'width': 4e-3, 'plate': 0.5e-3, 'layer': 0.05e-3, 'gap': 1e-3, 'eps': 4.0}   # V, m
+_LINE_TOLERANCE = 1e-6             # relative to the exact field (float32 material values)
+
+
+def _line_curves_spec():
+    width, plate, layer, gap = (_PLATES[name] for name in ('width', 'plate', 'layer', 'gap'))
+    face, top = plate + layer, plate + layer + gap
+    in_air = -_PLATES['V'] / (gap + layer / _PLATES['eps'])
+    along = [0.1 * width, face, 0.9 * width, face]
+
+    def curve(name, value, interface='', component='E_y', projection='', snapshot=None):
+        return AnalyticCurveSpec(name, target='line', field=f'es.{component}', line=along, expression=str(value),
+                                 interface=interface, projection=projection, snapshot=snapshot)
+    return ModelSpec(
+        title='Self-test: line curves on triangles',
+        domain=DomainSpec(size_x=width, size_y=top + plate),
+        geometry=[GeometrySpec(name, 'rectangle', {'x0': 0.0, 'y0': low, 'x1': width, 'y1': high})
+                  for name, low, high in (('bottom', 0.0, plate), ('layer', plate, face), ('top', top, top + plate))],
+        selections=[SelectionSpec(side, 'interface', ['layer'], side=side) for side in ('inside', 'outside')],
+        materials=[MaterialSpec('air', properties={'eps_dc': 1.0}, selection=['all']),
+                   MaterialSpec('dielectric', properties={'eps_dc': _PLATES['eps']}, selection=['layer'])],
+        physics=[PhysicsSpec('es', 'electrostatics', features=[
+            FeatureSpec('ground', 'terminal', ['bottom'], {'voltage': 0.0}),
+            FeatureSpec('high', 'terminal', ['top'], {'voltage': _PLATES['V']})])],
+        mesh=MeshSpec(mode='uniform', dx=0.25e-3, kind=TRIANGLE_MESH),
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=STATIONARY_STUDY, stored_fields=['es.V']),
+        analytic_curves=[curve('upper', in_air), curve('inside', in_air / _PLATES['eps'], 'inside'),
+                         curve('outside', in_air, 'outside'), curve('normal', in_air, 'outside', 'E_x', 'normal'),
+                         curve('stored', in_air / _PLATES['eps'], 'inside', snapshot=-1)])
+
+
+def _check_line_curves(results_by_name):
+    """curve_error of every line curve; error = the worst one in tolerance units."""
+    records = results_by_name['plates'].summary()['curve_error']
+    errors = {name: record['max'] if record['n_points'] and not record.get('note') else math.inf
+              for name, record in records.items()}
+    return scaled_worst_result(errors, dict.fromkeys(errors, _LINE_TOLERANCE), records=records)
+
+
 INTERFACE_SELFTEST_CASES = (
+    SelfTestCase(
+        name='line_curves_on_triangles',
+        label='Line curves on a triangle mesh',
+        description='electrostatics (cpu, triangles) between two plates, with a dielectric layer on the lower one that '
+                    "is thinner than two pixels of the field's picture. E_y along the upper face of the layer: a plain "
+                    'line reads the upper side (air), interface lines the side they name, also projected on the normal '
+                    'and from the stored snapshot, whose stored_fields do not list E_y. Exact: V / (gap + d / eps) in '
+                    f'the air, 1 / eps of it in the layer ({_LINE_TOLERANCE:g} relative).',
+        specs=lambda: {'plates': _line_curves_spec()},
+        check=_check_line_curves),
     SelfTestCase(
         name='model_interface_sampling',
         label='Interface sampling: outlines and exact one-sided values',

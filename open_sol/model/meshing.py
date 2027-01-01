@@ -23,7 +23,8 @@ from ..core.grid3d import courant_time_step_3d
 from ..core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine, grid_transfer_estimate,
                                     solver_item_of)
 from ..core.memory_shortage import MemoryRefusedError, host_shortage
-from ..core.mesh import SEGMENT_PROFILES, MeshConfig, complete_axis_edges, has_uniform_spacing, segment_widths
+from ..core.mesh import (SEGMENT_PROFILES, SNAP_MERGE_FRACTION, MeshConfig, complete_axis_edges, has_uniform_spacing,
+                         segment_widths)
 from ..core.model_check import STRICT
 from ..fem.mesh import wrapped_shift
 from ..materials import effective_material_data
@@ -2633,6 +2634,15 @@ def tetrahedron_box(spec, parameters, sizing) -> tuple:
     return low, high
 
 
+DX_ROUNDING = 1e-5   # builtin tetrahedra: cells may be this much (relative) wider than dx, so that a dx typed with six
+#                       digits (0.0833333 for 1/12) divides what it was meant to divide
+
+
+def _cells_across(length, h_max) -> int:
+    """Number of equal cells of at most h_max (DX_ROUNDING) over length."""
+    return max(1, math.ceil(length / h_max * (1.0 - DX_ROUNDING)))
+
+
 def kuhn_axis_edges(length, h_max, width_lo, width_hi) -> np.ndarray:
     """Float64 node coordinates [m] along one axis of the uniform builtin tetrahedron mesh: the window [0, length] in
     equal cells <= h_max, each PML shell side (width = cells x h_max) in cells of h_max."""
@@ -2641,12 +2651,29 @@ def kuhn_axis_edges(length, h_max, width_lo, width_hi) -> np.ndarray:
 
 def _equal_window_edges(length, h_max) -> np.ndarray:
     """Float64 edges 0 .. length [m] in equal cells <= h_max."""
-    return np.linspace(0.0, float(length), max(1, math.ceil(length / h_max - 1e-9)) + 1)
+    return np.linspace(0.0, float(length), _cells_across(length, h_max) + 1)
+
+
+def _fitted_window_edges(length, h_max, faces) -> np.ndarray:
+    """_equal_window_edges where every position of `faces` [m] lies on one of them, else equal cells <= h_max between
+    neighbouring faces: each is an edge but those closer than SNAP_MERGE_FRACTION x h_max to a kept one or to an end
+    (the rule of core.mesh.snap_positions)."""
+    edges = _equal_window_edges(length, h_max)
+    faces = np.unique([face for face in faces if 0.0 < face < length])
+    if not faces.size or np.abs(faces[:, None] - edges).min(axis=1).max() <= 1e-6 * edges[1]:
+        return edges
+    reach, kept = SNAP_MERGE_FRACTION * h_max, [0.0]
+    for face in faces.tolist():
+        if face - kept[-1] >= reach and length - face >= reach:
+            kept.append(face)
+    ends = [*kept, float(length)]
+    return np.concatenate([[0.0], *(np.linspace(low, high, _cells_across(high - low, h_max) + 1)[1:]
+                                    for low, high in zip(ends, ends[1:]))])
 
 
 def _shifted_window_edges(length, h_max, shift) -> np.ndarray:
     """_equal_window_edges with as many more cells as put the shift on a node; ValueError beyond twice as many."""
-    fewest = max(1, math.ceil(length / h_max - 1e-9))
+    fewest = _cells_across(length, h_max)
     counts = np.arange(fewest, max(2 * fewest, fewest + 8) + 1)
     steps = counts * (shift / length)
     fits = np.abs(steps - np.round(steps)) <= 1e-9 * counts
@@ -2682,12 +2709,24 @@ def sizing_axis_edges(sizing, window_sizes) -> list:
             for axis, size in zip('xyz', window_sizes)]
 
 
+def flat_faces(shapes) -> dict:
+    """{axis: positions [m]} of the flat faces of every domain object normal to x, y and z (geometry.
+    axis_parallel_faces), composite inputs and array copies included."""
+    faces = {axis: [] for axis in 'xyz'}
+    for name, shape in shapes.items():
+        if GEOMETRY_KINDS[shape.kind].entity_kind == 'domain':
+            for axis, positions in axis_parallel_faces(name, shapes).items():
+                faces[axis].extend(positions)
+    return faces
+
+
 def graded_window_edges(spec, mesh_spec, parameters, shapes, sizing, axes='xyz', keep_uniform=True) -> dict:
     """{axis: float64 window edges 0 .. length [m]} of builtin tetrahedra at base h_max: the tensor nonuniform planner
     (refinements + auto ones with dx_x / dx_y / dx_z and margins, MeshAxisSpec plans, max_ratio, outer grading; not in
     uniform mode), sizing.face_sizes as bands across their face (every mode) and every domain object's flat faces
-    snapped; keep_uniform and nothing finer than h_max anywhere: equal cells <= h_max, no snaps. ValueError above the
-    cell-count guard."""
+    snapped; keep_uniform and nothing finer than h_max anywhere: equal cells <= h_max, where a flat face is off them
+    equal between the faces (_fitted_window_edges). Faces that get no edge: mesh_objects.loose_faces warns. ValueError
+    above the cell-count guard."""
     mesh = mesh_values(mesh_spec, parameters)
     h_max = float(sizing.h_max)
     size_x, size_y = domain_size(spec, parameters)
@@ -2705,10 +2744,12 @@ def graded_window_edges(spec, mesh_spec, parameters, shapes, sizing, axes='xyz',
     if keep_uniform and not (refinements or sizing.face_sizes or sheet_snaps
                              or any(axis_plan.bands or axis_plan.edges is not None
                                     for axis_plan in axis_plans.values())):
-        _check_cell_count(*(max(1, math.ceil(lengths[axis] / h_max - 1e-9)) for axis in axes))
-        edges = {axis: _equal_window_edges(lengths[axis], h_max) for axis in axes}
+        _check_cell_count(*(_cells_across(lengths[axis], h_max) for axis in axes))
+        faces = flat_faces(shapes)
+        edges = {axis: _fitted_window_edges(lengths[axis], h_max, faces[axis]) for axis in axes}
         if sizing.periodic_shift and 'x' in axes:
             edges['x'] = _shifted_window_edges(lengths['x'], h_max, sizing.periodic_shift)
+        _check_cell_count(*(len(edges[axis]) - 1 for axis in axes))
         return edges
     mesh_config, intervals = _graded_config(lengths, h_max, float(sizing.growth), mesh, axis_plans, refinements,
                                             shapes)
@@ -2717,10 +2758,8 @@ def graded_window_edges(spec, mesh_spec, parameters, shapes, sizing, axes='xyz',
         lo, hi = face.coordinate - face.distance, face.coordinate + face.distance
         mesh_config.add_refinement_band(axis, lo, hi, float(face.size), (face.coordinate,))
         intervals[axis].append((lo, hi, float(face.size)))
-    for name, shape in shapes.items():   # composite inputs and array copies included: every flat face conforms
-        if GEOMETRY_KINDS[shape.kind].entity_kind == 'domain':
-            for axis, positions in axis_parallel_faces(name, shapes).items():
-                mesh_config.add_snap_edges(axis, positions, h_max)
+    for axis, positions in flat_faces(shapes).items():
+        mesh_config.add_snap_edges(axis, positions, h_max)
     for axis, positions in sheet_snaps.items():
         mesh_config.add_snap_edges(axis, positions, h_max)
     _check_cell_count(*(len(axis_plans[axis].edges) - 1 if axis_plans[axis].edges is not None
@@ -3479,10 +3518,11 @@ def _model_arrays_estimate(spec, registry, mesh, present_types, names=None, park
         from ..fem.domain3d import cut_plane_bytes
         cut_bytes = cut_plane_bytes((1 + len(spec.study.stored_cuts)) * spec.study.cut_samples ** 2)
     line_bytes = 0
-    if mesh.kind == TETRAHEDRON_MESH:
-        from ..fem.domain3d import line_curve_bytes
+    if mesh.kind in FREE_MESH_KINDS:
+        from ..fem.line_points import line_curve_bytes
         line_bytes = line_curve_bytes(sum(names is None or str(curve.field).partition('.')[0] in names
-                                          for curve in spec.analytic_curves if curve.target == 'line'))
+                                          for curve in spec.analytic_curves if curve.target == 'line'),
+                                      spec.dimensions)
     return MemoryEstimate.from_items((
         (f'material arrays ({len(arrays)} x float32)', FLOAT32_BYTES * len(arrays) * n_cells),
         (f'permittivity of the waves a coupling changes apart ({n_own} x float32)', FLOAT32_BYTES * n_own * n_cells),

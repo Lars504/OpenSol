@@ -1629,12 +1629,13 @@ def line_plane(curve, parameters):
     return None if curve.plane is None else ('z', evaluate_scalar(curve.plane, parameters))
 
 
-def field_on_tetrahedra(spec, physics) -> bool:
-    """Whether physics `name` runs on a tetrahedron mesh: line curves of its fields read the solution itself at the
-    points of the line (Session.cut_line_profile), not the cells of a cut. False for an unknown physics or mesh."""
-    from ..core.constants import TETRAHEDRON_MESH
+def field_on_elements(spec, physics) -> bool:
+    """Whether physics `name` runs on triangles or tetrahedra: line curves of its fields read the solution itself at
+    the points of the line (Session.cut_line_profile), not the cells of a field. False for an unknown physics or
+    mesh."""
+    from ..core.constants import FREE_MESH_KINDS
     try:
-        return spec.mesh_of(physics).kind == TETRAHEDRON_MESH
+        return spec.mesh_of(physics).kind in FREE_MESH_KINDS
     except KeyError:
         return False
 

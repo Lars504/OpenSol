@@ -147,7 +147,7 @@ def _decay_rate(results, time_step, window, properties, length):
     """(measured, expected, sampled rises, continuum rate mu, probe sample count, run step dt) of the 'centre' probe of
     a transient slab (also selftests_fem3d): its decay rate between the window times (steps of the nominal time_step)
     against ln(1 + mu dt) / dt, mu = D pi^2 / L^2 (the implicit-Euler rate of the slowest continuum mode), dt the run's
-    own step read from the per-step probe spacing (a case profiler divides the time_step); NaN unless both rises > 0."""
+    own step read from the per-step probe spacing; NaN unless both rises > 0."""
     probe = results.result(PHYSICS_NAME, 'centre')
     times = np.asarray(probe['t'], dtype=np.float64)
     rises = np.asarray(probe['values'], dtype=np.float64) - REFERENCE_T

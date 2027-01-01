@@ -1106,7 +1106,7 @@ def _solver_issues(vctx, physics_spec, settings_values, path):
     issues = []
     factorization = eigen_factorization(vctx.solvers(physics_spec))
     if factorization in MIXED_FACTORIZATIONS and mesh_kind(vctx) == TENSOR_MESH:
-        eigen_node = vctx.solvers(physics_spec)['eigen'].node   # named: profiler --compare then keeps the role
+        eigen_node = vctx.solvers(physics_spec)['eigen'].node
         named = f"eigen solver '{eigen_node}': " if eigen_node else ''
         issues.append(Issue('error', path, f'{named}the eigen factorization {factorization} needs the complex '
                                            'symmetric pencil of a triangles mesh (its loose complex64 solves are '

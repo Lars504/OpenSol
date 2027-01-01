@@ -45,7 +45,7 @@ A complete script (run_all_methods.py finds every profiler_*.py of this folder b
 # Every table shows accuracy beside speed: Report refuses columns without an error and without seconds, since a fast
 # method says nothing until its error is known.
 # Timing: the first call (library loading, kernel compilation, FFT plans) is the warm-up, kept apart; seconds is the
-# best of the warm repeats, as every disturbance only adds time. Clocks are read through runners._clock, which waits
+# best of the warm repeats, as every disturbance only adds time. Clocks are read through clock(), which waits
 # for the device first.
 import argparse
 import functools
@@ -65,9 +65,7 @@ REPOSITORY = HERE.parents[2]   # method_profilers -> time_profilers -> tools_pro
 if str(REPOSITORY) not in sys.path:
     sys.path.insert(0, str(REPOSITORY))
 
-# importing tools_profilers turns open_sol's gmsh disk cache off (its __init__)
-from tools_profilers.time_profilers import report as machine_report, runners                       # noqa: E402
-from tools_profilers.time_profilers.case_runner import MAX_REPEATS, MIN_WARM_SECONDS, _jsonable    # noqa: E402
+import tools_profilers  # noqa: E402,F401 (turns open_sol's gmsh disk cache off)
 
 OUT_ROOT = HERE / 'out'
 BACKENDS = ('gpu', 'cpu')
@@ -76,6 +74,9 @@ REPORT_MARKER = 'report folder: '   # printed line that run_all_methods reads
 JSON_NAME, MARKDOWN_NAME = 'report.json', 'report.md'
 MIN_COLUMN_WIDTH = 9
 GIT_TIMEOUT = 20.0              # seconds
+MIN_WARM_SECONDS = 0.5          # a short function is called more often, until its warm calls sum to this ..
+MAX_REPEATS = 50                # .. and at most so often
+MIB = 2 ** 20
 
 
 def _check_backend(backend) -> None:
@@ -131,6 +132,14 @@ def argument_parser(description) -> argparse.ArgumentParser:
 
 # ---- time and memory ----
 
+def clock(backend) -> float:
+    """perf_counter, on 'gpu' after the device has finished its queued work."""
+    if backend == 'gpu':
+        from open_sol.core.backend import synchronize
+        synchronize('gpu')
+    return time.perf_counter()
+
+
 @dataclass(frozen=True, eq=False)
 class Timing:
     """Result of the last call, seconds of the best warm call, of the warm-up call and of every warm call."""
@@ -152,9 +161,9 @@ def timed_repeats(function, repeat, backend) -> Timing:
         result = None   # the arrays of the call before are free, as in a first call
         if len(seconds) <= repeat:   # not in the extra repeats of a short function: a collect takes longer than it
             gc.collect()
-        started = runners._clock(backend)
+        started = clock(backend)
         result = function()
-        seconds.append(runners._clock(backend) - started)
+        seconds.append(clock(backend) - started)
     return Timing(result, min(seconds[1:]), seconds[0], tuple(seconds[1:]))
 
 
@@ -165,8 +174,8 @@ def timed(function, repeat, backend) -> tuple:
 
 
 def peak_device_bytes(function, backend='gpu'):
-    """High water of the cupy pool during one more call of function() above the arrays alive before it [bytes], as the
-    solver_profiler measures it; None on 'cpu'. Not seen: device memory outside the pool (cuDSS factors). Never call it
+    """High water of the cupy pool during one more call of function() above the arrays alive before it [bytes];
+    None on 'cpu'. Not seen: device memory outside the pool (cuDSS factors). Never call it
     inside a timed function: it empties the pool."""
     _check_backend(backend)
     if backend == 'cpu':
@@ -234,18 +243,30 @@ def _git_state() -> dict:
 
 @functools.lru_cache(maxsize=None)
 def machine_record(backend) -> dict:
-    """The solver_profiler's machine record (CPU, cores, RAM, library versions) with the git state and, on 'gpu', the
-    device and the cupy / cuDSS versions. One dict per process: do not change it."""
+    """The record of open_sol.core.machine (processor, graphics card, threads) with the versions of the libraries of the
+    backend, the state of the git checkout and the memory of the card. One dict per process: do not change it."""
+    from open_sol import __version__
+    from open_sol.core import machine
     from open_sol.core.time_profile import library_versions
-    record = machine_report.machine_info(os.environ.get('OMP_NUM_THREADS'))
+    record = machine.machine_record(backend)
+    record['versions'].update(library_versions(backend), open_sol=__version__)
     record['git'] = _git_state()
-    record['gpu'] = None
+    record['gpu_bytes'] = None
     if backend == 'gpu':
         from open_sol.core.gpu_memory import device_info
-        info = device_info()
-        record['gpu'] = {'name': info.name, 'total_bytes': info.total_bytes}
-        record['versions'].update(library_versions('gpu'))
+        record['gpu_bytes'] = device_info().total_bytes
     return record
+
+
+def _plain(value):
+    """A numpy or cupy number or array as Python values, anything else unchanged."""
+    return value.tolist() if hasattr(value, 'tolist') else value
+
+
+def _plain_or_text(value):
+    """json.dumps default."""
+    plain = _plain(value)
+    return str(plain) if plain is value else plain
 
 
 def _git_text(git) -> str:
@@ -275,7 +296,7 @@ class _Column:
         if value is None:
             return '-'
         if self.unit == 'bytes':
-            return format(value / machine_report.MIB, self.number_format or '.4g')
+            return format(value / MIB, self.number_format or '.4g')
         if isinstance(value, (float, complex)):
             return format(value, self.number_format or ('.2e' if 'error' in self.name else '.4g'))
         return str(value)
@@ -319,7 +340,7 @@ class Report:
         if set(row) != set(self._names):
             raise ValueError(f'report {self.name}: row without {sorted(set(self._names) - set(row))}, with unknown '
                              f'{sorted(set(row) - set(self._names))}')
-        row = {key: runners._number(row[key]) for key in self._names}
+        row = {key: _plain(row[key]) for key in self._names}
         cells = self._cells(row)   # before the row is kept: a value that cannot be shown raises here
         self.rows.append(row)
         self._save()
@@ -347,14 +368,17 @@ class Report:
         print('  '.join(cell.ljust(width) for cell, width in zip(cells, self._widths)).rstrip(), flush=True)
 
     def _machine_text(self) -> str:
-        return f"{machine_report._machine_line(self.machine)}; {_git_text(self.machine['git'])}"
+        machine = self.machine
+        card = f", {machine['gpu']} ({machine['gpu_bytes'] / 2 ** 30:.1f} GiB)" if machine['gpu'] else ''
+        versions = ', '.join(f'{name} {version}' for name, version in machine['versions'].items() if version)
+        return f"{machine['cpu']}{card}, {machine['threads']} threads; {versions}; {_git_text(machine['git'])}"
 
     def _save(self) -> None:
         record = {'name': self.name, 'started': self.started, 'finished': self.finished, 'settings': self.settings,
                   'machine': self.machine, 'columns': [{'name': column.name, 'unit': column.unit}
                                                        for column in self.columns],
                   'rows': self.rows, 'notes': self.notes}
-        _write(self.folder / JSON_NAME, json.dumps(record, indent=1, default=_jsonable))
+        _write(self.folder / JSON_NAME, json.dumps(record, indent=1, default=_plain_or_text))
         _write(self.folder / MARKDOWN_NAME, self._markdown())
 
     def _markdown(self) -> str:

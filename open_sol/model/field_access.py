@@ -133,9 +133,9 @@ class FieldAccess:
         """LineProfile along a 3D segment (Session.segment_profile checked the arguments)."""
         self._unsupported('segment_profile')
 
-    def cut_line_profile(self, physics, component, start, end, plane):
-        """LineProfile of the solution itself along a line in a cut plane (Session.cut_line_profile); None where the
-        cut of field() holds the solution's own cells, or a picture with a finite element raster (triangles)."""
+    def cut_line_profile(self, physics, component, start, end, plane, interface='', projection='', spec=None):
+        """LineProfile of the solution itself along a line (Session.cut_line_profile); None where field() holds the
+        solution's own cells."""
         return None
 
     def volume(self, physics, component):

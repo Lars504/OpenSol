@@ -10,45 +10,45 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/circuit/: lines 134-148
 - open_sol/core/: lines 150-241
 - open_sol/coupling/: lines 243-322
-- open_sol/fem/: lines 324-439
-- open_sol/io/: lines 441-450
-- open_sol/laser/: lines 452-459
-- open_sol/materials/: lines 461-530
-- open_sol/mesh_study/: lines 532-542
-- open_sol/method_compare/: lines 544-553
-- open_sol/model/: lines 555-728
-- open_sol/photonic_circuit/: lines 730-749
-- open_sol/photonic_link/: lines 751-765
-- open_sol/physics/: lines 767-771
-- open_sol/physics/acoustics/: lines 773-826
-- open_sol/physics/ale/: lines 828-834
-- open_sol/physics/em/: lines 836-1000
-- open_sol/physics/em/solvers/: lines 1002-1026
-- open_sol/physics/em3d/: lines 1028-1127
-- open_sol/physics/eme/: lines 1129-1150
-- open_sol/physics/fluid/: lines 1152-1183
-- open_sol/physics/heat/: lines 1185-1229
-- open_sol/physics/magnetic/: lines 1231-1403
-- open_sol/physics/mechanics/: lines 1405-1706
-- open_sol/physics/membrane/: lines 1708-1746
-- open_sol/physics/migration/: lines 1748-1756
-- open_sol/physics/moisture/: lines 1758-1766
-- open_sol/physics/nlfd/: lines 1768-1804
-- open_sol/physics/particles/: lines 1806-1814
-- open_sol/physics/pde/: lines 1816-1828
-- open_sol/physics/potential/: lines 1830-1929
-- open_sol/physics/semiconductor/: lines 1931-2006
-- open_sol/physics/species/: lines 2008-2017
-- open_sol/physics/superfluid/: lines 2019-2149
-- open_sol/plane_wave/: lines 2151-2157
-- open_sol/quantum/: lines 2159-2176
-- open_sol/quantum_well/: lines 2178-2185
-- open_sol/rcwa/: lines 2187-2196
-- open_sol/solvers/: lines 2198-2228
-- open_sol/thin_film/: lines 2230-2236
-- open_sol/times_report/: lines 2238-2246
-- open_sol/viz/: lines 2248-2268
-- open_sol/web/: lines 2270-2309
+- open_sol/fem/: lines 324-440
+- open_sol/io/: lines 442-451
+- open_sol/laser/: lines 453-460
+- open_sol/materials/: lines 462-531
+- open_sol/mesh_study/: lines 533-543
+- open_sol/method_compare/: lines 545-554
+- open_sol/model/: lines 556-730
+- open_sol/photonic_circuit/: lines 732-751
+- open_sol/photonic_link/: lines 753-767
+- open_sol/physics/: lines 769-773
+- open_sol/physics/acoustics/: lines 775-828
+- open_sol/physics/ale/: lines 830-836
+- open_sol/physics/em/: lines 838-1002
+- open_sol/physics/em/solvers/: lines 1004-1028
+- open_sol/physics/em3d/: lines 1030-1129
+- open_sol/physics/eme/: lines 1131-1152
+- open_sol/physics/fluid/: lines 1154-1185
+- open_sol/physics/heat/: lines 1187-1231
+- open_sol/physics/magnetic/: lines 1233-1405
+- open_sol/physics/mechanics/: lines 1407-1708
+- open_sol/physics/membrane/: lines 1710-1748
+- open_sol/physics/migration/: lines 1750-1758
+- open_sol/physics/moisture/: lines 1760-1768
+- open_sol/physics/nlfd/: lines 1770-1806
+- open_sol/physics/particles/: lines 1808-1816
+- open_sol/physics/pde/: lines 1818-1830
+- open_sol/physics/potential/: lines 1832-1931
+- open_sol/physics/semiconductor/: lines 1933-2008
+- open_sol/physics/species/: lines 2010-2019
+- open_sol/physics/superfluid/: lines 2021-2151
+- open_sol/plane_wave/: lines 2153-2159
+- open_sol/quantum/: lines 2161-2178
+- open_sol/quantum_well/: lines 2180-2187
+- open_sol/rcwa/: lines 2189-2198
+- open_sol/solvers/: lines 2200-2230
+- open_sol/thin_film/: lines 2232-2238
+- open_sol/times_report/: lines 2240-2248
+- open_sol/viz/: lines 2250-2270
+- open_sol/web/: lines 2272-2311
 
 ## open_sol/
 
@@ -368,6 +368,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `infinite_elements.py`: Infinite-element coordinate maps (physics-neutral): InfiniteElementMap stretches a layer of elements around the modelled region onto the unbounded exterior by the rational depth map s -> s P / (P - s) (Cartesian per axis, cylindrical about ...
 - `interface_layers.py`: Interface layers on element meshes: thin resistive / dielectric films and contact resistances as a jump of a scalar Lagrange unknown across interior facets (edges on triangles, faces on tetrahedra). split_interface groups the elements ...
 - `line_fem.py`: 1D line finite elements on a line's cell edges: P1 / P2 Lagrange and Hermite cubic (w, w') dof maps, element matrices of any derivative pair with complex coefficients, loads, point terms, held ends, sampling, band solve and eigen.
+- `line_points.py`: The points along a line that reads the solution of an element mesh, for triangles and tetrahedra alike: how many (sample_line), in which of the elements that hold a point (upper_side), and the host bytes of a line curve
 - `magnetostatics.py`: Magnetostatics on triangle meshes: the curl operator Q of Lagrange P1 / P2 A in B-space (planar A_z: B = (dA/dy, -dA/dx); axisymmetric A_phi: B = (-dA/dz, dA/dr + A / r), weights r per radian), cached at the quadrature points of a dof ...
 - `material_transfer.py`: Transfer of cell-wise fields between two meshes of one model window that never mixes materials: each target cell takes the mean of the source cells of its own material under it (box grids, triangle and tetrahedron meshes).
 - `mesh.py`: Triangle mesh data of the FEM path: analytic boundary curves, the mesher input (PSLG) and the frozen TriangleMesh
@@ -394,7 +395,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `sampling.py`: Field sampling on triangle meshes: point location (bucket grid over element boxes, barycentric test, Newton on the P2 map of curved elements), evaluation of Lagrange / Nedelec fields at points, the display raster (pixel centres -> values, ...
 - `sampling3d.py`: Point location and field evaluation on a TetrahedronMesh: the containing element of physical points by a k-d tree over element centroids, Lagrange fields (values and gradients) and Nedelec fields (values and curls) there, also on curved ...
 - `selftests.py`: Self-test case list of the fem package (registered by model.study.register); later FEM stages append theirs.
-- `selftests_builtin_tetrahedra.py`: Self-tests of the graded builtin tetrahedron mesher (CPU, no gmsh, specs() empty, check({}) directly): the exact estimate against the built Kuhn split, conforming object faces, the orthoscheme dihedral bound on a 10:1 graded mesh, the ...
+- `selftests_builtin_tetrahedra.py`: Self-tests of the graded builtin tetrahedron mesher (CPU, no gmsh, specs() empty, check({}) directly): the exact estimate against the built Kuhn split, conforming object faces, the orthoscheme dihedral bound on a 10:1 graded mesh, equal ...
 - `selftests_curved3d.py`: Self-tests of curved (P2 isoparametric) tetrahedra (fem.curved3d with the Nedelec assembly, sampling and face traces; CPU, specs() empty, check({}) on structured meshes, no gmsh): affine equivalence of straight midpoints, the volume of a ...
 - `selftests_curved_surfaces3d.py`: Self-tests of the curved surfaces beyond sphere and cylinder (fem.curved3d: elliptic cylinders, elliptic and circular cone frusta, rounded corners; CPU, specs() empty, check({}) without gmsh): closest-point projections, volume and area ...
 - `selftests_diffusion.py`: Self-test of fem.diffusion (CPU; specs() empty, check({}) solves directly): FEMDiffusionSystem identities on the curved disc mesh (selftests_mesher.disc_mesh), error = number of failed sub-checks (tolerance 0).
@@ -593,7 +594,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `field_access.py`: FieldAccess: the grid-kind part of the Session reads of one mesh view (fields, cuts, profiles, volumes, derived-value reductions), implemented per kind by field_access_tensor, field_access_triangles and field_access_tetrahedra.
 - `field_access_tensor.py`: TensorAccess (Cartesian 2D / 3D windows), MappedAccess (polar / spherical windows, cylindrical sectors) and LineAccess (1D models): the FieldAccess of tensor-grid Session views.
 - `field_access_tetrahedra.py`: TetrahedraAccess: the FieldAccess of tetrahedron-mesh Session views (renderers provide sample(component, points); host numpy reads on the mesh's sample lattice, quadrature-point derived values)
-- `field_access_triangles.py`: TriangleAccess: the FieldAccess of triangle-mesh Session views (S7.5: renderers provide fem_field; host numpy rasters, quadrature-sample derived values).
+- `field_access_triangles.py`: TriangleAccess: the FieldAccess of triangle-mesh Session views (S7.5: renderers provide fem_field; host numpy rasters, lines at their own points, quadrature-sample derived values).
 - `field_data.py`: Host field containers of the Session reads (FieldData, LineProfile, VolumeData) and the cut-plane axis names; model.session re-exports them
 - `field_laws.py`: Which material values are field laws a physics solves itself: field_law(spec, registry, material, property) finds a coefficient written as an expression of the magnitude of the physics' own field (sigma_dc of |E| in electric_currents and ...
 - `flow_times.py`: Measured times of a run in the solve flow (model.solve_flow): the summary's 'run_times' record (core.run_times: every box timed by its own clock, all of them adding up to the wall time) placed on the boxes, read per box, phase and pass, ...
@@ -650,7 +651,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_geometry_3d.py`: Self-test of the 3D prism extensions (extrusion axis x / y, sidewall angle): rasterised volumes against closed forms, an x / y extrusion against the equivalent slab stack, sections, mesh snap faces and the validation errors
 - `selftests_geometry_array.py`: Self-tests of the array geometry kind (CPU, specs() empty, check({}) directly): resolved copies, bucketed rasters against the union of the copies, copies that vary with their index, validation messages, 3D copies, and a 3 x 2 array of ...
 - `selftests_geometry_spline.py`: Self-tests of the sampled curves spline and polar_curve (CPU, specs() empty, check({}) directly): against closed forms (Catmull-Rom through points on a circle, B-spline joints of a regular polygon, area of a dented disk), rasters / ...
-- `selftests_interface.py`: Self-tests of interface-aware sampling (outline samples, one-sided least-squares extrapolation on Cartesian and polar windows) and of max / min over mirror images; registered by model.study.register.
+- `selftests_interface.py`: Self-tests of interface-aware sampling (outline samples, one-sided least-squares extrapolation on Cartesian and polar windows), of line curves on triangles and of max / min over mirror images; registered by model.study.register.
 - `selftests_layout_cell.py`: Self-tests of layout cells made into S-parameter models: the adapter and the built 3D models on stand-in cells (no layout program needed), the reference shift on synthetic waves, cells of klayout and gdsfactory where installed, and one ...
 - `selftests_layout_import.py`: Self-tests of the fab imports (CPU, specs() empty, check({}) directly): every fab export read back by io.fab_import (areas, layers, holes), hand-written files of each format exercising the readers (GDS references, arrays and paths; DXF ...
 - `selftests_layout_lines.py`: Self-test of layout_lines: sections of a layout under a process stack against closed forms, the conductors found in them, and the line parameters of a wide strip over a metal plane.
@@ -684,6 +685,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_times_report.py`: CPU self-test of times_report: the times file of a self-test and the tables of the command `times`, on made-up run summaries with known times (no model runs).
 - `selftests_unset_values.py`: Self-test of the messages about unset material values (model.unset_values): validate names exactly the materials that leave a value unset which counts, and stays silent for an explicit 0 and for neutral properties
 - `session.py`: A built model on the GPU (worker thread only): field sampling, feature results and derived-value evaluation, each on the mesh of the physics concerned (S7.2); close() releases its GPU data.
+- `shape_contact.py`: Do drawn objects touch or overlap? Tests the shapes themselves, every copy of an array on its own: `contact` for two lists of objects, `contact_of` with the window of a validation context, `array_overlap` / `varied_overlap` for the copies ...
 - `solve_flow.py`: Solve flow of a model (GUI Solvers > Show solve flow): its build and study steps in run order, the solver every physics role resolves to and the memory / run-time estimate items each step books
 - `solver_hooks.py`: Solver hooks the studies call, as runtime-checkable Protocols; StudyType.solver_protocols names those a solver of a physics listing the study satisfies (one of them), checked by the builder right after create (check_study_hooks).
 - `spec.py`: Declarative, JSON-serialisable model specification: parameters, geometry, selections, materials, physics, study
