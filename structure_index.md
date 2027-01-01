@@ -16,39 +16,39 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/materials/: lines 463-532
 - open_sol/mesh_study/: lines 534-544
 - open_sol/method_compare/: lines 546-555
-- open_sol/model/: lines 557-734
-- open_sol/photonic_circuit/: lines 736-755
-- open_sol/photonic_link/: lines 757-771
-- open_sol/physics/: lines 773-777
-- open_sol/physics/acoustics/: lines 779-832
-- open_sol/physics/ale/: lines 834-840
-- open_sol/physics/em/: lines 842-1006
-- open_sol/physics/em/solvers/: lines 1008-1032
-- open_sol/physics/em3d/: lines 1034-1133
-- open_sol/physics/eme/: lines 1135-1156
-- open_sol/physics/fluid/: lines 1158-1189
-- open_sol/physics/heat/: lines 1191-1235
-- open_sol/physics/magnetic/: lines 1237-1410
-- open_sol/physics/mechanics/: lines 1412-1713
-- open_sol/physics/membrane/: lines 1715-1753
-- open_sol/physics/migration/: lines 1755-1763
-- open_sol/physics/moisture/: lines 1765-1773
-- open_sol/physics/nlfd/: lines 1775-1811
-- open_sol/physics/particles/: lines 1813-1821
-- open_sol/physics/pde/: lines 1823-1835
-- open_sol/physics/potential/: lines 1837-1936
-- open_sol/physics/semiconductor/: lines 1938-2013
-- open_sol/physics/species/: lines 2015-2024
-- open_sol/physics/superfluid/: lines 2026-2156
-- open_sol/plane_wave/: lines 2158-2164
-- open_sol/quantum/: lines 2166-2183
-- open_sol/quantum_well/: lines 2185-2192
-- open_sol/rcwa/: lines 2194-2203
-- open_sol/solvers/: lines 2205-2235
-- open_sol/thin_film/: lines 2237-2243
-- open_sol/times_report/: lines 2245-2253
-- open_sol/viz/: lines 2255-2275
-- open_sol/web/: lines 2277-2316
+- open_sol/model/: lines 557-735
+- open_sol/photonic_circuit/: lines 737-756
+- open_sol/photonic_link/: lines 758-772
+- open_sol/physics/: lines 774-778
+- open_sol/physics/acoustics/: lines 780-833
+- open_sol/physics/ale/: lines 835-841
+- open_sol/physics/em/: lines 843-1007
+- open_sol/physics/em/solvers/: lines 1009-1033
+- open_sol/physics/em3d/: lines 1035-1134
+- open_sol/physics/eme/: lines 1136-1157
+- open_sol/physics/fluid/: lines 1159-1190
+- open_sol/physics/heat/: lines 1192-1243
+- open_sol/physics/magnetic/: lines 1245-1418
+- open_sol/physics/mechanics/: lines 1420-1721
+- open_sol/physics/membrane/: lines 1723-1761
+- open_sol/physics/migration/: lines 1763-1771
+- open_sol/physics/moisture/: lines 1773-1781
+- open_sol/physics/nlfd/: lines 1783-1819
+- open_sol/physics/particles/: lines 1821-1829
+- open_sol/physics/pde/: lines 1831-1843
+- open_sol/physics/potential/: lines 1845-1944
+- open_sol/physics/semiconductor/: lines 1946-2021
+- open_sol/physics/species/: lines 2023-2032
+- open_sol/physics/superfluid/: lines 2034-2164
+- open_sol/plane_wave/: lines 2166-2172
+- open_sol/quantum/: lines 2174-2191
+- open_sol/quantum_well/: lines 2193-2200
+- open_sol/rcwa/: lines 2202-2211
+- open_sol/solvers/: lines 2213-2243
+- open_sol/thin_film/: lines 2245-2251
+- open_sol/times_report/: lines 2253-2261
+- open_sol/viz/: lines 2263-2283
+- open_sol/web/: lines 2285-2324
 
 ## open_sol/
 
@@ -690,6 +690,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_unset_values.py`: Self-test of the messages about unset material values (model.unset_values): validate names exactly the materials that leave a value unset which counts, and stays silent for an explicit 0 and for neutral properties
 - `session.py`: A built model on the GPU (worker thread only): field sampling, feature results and derived-value evaluation, each on the mesh of the physics concerned (S7.2); close() releases its GPU data.
 - `shape_contact.py`: Do drawn objects touch or overlap? Tests the shapes themselves, every copy of an array on its own: `contact` for two lists of objects, `contact_of` with the window of a validation context, `array_overlap` / `varied_overlap` for the copies ...
+- `size_density.py`: Element sizes as densities on a raster: the size field of a meshing.TriangleSizing / TetrahedronSizing at the points of a uniform grid, and from it elements per area or volume
 - `solve_flow.py`: Solve flow of a model (GUI Solvers > Show solve flow): its build and study steps in run order, the solver every physics role resolves to and the memory / run-time estimate items each step books
 - `solver_hooks.py`: Solver hooks the studies call, as runtime-checkable Protocols; StudyType.solver_protocols names those a solver of a physics listing the study satisfies (one of them), checked by the builder right after create (check_study_hooks).
 - `spec.py`: Declarative, JSON-serialisable model specification: parameters, geometry, selections, materials, physics, study
@@ -1191,16 +1192,21 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/physics/heat/
 
 - `__init__.py`: Heat package: re-exports HeatPhysics, TemperatureField2D, the heat boundaries, thermal schema, HeatRenderer and the EM <-> heat coupling transforms.
+- `air_convection.py`: Heat transfer coefficient of a surface that follows its own temperature: ConvectionLaw (an expression h(T), or natural convection in still air by the published correlations of natural_coefficient) for nonlinear.ConvectionTerm.
 - `boundaries.py`: Heat boundary conditions are the generic core.fv_diffusion ones (robin external value: `external`).
 - `contact_layers.py`: Thermal contact layers (thin film / contact resistance R [m^2 K / W] between two touching parts) of the finite-volume heat solver, and the temperature-dependent conductance law both heat solvers (finite volumes, finite elements) share.
 - `coupling.py`: Heat coupling transforms: absorbed EM power -> heat source (em_to_heat_power) and temperature -> thermo-optic index shift with thermal expansion (heat_to_em_dn*, E13 'index' contributors).
+- `current_heating.py`: Heat of a current that flows along a bar, through its drawn section (feature current_heating): CurrentTerm of the Newton loop (nonlinear), SectionConductivity (sigma per cell and its slope) and ResistivityLaw.
 - `definition.py`: Model-layer definition of the 'heat' physics type (settings, features, material vocabulary, factory, validation) plus its selftests
 - `definition_contact_layers.py`: Model layer of the heat contact_layer feature beyond the element meshes: its conductance (a number or a law of the interface temperature, every mesh), the layer on the cell faces of a tensor mesh with the check of a stepped outline, and ...
+- `definition_enclosure.py`: Memory and time of surface-to-surface radiation before a build: the patches of the enclosure counted on the cells of the mesh (or from its element sizes), then the arrays of surface_radiation.Enclosure.
 - `definition_fluid.py`: Physics type heat_fluid (Heat Transfer in Fluids): heat's features, validators and renderer on HeatFluidPhysics (solver_fluid.py, tensor meshes) and FEMHeatFluidPhysics[3D] (solver_fluid_fem.py, triangles / tetrahedra), plus the velocity ...
+- `definition_temperature_laws.py`: Model layer of the heat features that follow the temperature in the Newton loop (nonlinear): convection with h(T) or natural convection in air, and the heat of a current along the bar (parameters, apply, scalar outputs, validation)
 - `definition_thermal_network.py`: Model layer of the heat features that read the model as a thermal network between its heat sources (thermal_network.py): the FeatureTypes, their validation, results with the SPICE subcircuit, and their estimates
 - `fields.py`: TemperatureField2D / TemperatureField3D: full-grid temperature T [K], coupled heat source Q and applied heat source Q_ext [W/m^3] of HeatPhysics; heat_state, the state() vocabulary of every heat solver.
 - `harmonic_heat.py`: Heat in a solid that oscillates at one frequency: (K + j omega C) theta = load on the operator of a heat physics on triangles in (r, z) or on tetrahedra (HarmonicHeat), the same for a solid of one temperature (LumpedSolid), the map between ...
 - `materials.py`: Thermal material vocabulary: THERMAL_SCHEMA (MaterialGrid arrays and defaults), THERMAL_PROPERTY_ARRAYS and attach_thermal_properties.
+- `nonlinear.py`: The heat solve where a surface loss or a heat source follows the temperature itself: one Newton loop for every mesh (StateSolveMixin), steady and transient, over StateTerm objects: radiation to the ambient (RadiationLaw) and between ...
 - `renderer.py`: HeatRenderer: window-shaped temperature, temperature rise, heat source and heat-flux fields of a HeatPhysics.
 - `selftests.py`: Analytic heat validation cases (the heated slab by mixed-precision CG, a uniform k_xy box on a graded mesh, the graded k_xy convergence order and flux / dissipation post-processing (CPU), Robin strips along x and y, a 1D fin), the point ...
 - `selftests_3d.py`: Analytic validation of 3D heat (B3, 7-point stencil): a Robin slab along z on a graded z axis (exact discrete identity), z-dependent k_zz and Q, the exact product-of-sines eigenvector read through cuts / segments / the volume; registered ...
@@ -1220,6 +1226,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_radiation.py`: Self-tests heat_radiation_slab / heat_radiation_slab_triangles: steady slab heated by a uniform source, insulated at x_lo and radiating at x_hi, against the exact finite-volume solution (energy balance Q L = eps sigma (T_N^4 - T_amb^4) at ...
 - `selftests_s2s.py`: Self-tests heat_s2s_parallel_plates (2D: tensor and triangles) and heat_s2s_parallel_plates_3d (tensor and tetrahedra): a heated, nearly isothermal grey plate facing an equal black plate held at T2 across a non-conducting gap ...
 - `selftests_surfaces_3d.py`: Self-test heat_object_surfaces_3d: convection, heat_flux and radiation on the voxel surfaces of 3D tensor-mesh objects (BuildContext.perimeter_weights: normal-weighted voxel faces) on a conducting object inside non-conducting (k = 0) ...
+- `selftests_temperature_laws.py`: Self-test heat_temperature_laws: heat that follows the temperature where no example covers it (the busbar example has natural convection, radiation and a current on triangles): a closed enclosure of low emissivity from a cold start, steady ...
 - `selftests_thermal_noise.py`: Thermorefractive noise validation cases (thermal_noise study): the exact Lorentzian of a cosine eigenmode of the insulated finite-volume operator, the fluctuation-dissipation sum rule across a material interface (expression weightings), ...
 - `selftests_time.py`: Self-test heat_time_dependent_values: feature values and a material property of time t in transient heat (insulated box with a ramped heat_source; heat capacity cp(t); a slab whose x_lo temperature and x_hi heat flux ramp in time) against ...
 - `selftests_unbounded.py`: Unbounded decaying physics by outer grading: an axisymmetric disc heater on a half-space whose held far faces sit 1000 radii away on a few dozen geometrically growing cells, against the infinite-medium closed forms; one CPU case (cpu ...
@@ -1228,6 +1235,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `solver_fem3d.py`: Heat conduction on a tetrahedron mesh (the 3D analogue of solver_fem.py): FEMHeatPhysics3D, P1 / P2 Lagrange on the conducting window elements (fem.diffusion3d), steady or implicit-Euler transient, diagonal k_xx / k_yy / k_zz; the ...
 - `solver_fluid.py`: Heat transfer in fluids (physics type heat_fluid): HeatPhysics plus the implicit convection rho cp u . grad T of a given cell velocity (the velocity feature or the fluid_heat_fluid_velocity coupling), stabilised by exponential fitting ...
 - `solver_fluid_fem.py`: Heat transfer in fluids on element meshes: FEMHeatFluidPhysics (triangles, planar or axisymmetric) and FEMHeatFluidPhysics3D (tetrahedra), the FEM heat physics plus the convection rho cp u . grad T of a per-element velocity by edge-based ...
+- `state_sites.py`: Where a nonlinear.StateTerm reads T and writes its linearised loss: cells of a tensor mesh (CellSite, FaceSite with the half cell between centre and face, PatchSite, SectionSite) and edges / faces / elements of an element mesh (EntitySite, ...
 - `surface_law.py`: A heat loss q(T) [W/m^2] of a surface that another physics gives (SurfaceLawTerm; `law`: superfluid.evaporation
 - `surface_radiation.py`: Surface-to-surface radiation between diffuse grey surfaces (heat feature surface_to_surface_radiation): patches (2D segments, 3D polygons) carrying the normal into the radiating medium, view factors (2D: Hottel's crossed strings, 3D: the ...
 - `thermal_impedance.py`: Transient thermal impedance of a heat model without time stepping: a passive reduced model of K theta + C dtheta/dt = load, projected on a few solves at real frequencies, whose modes are the Foster network of Z_ij(t).
