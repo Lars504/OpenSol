@@ -18,7 +18,9 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
 - Real stays real by dtype, never by a flag: lossless coefficients are float64, and the solvers downstream branch on
   that. A new complex term also enters both estimates, `_complex_pencil` and `_response_term_bytes`.
 - Two losses: `loss_factor` on T and D (1 / Q of the film), `bending_loss_factor` on D alone (loss of the material). A film
-  without plate elements takes the second from the closed forms of `bending_loss.py`. A new hold, load or border that
+  without plate elements takes the second from the closed forms of `bending_loss.py` (film_bending_stiffness: for 1D and films
+  pulled in every direction; a 2D ribbon has T = 0 across it, its film modes are degenerate and mix, so no check or mesh
+  saves it: texts send there to bending_stiffness, `_plate_advice`). A new hold, load or border that
   kinks the film must enter there, as a clamp or as a kink (`_apply_bending_loss`), else its loss is missing without a sign.
 - The tension arrays hold one value per element, at its centre. A term that integrates or samples the tension (stiffness,
   loss, cuts, seams, indicators) takes `MembraneCoefficients.tension_at` / `tension_tensor_at`; the arrays alone are for

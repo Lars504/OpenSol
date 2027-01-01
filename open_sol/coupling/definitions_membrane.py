@@ -186,7 +186,8 @@ SOLID_MEMBRANE_TENSION = CouplingType(
                 "membrane's mesh (validation errors). eigenfrequency / frequency_response: set "
                 'StudySpec.solved_physics to the membrane only, so the solid runs first as a stationary background '
                 'physics and the coupling transfers once; otherwise the coupling is a validation error. A membrane PML ring gets no tension '
-                '(warning). Linearised about the relaxed state: no stress stiffening of the solid, no bending.',
+                '(warning). A ribbon with free sides has no tension across it: the membrane needs bending_stiffness there '
+                '(not film_bending_stiffness). Linearised about the relaxed state: no stress stiffening of the solid.',
     create=_create_tension,
     validate=_validate_tension,
     writes=_writes_tension)

@@ -345,9 +345,11 @@ _MATERIAL_PROPERTIES = (
                        'antisymmetry hold w only, symmetry the slope only. The clamped boundary layer sqrt(D / T) (0.38 '
                        'um for the example at 80 N/m) must be resolved near clamps; even unresolved it moves a clamped '
                        'wall inward by sqrt(D / T), so a tiny D is no film limit there (D = 1e-12 N m at 80 N/m '
-                       'lowered the transmission through a 44 um barrier near cut-off by 17 %).',
+                       'lowered the transmission through a 44 um barrier near cut-off by 17 %). The choice for every 2D '
+                       'film that is not pulled in all directions: ribbons, strings, trampolines, sharp corners.',
                        'Bending stiffness of the film: Young modulus times thickness cubed over 12 (1 - Poisson ratio '
-                       'squared).\n\nEmpty means a membrane without bending.'),
+                       'squared).\n\nSet it for ribbons and for every film with slack places. Empty means a membrane '
+                       'without bending.'),
     _material_property('plate_poisson_ratio', 'Plate Poisson ratio', '1', None,
                        'nu of the bending moments M = D [(1 - nu) H(w) + nu tr H(w) I] (triangles; unset = 0): it '
                        'changes only free and simply supported plate edges; D already holds its 1 / (1 - nu^2). 1D '
@@ -362,7 +364,10 @@ _MATERIAL_PROPERTIES = (
                        'l^2), l = sqrt(D / T) / L: Q = 38 / eta_b for 50 nm silicon nitride at 1 GPa and L = 20 um, 2100 '
                        '/ eta_b at 1 mm. Which loss to enter: a Q measured on the film: loss_factor = 1 / Q; a loss '
                        'factor of the material: this one. Both set: they add. It needs one bending stiffness in the same '
-                       'material. film_bending_stiffness: the film stays a film, and the loss comes from closed forms: '
+                       'material. Which one: bending_stiffness is right for every film; film_bending_stiffness saves the fine '
+                       'mesh at the clamps where the film is pulled in every direction (held all round, also with round '
+                       'holes) and in 1D models, never for a 2D ribbon. '
+                       'film_bending_stiffness: the film stays a film, and the loss comes from closed forms: '
                        '(eta_b / 2) sqrt(D T_nn) |dw/dn|^2 per length of clamped edge, where the film bends within '
                        'sqrt(D / T_nn) (nearly all of the loss), the like at supported lines, line forces and borders '
                        'where the tension jumps, and eta_b D times the curvature inside; no extra mesh is needed. '
@@ -391,12 +396,23 @@ _MATERIAL_PROPERTIES = (
     _material_property('film_bending_stiffness', 'Bending stiffness of a film (loss only)', 'N m', 0.0,
                        'D = E h^3 / (12 (1 - nu^2)) (250 GPa, 50 nm, nu 0.23: 2.75e-12 N m) of a film that is solved '
                        'without bending: read by bending_loss_factor alone, it changes no frequency and turns no plate '
-                       'on. Needs discretization quadratic, and tension across every clamped edge (without one there is '
+                       'on. For 1D models and for 2D films pulled in every direction, held all round or periodic, with '
+                       'round holes at most: no fine mesh at the clamps is needed, which pays where the film is '
+                       'hundreds of sqrt(D / T) wide. The frequencies miss the bending: too low by about 2 sqrt(D / T) / '
+                       'L between clamps L apart (50 nm, 1 GPa: 0.5 % at 100 um). Not for a 2D ribbon, string or '
+                       'trampoline with free sides, whether its tension is typed or comes from a solid: nothing pulls it '
+                       'across, so without bending it is a set of strings side by side, whose modes mix at will (a ribbon '
+                       '200 um x 4 um: Q 8e4 and 15 among the modes near the true one, where the plate has 3.7e6); such '
+                       'resonances are refused: set bending_stiffness, or use a 1D model with ribbon_width. One tension '
+                       'typed for both directions hides this: it pulls across the free sides, which no released ribbon '
+                       'feels (frequencies 1 / sqrt(1 - nu) too high, no twisting modes among the low ones). '
+                       'Needs discretization quadratic, and tension across every clamped edge (without one there is '
                        'no thin edge layer: an error). A tension that varies is followed inside the elements; where it is '
                        'close to 0 the film rule fails (see bending_loss_factor). Not together with bending_stiffness '
                        'anywhere in the model.',
                        'Bending stiffness that sets how much of the material loss the film feels: Young modulus times '
-                       'thickness cubed over 12 (1 - Poisson ratio squared).\n\nIt changes nothing but the loss.'),
+                       'thickness cubed over 12 (1 - Poisson ratio squared).\n\nIt changes nothing but the loss. Only for '
+                       'films held all round and for 1D models; a ribbon drawn in 2D needs the other bending stiffness.'),
     _material_property('ribbon_width', 'Ribbon width', 'm', 0.0,
                        '1D models only: width b of a ribbon or string cut from the film, a number per material or an '
                        'expression of x (a taper; one value per cell, its centre). Every other property stays that of the film '
@@ -1263,9 +1279,10 @@ def _bending_loss_issues(vctx, settings_values) -> list:
         if nonzero(BENDING_LOSS_ARRAY):
             if properties.get(BENDING_ARRAY) is None and properties.get(FILM_BENDING_ARRAY) is None:
                 issues.append(Issue('error', path, f'{BENDING_LOSS_ARRAY} needs the bending stiffness E h^3 / (12 (1 - '
-                                                   f'nu^2)) it acts on: set {FILM_BENDING_ARRAY} (the film stays a '
-                                                   f'film) or {BENDING_ARRAY} (a plate, whose mesh must resolve the '
-                                                   'clamped edges). A Q measured on the film belongs in loss_factor = '
+                                                   f'nu^2)) it acts on: set {BENDING_ARRAY} (a plate, right for every '
+                                                   'film, ribbons too; its mesh must resolve the clamped edges) or '
+                                                   f'{FILM_BENDING_ARRAY} (no fine mesh; only 1D models and films held '
+                                                   'all round). A Q measured on the film belongs in loss_factor = '
                                                    '1 / Q'))
             elif not plates and settings_values.get(DISCRETIZATION_SETTING) == 'linear':
                 issues.append(Issue('error', path, f'{BENDING_LOSS_ARRAY} needs discretization quadratic (the curvature '
