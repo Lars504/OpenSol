@@ -164,7 +164,7 @@ class TriangleAccess(ElementAccess):
         """FieldData.elements: the mean of the FE field over each window element that holds it (degree-4 rule, as the
         derived values), from the element's own coefficients."""
         mesh = dofs.mesh
-        held, _known = self._held_elements(renderer, component, dofs)
+        held, _known = self._present_elements(renderer, component, dofs)
         held = held & (np.asarray(mesh.pml_faces) == 0)
         key = (id(mesh), dofs.order, dofs.geometry_order, np.packbits(held).tobytes())
         grid = self._element_grids.get(key)
@@ -187,7 +187,7 @@ class TriangleAccess(ElementAccess):
         local = coefficients[dofs.element_dofs[np.asarray(dofs.element_position)[elements]]]
         return ElementValues(np.einsum('mn,mn->m', weights, local).astype(np.float32), centroids, areas)
 
-    def _held_elements(self, renderer, component, dofs):
+    def _present_elements(self, renderer, component, dofs):
         """(bool per element: the field is there, False when nothing tells): the renderer's field_elements within the
         elements of the field's own dof map."""
         read = getattr(renderer, 'field_elements', None)
@@ -200,7 +200,7 @@ class TriangleAccess(ElementAccess):
     def _active_of(self, renderer, component, dofs, key):
         """FieldData.active_triangles of a display triangulation (kept under its key while the elements stay); None:
         not known."""
-        elements, known = self._held_elements(renderer, component, dofs)
+        elements, known = self._present_elements(renderer, component, dofs)
         if not known:
             return None
         kept = self._active_triangles.get(key)
