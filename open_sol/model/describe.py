@@ -240,9 +240,10 @@ _SPEC_FIELD_HELP = {
                          'slab along x (totals per m^2), polar = a cylinder, r from radius_min (per m of length; '
                          'geometry planar), spherical = a sphere (whole shells; geometry axisymmetric); size_z, '
                          'angle_min and angle_wrap stay unset; only types whose dimensions include 1 (heat, '
-                         'electric_currents, electrostatics). Drawn on the x axis (y = 0): objects select the cells '
-                         'whose centres (x, 0) they hold, points sit and line curves run on y = 0; outer faces x_lo / '
-                         'x_hi only (x_lo at r = 0: no area). Mesh: uniform at dx, or graded by a mesh axis x entry '
+                         'electric_currents, electrostatics, membrane, beam, ...). Drawn on the x axis (y = 0): objects select the cells '
+                         'whose centres (x, 0) they hold, so the interval from a to b is a rectangle from x0 = a to '
+                         'x1 = b whose y range holds 0 (y0 = -1, y1 = 1; its height means nothing), points sit and '
+                         'line curves run on y = 0; outer faces x_lo / x_hi only (x_lo at r = 0: no area). Mesh: uniform at dx, or graded by a mesh axis x entry '
                          '(no axis y, object refinements or auto mode). Fields are (nx, 1); the Automatic linear '
                          'solver is banded.',
     'DomainSpec.coordinates': (

@@ -5,7 +5,7 @@ from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES
 from ...model.definition_helpers import around_resonance, evaluates_to, selected_material_data
 from ...model.schema import EIGENFREQUENCY_STUDY, NONLINEAR_VIBRATION_STUDY, FeatureType, Issue, Param, feature_path
-from .materials import BENDING_LOSS_ARRAY, LOSS_ARRAY, SHEET_MODULUS_ARRAY
+from .materials import BENDING_LOSS_ARRAY, LOSS_ARRAY, SHEET_MODULUS_ARRAY, STRETCHING_LOSS_ARRAY
 
 STEADY_STATES = 'steady_states'
 # FeatureType.effect_elsewhere of features whose values are columns of the table here
@@ -100,6 +100,12 @@ def steady_state_issues(vctx, physics_spec, settings_values, path, study_values)
         issues.append(Issue('error', path, 'the film has no loss (loss_factor, bending_loss_factor, rayleigh '
                                            'damping, a port or an absorbing '
                                            'layer): a driven film then never settles into a steady state'))
+    if any(evaluates_to(properties.get(BENDING_LOSS_ARRAY), vctx.parameters, lambda value: value != 0.0)
+           and properties.get(STRETCHING_LOSS_ARRAY) is None for properties in materials):
+        issues.append(Issue('info', path, f'{STRETCHING_LOSS_ARRAY} is not set: the loss of the stretching, which grows with '
+                                          'the square of the amplitude, is left out (equal to bending_loss_factor where '
+                                          'the whole thickness loses alike, a third of it for losses in the surfaces; 0 '
+                                          'says that none is meant)'))
     if not any(feature.type == STEADY_STATES for feature in enabled):
         issues.append(Issue('warning', path, f"no '{STEADY_STATES}' feature: the states are only shown as fields; add "
                                              'one for the table with drive, stability, probes and port powers'))
@@ -152,6 +158,8 @@ def steady_state_work(context, dofs, entries, scales, cudss, triangles, stretchi
     states = float(context.count('steady_states', 30) or 30)
     factors = 2.0 if (context.study.values or {}).get('third_harmonic', True) else 1.0
     pairs = 0.5 * _SHAPES * (_SHAPES + 1) + _SOLVES_PER_STATE * states
+    if context.material_sets(STRETCHING_LOSS_ARRAY):   # N'' of each (none where one loss factor holds everywhere)
+        pairs *= 2.0
     parts = [context.solver_work('linear', unknowns=dofs, nnz=entries, value_bytes=16, dimensions=2,
                                  solves=_BASE_SOLVES + _SOLVES_PER_STATE * states, solves_kind='guess',
                                  factorizations=factors, factorizations_kind='exact', device_values=cudss,

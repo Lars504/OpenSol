@@ -24,6 +24,7 @@ import numpy as np
 from ...solvers.block_krylov import UnfinishedSearch, general_pairs
 from .harmonic_reduction import DrivenOperator, HarmonicReduction
 from .solution_curves import CurveError, CurveFollower, complex_state, distance, real_state, slow_rates
+from .stretching import INERTIA_CONSEQUENCE, INERTIA_WARN, inertia_text
 
 DRIVE, FREQUENCY = 'drive', 'frequency'
 _FIRST_MODES, _MOST_MODES = 6, 48
@@ -57,6 +58,7 @@ class SteadyState:
     field_error: float = math.nan
     drive_error: float = math.nan
     energy: float = math.nan
+    stretching_loss: float = 0.0    # power [W] lost by the stretching of the drawn film
 
     @property
     def stable(self) -> bool:
@@ -324,6 +326,7 @@ class _Run:
             force = self.first_harmonic(vector)[0]
             residuals[:, index] = self.operator.apply(state.detuning, vector) + force - load
             state.energy = self._energy(state.omega, vector, force)
+            state.stretching_loss = 0.5 * state.omega * float(np.imag(np.vdot(vector, force)))
             drives[index] = abs(load @ vector)
         corrections = self.solve(residuals)
         sizes = self.reduction.split_norm(corrections) / self.reduction.split_norm(solutions)
@@ -431,6 +434,13 @@ class _Run:
         for number, curve in enumerate(curves, start=1):
             result.crossings += [(number, offset + value) for value in curve.crossings if low <= value <= high]
             result.pulsings += [(number, offset + value) for value in curve.pulsings if low <= value <= high]
+        largest = int(np.argmax(self.reduction.split_norm(solutions)))
+        omega = states[largest].omega
+        energy, _, moved = self.stretching.harmonic_terms(solutions[:, largest])
+        share = omega * omega * moved / energy if energy > 0.0 else 0.0     # the same at every amplitude of a shape
+        if share > INERTIA_WARN:
+            warnings.append(inertia_text(
+                f'the largest state, at {omega / (2.0 * math.pi):.6g} Hz ({100.0 * min(share, 1.0):.0f} %): {INERTIA_CONSEQUENCE}'))
         if self.options['third_harmonic']:
             result.third_harmonic = self.third_harmonic(solutions, states)
         result.info = {**self.counts, 'shapes': self.reduction.size, 'modes': len(self.modes),

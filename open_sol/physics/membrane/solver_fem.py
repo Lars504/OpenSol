@@ -32,6 +32,7 @@ from ...fem.harmonic import HarmonicCondition, ScalarHarmonicSystem
 from ...fem.mesh import FACE_BITS, element_places
 from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.pml import DEFAULT_PML_REFLECTION, pml_ring
+from ...fem.quadrature import triangle_rule
 from ...fem.renderer import FEMFieldRenderer
 from .bending_check import FALSE_REFUSE, FALSE_WARN, ROUGH_GOAL, ROUGH_WARN, BendingJudge, Curvatures
 from .bending_fem import assemble_plate_bending, assemble_seam_bending, seam_phases
@@ -51,6 +52,7 @@ from .transient import PLATE_PORT_CONSEQUENCE
 
 _CENTROID = np.array([[1.0 / 3.0, 1.0 / 3.0]])
 _CLAMPED = HarmonicCondition('dirichlet', 0.0)
+_SHAPE_BLOCK = 8192   # elements whose quadrature points _shape_samples holds at a time
 
 
 class MembraneTriangleSystem(ScalarHarmonicSystem):
@@ -300,6 +302,34 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
     def _face_dofs(self, system, face) -> np.ndarray:
         return np.unique(self.domain.mesh.edges[system.face_entities(face)])
 
+    def _pad_pieces(self, system, pad) -> list:
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        mesh, active = self.domain.mesh, system.active_elements()
+        edges = np.asarray(system.face_entities(pad.face) if pad.face else pad.edges, dtype=np.int64)
+        beside = np.asarray(mesh.edge_elements)[edges]
+        edges = edges[((beside >= 0) & active[beside]).any(axis=1)]   # those of the film
+        nodes, local = np.unique(mesh.edges[edges], return_inverse=True)
+        local = local.reshape(-1, 2)
+        count, piece = connected_components(coo_matrix((np.ones(len(edges)), (local[:, 0], local[:, 1])),
+                                                       shape=(nodes.size, nodes.size)), directed=False)
+        middle = mesh.n_points + edges if self.order == 2 else edges[:0]   # P2: a dof per edge after those of the points
+        return [np.concatenate((nodes[piece == number], middle[piece[local[:len(middle), 0]] == number]))
+                for number in range(count)]
+
+    def _shape_samples(self, system, fields):
+        rule = triangle_rule(4)
+        basis = lagrange_basis(self.order, rule.points)[0]                             # (q, n)
+        density = self._read_coefficients().density
+        elements = np.flatnonzero(system.active_elements() & self._window)
+        for start in range(0, elements.size, _SHAPE_BLOCK):
+            block = elements[start:start + _SHAPE_BLOCK]
+            geometry = element_geometry(self.domain.mesh, block, rule.points, order=self.order)
+            dofs = self.full_dofs.element_dofs[block]
+            values = np.stack([field[dofs] for field in fields]) @ basis.T              # (modes, m, q)
+            yield (values.reshape(len(fields), -1), (geometry.determinant * rule.weights).ravel(),
+                   np.repeat(density[block], rule.weights.size), geometry.points.reshape(-1, 2))
+
     def _new_stretching(self, system, elements, modulus, poisson):
         """FilmStretching with the in-plane conditions of the film's edges: held where w is held, at port cuts and on the
         outer side of an absorbing ring; a mirror face or outline (even or odd: the strain is even for both) holds the
@@ -323,7 +353,8 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         return FilmStretching(
             system.dofs, system.pencil.free, elements, modulus, poisson, self._window,
             np.concatenate(held) if held else np.zeros(0, dtype=np.int64), mirrors,
-            lambda matrix: solver.factorize_host(matrix, real=True, symmetric=True), label=self._label())
+            lambda matrix: solver.factorize_host(matrix, real=True, symmetric=True),
+            self._read_coefficients().density, self._stretching_loss(), label=self._label())
 
     def _default_elements(self) -> np.ndarray:
         """Bool per element of the solved region before holes: every element with a PML, else the window ones."""

@@ -10,7 +10,9 @@ and the growth rates of a state (HarmonicReduction). Used by steady_states.py.""
 #
 # Force: N of a pair, N_ij = R(grad v_i x grad v_j), G_ijkl = int N_ij : (grad v_k x grad v_l), symmetric under i <-> j, k
 # <-> l and (ij) <-> (kl). With a = x + j y: S_kl = 1/4 Re(a_i conj a_j) G_ijkl (from N0), D_kl = 1/8 a_i a_j G_ijkl (from
-# 1/2 N2), F1 = S a + D conj(a). One in-plane solve per pair; a new shape adds pairs, the old ones are kept.
+# 1/2 N2), F1 = S a + D conj(a). One in-plane solve per pair; a new shape adds pairs, the old ones are kept. A loss of the
+# stretching acts on the part at 2 omega: D_kl = 1/8 a_i a_j (G + j H)_ijkl with H from N''_ij (stretching.py), of the
+# same symmetries.
 #
 # Frequencies go in as the detuning d = omega - reference, T = (K - reference^2 M) - (2 reference d + d^2) M + j omega C + X:
 # with omega itself the rounding of K - omega^2 M and of omega, 1e-16 of it, changes from step to step and is 1e-7 of a
@@ -174,6 +176,7 @@ class HarmonicReduction:
         size = operator.free.size
         self.basis = np.zeros((size, 0))
         self.force_tensor = np.zeros((0, 0, 0, 0))
+        self.loss_tensor = np.zeros((0, 0, 0, 0)) if stretching.lossy else None    # H
         self._gradients = []                    # per shape (rows, points) on the run backend
         self._tensions = []                     # N of each shape alone, R(1/2 grad v x grad v)
         self._kept = {}                         # the last linear() per detuning
@@ -233,8 +236,11 @@ class HarmonicReduction:
         for shape in shapes[first:]:
             self._gradients.append(stretch.gradient(shape))
             self._tensions.append(stretch.evaluate(shape)[2])
-        tensor = np.zeros((count,) * 4)
-        tensor[:first, :first, :first, :first] = self.force_tensor
+        tensors = []
+        for kept in (self.force_tensor, self.loss_tensor):
+            tensors.append(None if kept is None else np.zeros((count,) * 4))
+            if kept is not None:
+                tensors[-1][:first, :first, :first, :first] = kept
         gradients = xp.stack(self._gradients, axis=-1)            # (rows, points, m)
         weighted = gradients * stretch.weights[None, :, None]
         for later in range(first, count):
@@ -244,11 +250,15 @@ class HarmonicReduction:
                 else:
                     both = stretch.evaluate(shapes[earlier] + shapes[later])[2]
                     tension = both - self._tensions[earlier] - self._tensions[later]
-                block = _pair_block(xp, tension[..., None], gradients, weighted)
-                block = np.asarray(block.get() if hasattr(block, 'get') else block)
-                tensor[earlier, later] = tensor[later, earlier] = block
-                tensor[:, :, earlier, later] = tensor[:, :, later, earlier] = block
-        self.force_tensor = tensor
+                for tensor, lost in zip(tensors, (False, True)):
+                    if tensor is None:
+                        continue
+                    part = stretch.loss_tension(tension) if lost else tension
+                    block = _pair_block(xp, part[..., None], gradients, weighted)
+                    block = np.asarray(block.get() if hasattr(block, 'get') else block)
+                    tensor[earlier, later] = tensor[later, earlier] = block
+                    tensor[:, :, earlier, later] = tensor[:, :, later, earlier] = block
+        self.force_tensor, self.loss_tensor = tensors
 
     def full(self, coordinates) -> np.ndarray:
         """W on the free dofs (system units)."""
@@ -289,7 +299,11 @@ class HarmonicReduction:
         products = np.stack((0.25 * (np.outer(x, x) + np.outer(y, y)), 0.125 * (np.outer(x, x) - np.outer(y, y)),
                              0.125 * (mixed + mixed.T))).reshape(3, size * size)
         steady, real, imaginary = (products @ self.force_tensor.reshape(size * size, size * size)).reshape(3, size, size)
-        return steady, real + 1j * imaginary
+        double = real + 1j * imaginary
+        if self.loss_tensor is not None:
+            real, imaginary = (products[1:] @ self.loss_tensor.reshape(size * size, size * size)).reshape(2, size, size)
+            double = double + 1j * (real + 1j * imaginary)
+        return steady, double
 
     def force(self, a) -> np.ndarray:
         """F1 on the basis."""
@@ -308,7 +322,10 @@ class HarmonicReduction:
             return np.einsum('jkl,k->jl', first, second)
         xx, xy, yy = pair(along_x, a.real), pair(along_x, a.imag), pair(along_y, a.imag)
         yx = xy.T
-        turned = 0.25 * (xx + yy + 1j * (yx - xy)).T
+        turned = 0.25 * (xx + yy + 1j * (yx - xy)).T                 # 1/4 a_i conj(a_k) G_ijkl, (l, j)
+        if self.loss_tensor is not None:
+            turned = turned + 0.25j * np.einsum('jkl,k->lj', (a @ self.loss_tensor.reshape(size, size ** 3)).reshape(
+                size, size, size), a.conj())
         slope_x = steady + double + 0.5 * (xx + 1j * xy).T + turned
         slope_y = 1j * steady - 1j * double + 0.5 * (yx + 1j * yy).T + 1j * turned
         return steady @ a + double @ a.conj(), slope_x, slope_y

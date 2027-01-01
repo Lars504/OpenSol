@@ -12,7 +12,9 @@ OPTIONAL_MEMBRANE_SCHEMA = {'tension_xy': (0.0, ('tension_xy',)), 'loss_factor':
                             'rayleigh_alpha': (0.0, ('rayleigh_alpha',)), 'rayleigh_beta': (0.0, ('rayleigh_beta',)),
                             'sheet_youngs_modulus': (0.0, ('sheet_youngs_modulus',)),
                             'bending_loss_factor': (0.0, ('bending_loss_factor',)),
-                            'film_bending_stiffness': (0.0, ('film_bending_stiffness',))}
+                            'film_bending_stiffness': (0.0, ('film_bending_stiffness',)),
+                            'ribbon_width': (0.0, ('ribbon_width',)),
+                            'stretching_loss_factor': (0.0, ('stretching_loss_factor',))}
 
 # Material property -> MaterialGrid arrays it writes (isotropic entry first, components override).
 MEMBRANE_PROPERTY_ARRAYS = {
@@ -21,7 +23,8 @@ MEMBRANE_PROPERTY_ARRAYS = {
     'bending_stiffness': ('bending_stiffness',), 'plate_poisson_ratio': ('plate_poisson_ratio',),
     'rayleigh_alpha': ('rayleigh_alpha',), 'rayleigh_beta': ('rayleigh_beta',),
     'sheet_youngs_modulus': ('sheet_youngs_modulus',), 'bending_loss_factor': ('bending_loss_factor',),
-    'film_bending_stiffness': ('film_bending_stiffness',),
+    'film_bending_stiffness': ('film_bending_stiffness',), 'ribbon_width': ('ribbon_width',),
+    'stretching_loss_factor': ('stretching_loss_factor',),
 }
 TENSION_ARRAYS = ('tension_xx', 'tension_yy', 'tension_xy')
 DENSITY_ARRAY = 'areal_density'
@@ -40,6 +43,10 @@ DAMPING_ARRAYS = (ALPHA_ARRAY, BETA_ARRAY)
 # geometric nonlinearity (tension from stretching, stretching.py): E h [N/m] with the Poisson ratio of POISSON_ARRAY; not
 # a coefficient of the linear forms (read by MembraneBase.stretching only)
 SHEET_MODULUS_ARRAY = 'sheet_youngs_modulus'
+STRETCHING_LOSS_ARRAY = 'stretching_loss_factor'   # loss factor of E h under the stretching at twice the frequency
+# 1D models: width b(x) [m] of a ribbon; what the film has per area or per width is multiplied by it where it is read
+# (MembraneLinePhysics), so the arrays keep the values of the film
+WIDTH_ARRAY = 'ribbon_width'
 # material properties that no longer exist -> what to write instead (PhysicsType.removed_material_properties)
 REMOVED_MATERIAL_PROPERTIES = {
     'stretching_stiffness': (
@@ -47,7 +54,7 @@ REMOVED_MATERIAL_PROPERTIES = {
         'modulus x film thickness) [N/m] and plate_poisson_ratio = nu. The old value was a constant C of one mean strain '
         'over the whole film, usually E h / (1 - nu), so E h = C (1 - nu)')}
 COEFFICIENT_ARRAYS = frozenset((*TENSION_ARRAYS, DENSITY_ARRAY, LOSS_ARRAY, BENDING_ARRAY, POISSON_ARRAY,
-                                *DAMPING_ARRAYS, BENDING_LOSS_ARRAY, FILM_BENDING_ARRAY))
+                                *DAMPING_ARRAYS, BENDING_LOSS_ARRAY, FILM_BENDING_ARRAY, WIDTH_ARRAY))
 
 # Source slots (solid -> membrane tension), added to the material tension per element / cell.
 COUPLED_TENSION_SLOTS = ('coupled_tension_xx', 'coupled_tension_yy', 'coupled_tension_xy')

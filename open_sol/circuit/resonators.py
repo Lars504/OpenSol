@@ -99,6 +99,7 @@ RK4_STABILITY = 2.5           # largest |rate| x dt accepted (RK4 is stable to ~
 _ROOT_TOLERANCE = 1e-7        # |Im u| / (1 + |u|) of a real root of a scaled cubic / quartic
 _SETTLE_CHUNK = 4.0           # sweep: time between settling checks, in units of 1 / (kappa / 2)
 _SETTLE_LIMIT = 4e4           # sweep: default longest settling time per point, in units of 1 / kappa
+CLAMPED_Q = 'total_q_factor'   # the same: q_factor and the clamps with a mobility together
 LOSS_PREFIX, INTERNAL_LOSS = 'loss_rate_', 'loss_rate_internal'   # columns of a resonance table with ports [rad/s]
 _AMPLITUDE_COLUMNS = ('amplitude_frequency_coefficient', 'backbone_coefficient', 'kerr_coefficient')   # c [1/m^2]
 _LOSS_SUM_TOLERANCE = 1e-2    # |sum of the loss columns - omega0 / Q| / (omega0 / Q) of a consistent row
@@ -350,6 +351,7 @@ class KerrResonator:
           the ports) needs both ends to take equal rates.
         - a finite q_factor only: the table does not say which part of omega0 / Q goes into ports, so give kappa_e (0:
           none of it) and for a second port kappa_out [rad/s]; the rest is kappa_i.
+        With a total_q_factor column (clamps with a mobility) the loss into the clamps counts as kappa_i.
         - no loss (q_factor infinite or no such column): give intrinsic_quality, and kappa_e / kappa_out of ports.
         intrinsic_quality is for a model without losses in the film: omega0 / Q_i becomes kappa_i, refused where the
         row has an internal loss already.
@@ -715,8 +717,11 @@ def _row_losses(row, omega0) -> tuple:
         raise ValueError(f"the row's q_factor must be > 0, got {quality!r}"
                          + (' (a growing mode)' if quality < 0.0 else ''))
     total = omega0 / quality
+    clamps = 0.0   # the loss into clamps with a mobility is in neither q_factor nor the loss columns
+    if CLAMPED_Q in row:
+        clamps = max(omega0 / _cell(row, CLAMPED_Q) - total, 0.0)
     if not any(str(column).startswith(LOSS_PREFIX) for column in row):
-        return None, total, total
+        return None, total + clamps, total + clamps
     rates = {column: float(value) for column, value in row.items() if str(column).startswith(LOSS_PREFIX)}
     found = math.fsum(rates.values())
     if INTERNAL_LOSS not in rates or not all(math.isfinite(rate) for rate in rates.values()):
@@ -728,7 +733,7 @@ def _row_losses(row, omega0) -> tuple:
         raise ValueError(f'negative loss rates in the row (gain): {rates}')
     rates = {column: max(rate, 0.0) for column, rate in rates.items()}
     internal = rates.pop(INTERNAL_LOSS)
-    return {column.removeprefix(LOSS_PREFIX): rate for column, rate in rates.items()}, internal, total
+    return {column.removeprefix(LOSS_PREFIX): rate for column, rate in rates.items()}, internal + clamps, total + clamps
 
 
 def _split_losses(ports, internal, total, omega0, input_port, output_port, kappa_e, kappa_out,

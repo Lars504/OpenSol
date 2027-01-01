@@ -48,6 +48,7 @@ _DUFFING_TOLERANCE = 1e-5          # modal mass, k3, kappa against the closed fo
 # clamped square film, mode 1 (sin sin) at 1 m peak: k3 L^2 / (E h) at nu = 0.23 with the in-plane displacement relaxed
 # (two independent solutions of the in-plane problem, a sine series and bilinear elements)
 _SQUARE_K3, _SQUARE_TOLERANCE = 10.987, 1e-3
+_STRETCHING_LOSS, _MOBILITY = float32_value(1e-4), 1e-6   # of the resonance-table models alone
 _SQUARE_SIDE, _SQUARE_CELLS = 1.0e-4, 8
 _NONLINEAR_SHIFT = 1e-2            # kappa A^2 of the nonlinear run
 _NONLINEAR_STEPS_PER_PERIOD = 400
@@ -200,7 +201,8 @@ def _nonlinear_amplitude() -> float:
 
 def _duffing_specs():
     material = {**_FILM, 'sheet_youngs_modulus': _STRETCHING * (1.0 - _POISSON ** 2), 'plate_poisson_ratio': _POISSON}
-    modes = _string('Kirchhoff-Carrier string modes', material, {'target_frequency': _omega0() / (2.0 * math.pi)},
+    lossy = {**material, 'stretching_loss_factor': _STRETCHING_LOSS}
+    modes = _string('Kirchhoff-Carrier string modes', lossy, {'target_frequency': _omega0() / (2.0 * math.pi)},
                     StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}),
                     [FeatureSpec(_TABLE, 'resonance_table')])
     square = ModelSpec(
@@ -209,7 +211,8 @@ def _duffing_specs():
         materials=[MaterialSpec('film', properties=material, selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE,
                              settings={'target_frequency': _wave_speed() / (math.sqrt(2.0) * _SQUARE_SIDE)},
-                             features=[FeatureSpec('edges', 'clamped', ['x_lo', 'y_lo', 'y_hi']),
+                             features=[FeatureSpec('edges', 'clamped', ['y_lo', 'y_hi']),
+                                       FeatureSpec('pad', 'clamped', ['x_lo'], {'mobility': _MOBILITY}),
                                        FeatureSpec('mirror', 'symmetry', ['x_hi']),   # the row: the whole film
                                        FeatureSpec(_TABLE, 'resonance_table')])],
         meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_SQUARE_SIDE / _SQUARE_CELLS)],
@@ -236,6 +239,11 @@ def _check_duffing(results_by_name):
     for name in ('modal_mass', 'duffing_k3', 'amplitude_frequency_coefficient'):
         errors[name] = abs(float(row.get(name, math.nan)) / closed[name] - 1.0)
         tolerances[name] = _DUFFING_TOLERANCE
+    # one loss factor: 1 / Q = (2 / 3) eta kappa a^2; the kinetic energy sin^2: participation length 2 L / 3
+    for name, expected in (('amplitude_loss_coefficient', 2.0 / 3.0 * _STRETCHING_LOSS * closed['amplitude_frequency_coefficient']),
+                           ('participation_length', 2.0 / 3.0 * _MESH_LENGTH)):
+        errors[name] = abs(float(row.get(name, math.nan)) / expected - 1.0)
+        tolerances[name] = _DUFFING_TOLERANCE
     square = results_by_name['square'].result(_PHYSICS, _TABLE)
     k3 = float(dict(zip(square['columns'], square['rows'][0]))['duffing_k3'])
     modulus = _STRETCHING * (1.0 - _POISSON ** 2)
@@ -244,6 +252,14 @@ def _check_duffing(results_by_name):
     tolerances['square mass'] = _SQUARE_TOLERANCE
     errors['square k3'] = abs(k3 * _SQUARE_SIDE ** 2 / (_SQUARE_K3 * modulus) - 1.0)
     tolerances['square k3'] = _SQUARE_TOLERANCE
+    # the pad and its mirror image each take mobility F^2 / 2, F = T int dw/dx dy = 2 T at 1 m peak
+    square_row = dict(zip(square['columns'], square['rows'][0]))
+    omega = math.sqrt(2.0) * math.pi * _wave_speed() / _SQUARE_SIDE
+    for name, expected in (('pad_F_z', 2.0 * _TENSION), ('participation_area', 4.0 / 9.0 * _SQUARE_SIDE ** 2),
+                           ('total_q_factor', 0.25 * _AREAL_DENSITY * _SQUARE_SIDE ** 2 * omega ** 3
+                            / (2.0 * _MOBILITY * (2.0 * _TENSION) ** 2))):
+        errors[f'square {name}'] = abs(float(square_row.get(name, math.nan)) / expected - 1.0)
+        tolerances[f'square {name}'] = _SQUARE_TOLERANCE
     times, values = _probe_series(results_by_name['free'])
     amplitude = _nonlinear_amplitude()
     dt = 2.0 * math.pi / (_omega0() * _NONLINEAR_STEPS_PER_PERIOD)
@@ -477,8 +493,10 @@ MEMBRANE_TRANSIENT_CASES = (
         'membrane_string_duffing', 'Membrane: tension from stretching (Duffing coefficients, nonlinear period)',
         f'The clamped string with C = E h / (1 - nu^2) = {_STRETCHING:g} N/m: the resonance_table modal_mass rho_s L / '
         '2, duffing_k3 = C pi^4 / (8 L^3) and amplitude_frequency_coefficient 3 C pi^2 / (32 T L^2) to '
-        f'{_DUFFING_TOLERANCE:g}; half of a clamped square film (triangles, in-plane displacement solved, symmetry plane): duffing_k3 = '
-        f'{_SQUARE_K3:g} E h / L^2 at nu = {_POISSON:g} to {_SQUARE_TOLERANCE:g}; the string plucked at A with kappa A^2 = {_NONLINEAR_SHIFT:g} (newmark, T_1 / '
+        f'{_DUFFING_TOLERANCE:g}, amplitude_loss_coefficient (2 / 3) eta kappa and participation_length 2 L / 3 likewise; '
+        'half of a clamped square film (triangles, in-plane displacement solved, symmetry plane): duffing_k3 = '
+        f'{_SQUARE_K3:g} E h / L^2 at nu = {_POISSON:g} to {_SQUARE_TOLERANCE:g}, likewise the force 2 T on one side, the Q of a mobility '
+        f'there, and participation_area 4 / 9 L^2; the string plucked at A with kappa A^2 = {_NONLINEAR_SHIFT:g} (newmark, T_1 / '
         f'{_NONLINEAR_STEPS_PER_PERIOD}, stretching fixed point): the period of the mid probe against the exact Duffing '
         f'period 4 K(m) / sqrt(omega_1^2 + e A^2) (x the Newmark lengthening) to {_NONLINEAR_PERIOD_TOLERANCE:g}.',
         _duffing_specs, _check_duffing),

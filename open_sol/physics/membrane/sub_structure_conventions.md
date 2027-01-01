@@ -43,16 +43,24 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
 - The line plate (`solver_line`, k_y != 0) and `plate_ports.PlateStrip` hold the same strip energy, Poisson terms
   included: a change to one changes the other. Free-edge flexural modes depend on it.
 - A new damping-type form goes into `_damping_coefficients` (FEM), `_stiffness_forms` (line) and `_viscous` (estimates).
+- A ribbon (`ribbon_width`, 1D): `_read_coefficients` returns tension, density, bending and film bending times the width
+  (`_ribbon`), the stretching modulus follows in `_stretching_moduli`. A new coefficient of the line joins them, a new
+  load is multiplied by `_load_width`, and what is shown as a film value is divided again (`_display_values`).
 - Stretching is not a linear coefficient: only `MembraneBase.stretching` reads sheet_youngs_modulus, for the Duffing
   columns, the time-domain fixed point and the nonlinear_vibration study. frequency_response stays linear. All of it goes through the interface of
   `stretching.py` (free-dof system vectors, N at the quadrature points): `evaluate` for a real deflection,
-  `first_harmonic` for a complex amplitude, `tension_stiffness` for the matrix of a given N. One mean strain for the
+  `first_harmonic` for a complex amplitude, `tension_stiffness` for the matrix of a given N. Its loss
+  (`stretching_loss_factor`) is a tension in quadrature (`loss_tension`, `loss_tensor` in the reduction), not part of N:
+  a new user of N adds it, and its power to the power balance. One mean strain for the
   whole film is no substitute: separate drums would share it, and no constant fits two shapes.
 - A new hold or mirror condition on w also needs its in-plane counterpart in `MembraneFEMPhysics._new_stretching` (held,
   or normal component only); without one the edge is free of traction, which is quiet and wrong for a hold. An
   antisymmetry outline is a hold in `_edge_conditions` and must be marked (`support_edges(odd_mirror=True)`).
 - Port powers, modal_mass and duffing_k3 are those of the whole film (x 2 per mirror plane), scalars and domain energies
   those of the drawn part: a new column of the resonance_table follows the first rule (`_mirror_images`).
+- `resonance_rows.py` makes the columns that need no term of the equation (forces on clamps with a mobility, extent of the
+  modes). The mobility is first order in the table only: no solve sees it, `q_factor` does not hold it, `total_q_factor`
+  does.
 - The time stepper has two steps: the clock's dt (loads, records, extrapolation) and the scheme's own `inner_step(dt)`
   (kinematics, effective matrix). A new term of the scheme takes the inner one; work is force x displacement, without a
   dt, else the energy balance opens.
