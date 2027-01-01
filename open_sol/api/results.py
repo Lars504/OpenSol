@@ -131,6 +131,8 @@ def _table_records(key, result) -> TableRows:
         units = result.get('units') or [''] * len(columns)
         return TableRows((dict(zip(columns, row, strict=True)) for row in result['rows']),
                          dict(zip(columns, units, strict=True)))
+    if 'table' in result and 'columns' in result['table']:   # a curve with the table of its last solve
+        return _table_records(key, result['table'])
     if 'series' in result:
         raise ValueError(f"{key!r} is a curve (kind {kind}), it has no rows: read result({key!r})['x'] and "
                          f"['series'][NAME], NAME one of {', '.join(map(str, result['series']))}")
@@ -254,6 +256,7 @@ class Results(ResultsPages):
             field_data = self._native(self._data.fields[key], key)
         else:
             field_data = self._data.fields[key].field_data()
+        self._tell_real_part(key, field_data.values, None if self.is_live else self._data.fields)
         if not unfold:
             return field_data
         if self.spec is None:
@@ -404,6 +407,7 @@ class Results(ResultsPages):
         if len(matches) != 1:
             raise self._field_lookup_error(name, physics, matches, list(snapshot_fields))
         field_data = snapshot_fields[matches[0]]
+        self._tell_real_part(matches[0], field_data.values, snapshot_fields)
         return self._native(field_data, matches[0]) if native else field_data.painted()
 
     def volume(self, name, physics=None, max_bytes=VOLUME_MAX_BYTES):
@@ -830,6 +834,43 @@ class Results(ResultsPages):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         return path
+
+    def mode_fields(self, mode=1, physics=None):
+        """The complex fields of one solved mode of an em_modes physics (physics: its name, None: the only one; mode: its
+        number in the mode table), at points with integration weights, for overlap integrals:
+            a, b = results.mode_fields(1), results.mode_fields(2)
+            overlap = 0.5 * np.sum(a.weights * (a.ex * np.conj(b.hy) - a.ey * np.conj(b.hx)))   # [W]
+        Arrays (n,): x, y [m], weights [m^2], ex .. ez [V/m], hx .. hz [A/m] (complex128 phasors of exp(j (omega t -
+        beta z)) of a mode that carries 1 W), eps_xx, eps_yy, eps_zz, cells; also e and h (3, n), beta, n_eff, wavelength
+        (physics.em.mode_fields.ModeFields). The points are the cell centres of the window on a grid and quadrature
+        points on triangles, the same for every mode; weights count the mirror images. field('modes.ex') and its
+        pictures hold the real part only. Live Results only (not after close(), nor loaded from a directory); after a
+        study over wavelengths: the last one."""
+        if not self.is_live:
+            raise ValueError('mode_fields needs live Results: a results directory keeps pictures of the mode, not its '
+                             'complex field. Call it before close(), on the Results that api.run returned (a sweep: run '
+                             'the value of interest alone)')
+        return self.session.mode_fields(mode, physics)
+
+    def _tell_real_part(self, key, values, stored):
+        """RuntimeWarning when the field just read is the real part of a mode component and negligible beside it
+        (mode_fields.real_part_note); stored: the {key: field} it lies in, whose |E| / |H| takes the place of the
+        component's modulus, None: the live mode."""
+        name, _, component = key.partition('.')
+        if self.spec is None or component not in ('ex', 'ey', 'ez', 'hx', 'hy', 'hz') or all(
+                physics.name != name or physics.type != 'em_modes' for physics in self.spec.physics):
+            return
+        from ..physics.em.mode_fields import real_part_note
+        if stored is None:
+            note = real_part_note(component, *self.session.physics[name].component_shares().get(component, (1.0, 1.0)))
+        else:
+            modulus = stored.get(f'{name}.{component[0]}_abs')
+            if modulus is None:
+                return
+            peaks = [float(np.nanmax(np.abs(array), initial=0.0)) for array in (values, modulus.values)]
+            note = real_part_note(component, *peaks, text=f' of |{component[0].upper()}|')
+        if note:
+            warnings.warn(note, RuntimeWarning, stacklevel=3)
 
     def save(self, path, save_arrays=True) -> Path:
         """Write summary.json, log.txt, model.json and (save_arrays) results.npz into the directory path, copying the

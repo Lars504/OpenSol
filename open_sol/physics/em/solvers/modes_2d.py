@@ -1,7 +1,9 @@
 """Cross-section eigenmodes on a Domain (xy = waveguide cross-section, propagation along z): ModePhysics solves the
 full-vector modes on the host (cross_section_modes) and exposes one of them; table / dispersion monitors record every
 solve."""
+import copy
 import math
+import re
 import time
 from types import SimpleNamespace
 
@@ -14,24 +16,26 @@ from ....core.error_indicators import energy_interpolation_indicator
 from ....core.gpu_memory import format_bytes
 from ....core.solver_base import PhysicsSolver
 from ....core.wavelengths import wavelength_label
-from ..boundaries import solver_boundary_config
+from ..boundaries import FACES, MIRROR_TYPES, solver_boundary_config
 from ..cross_section_modes import (BEND_MODELS, GROUP_RELATIVE_STEP, LINE_BLOCK_BOTH_PERIODIC_TEXT,
                                    MODE_ARPACK_TOLERANCE_FLOOR, CrossSectionMaterials, bloch_wrap_factors,
                                    centre_fields, line_block_layout,
                                    mode_group_indices, mode_overlap, mode_point_materials, mode_step_betas,
-                                   nonreciprocal_shift, prepare_cross_section_modes, size_issue_for,
-                                   solve_prepared_modes)
+                                   nonreciprocal_shift, prepare_cross_section_modes, reshifted_problem,
+                                   size_issue_for, solve_prepared_modes)
 from ..fdfd_line_block import WavelengthBatchPlan
 from ....solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from ....solvers.direct_estimates import runtime_superlu_sized
 from ....solvers.host_direct import HOST_DIRECT_FACTORIZATIONS, factor_label
 from ....solvers.line_block import LineBlockSolver, RejectedLineBlockSolve, batch_factorizations
 from ....solvers.sparse_direct import scipy_available
+from ..guided_modes import complete_search, faces_leak_index, is_guided, passive_gain_message
 from ..fibre_coupling import FibreCouplingMonitor
 from ..harmonic import cell_permeability, cell_permittivity, write_float32
 from ..materials import GYRATION_ARRAYS, DrudePole, LorentzPole, register_em_arrays
 from ..mode_dispersion import (RingDispersionMonitor, dispersion_lost_text, dispersion_steps,
                                modes_with_dispersion)
+from ..mode_fields import GridModePoints
 from ..nonlinear_overlap import ShgOverlapMonitor
 from ..renderer import ModeRenderer
 from ..resonance_budget import guided_mode_budget
@@ -52,8 +56,8 @@ DEVICE_MODE_FIELDS = frozenset({'e_intensity', 'sz'})
 # beta2 / dispersion_parameter / beta3: the 'dispersion' setting (mode_dispersion; NaN without it); 'selected' last
 MODE_TABLE_COLUMNS = ('mode_number', 'n_eff', 'n_eff_imag', 'loss_db_per_cm', 'n_group', 'te_fraction',
                       'effective_area', 'pml_fraction', 'delta_beta', 'beta2', 'dispersion_parameter', 'beta3',
-                      'selected')
-MODE_TABLE_UNITS = ('1', '1', '1', 'dB/cm', '1', '1', 'm^2', '1', '1/m', 's^2/m', 'ps/(nm km)', 's^3/m', '')
+                      'guided', 'selected')
+MODE_TABLE_UNITS = ('1', '1', '1', 'dB/cm', '1', '1', 'm^2', '1', '1/m', 's^2/m', 'ps/(nm km)', 's^3/m', '1', '')
 _DB_PER_NEPER = 20.0 / math.log(10.0)   # power loss in dB of a field decaying by e^-1
 # factor_kind prefixes of the eigen solver's own MUMPS / PARDISO factor (its description, e.g. 'MUMPS LDL^T')
 HOST_DIRECT_KINDS = tuple(dict.fromkeys(factor_label(name) for name in HOST_DIRECT_FACTORIZATIONS))
@@ -85,6 +89,12 @@ def _complex_text(value):
     return text
 
 
+def shift_text(info) -> str:
+    """'searched from n_eff = 2.211, 1.94, ' of a solve that took several shifts (solve summaries), else ''."""
+    shifts = info.get('shifts', ())
+    return '' if len(shifts) < 2 else f"searched from n_eff = {', '.join(f'{shift:.4g}' for shift in shifts)}, "
+
+
 class _ModeStudyMixin:
     """Mode-study members of ModePhysics and FEMModePhysics: the solve_modes / solve_harmonic hooks, the post-solve
     bookkeeping (warnings, counters, selection, monitors, timings), n_eff texts, scalars and the table / dispersion /
@@ -105,6 +115,9 @@ class _ModeStudyMixin:
             dispersion_steps(self.dispersion_step)   # ValueError outside the allowed range
         self.modes = []               # modes of the last solve, descending Re beta^2
         self.mode_dispersions = []    # mode_dispersion.ModeDispersion per mode (None without the dispersion setting)
+        self.guided = []              # bool per mode (guided_modes.is_guided)
+        self._logged_messages = set()
+        self._mode_points = None      # (n_solves, mode_fields reader)
         self.delta_betas = []         # beta_forward - beta_backward [rad/m] per mode (gyration_x / _y; 0 without)
         self.selected_mode = None     # 1-based number shown (None: no mode)
         self.solved_omega = None
@@ -114,6 +127,27 @@ class _ModeStudyMixin:
         self.total_solve_seconds = 0.0
         self.n_solves = 0
         self.n_modes_found = 0        # summed over every solve (work_counters)
+
+    def _completed(self, solve, n_modes, omega, guess, search_at, boundary_config=None):
+        """`solve` with the guided modes that its first shift missed (guided_modes.complete_search; search_at(index, count)
+        -> CrossSectionSolve); its info gains 'leak_index' and the messages among its 'warnings'."""
+        leak_index = self.leak_index(omega, boundary_config)
+        solve, messages = complete_search(solve, n_modes, leak_index, search_at, guess=guess)
+        solve.info.update(leak_index=leak_index, warnings=solve.info['warnings'] + messages)
+        return solve
+
+    def leak_index(self, omega, boundary_config=None) -> float | None:
+        """Effective index at omega [rad/s] below which a mode radiates through a cpml face (guided_modes; the straight
+        guide's for a bend), None without a cpml face; boundary_config: of a solve with other mirror faces."""
+        return faces_leak_index(self._face_stacks(omega), boundary_config or self.boundary_config, omega)
+
+    def log_once(self, label, message):
+        """Append 'label: message' to the run-log warnings unless this message was logged before, also with other numbers
+        (one line for the wavelengths of a run; the tables have every value)."""
+        kind = re.sub(r'\d[\d.e+-]*', '#', f'{label}: {message}')
+        if kind not in self._logged_messages:
+            self._logged_messages.add(kind)
+            self.runtime_warnings.append(f'{label}: {message}')
 
     def solve_modes(self) -> int:
         """Solve at the wavelength setting (mode_analysis study hook); the number of modes found."""
@@ -125,6 +159,7 @@ class _ModeStudyMixin:
         its last one) and the per-wavelength records dropped (every monitor's clear(): an accumulating monitor needs
         one); every study hook solves afresh anyway. No em_modes setting has follows_parameters."""
         self.omega = self._setting_omega
+        self._logged_messages.clear()
         for monitor in self.monitors:
             clear = getattr(monitor, 'clear', None)
             if clear is not None:
@@ -164,8 +199,10 @@ class _ModeStudyMixin:
         omega = self.omega
         modes, info, warnings, dispersions = self._solve_once(omega)
         label = wavelength_label(2.0 * math.pi * C0 / omega)
-        self.runtime_warnings.extend(f'{label}: {warning}' for warning in warnings)
+        for warning in warnings:
+            self.log_once(label, warning)
         self.modes = modes
+        self.guided = [is_guided(mode, info['leak_index']) for mode in modes]
         self.mode_dispersions = list(dispersions)
         self.delta_betas = self._nonreciprocal_shifts(modes)
         self.solved_omega = omega
@@ -180,10 +217,67 @@ class _ModeStudyMixin:
                 f'n_modes, set n_eff_guess near the wanted mode, or widen the domain: modes mostly in the PML are '
                 f'dropped)')
         self.select_mode(self.mode_index)
+        if self._passive(omega):
+            gain = passive_gain_message(modes, [_mode_scalars(mode)[2] for mode in modes], info['leak_index'])
+            if gain is not None:
+                self.log_once(label, gain)
         for monitor in self.monitors:
             monitor.record(self)
         self.last_solve_seconds = time.perf_counter() - start
         self.total_solve_seconds += self.last_solve_seconds
+
+    def mode_points(self):
+        """The mode_fields reader of the last solve's modes (points, weights, complex fields), one per solve."""
+        if self.solved_omega is None:
+            raise ValueError(f"em_modes '{self.name}' has no mode solve yet")
+        if self._mode_points is None or self._mode_points[0] != self.n_solves:
+            self._mode_points = (self.n_solves, self._new_mode_points(self.solved_omega))
+        return self._mode_points[1]
+
+    def complex_mode_fields(self, number):
+        """mode_fields.ModeFields of mode `number` (1-based) of the last solve, on the materials as they are now (the
+        permittivity columns; the grid's normal E at interfaces)."""
+        points = self.mode_points()
+        if not 1 <= int(number) <= len(self.modes):
+            raise ValueError(f"em_modes '{self.name}' has no mode {number}: {len(self.modes)} mode(s) were found")
+        return points.mode_fields(self.modes[int(number) - 1], number)
+
+    def component_shares(self) -> dict:
+        """{component: (peak |Re|, peak modulus) of the shown mode} over the window (real_part_note)."""
+        if self.selected_mode is None:
+            return {}
+        fields = self.mode_points().read(self.modes[self.selected_mode - 1])
+        return {name: (float(np.max(np.abs(values.real), initial=0.0)), float(np.max(np.abs(values), initial=0.0)))
+                for name, values in fields.items()}
+
+    def mirror_kinds(self) -> dict:
+        """{face: 'symmetric' | 'antisymmetric'} of the mirror planes of the solve."""
+        return {face: getattr(self.boundary_config, face).value for face in FACES
+                if getattr(self.boundary_config, face) in MIRROR_TYPES}
+
+    def _mirrored_config(self, mirrors):
+        """The boundary configuration with the mirror faces of `mirrors` {face: kind} set (None: as it is)."""
+        if not mirrors or mirrors == self.mirror_kinds():
+            return self.boundary_config
+        config = copy.copy(self.boundary_config)
+        for face, kind in mirrors.items():
+            setattr(config, face, kind)
+        return config
+
+    def add_shg_overlap(self, d_tensor, mask, pump_mode=1, harmonic_mode=None, n_harmonic_modes=4,
+                        harmonic_n_eff_guess=None, ring_crystal='local', d_source=''):
+        """SHG coupled-mode overlap of the pump mode with the 2 omega modes per solve (nonlinear_overlap.
+        ShgOverlapMonitor) on a device or host bool mask of the chi2 cells (nx, ny) or elements; d_tensor (3, 3, 3) [m/V]
+        in model axes, harmonic_mode: a number or None (largest overlap), ring_crystal 'local' | 'fixed'; ValueError with
+        a Bloch k != 0 or a fixed ring crystal without a bend."""
+        if self.boundary_config.has_bloch_phase:
+            raise ValueError('shg_overlap needs Bloch k = 0: the 2 omega modes would need the Bloch wave vector 2 k')
+        bent = self.bend is not None and float(self.bend[0]) != 0.0
+        if bent and any(face[0] == 'x' for face in self.mirror_kinds()):
+            raise ValueError('shg_overlap: a bend has no mirror plane normal to x')
+        return self._add_monitor(ShgOverlapMonitor(d_tensor, np.asarray(to_host(mask), dtype=bool), pump_mode,
+                                                   harmonic_mode, n_harmonic_modes, harmonic_n_eff_guess, ring_crystal,
+                                                   bent=bent, d_source=d_source))
 
     def add_mode_table(self):
         """Scalar data of every mode of the last solve (mode_table_result)."""
@@ -295,6 +389,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         self.loss_budget_request = None
         self._budget_points = None
 
+        self._centre_phasors = (None, {})   # (key, complex centre fields of the shown mode): centre_phasor
         shape = (domain.grid.nx, domain.grid.ny)
         # float32 full-grid fields of the selected mode at the cell centres, rewritten in place (zeros before a
         # solve): DEVICE_MODE_FIELDS on the run backend (domain.xp), the rest host numpy
@@ -426,6 +521,18 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
             write_float32(self.mode_fields[name], values)
         self.selected_mode = number
 
+    def centre_phasor(self, component):
+        """Complex full-grid component ('ex' .. 'hz') of the shown mode at the cell centres (plain face means, as the
+        real parts of mode_fields); None without one."""
+        if self.selected_mode is None:
+            return None
+        key = (self.n_solves, self.selected_mode)
+        if self._centre_phasors[0] != key:
+            bc = self.boundary_config
+            self._centre_phasors = (key, centre_fields(self.modes[self.selected_mode - 1], bool(bc.periodic_x),
+                                                       bool(bc.periodic_y), self.wrap_factors))
+        return self._centre_phasors[1][component]
+
     def _nonreciprocal_shifts(self, modes):
         """beta_forward - beta_backward [rad/m] per mode, first order in the material gyration_x / gyration_y
         (cross_section_modes.nonreciprocal_shift); zeros when no material sets them."""
@@ -530,7 +637,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
                 f'({factor}; eigs {info["eigen_seconds"]:.3g} s, '
                 f'{info["operator_applications"]} operator applications, {info["eigenvalues_converged"]} of '
                 f'{info["eigenvalues_requested"]} eigenvalues to full accuracy, '
-                f'{info["pml_modes_dropped"]} PML modes dropped)')
+                f'{shift_text(info)}{info["pml_modes_dropped"]} PML modes dropped)')
 
     def work_counters(self):
         """Work of every solve so far (summary 'solvers' physics counters; the eigen role's ARPACK counts, group-index
@@ -553,6 +660,8 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         (mode_step_betas; its cost rule reads this solve's applications)."""
         solve = self._solve_at(omega, self.n_modes, start_vector=self.modes or None,
                                tolerance_floor=MODE_ARPACK_TOLERANCE_FLOOR, warm_guard=True)
+        solve = self._completed(solve, self.n_modes, omega, self.n_eff_guess,
+                                self._search_at(omega, self._bend, MODE_ARPACK_TOLERANCE_FLOOR))
         modes = list(solve.modes)
         dispersions = [None] * len(modes)
         warnings = [warning for warning in solve.info['warnings'] if warning not in self.finalize_warnings]
@@ -617,10 +726,10 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         wavelengths = self._batch_plan.upcoming(centre, self._material_serial) or [centre]
         return list(dict.fromkeys(omega for wavelength in wavelengths for omega in self._problem_omegas(wavelength)))
 
-    def _prepared(self, omega, n_eff_guess, bend, check_size=False):
+    def _prepared(self, omega, n_eff_guess, bend, check_size=False, boundary_config=None):
         """cross_section_modes.CrossSectionProblem at omega of the current materials (check_size: the host SuperLU size
         rule)."""
-        return prepare_cross_section_modes(self._cell_widths, self.boundary_config, self._pml_dx,
+        return prepare_cross_section_modes(self._cell_widths, boundary_config or self.boundary_config, self._pml_dx,
                                            self._cross_section_materials(omega), omega, n_eff_guess=n_eff_guess,
                                            bend=bend, check_size=check_size)
 
@@ -663,11 +772,11 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         self._batch_problems = {}
         self._batch_serial = None
 
-    def _cross_section_materials(self, omega):
+    def _cross_section_materials(self, omega, smoothed=True):
         """CrossSectionMaterials at omega: host complex128 eps_xx / eps_yy / eps_zz (sigma_e, poles) and mu (sigma_m)
         of every cell, host bool PEC cells, the subpixel-smoothing deltas at omega when enabled, the
-        conformal PEC cuts when any. Computed on the host from float32 copies of the six material arrays and the pole
-        masks: no complex128 device temporaries (detached solves and point_materials ran them beside a kept line-block
+        conformal PEC cuts when any (smoothed False: the plain cells, without both). Computed on the host from
+        float32 copies of the six material arrays and the pole masks: no complex128 device temporaries (detached solves and point_materials ran them beside a kept line-block
         batch, which is sized to the free memory) and 24 instead of 64 B per cell moved."""
         materials = self.domain.materials
         cells = SimpleNamespace(**{name: to_host(getattr(materials, name)) for name in MODE_SYSTEM_MATERIALS})
@@ -675,18 +784,58 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         eps = {name: cell_permittivity(cells, name, regions, omega, xp=np) for name in MODE_PERMITTIVITY_ARRAYS}
         pec = (np.zeros((self.domain.grid.nx, self.domain.grid.ny), dtype=bool) if self.pec_cells is None
                else to_host(self.pec_cells).copy())
-        deltas = None if self.subpixel_smoothing is None else self.subpixel_smoothing.point_deltas(materials, omega)
+        smoothing = self.subpixel_smoothing if smoothed else None
+        deltas = None if smoothing is None else smoothing.point_deltas(materials, omega)
         return CrossSectionMaterials(eps_xx=eps['eps_xx'], eps_yy=eps['eps_yy'], eps_zz=eps['eps_r'],
                                      mu=cell_permeability(cells, omega, xp=np), pec=pec,
-                                     eps_point_deltas=deltas, pec_cuts=self._dual_cuts())
+                                     eps_point_deltas=deltas, pec_cuts=self._dual_cuts() if smoothed else None)
 
-    def solve_detached(self, omega, n_modes, n_eff_guess=None, straight=False):
-        """CrossSectionSolve at omega of the current materials (same grid, walls, bend unless straight, eigen solver),
-        leaving modes, selection and monitors untouched (the 2 omega modes of shg_overlap, the straight guide of
-        bend_overlap)."""
-        problem = self._prepared(float(omega), n_eff_guess, None if straight else self._bend,
-                                 check_size=self._superlu_sized)
-        return solve_prepared_modes(problem, int(n_modes), eigen_solver=self.eigen_solver)
+    def solve_detached(self, omega, n_modes, n_eff_guess=None, straight=False, mirrors=None):
+        """CrossSectionSolve at omega of the current materials (same grid, walls, bend unless straight, eigen solver;
+        mirrors: {face: kind} of its mirror faces, None as they are; the guided modes complete: _completed), leaving
+        modes, selection and monitors untouched (the 2 omega modes of shg_overlap, the straight guide of bend_overlap)."""
+        omega, bend = float(omega), None if straight else self._bend
+        config = self._mirrored_config(mirrors)
+        problem = self._prepared(omega, n_eff_guess, bend, check_size=self._superlu_sized, boundary_config=config)
+        solve = solve_prepared_modes(problem, int(n_modes), eigen_solver=self.eigen_solver)
+        return self._completed(solve, int(n_modes), omega, n_eff_guess,
+                               self._search_at(omega, bend, 0.0, config), config)
+
+    def _new_mode_points(self, omega):
+        return GridModePoints(self.point_materials, omega, self.domain.cell_centers(), self.domain.physical_window(),
+                              self.wrap_factors)
+
+    def _search_at(self, omega, bend, tolerance_floor, boundary_config=None):
+        """search_at(index, count) of guided_modes.complete_search: one assembly, made at the first call."""
+        prepared = []
+
+        def search(n_eff_guess, count):
+            if not prepared:
+                prepared.append(self._prepared(omega, n_eff_guess, bend, boundary_config=boundary_config))
+            return solve_prepared_modes(reshifted_problem(prepared[0], n_eff_guess), count,
+                                        eigen_solver=self.eigen_solver, tolerance_floor=tolerance_floor)
+        return search
+
+    def _face_stacks(self, omega):
+        """stacks(face) of guided_modes.faces_leak_index: the window cells along each face, conductors included."""
+        materials = self._cross_section_materials(omega, smoothed=False)
+        window, widths = self.domain.physical_window(), self._cell_widths
+
+        def stack(face):
+            across, along = (0, 1) if face[0] == 'x' else (1, 0)
+            index = [window[0], window[1]]
+            index[across] = window[across].stop - 1 if face.endswith('hi') else window[across].start
+            index = tuple(index)
+            eps = (materials.eps_xx, materials.eps_yy)
+            return (np.asarray(widths[along])[window[along]], eps[across][index], eps[along][index],
+                    materials.eps_zz[index], materials.mu[index], materials.pec[index])
+        return stack
+
+    def _passive(self, omega) -> bool:
+        """No material amplifies at omega (Im eps, Im mu <= 0 everywhere)."""
+        materials = self._cross_section_materials(omega, smoothed=False)
+        return all(bool(np.all(values.imag <= 0.0))
+                   for values in (materials.eps_xx, materials.eps_yy, materials.eps_zz, materials.mu))
 
     # --- material helpers ---
 
@@ -707,22 +856,6 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         self._material_serial += 1
 
     # --- monitors (+ the mode table / dispersion of _ModeStudyMixin) ---
-
-    def add_shg_overlap(self, d_tensor, cell_mask, pump_mode=1, harmonic_mode=1, n_harmonic_modes=4,
-                        harmonic_n_eff_guess=None, ring_crystal='local'):
-        """SHG coupled-mode overlap of pump mode / 2 omega harmonic mode per solve on the device or host bool (nx, ny)
-        chi2 cells, d_tensor (3, 3, 3) [m/V] in model axes, ring_crystal 'local' | 'fixed' (nonlinear_overlap);
-        ValueError with a mirror face, a Bloch k != 0 or a fixed ring crystal without a bend."""
-        if self.boundary_config.ghost_faces:
-            raise ValueError('shg_overlap needs the whole cross-section: mirror faces '
-                             f"{', '.join(self.boundary_config.ghost_faces)} keep only one parity of the overlap")
-        if self.boundary_config.has_bloch_phase:
-            raise ValueError('shg_overlap needs Bloch k = 0: the 2 omega modes would need the Bloch wave vector 2 k')
-        if ring_crystal == 'fixed' and (self.bend is None or float(self.bend[0]) == 0.0):
-            raise ValueError("shg_overlap ring_crystal 'fixed' needs a bend (bend_radius != 0)")
-        mask = np.asarray(to_host(cell_mask), dtype=bool)
-        return self._add_monitor(ShgOverlapMonitor(d_tensor, mask, pump_mode, harmonic_mode, n_harmonic_modes,
-                                                   harmonic_n_eff_guess, ring_crystal))
 
     def add_roughness_loss(self, cell_mask, sigma, correlation_length, autocorrelation='exponential',
                            walls='vertical', cladding_index=None, model_check=None):
@@ -788,9 +921,10 @@ class ModeTableMonitor:
     def record(self, physics):
         self.omega = physics.solved_omega
         selected = physics.selected_mode
-        self.rows = [[number, *_mode_scalars(mode), shift, *_dispersion_scalars(dispersion), number == selected]
-                     for number, (mode, shift, dispersion) in enumerate(
-                         zip(physics.modes, physics.delta_betas, physics.mode_dispersions), start=1)]
+        self.rows = [[number, *_mode_scalars(mode), shift, *_dispersion_scalars(dispersion), float(guided),
+                      number == selected]
+                     for number, (mode, shift, dispersion, guided) in enumerate(
+                         zip(physics.modes, physics.delta_betas, physics.mode_dispersions, physics.guided), start=1)]
 
 
 class ModeDispersionMonitor:
@@ -823,10 +957,10 @@ class ModeDispersionMonitor:
         self._followed = modes[index]
         self._records[float(physics.solved_omega)] = (_mode_scalars(modes[index]) + [physics.delta_betas[index]]
                                                       + _dispersion_scalars(physics.mode_dispersions[index])
-                                                      + [overlap])
+                                                      + [float(physics.guided[index]), overlap])
 
     def recorded(self):
-        """(omega float64 in ascending wavelength order, float64 (n, 12) rows); ValueError before the first solve."""
+        """(omega float64 in ascending wavelength order, float64 (n, 13) rows); ValueError before the first solve."""
         if not self._records:
             raise ValueError('not solved yet: the mode dispersion has no solve (run a mode_analysis or '
                              'frequency_domain study)')
@@ -891,8 +1025,8 @@ def mode_table_result(monitor) -> dict:
 
 def mode_dispersion_result(monitor) -> dict:
     """'xy' of a ModeDispersionMonitor vs ascending wavelength [m]: series n_eff (Re), n_eff_imag, loss_db_per_cm,
-    n_group, te_fraction, effective_area, pml_fraction, delta_beta, beta2, dispersion_parameter, beta3, overlap;
-    extras frequency, wavelength, mode_number."""
+    n_group, te_fraction, effective_area, pml_fraction, delta_beta, beta2, dispersion_parameter, beta3, guided,
+    overlap; extras frequency, wavelength, mode_number."""
     omegas, values = monitor.recorded()
     names = MODE_TABLE_COLUMNS[1:-1] + ('overlap',)
     units = MODE_TABLE_UNITS[1:-1] + ('1',)

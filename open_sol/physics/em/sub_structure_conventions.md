@@ -561,6 +561,20 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
   free memory.
 - The SuperLU size rule is asked in `_solve_at`, `solve_detached`, `finalize` and `_solver_issues`: change them
   together.
+- Modes come back through `_completed` (`guided_modes.complete_search`): the main solve, `solve_detached` and the
+  triangles. A new solve path calls it too, or modes of the absorbing layer silently take the places of guided ones.
+  `guided_modes.is_guided` is the one rule for `guided`; the ranking is guided modes first, then Re beta^2.
+- Overlap integrals of modes read `mode_points()` (`mode_fields`: complex E and H at points with weights, the same
+  points for every frequency, on grids and triangles; `Results.mode_fields` to the user), not `centre_fields`, whose
+  normal E is first order at interfaces. Weights count the mirror images: an integrand that is odd about a mirror plane
+  must be left out (`nonlinear_overlap.parity_tensors`).
+- `mode_points().group_index` is the stored energy over the window; with a mirror the plane's face points lie on the
+  ghost cell before the window. NaN for modes that reach into the layer.
+- shg_overlap solves 2 omega once per harmonic parity (`solve_detached(mirrors=...)`); `_shg_solve_counts` counts those
+  solves for both estimates. Its d from the library goes through `library_nonlinear.library_d_tensor`.
+- A feature result that picks one of several solutions sets 'picked' (a text): a sweep warns where it changes.
+- Re ez and Re hz of a lossless guide are rounding noise: `Results.field` warns (`mode_fields.real_part_note`). New
+  component names of ModeRenderer stay `on_request`, or every sweep stores them.
 - Bloch k != 0: every reader of `centre_fields` passes `ModePhysics.wrap_factors` or refuses k != 0 (shg_overlap, heat
   thermal_noise, optomechanics do).
 - Not done: a symmetric Yee form (the mixed [E_t; E_z] pencil). It would allow LDL^T and the _mixed factorizations on
@@ -573,6 +587,9 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
 ## em_modes on triangles (`fem_modes`, `solvers/modes_fem`)
 - ModePhysics and FEMModePhysics share `modes_2d._ModeStudyMixin`, and FEMMode has the attributes that `mode_overlap`
   reads: a change there keeps both working. n_group is Hellmann-Feynman here and tracked on Yee.
+- An element layer of the PML ring longer than about one wavelength (quadratic; half for linear) carries modes of its own
+  that crowd the default shift: `resolved_ring_layout` lowers kappa_max for em_modes. Every other user of `PMLRing` gives
+  the stretch it wants.
 - The pencil is complex symmetric, as those of fem_conical and fem_bor. Conjugated tests, or full tensors with a
   non-diagonal stretch, lose the LDL^T and the _mixed polish.
 - A change of the pencil or the polish rule changes `memory_estimates.fem_modes_polished` (memory and time).

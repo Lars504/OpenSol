@@ -72,7 +72,7 @@ from ...solvers.wanted_pairs import search_answer
 from .boundaries import MIRROR_TYPES, BCType, _grading_values, cpml_sigma_max
 from .cross_section_modes import (_PML_MODE_FRACTION, _POWER_FLOOR, _RANK_DECIMALS, _SHIFT_RELATIVE_OFFSET,
                                   _SPLIT_DEGENERATE_GAP, _START_VECTOR_SEED, _THETA_FLOOR, CrossSectionSolve,
-                                  judged_mode_search, pml_basis)
+                                  forward_mode, judged_mode_search, pml_basis)
 from .eigenfrequency import MIXED_ARPACK_TOLERANCE, MIXED_EIGS_REFINEMENTS
 from .slab_modes import _transverse_wavenumber, peak_cell
 
@@ -89,6 +89,11 @@ FEM_ENTRIES_PER_ROW = {1: 12, 2: 30}   # nonzeros per row of the assembled block
 # |beta^2| / |shift| at or below which an eigenvector is the spurious A null space (module header); a real mode this
 # close to cutoff (|n_eff| < 1e-3 |n_guess|) is dropped with it
 NULL_SPACE_RTOL = 1e-6
+# Largest stretched thickness kappa_max x (element layer of the PML ring) of an em_modes solve, in wavelengths of its
+# densest medium, per element degree (resolved_ring_layout). On a lithium niobate ridge (8 quadratic layers, kappa 15: 4
+# wavelengths each) 18 modes living in single ring elements lay nearer the default shift than any guided mode; at 1.3
+# wavelengths and below (kappa 5, or 24 layers) none did, the guided indices the same to 1e-6
+RESOLVED_LAYER_WAVELENGTHS = {1: 0.5, 2: 1.0}
 _NULL_SPACE_RANK = 1e30         # minus the rank value (beta^2 / k0^2) of a null-space vector in a judged search
 _NATURAL_WALLS = frozenset({BCType.PMC, BCType.SYMMETRIC})
 PERIODIC_TEXT = ('periodic faces are not built for this physics on a triangle mesh (em_fdfd_ez and em_fdfd_hz have '
@@ -125,11 +130,18 @@ def cudss_operator_bytes(n_unknowns, order, mixed) -> int:
                + solve_peak_bytes(n_unknowns, COMPLEX128_BYTES, mixed))
 
 
-def sample_basis_bytes(n_elements, order) -> int:
-    """Host bytes of ModeSamples: points, weights, Nedelec vectors / curls, Lagrange gradients per element."""
+def fem_mode_bytes(mesh, order) -> int:
+    """Host bytes of one FEMMode of a mesh estimate: the coefficients and 4 complex sample fields."""
+    unknowns = estimated_unknowns(int(mesh.n_elements), int(mesh.n_edges), int(mesh.n_nodes), order)
+    return COMPLEX128_BYTES * (unknowns + 4 * SAMPLE_POINTS * int(mesh.n_elements))
+
+
+def sample_basis_bytes(n_elements, order, n_points=None) -> int:
+    """Host bytes of ModeSamples with n_points per element (None: SAMPLE_POINTS): points, weights, Nedelec vectors /
+    curls, Lagrange gradients."""
     n_tangential, n_axial = NEDELEC_COUNTS[order], LAGRANGE_COUNTS[order]
     per_point = 2 + 1 + 3 * n_tangential + 2 * n_axial
-    return int(n_elements * SAMPLE_POINTS * per_point * FLOAT64_BYTES)
+    return int(n_elements * (n_points or SAMPLE_POINTS) * per_point * FLOAT64_BYTES)
 
 
 def size_issue_for_unknowns(n_unknowns, remedy=_SIZE_REMEDY):
@@ -160,6 +172,7 @@ class PMLRing:
     kappa_max: float
     alpha_max: float              # [S/m]
     grading_order: int
+    layer_steps: dict             # face -> thickness of its thickest element layer [m], 0 without a ring
 
     def stretch(self, points, omega) -> tuple:
         """Complex128 (s_x, s_y) of shape points.shape[:-1] at points [m] (1 inside the window)."""
@@ -189,14 +202,15 @@ def pml_ring(mesh, boundary_config) -> PMLRing:
     x0, y0, x1, y1 = mesh.window
     window_edges = {'x_lo': x0, 'x_hi': x1, 'y_lo': y0, 'y_hi': y1}
     cpml = boundary_config.cpml_sides
-    widths, sigma_max = {}, {}
+    widths, sigma_max, layer_steps = {}, {}, {}
     for face, bit in FACE_BITS.items():
         ring = (mesh.pml_faces & bit) != 0
-        width = 0.0
+        width = layer_steps[face] = 0.0
         if ring.any():
             coordinates = mesh.points[mesh.triangles[ring]][..., 0 if face[0] == 'x' else 1]
             width = float(window_edges[face] - coordinates.min() if face.endswith('lo')
                           else coordinates.max() - window_edges[face])
+            layer_steps[face] = float(np.max(np.ptp(coordinates, axis=1)))
         if (width > 0.0) != bool(cpml[face]):
             raise ValueError(f"triangle mesh PML ring on {face}: {'present' if width > 0.0 else 'missing'}, but the "
                              f"face is {getattr(boundary_config, face).value}; mesh and boundary settings disagree")
@@ -205,7 +219,36 @@ def pml_ring(mesh, boundary_config) -> PMLRing:
                            else 0.0)
     return PMLRing(window=tuple(float(value) for value in mesh.window), widths=widths, sigma_max=sigma_max,
                    kappa_max=float(boundary_config.cpml_kappa_max), alpha_max=float(boundary_config.cpml_alpha_max),
-                   grading_order=int(boundary_config.cpml_order))
+                   grading_order=int(boundary_config.cpml_order), layer_steps=layer_steps)
+
+
+def resolved_ring_layout(layout, materials, omega):
+    """The layout with the ring's kappa_max lowered to what its layers resolve (RESOLVED_LAYER_WAVELENGTHS): the eigen
+    solves of em_modes. A layer element stretched over several wavelengths holds modes of its own, and they gather
+    just below the highest index, where the guided modes are searched."""
+    ring = layout.ring
+    wavelength = 2.0 * math.pi * C0 / float(omega) / _default_index(materials)
+    allowed = [RESOLVED_LAYER_WAVELENGTHS[layout.order] * wavelength / ring.layer_steps[face]
+               for face, width in ring.widths.items() if width > 0.0]
+    kappa = max(1.0, min([ring.kappa_max, *allowed]))
+    return layout if kappa == ring.kappa_max else replace(layout, ring=replace(ring, kappa_max=kappa))
+
+
+def face_stack(mesh, materials, face) -> tuple:
+    """guided_modes stack (thicknesses [m], eps along the face, eps normal to the layers, eps_zz, mu, pec) of the window
+    elements along one window face, in rising coordinate."""
+    across, along = (0, 1) if face[0] == 'x' else (1, 0)
+    plane = mesh.window[across + (2 if face.endswith('hi') else 0)]
+    size = max(mesh.window[2] - mesh.window[0], mesh.window[3] - mesh.window[1])
+    corners = mesh.points[mesh.triangles]
+    on_face = np.abs(corners[..., across] - plane) <= 1e-9 * size
+    elements = np.flatnonzero((on_face.sum(axis=1) == 2) & (mesh.pml_faces == 0))
+    ends = np.sort(corners[elements][..., along][on_face[elements]].reshape(-1, 2), axis=1)
+    order = np.argsort(ends[:, 0])
+    elements, ends = elements[order], ends[order]
+    eps = (materials.eps_xx, materials.eps_yy)   # layers along the face: their normal is the face's own direction
+    return (ends[:, 1] - ends[:, 0], eps[across][elements], eps[along][elements], materials.eps_zz[elements],
+            materials.mu[elements], materials.pec[elements])
 
 
 # ---- layout: dofs, walls, samples ----
@@ -222,10 +265,11 @@ class ModeSamples:
     lagrange_gradients: np.ndarray  # (m, q, n_z, 2)
 
 
-def _mode_samples(nedelec, lagrange, nodes=False) -> ModeSamples:
-    """ModeSamples at the quadrature points, or (nodes) at the Lagrange local nodes of every element."""
+def _mode_samples(nedelec, lagrange, nodes=False, degree=SAMPLE_DEGREE) -> ModeSamples:
+    """ModeSamples at the points of the quadrature rule of `degree`, or (nodes) at the Lagrange local nodes of every
+    element."""
     mesh = nedelec.mesh
-    rule = triangle_rule(SAMPLE_DEGREE)
+    rule = triangle_rule(degree)
     reference = _LOCAL_NODES[lagrange.order] if nodes else rule.points
     geometry = element_geometry(mesh, nedelec.elements, reference, nedelec.geometry_order)
     vectors, curls = nedelec_basis(nedelec.order, reference, mesh.edge_signs[nedelec.elements][:, None, :])
@@ -529,6 +573,18 @@ def prepare_fem_modes(layout, materials, omega, n_eff_guess=None) -> FEMModeProb
                           assembly_seconds=time.perf_counter() - started, row_scale=row_scale)
 
 
+def reshifted_fem_problem(problem, n_eff_guess) -> FEMModeProblem:
+    """The FEMModeProblem shifted to (k0 n_eff_guess)^2 on the same assembly (the operator's pattern and the row scale
+    stay)."""
+    from ...solvers.arpack_shift_invert import pattern_combination
+    guess = complex(n_eff_guess)
+    if not (np.isfinite(guess) and guess != 0):
+        raise ValueError(f'n_eff_guess must be finite and non-zero, got {n_eff_guess!r}')
+    shift = (problem.k0 * guess) ** 2 * (1.0 + _SHIFT_RELATIVE_OFFSET)
+    operator = pattern_combination([problem.operator, problem.b_free], [1.0, shift - problem.shift]).tocsc()
+    return replace(problem, operator=operator, shift=shift, guess=guess, assembly_seconds=0.0)
+
+
 def _eigenvector(layout, mode):
     """Raw eigenvector [e_t; e_z] of a FEMMode on the free unknowns: the physical E_z part divided by -j beta (undoes
     _build_mode's scaling; ARPACK v0, the group-index pencil)."""
@@ -608,15 +664,16 @@ def _pml_grams(layout, problem, n_transverse):
 
 
 def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_vector=None, eigen_solver=None,
-                    drop_pml_modes=True) -> CrossSectionSolve:
+                    drop_pml_modes=True, problem=None) -> CrossSectionSolve:
     """CrossSectionSolve of up to n_modes FEMModes found by shift-invert near (k0 n_eff_guess)^2 (default max Re sqrt(eps
     mu)), Arnoldi on e_t alone (no beta^2 = 0 null space), ranked by descending Re beta^2 (ties by Im), modes at cutoff
     and modes with > 1/2 of int |H_t|^2 in the PML ring dropped;
     eigen_solver: solvers.arpack_shift_invert runtime (None = default settings; cudss_mixed / mumps_mixed /
-    pardiso_mixed: Rayleigh-polished)."""
+    pardiso_mixed: Rayleigh-polished); problem: the FEMModeProblem prepare_fem_modes gives for these arguments, when the
+    caller has it (reshifted_fem_problem)."""
     if isinstance(n_modes, bool) or not isinstance(n_modes, (int, np.integer)) or n_modes < 1:
         raise ValueError(f'n_modes must be an integer >= 1, got {n_modes!r}')
-    problem = prepare_fem_modes(layout, materials, omega, n_eff_guess)
+    problem = prepare_fem_modes(layout, materials, omega, n_eff_guess) if problem is None else problem
     started = time.perf_counter()
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     n_unknowns = layout.n_unknowns
@@ -668,14 +725,14 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
             share_limit=_PML_MODE_FRACTION, rank_gap=_SPLIT_DEGENERATE_GAP, basis_of=pml_basis,
             seed=_START_VECTOR_SEED + 1)
         theta, vectors, applications, converged = found.theta, found.vectors, found.applications, found.settled
-        n_accurate, n_outside = found.n_accurate, found.n_outside
+        n_accurate, n_outside, reach = found.n_accurate, found.n_outside, found.reach
     else:
         theta, vectors, applications, converged = eigen_solver.eigs(
             apply, n_transverse, n_wanted, initial, tolerance_floor=MIXED_ARPACK_TOLERANCE if polish else 0.0,
             device_matvec=(None if full_device is None
                            else _transverse_device_matvec(full_device, n_unknowns, n_transverse)),
             single_basis=polish)
-        n_accurate, n_outside = int(np.size(theta)), 0
+        n_accurate, n_outside, reach = int(np.size(theta)), 0, float(np.min(np.abs(theta), initial=math.inf))
     if not converged:
         warnings.append(f'the search converged {n_accurate} of {n_wanted} eigenvalues near n_eff = '
                         f'{problem.guess:.6g}; modes may be missing (set the effective index guess near the wanted '
@@ -701,6 +758,9 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
         raw = np.zeros(layout.n_stacked, dtype=np.complex128)
         raw[layout.free] = vectors[:, column]
         mode = _build_mode(layout, raw, beta[column], problem.omega, problem.k0, problem.permeability)
+        if drop_pml_modes and mode.power < -0.5:
+            raw = np.concatenate((mode.coefficients[:layout.nedelec.n_dofs], -mode.coefficients[layout.nedelec.n_dofs:]))
+            mode = replace(forward_mode(mode, ('hx', 'hy')), coefficients=raw)
         if drop_pml_modes and mode.pml_fraction > _PML_MODE_FRACTION:
             n_pml_dropped += 1
             continue
@@ -718,6 +778,7 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
             'seconds': problem.assembly_seconds + finished - started, 'operator_applications': applications,
             'eigenvalues_requested': n_wanted, 'eigenvalues_converged': n_accurate,
             'pml_modes_dropped': n_pml_dropped, 'cutoff_modes_dropped': n_null_dropped, 'shift_index': problem.guess,
+            'shift': complex(problem.shift), 'search_radius': 1.0 / max(reach, 1e-300), 'omega': problem.omega,
             'factor_kind': getattr(factorization, 'description', 'SuperLU'),
             'factor_device_bytes': int(getattr(factorization, 'device_bytes', 0)),
             'arnoldi': eigen_solver.last_arnoldi, 'warnings': warnings}
@@ -835,6 +896,11 @@ def mode_error_indicator(layout, mode, materials) -> np.ndarray:
     return eta_squared
 
 
+def layout_on_elements(layout, elements):
+    """The layout on some of its mesh elements (sorted int64): to sample modes solved on the whole one there."""
+    return replace(layout, nedelec=on_elements(layout.nedelec, elements), lagrange=on_elements(layout.lagrange, elements))
+
+
 def nodal_fields(layout, mode, mu, nodal_dofs) -> dict:
     """Complex (nodal_dofs.n_dofs,) ex .. hz of a mode at the nodes of a Lagrange map of the layout's degree, full-mesh
     or some elements with own nodes (fem.dofs.with_own_nodes): the mean over the non-PEC elements sharing each node
@@ -842,8 +908,7 @@ def nodal_fields(layout, mode, mu, nodal_dofs) -> dict:
     coordinates."""
     if not nodal_dofs.full:
         elements = layout.nedelec.elements[nodal_dofs.element_position[layout.nedelec.elements] >= 0]
-        layout = replace(layout, nedelec=on_elements(layout.nedelec, elements),
-                         lagrange=on_elements(layout.lagrange, elements))
+        layout = layout_on_elements(layout, elements)
     samples = _mode_samples(layout.nedelec, layout.lagrange, nodes=True)
     fields = _sample_fields(layout, mode.coefficients, mode.beta, mode.omega,
                             sample_permeability(layout, mu, mode.omega, samples), samples)

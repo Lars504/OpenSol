@@ -539,7 +539,7 @@ BEND_SELFTEST_CASES = (
     SelfTestCase(
         name='em_shg_overlap_bend',
         label='EM modes SHG overlap: bend (exact model)',
-        description='CPU check of the bend-mapped shg_overlap (nonlinear_overlap.bend_overlap_factors, no model run) '
+        description='CPU check of the bend-mapped shg_overlap (nonlinear_overlap.bend_point_factors, no model run) '
                     'on the em_cross_section_bend slab at R = 20 um, chi2 on the outer half of the core (x > x_ref), '
                     'pump 1.55 um, harmonic 775 nm, fundamental mode of each family: E_y with d22, E_x with d11, d13 '
                     'and d31 one at a time. Reference: the exact transform u = x_ref + R ln(r/R) solved as a straight '
