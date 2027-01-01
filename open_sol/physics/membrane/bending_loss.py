@@ -25,6 +25,9 @@ Host numpy, scipy inside functions."""
 # at the free edge of a relaxed film, l / L is not small whatever the mesh, and MembraneBase._judge_low_tension says so.
 # What no mesh cures: a film without bending pulled in one direction alone (a ribbon between two clamps, T = 0 across it) is
 # a set of independent strings side by side, whose modes of one frequency mix at will: no shape, no curvature, no Q.
+# The same terms with eta = 1 give the frequency that the film misses (stored=True), to first order in l: in a layer the
+# bending energy comes with as much energy of the tension, so the quadratic form of a clamp is sqrt(D T_nn) s^2 instead
+# of half of it (= the wall moved inward by l); inside the tension adds nothing. omega^2 rises by that form / w^T M w.
 # L is a small part of K only while eta_b (l / h)^2 << 1 on the mesh (FINE_MESH). A PML ring takes no
 # term: what reaches it is absorbed there.
 from typing import NamedTuple
@@ -51,6 +54,7 @@ LOW_TENSION_SHARE = 0.15
 # evenly stretched films 0 to 0.1 (Q right within 5 %); cells with square holes 0.5 (Q 45 % too low); ribbons with slack
 # shoulders 0.8 to 0.9 (Q 2 to 10^4 x too low)
 SLACK_LOSS_REFUSE = 0.5
+SHIFT_WARN = 0.02        # relative rise of a film's frequency by its bending (first order) above which the solve warns
 FINE_MESH = 5e-3         # eta_b (l / h)^2 above which Q of a film rises: 2.6e-3: 0.2 to 0.9 %, 1e-2: 2 to 9 % too high
 LAYER_CONSEQUENCE = 'every Q factor, loss rate and resonant amplitude that rests on the bending loss is wrong'
 
@@ -110,12 +114,14 @@ def tension_borders(mesh, inside, tensor, regions=None) -> np.ndarray:
     return edges[np.abs(one - other) > TENSION_JUMP * np.maximum(np.abs(one), np.abs(other))]
 
 
-def assemble_film_bending_loss(dofs, bending, loss, poisson, tensor, clamped_edges, kink_edges, refuse, seams=()):
+def assemble_film_bending_loss(dofs, bending, loss, poisson, tensor, clamped_edges, kink_edges, refuse, seams=(),
+                               stored=False):
     """CSR (n_dofs, n_dofs), real but for a Bloch phase at a seam, in the DofMap's numbering (P2 Lagrange) of the loss form L of the module header: D
     [N m], eta_b and nu per mesh element (n_elements,), the tension tensor [N/m] (normal_tension); clamped_edges and
-    kink_edges mesh edges; refuse(elements) raises where an edge layer would lie in film without a tension across it; seams [SeamPart]: the kinks
-    across periodic sides (reduced later with the Bloch prolongation)."""
-    mesh = dofs.mesh
+    kink_edges mesh edges; refuse(elements) raises where an edge layer would lie in film without a tension across it
+    (None: no layer there); seams [SeamPart]: the kinks across periodic sides (reduced later with the Bloch prolongation);
+    stored: the form of the energy that the bending adds, the tension of the layers included (module header)."""
+    mesh, layer = dofs.mesh, 1.0 if stored else 0.5
     film = (dofs.element_position >= 0) & (mesh.pml_faces == 0) & (bending * loss > 0.0)
     rows, cols, values = [], [], []
     for selected, degree, curved, _ in _volume_groups(mesh, np.flatnonzero(film), None):
@@ -133,9 +139,9 @@ def assemble_film_bending_loss(dofs, bending, loss, poisson, tensor, clamped_edg
             mean = tension.mean(axis=1, keepdims=True)
             tension = np.where(mean > 0.0, np.maximum(tension, 1e-9 * mean), tension)
         slack = (tension <= 0.0).any(axis=1)
-        if slack.any():
+        if slack.any() and refuse is not None:
             refuse(elements[slack])
-        return np.sqrt(bending[elements][:, None] * tension)
+        return np.sqrt(bending[elements][:, None] * np.maximum(tension, 0.0))
 
     def kink(pair, weights):
         """(local dofs (k, 12), blocks (k, 12, 12)) of the kinks between the two sides (EdgeSides, side, rows, unit
@@ -153,16 +159,17 @@ def assemble_film_bending_loss(dofs, bending, loss, poisson, tensor, clamped_edg
             etas.append(loss[elements][:, None])
             local.append(_local_dofs(dofs, elements))
         first, second = stiffness
-        strength = first * second * (etas[0] * second + etas[1] * first) / (2.0 * (first + second) ** 2)
+        total = np.where(first + second > 0.0, first + second, 1.0)
+        strength = layer * first * second * (etas[0] * second + etas[1] * first) / total ** 2
         jump = np.concatenate([slopes[0], -slopes[1]], axis=-1)
-        shared = np.concatenate([moments[0] * (second / (first + second))[..., None],
-                                 moments[1] * (first / (first + second))[..., None]], axis=-1)
+        shared = np.concatenate([moments[0] * (second / total)[..., None],
+                                 moments[1] * (first / total)[..., None]], axis=-1)
         cross = _point_blocks(jump, shared, weights)
         return np.concatenate(local, axis=1), (_point_blocks(jump, jump, strength * weights) - cross
                                                - np.swapaxes(cross, 1, 2))
     for sides, side, points in clamped_sides(mesh, clamped_edges, film):
         slopes = _slopes(mesh, sides, side, points)
-        weights = 0.5 * loss[sides.elements[points, side]][:, None] * layer_stiffness(sides, side, points)
+        weights = layer * loss[sides.elements[points, side]][:, None] * layer_stiffness(sides, side, points)
         _append(rows, cols, values, _local_dofs(dofs, sides.elements[points, side]),
                 _point_blocks(slopes, slopes, weights * sides.weights[points]))
     kinks = np.setdiff1d(kink_edges, clamped_edges)
@@ -231,11 +238,13 @@ def _seam_factors(mesh, axis, wrapped, wavenumbers) -> np.ndarray:
     return factors
 
 
-def assemble_line_bending_loss(dofs, bending, loss, poisson, tension, k_squared, clamped_nodes, active, refuse):
+def assemble_line_bending_loss(dofs, bending, loss, poisson, tension, k_squared, clamped_nodes, active, refuse,
+                               stored=False):
     """The loss form L in 1D: real CSR (n_dofs, n_dofs) on Lagrange P2 line elements, per m along y: the strip energy D
     (W''^2 + 2 (1 - nu) k_y^2 W'^2 + k_y^4 W^2 - 2 nu k_y^2 W W'') of the active elements x eta_b, the edge layer at the
     clamped end nodes and the kinks at inner nodes where the tension T_xx, (n_elements, 2) at the lower and upper end of
-    each element, jumps."""
+    each element, jumps. refuse, stored: as assemble_film_bending_loss."""
+    layer = 1.0 if stored else 0.5
     film = active & (bending * loss > 0.0)
     rows, cols, values = [], [], []
     chosen = np.flatnonzero(film)
@@ -254,9 +263,9 @@ def assemble_line_bending_loss(dofs, bending, loss, poisson, tension, k_squared,
 
     def layer_stiffness(elements, at):
         normal = tension[elements, at]
-        if (normal <= 0.0).any():
+        if (normal <= 0.0).any() and refuse is not None:
             refuse(elements[normal <= 0.0])
-        return np.sqrt(bending[elements] * normal)
+        return np.sqrt(bending[elements] * np.maximum(normal, 0.0))
 
     def end_slopes(elements, at) -> np.ndarray:
         table = _reference_table(dofs, np.full((len(elements), 1), float(at)), 1)
@@ -268,17 +277,18 @@ def assemble_line_bending_loss(dofs, bending, loss, poisson, tension, k_squared,
             element = np.array([element])
             slope = end_slopes(element, at)
             _append(rows, cols, values, dofs.element_dofs[element],
-                    _point_blocks(slope, slope, (0.5 * loss[element] * layer_stiffness(element, at))[:, None]))
+                    _point_blocks(slope, slope, (layer * loss[element] * layer_stiffness(element, at))[:, None]))
     stiff = active & (bending > 0.0)
     left = np.flatnonzero(stiff[:-1] & stiff[1:] & (film[:-1] | film[1:])
                           & (np.abs(tension[1:, 0] - tension[:-1, 1])
                              > TENSION_JUMP * np.maximum(np.abs(tension[:-1, 1]), np.abs(tension[1:, 0]))))
     if left.size:
         first, second = layer_stiffness(left, 1), layer_stiffness(left + 1, 0)
-        weights = first * second * (loss[left] * second + loss[left + 1] * first) / (2.0 * (first + second) ** 2)
+        total = np.where(first + second > 0.0, first + second, 1.0)
+        weights = layer * first * second * (loss[left] * second + loss[left + 1] * first) / total ** 2
         jump = np.concatenate([end_slopes(left, 1), -end_slopes(left + 1, 0)], axis=-1)
         moments = []
-        for elements, at, factor in ((left, 1, second / (first + second)), (left + 1, 0, first / (first + second))):
+        for elements, at, factor in ((left, 1, second / total), (left + 1, 0, first / total)):
             widths = dofs.widths[elements][:, None]
             basis, curvature = (_physical_basis(dofs, _reference_table(dofs, np.full((len(elements), 1), float(at)), order),
                                                 widths, order) for order in (0, 2))
