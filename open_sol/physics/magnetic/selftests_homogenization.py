@@ -295,7 +295,7 @@ def _matrix_spec(mesh_kind):
                 FeatureSpec('c2', 'coil', ['c2'], {'conductor': 'stranded', 'turns': 20, 'winding': 'litz',
                                                    'strands': 5, 'strand_diameter': 0.1 * mm, **drives['c2']}),
                 FeatureSpec('bar', 'coil', ['bar'], {'conductor': 'solid', 'drive': 'current', **drives['bar']}),
-                FeatureSpec('matrix', 'impedance_matrix', [], {'length': _MATRIX_LENGTH})]
+                FeatureSpec('matrix', 'impedance_matrix', [], {'length': _MATRIX_LENGTH, 'loss_matrices': True})]
     if mesh_kind == TRIANGLE_MESH:
         mesh = MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_MATRIX_ELEMENT)
     else:
@@ -327,7 +327,8 @@ def _subckt_impedance(text, names):
 
 def _check_matrix(results_by_name):
     """Per mesh: Z symmetric (reciprocity, _MATRIX_TOLERANCE), each device's reported voltage = sum_j Z_ij I_j of
-    the reported currents (_SUPERPOSITION_TOLERANCE), relative, and the exported subcircuit's Z (ac_sweep of the
+    the reported currents (_SUPERPOSITION_TOLERANCE), relative, on triangles sum_k R_k = Re Z (_MATRIX_TOLERANCE),
+    and the exported subcircuit's Z (ac_sweep of the
     parsed netlist) = (Z + Z^T) / 2 x _MATRIX_LENGTH (_MATRIX_TOLERANCE; NaN without an export)."""
     errors, notes = {}, {}
     omega = 2.0 * math.pi * _MATRIX_FREQUENCY
@@ -337,6 +338,8 @@ def _check_matrix(results_by_name):
         impedance = (np.asarray(table['resistance'], dtype=np.float64)
                      + 1j * omega * np.asarray(table['inductance'], dtype=np.float64))
         scale = np.abs(impedance).max()
+        if run == 'triangles':   # cells average the magnetic loss of the litz coil at its edge
+            errors[f'{run}_loss_balance'] = float(table['loss_balance'])
         errors[f'{run}_symmetry'] = float(np.abs(impedance - impedance.T).max() / scale)
         rows = {name: results.result(_MAGNETIC, name) for name in names}
         currents = np.array([complex(rows[name]['current_re'], rows[name]['current_im']) for name in names])
@@ -404,7 +407,8 @@ HOMOGENIZATION_SELFTEST_CASES = (
                      f'impedance_matrix feature, on P2 triangles and tensor cells of {_MATRIX_ELEMENT * 1e3:g} mm. Z '
                      f'symmetric, relative {_MATRIX_TOLERANCE:g}, and each reported device voltage = sum_j Z_ij I_j of '
                      f'the reported currents, relative {_SUPERPOSITION_TOLERANCE:g} (float32 storage of the stranded '
-                     'drive); the SPICE subcircuit export (length '
+                     'drive); on triangles the loss matrices of the three add up to Re Z, '
+                     f'relative {_MATRIX_TOLERANCE:g}; the SPICE subcircuit export (length '
                      f'{_MATRIX_LENGTH:g} m: R, L, K, H elements) parsed back by core.circuit_netlist and solved by '
                      'ac_sweep at the frequency (1 A into each port) gives (Z + Z^T) / 2 x length, relative '
                      f'{_MATRIX_TOLERANCE:g}. error = the largest error over its tolerance; tolerance 1.'),

@@ -31,8 +31,9 @@ def _params(time_domain):
               help='Loss density of the hysteresis (Steinmetz) term at 1 Hz and 1 T peak; electrical steel ~50-200 '
                    '(with alpha ~1, beta ~2), ferrites much lower at alpha ~1.3-1.6, beta ~2.5.',
               tip='Hysteresis loss per volume at 1 hertz and 1 tesla peak.'),
-        Param('alpha', 'float', 1.0, label='Frequency exponent', unit='1', min=0.0, min_exclusive=True,
-              help='Steinmetz frequency exponent alpha (also the |dB/dt| exponent of igse).',
+        Param('alpha', 'float', 1.0, label='Frequency exponent', unit='1', min=0.0,
+              help='Steinmetz frequency exponent alpha (also the |dB/dt| exponent of igse). 0: the loss depends on '
+                   'the peak flux density alone, k_h B^beta, neither on the frequency nor on the waveform.',
               tip='How fast the hysteresis loss grows with frequency; 1 for classic steel data.'),
         Param('beta', 'float', 2.0, label='Flux density exponent', unit='1', min=0.0, min_exclusive=True,
               help='Steinmetz flux-density exponent beta.',

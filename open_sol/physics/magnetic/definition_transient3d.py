@@ -1569,7 +1569,7 @@ def _time_estimate(settings_values, mesh, context):
                                    'corner or switching',), dt_limit=time_step)))
         return estimate
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
-                                              context.count('duration'))
+                                              context.count('duration'), context.count('step_duration'))
     return te.combine((estimate, te.TimeEstimate((() if substeps is None else (substeps,)), not_estimated=unpriced,
                                                  dt_limit=time_step)))
 

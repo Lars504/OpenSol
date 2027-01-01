@@ -20,13 +20,15 @@ rules".
   `study._run_harmonic_pulse` hands off too. A feature that links two physics (structure_coupling,
   electrostatic_transducer) is no coupling: solvers without `advance_ticks` therefore share one tick loop, and a solver
   with it must have no such link.
-- Initial transfer (`CouplingTerm(initial_transfer=True)`): a staggered coupling first transfers after the steps of tick
-  0, so the target's start state and first step miss the source. Set the flag only when both hold:
-  - the target takes the slot before it starts;
-  - every transient source type holds its initial condition in `state()` before its first step: heat does, a transient
-    potential solver does not.
-- An initial transfer solves quasi-static sources once more at t0. A CouplingGroup has no such argument: set the
-  attribute.
+- Start of a run (`runner.start`, called by every time-dependent run before tick 0): in the order of what they read,
+  the physics solve or make their initial state (`PhysicsSolver.solve_start`), then pass it on. Transferred there:
+  - couplings with `initial_transfer=True` (also as contributors of a SlotSum), index terms, material updates;
+  - into a quasi-static target every coupling but a loss averaged over a transient source's steps (`LOSS_FIELDS`).
+- Without it a staggered coupling first transfers after the steps of tick 0, so a transient target's start state and
+  first step miss the source. Set `initial_transfer` on every coupling whose value is known from the source's initial
+  state, if the target takes the slot before it starts. Not for a heat or loss over a step: there is none yet. A
+  CouplingGroup has no such argument: set the attribute.
+- The start solves a quasi-static physics only where a start transfer or the snapshot at t0 reads it.
 - `flush()` ends a time-dependent run, also after a cancel. The after_source_step couplings go last and leave their
   quasi-static targets dirty, not re-solved. Only the thermal strain and swelling term (mechanics `coupling.StrainTerm`)
   solves its target again; couplings that read this target and stand before the term in the model hand over the state
@@ -44,6 +46,9 @@ rules".
   Villari writer work only at relaxation 1 without Anderson.
 - The convergence monitor of that loop compares the primary output field of each physics only: with the free-carrier
   feedback it sees V and e_abs, not N.
+- Another step length during a run is `runner.change_step`, never a solver's `set_time_step` alone: it scales every
+  physics alike, so the strides stay, and only at a multiple of `common_ticks`, where no window of an averaging coupling
+  is half full. What a coupling caches per dt must follow `dt_sync`.
 - Threshold switches (`threshold_switch.py`): with `runner.switching` set, that object runs the ticks. It takes steps
   back by the solver hooks `repeat_refusal` / `step_state` / `restore_step`; one physics that steps in time without
   them, or with every > 1, makes every switch act at the end of a common step, with a warning. In located mode the

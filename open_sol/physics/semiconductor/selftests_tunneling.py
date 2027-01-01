@@ -209,7 +209,7 @@ def _richardson(voltage):
 
 
 def _check_schottky(results_by_name):
-    """Richardson emission currents, image-force lowering (the applied lagged factor and the current ratio) and the
+    """Richardson emission currents, image-force lowering (the applied factor and the current ratio) and the
     thermionic-field ideality of Schottky contacts."""
     from .carrier_models import ELECTRON_MASS
     errors, details = {}, {}
@@ -225,7 +225,8 @@ def _check_schottky(results_by_name):
     face_field = (psi[1] - psi[0]) / 5e-9
     lowering = math.sqrt(ELEMENTARY_CHARGE * face_field / (4.0 * math.pi * _EPS * EPS0))
     factor = math.exp(lowering / _VT)
-    errors['image_force_factor'] = abs(math.exp(float(image._schottky_log[0, 0])) - factor) / factor
+    (applied, _), _ = image._schottky.field_factors(image, 0, psi / _VT)
+    errors['image_force_factor'] = abs(float(applied[0]) - factor) / factor
     errors['image_force_current'] = abs(lowered / reverse - factor) / factor
     details['image_force_lowering_eV'] = lowering
     # thermionic-field emission (Padovani-Stratton): ln J = q V / E_0 + ln(1 - e^(-V / V_T)) + ln(Phi - V - xi) / 2
@@ -296,7 +297,7 @@ TUNNELING_SELFTEST_CASES = (
                      '1e22, 200 cells of 5 nm, E_g 1.4 eV so the hole current is negligible, ohmic contact on the far '
                      'end): the currents at 0.1, 0.2 and -0.3 V against A* T^2 exp(-Phi_B / V_T) (exp(V / V_T) - 1) h '
                      '(2e-3: the diffusion-limited correction v_R / v_D ~ 5e-4); with image_force_lowering at -0.3 V '
-                     'the applied lagged factor against exp(dPhi / V_T), dPhi = sqrt(q E / (4 pi eps)) of the solved '
+                     'the applied factor against exp(dPhi / V_T), dPhi = sqrt(q E / (4 pi eps)) of the solved '
                      'contact-face field (1e-6), and the current ratio to the plain contact against it (3e-3); with '
                      'thermionic-field emission (N_D 1e25, m* 0.3, 0.25 nm cells) the ideality between 0.1 and 0.2 V '
                      'against the Padovani-Stratton ln J = q V / E_0 + ln(1 - e^(-V / V_T)) + ln(Phi_B - V - xi) / 2, '

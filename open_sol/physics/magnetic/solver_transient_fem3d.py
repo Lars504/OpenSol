@@ -102,9 +102,9 @@ from ...core.constants import DTYPE, FACES_3D, MU0
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.iteration_log import IterationStream, active_log
 from ...core.model_check import model_check_of
-from ...core.sub_steps import (FieldNotConverged, SubStepLoop, check_step_control, check_time_tolerance, controller_at,
-                               start_controller)
-from ...core.time_stepping import BDF_SCHEMES, LAND_FRACTION, StepController, bdf_coefficients
+from ...core.sub_steps import (FieldNotConverged, SubStepLoop, check_step_control, change_time_step,
+                               check_time_tolerance, controller_at, start_controller)
+from ...core.time_stepping import BDF_SCHEMES, LAND_FRACTION, StepController, bdf_coefficients, bdf_history
 from ...fem.assembly3d import nedelec_blocks_3d, nedelec_curl_tangent_blocks_3d, rule_values_3d
 from ...fem.dofs3d import lagrange_dofs_3d, nedelec_gradient_matrix
 from ...fem.elements3d import nedelec_basis_3d, piola_curls_3d, tetrahedron_geometry
@@ -757,7 +757,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                              'time-step history): reset the solver first')
         end = t + float(dt)
         if self.circuit is None:
-            dt_previous = self._dt_previous if self._previous is not None else None
+            dt_previous = None if self._previous is None else bdf_history(float(dt), self._dt_previous)
             self._accept(self._attempt(end, float(dt), dt_previous))   # (a dynamic rotor's loop: inside _attempt)
         else:
             self._sub_steps(t, end)
@@ -853,6 +853,17 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             raise RuntimeError(f"{self._label()}: sliding interface '{self._sliding.name}': a time step beside the "
                                f'external circuit failed and is not retaken shorter '
                                f'({self._sliding.whole_steps_reason}): {failure}')
+
+    variable_time_step = True
+
+    def time_step_refusal(self) -> str:
+        if self._sliding is None:
+            return ''
+        return (f"sliding interface '{self._sliding.name}' moves by whole mesh positions per time_step, and the kept "
+                'operators belong to it')
+
+    def set_time_step(self, time_step) -> None:
+        change_time_step(self, time_step)
 
     def dt_limit(self) -> float:
         return self.time_step

@@ -50,6 +50,27 @@ class EdgeCondition:
     external: float = 0.0
 
 
+# share of a quadratic element's volume per vertex and per edge dof: the diagonal of its mass matrix over its trace
+# (straight elements; the row sums of a vertex are zero or negative)
+_QUADRATIC_SHARES = {3: (1.0 / 19.0, 16.0 / 57.0), 4: (1.0 / 36.0, 4.0 / 27.0)}   # by the number of vertices
+
+
+@dataclass(frozen=True, eq=False)
+class IdleElements:
+    """Solved elements that store or lose but do not conduct (the coefficient tensor is 0): every dof follows its own
+    balance there, so their capacity, loss and volume source are diagonal. A dof of a conducting element belongs to
+    that element alone: shares 0 (an element mass matrix would cool its neighbours by what heats the conductor)."""
+    elements: np.ndarray   # int64 (m,) mesh elements
+    mask: np.ndarray       # bool (n_elements,)
+    dofs: np.ndarray       # int64 (m, n_local) in the numbering of the assembly
+    shares: np.ndarray     # (m, n_local) volume of every dof, > 0 (x r when axisymmetric), 0 on dofs that conduct
+    source: tuple          # what it was made for: (dof map, periodic classes, bool conducting (n_elements,))
+
+    def sums(self, density, n_dofs) -> np.ndarray:
+        """(n_dofs,) sum of density (per mesh element) x shares."""
+        return scatter_local(n_dofs, self.dofs, self.shares * density[self.elements, None])
+
+
 class FEMDiffusionSystemCommon:
     """Dimension-free part of FEMDiffusionSystem (triangles) and diffusion3d.FEMDiffusionSystem3D (tetrahedra): the
     linear solver, condition sequences and factor reuse, held regions, volumetric losses, the anchor check and the
@@ -121,6 +142,11 @@ class FEMDiffusionSystemCommon:
         self.shells = []
         self._shell_parts = {}
         self.carriers = None
+        self._idle = None      # IdleElements of the last assembly, None without one
+        # True: a quadratic field has a meaning outside the conducting elements too (a temperature), so a step across
+        # one element there is drawn linear (_level_step): its parabola would leave the range of both sides
+        self.defined_outside = False
+        self._step_edges = None   # (conducting, full map, (edge dof, its two end dofs)) of the last assembly
         self._orphans = None   # 2D: bool per map dof of the carriers' dofs held at their values
 
     def _full_ids(self, ids) -> np.ndarray:
@@ -413,10 +439,137 @@ class FEMDiffusionSystemCommon:
         element; axisymmetric: x r, per radian): the lumped (row-sum) masses, positive per node on linear elements."""
         raise NotImplementedError
 
-    def _capacity_split(self, capacity_over_dt, lumped, nodal_capacity, active) -> tuple:
-        """(consistent capacity per element, full-numbering capacity diagonal or None) of an assembly: the capacity of
-        the active `lumped` elements moves to its row sums on the diagonal, plus nodal_capacity (full numbering,
-        >= 0). Row-sum lumping needs linear elements (quadratic vertex rows sum to <= 0)."""
+    def _map_rows(self, dofs, elements):
+        """Rows of dofs.element_dofs of mesh elements (ids or bool mask) in the DofMap of an assembly."""
+        return dofs.element_position[elements]
+
+    def _map_ids(self, dofs):
+        """Index of the dofs of the DofMap of an assembly in the full numbering."""
+        return dofs.global_ids
+
+    def drive_range(self, source_density=None) -> tuple:
+        """(low, high) the values the drives can pull the unknown to: held and external ones (inf, -inf without any);
+        -inf / inf where a flux or source (per element, None: none) takes away / adds."""
+        conditions = [condition for entities, condition, _ in self._conditions() if len(entities)]
+        ends = [np.ravel(condition.external if condition.kind == 'robin' else condition.value)
+                for condition in conditions if condition.kind != 'neumann']
+        ends += [np.ravel(value) for _, value, _ in self.held] + [np.ravel(values) for _, values, _ in self.fixed_dofs]
+        losing = self.loss_coefficient > 0.0
+        ends.append(self.loss_drive[losing] / self.loss_coefficient[losing])
+        flows = [np.ravel(condition.value) for condition in conditions if condition.kind == 'neumann']
+        flows.append(np.ravel(self._point_powers()))
+        if source_density is not None:
+            flows.append(np.ravel(source_density))
+        ends, flows = np.concatenate(ends), np.concatenate(flows)
+        return (-np.inf if (flows < 0.0).any() else float(ends.min(initial=np.inf)),
+                np.inf if (flows > 0.0).any() else float(ends.max(initial=-np.inf)))
+
+    def storage_masses(self, density, elements) -> np.ndarray:
+        """row_sum_masses of `elements` (linear ones) as the last assembly stores them: without the share of an element
+        that does not conduct at the dofs of its conducting neighbours."""
+        idle = self._idle
+        if idle is None:
+            return self.row_sum_masses(density, elements)
+        elements = np.asarray(elements, dtype=bool)
+        dofs = idle.source[0]
+        own = idle.sums(np.where(elements, density, 0.0), dofs.n_dofs)
+        masses = self.row_sum_masses(density, elements & ~idle.mask)
+        masses[self._map_ids(dofs)] += own
+        return masses
+
+    def _find_idle(self, dofs, conducting, active, periodic, basis_integrals):
+        """IdleElements of an assembly on the DofMap dofs, None without one: the active elements that do not conduct.
+        basis_integrals(elements) -> (measure (m,), int phi_n (m, n_local))."""
+        mask = active & ~conducting
+        elements = np.flatnonzero(mask)
+        if not elements.size:
+            return None
+        last = self._idle
+        if (last is not None and last.source[0] is dofs and last.source[1] is periodic
+                and np.array_equal(last.source[2], conducting) and np.array_equal(last.mask, mask)):
+            return last
+        conducts = np.full(dofs.n_dofs, np.nan)
+        conducts[dofs.element_dofs[self._map_rows(dofs, active & conducting)].ravel()] = 1.0
+        if periodic is not None:   # a tied dof conducts with its images
+            conducts = periodic.propagate(conducts)
+        element_dofs = dofs.element_dofs[self._map_rows(dofs, elements)]
+        measure, shares = basis_integrals(elements)
+        if self.order == 2:
+            vertices = self.mesh.points.shape[1] + 1
+            at_vertex, at_edge = _QUADRATIC_SHARES[vertices]
+            shares = measure[:, None] * np.where(np.arange(element_dofs.shape[1]) < vertices, at_vertex, at_edge)
+        shares = np.where(np.isnan(conducts[element_dofs]), shares, 0.0)
+        return IdleElements(elements, mask, element_dofs, shares, (dofs, periodic, conducting))
+
+    def _find_step_edges(self, conducting) -> None:
+        """_step_edges of an assembly: the edge dofs of window elements that do not conduct, off the conducting ones,
+        with an end dof on a conducting element."""
+        if not self.defined_outside or self.order == 1:
+            return
+        last, full = self._step_edges, self.full
+        if last is not None and last[1] is full and np.array_equal(last[0], conducting):
+            return
+        edges = np.zeros((0, 3), dtype=np.int64)
+        outside = self.window_elements & ~conducting
+        if outside.any():
+            conducts = np.zeros(full.n_dofs, dtype=bool)
+            conducts[full.element_dofs[conducting]] = True
+            vertices = self.mesh.points.shape[1] + 1
+            pairs = corner_fields.edge_ends(vertices)
+            rows = full.element_dofs[outside]
+            edges = np.stack([rows[:, vertices:], rows[:, pairs[:, 0]], rows[:, pairs[:, 1]]], axis=-1).reshape(-1, 3)
+            edges = edges[~conducts[edges[:, 0]] & conducts[edges[:, 1:]].any(axis=1)]
+            edges = edges[np.unique(edges[:, 0], return_index=True)[1]]
+        self._step_edges = (conducting, full, edges)
+
+    def _level_step(self) -> None:
+        """Set the _step_edges that no condition holds to the mean of their ends."""
+        if self._step_edges is None or not len(self._step_edges[2]):
+            return
+        edges = self._step_edges[2]
+        edges = edges[~np.isin(edges[:, 0], self.fixed_ids())]
+        self.values[edges[:, 0]] = 0.5 * (self.values[edges[:, 1]] + self.values[edges[:, 2]])
+
+    def _conducting_share(self, per_element) -> np.ndarray:
+        """per_element with 0 on the IdleElements of this assembly (their part: IdleElements.sums)."""
+        return per_element if self._idle is None else np.where(self._idle.mask, 0.0, per_element)
+
+    def _loss_terms(self, kept, key, n_dofs, mass) -> list:
+        """The volumetric loss of an assembly: mass(loss per element) -> CSR, and the diagonal of the idle elements."""
+        if not self.loss_coefficient.any():
+            return []
+        loss = self._conducting_share(self.loss_coefficient)
+        terms = [kept.term('loss', (key, loss), lambda: mass(loss))]
+        if self._idle is not None:
+            own = self._idle.sums(self.loss_coefficient, n_dofs)
+            terms.append(kept.term('idle loss', (key, own), lambda: diagonal_csr(own)))
+        return terms
+
+    def _storing_dofs(self, dofs, storing) -> np.ndarray:
+        """Bool (n_dofs,): the dofs the active `storing` elements anchor by their capacity or loss."""
+        anchored = np.zeros(dofs.n_dofs, dtype=bool)
+        anchored[dofs.element_dofs[self._map_rows(dofs, self._conducting_share(storing) > 0)].ravel()] = True
+        if self._idle is not None:
+            anchored |= self._idle.sums(storing.astype(np.float64), dofs.n_dofs) > 0.0
+        return anchored
+
+    def _capacity_split(self, capacity_over_dt, lumped, nodal_capacity, active, dofs) -> tuple:
+        """(consistent capacity per element, capacity diagonal per dof of the DofMap dofs or None) of an assembly:
+        the capacity of the IdleElements and of the active `lumped` elements moves to the diagonal (the latter as its
+        row sums), plus nodal_capacity (full numbering, >= 0). Row-sum lumping needs linear elements (quadratic vertex
+        rows sum to <= 0)."""
+        consistent, diagonal = self._lumped_split(capacity_over_dt, lumped, nodal_capacity, active)
+        idle = self._idle
+        if idle is None and diagonal is None:
+            return consistent, None
+        local = np.zeros(dofs.n_dofs) if diagonal is None else diagonal[self._map_ids(dofs)]
+        if idle is not None:
+            local = local + idle.sums(capacity_over_dt, len(local))
+            consistent = self._conducting_share(consistent)
+        return consistent, local
+
+    def _lumped_split(self, capacity_over_dt, lumped, nodal_capacity, active) -> tuple:
+        """_capacity_split without the IdleElements, the diagonal in the full numbering."""
         if lumped is None and nodal_capacity is None:
             return capacity_over_dt, None
         if capacity_over_dt is None:
@@ -428,6 +581,8 @@ class FEMDiffusionSystemCommon:
         consistent = capacity_over_dt
         if lumped is not None:
             lumped = np.asarray(lumped, dtype=bool) & active
+            if self._idle is not None:
+                lumped &= ~self._idle.mask
             diagonal += self.row_sum_masses(capacity_over_dt, lumped)
             consistent = np.where(lumped, 0.0, capacity_over_dt)
         if nodal_capacity is not None:
@@ -939,6 +1094,12 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             cached = self._face_edges[face] = window_face_edges(self.mesh, face)
         return cached
 
+    def _conditions(self):
+        return self._all_edge_conditions()
+
+    def _point_powers(self) -> list:
+        return list(self.point_sources.values())
+
     def _all_edge_conditions(self):
         """(edges, condition, sequence) of the outer faces, then the outlines."""
         for face, (condition, sequence) in self.face_conditions.items():
@@ -980,23 +1141,25 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         # terms whose inputs repeat (k in a radiation / sigma(T) loop) are kept, not re-assembled
         terms = [kept.term('stiffness', (dofs, tensor, stretch),
                            lambda: assemble_stiffness(dofs, coefficient, axisymmetric=axisymmetric))]
-        storing = active & (self.loss_coefficient > 0.0)
-        if self.loss_coefficient.any():
-            loss = self.loss_coefficient
-            terms.append(kept.term('loss', (dofs, loss), lambda: assemble_mass(dofs, loss, axisymmetric=axisymmetric)))
+        conducting = solved & (tensor != 0.0).any(axis=(1, 2))
+        self._idle = self._find_idle(dofs, conducting, solved, self._periodic_on(dofs), lambda elements: tuple(
+            values[dofs.element_position[elements]]
+            for values in element_basis_integrals(dofs, self.order + 2 + int(axisymmetric), axisymmetric)))
+        self._find_step_edges(conducting)
+        storing = solved & (self.loss_coefficient > 0.0)
+        terms.extend(self._loss_terms(kept, dofs, dofs.n_dofs,
+                                      lambda loss: assemble_mass(dofs, loss, axisymmetric=axisymmetric)))
         self._capacity_matrix = self._capacity_diagonal = None
         if capacity_over_dt is not None:
-            consistent, diagonal = self._capacity_split(capacity_over_dt, lumped, nodal_capacity, active)
+            consistent, local = self._capacity_split(capacity_over_dt, lumped, nodal_capacity, active, dofs)
             self._capacity_matrix = kept.term('capacity', (dofs, consistent), lambda: assemble_mass(
                 dofs, consistent, axisymmetric=axisymmetric))
             terms.append(self._capacity_matrix)
-            storing |= active & (capacity_over_dt > 0.0)
-            if diagonal is not None:
-                local = diagonal[dofs.global_ids]
+            storing |= solved & (capacity_over_dt > 0.0)
+            if local is not None:
                 self._capacity_diagonal = local
                 terms.append(kept.term('lumped capacity', (dofs, local), lambda: diagonal_csr(local)))
-        anchored_dofs = np.zeros(dofs.n_dofs, dtype=bool)   # anchors by topology (floating_region_count)
-        anchored_dofs[dofs.element_dofs[dofs.element_position[storing]].ravel()] = True
+        anchored_dofs = self._storing_dofs(dofs, storing)   # anchors by topology (floating_region_count)
         inside = dofs.element_position >= 0
         for index, (edges, condition, _) in enumerate(self._all_edge_conditions()):
             if len(edges) and robin_assembled(condition):
@@ -1121,7 +1284,9 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         dofs, axisymmetric = self.dofs, self.axisymmetric
         static_load = np.zeros(dofs.n_dofs)
         if self.loss_coefficient.any():
-            static_load += assemble_load(dofs, self.loss_drive, axisymmetric=axisymmetric)
+            static_load += assemble_load(dofs, self._conducting_share(self.loss_drive), axisymmetric=axisymmetric)
+            if self._idle is not None:
+                static_load += self._idle.sums(self.loss_drive, dofs.n_dofs)
         for edges, condition, _ in self._all_edge_conditions():
             if len(edges) and robin_assembled(condition):
                 static_load += assemble_edge_load(dofs, edges, condition.h * condition.external,
@@ -1153,7 +1318,9 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
                 raise NotImplementedError(f'{self.label()}: a volume source inside the infinite-element layer is not '
                                           'mapped (keep sources in the modelled region)')
             if density.any():
-                load += assemble_load(dofs, density, axisymmetric=axisymmetric)
+                load += assemble_load(dofs, self._conducting_share(density), axisymmetric=axisymmetric)
+                if self._idle is not None:
+                    load += self._idle.sums(density, dofs.n_dofs)
         for edges, condition, _ in self._all_edge_conditions():
             if condition.kind == 'neumann' and condition.value != 0.0 and len(edges):
                 self._refuse_interface_facets(edges, 'a boundary flux')
@@ -1168,6 +1335,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         if self._capacity_diagonal is not None:
             load += self._capacity_diagonal * self.values[dofs.global_ids]
         self._solve_reduced(load)
+        self._level_step()
         self._extend_into_ring()
         self.n_solves += 1
 
@@ -1329,6 +1497,16 @@ def _check_interface_coefficient(coefficient, label, what='an interface layer') 
 
 def _facet_elements(mesh) -> np.ndarray:
     return mesh.face_elements if mesh.points.shape[1] == 3 else mesh.edge_elements
+
+
+def no_conduction_axis(tensor) -> np.ndarray:
+    """Bool (n_elements,): a symmetric coefficient tensor (n_elements, d, d) that is singular but not 0."""
+    diagonal = np.einsum('mii->m', tensor) / tensor.shape[1]
+    if tensor.shape[1] == 2:
+        determinant = tensor[:, 0, 0] * tensor[:, 1, 1] - tensor[:, 0, 1] * tensor[:, 1, 0]
+    else:
+        determinant = np.einsum('mc,mc->m', tensor[:, 0], np.cross(tensor[:, 1], tensor[:, 2]))
+    return (diagonal > 0.0) & (determinant <= 1e-12 * diagonal ** tensor.shape[1])
 
 
 def diagonal_csr(values):

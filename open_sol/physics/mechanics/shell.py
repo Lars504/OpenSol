@@ -258,6 +258,7 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
     """Flat-facet MITC3 + CST shell on the window elements with youngs_modulus > 0 (module header)."""
 
     long_step = ONE_LONG_STEP
+    variable_time_step = True
     response_components, response_forces = COMPONENTS, {'F_x': 0, 'F_y': 1, 'F_z': 2}
     response_displacements = {'u_x': 0, 'u_y': 1, 'u_z': 2}
     # setting: the source slots are constant loads (linear_buckling, load_path: not scaled; frequency_response: static)
@@ -463,6 +464,14 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
             self.layers.inject(self._label(), array)
             return
         self._coupled.inject(self._label(), name, array)
+
+    def solve_start(self, t) -> None:
+        """quasi_static: the static solve of the loads at t."""
+        if self.stepping and not self.dynamic:
+            if self._dirty:
+                self._assemble()
+            self._static_solve(float(t))
+            self._solved = True
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Stationary (dt None / inf or not stepping): the static solve of the loads at t; time_dependent: one step to

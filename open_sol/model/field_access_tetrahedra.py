@@ -8,6 +8,7 @@ import numpy as np
 
 from ..core.constants import FACES_3D, TETRAHEDRON_MESH
 from ..fem.domain3d import SAMPLES_PER_LONGEST_SIDE, cut_sample_counts
+from .exceeded_level import level_of
 from .field_access import ElementAccess, cut_plane, evaluated_points as _evaluated, mode_volume_ratio
 from .field_data import COORDINATE_AXES, PLANE_AXES, FieldData, LineProfile, VolumeData
 from .interface_sampling import interface_selection
@@ -170,7 +171,7 @@ class TetrahedraAccess(ElementAccess):
         return not held[elements[elements >= 0]].any()
 
     # ---- derived values ----
-    def evaluate(self, compiled, selection, operation, point, earlier):
+    def evaluate(self, compiled, selection, operation, point, earlier, allowed=None):
         """The expression at degree-TETRAHEDRA_DERIVED_DEGREE quadrature points of the window elements (or the
         selected ones, build-mask rule) through the renderers' sample(component, points), in element chunks: mean /
         integral weighted by w |det J| (curved elements: of their P2 map at every point, whatever map the physics
@@ -193,6 +194,7 @@ class TetrahedraAccess(ElementAccess):
         curved = self.domain.mesh.curved_elements() if self.domain.mesh.curved else None
         smallest = operation == 'min'
         extreme, integral, volume = (math.inf if smallest else -math.inf), 0.0, 0.0
+        place, samples = None, []   # point of the extreme; (values, weights) of exceeded_level
         for start in range(0, elements.size, TETRAHEDRA_DERIVED_CHUNK):
             chunk = elements[start:start + TETRAHEDRA_DERIVED_CHUNK]
             geometry = tetrahedron_geometry(self.domain.mesh, chunk)
@@ -214,12 +216,22 @@ class TetrahedraAccess(ElementAccess):
             image_values = [_evaluated(compiled, image, len(points)) for image in images.namespaces(namespace)]
             if wants_extreme:   # the drawn part and its mirror images (the unfolded extreme)
                 for array in [values] + image_values:
-                    extreme = min(extreme, float(array.min())) if smallest else max(extreme, float(array.max()))
+                    index = int(array.argmin() if smallest else array.argmax())
+                    if (array[index] < extreme) if smallest else (array[index] > extreme):
+                        extreme, place = float(array[index]), points[index].tolist()
+            if operation == 'exceeded_level':
+                samples += [(values, images.unchanged * weights)] + [(array, weights) for array in image_values]
+                continue
             integral += images.unchanged * float(np.sum(values * weights))   # the unfolded integral
             integral += sum(float(np.sum(array * weights)) for array in image_values)
             volume += float(np.sum(weights))
         if operation in ('max', 'min'):
+            self.extreme_position = lambda: place
             return extreme
+        if operation == 'exceeded_level':
+            level, count = level_of(*(np.concatenate(part) for part in zip(*samples)), allowed, np)
+            self.level_cells = count / len(rule.weights)
+            return level
         if operation == 'mean':
             return integral / (images.count * volume)
         if operation == 'integral':

@@ -9,6 +9,7 @@ from ..core.backend import to_host
 from ..core.constants import DTYPE, FACES_3D, TRIANGLE_MESH
 from ..viz.display_reduce import default_reduction, pixel_reduction, point_bins, reduce_points_into
 from .definition_helpers import TRIANGLE_FIELD_PIXELS
+from .exceeded_level import level_of
 from .field_access import SHARP_TURN, ElementAccess, evaluated_points as _evaluated, mode_volume_ratio, outline_void
 from .field_data import ElementValues, FieldData
 from .interface_sampling import interface_selection
@@ -246,7 +247,7 @@ class TriangleAccess(ElementAccess):
         return reduced, pixel_reduction(mode, (bins.most,), unit, exact=False)
 
     # ---- derived values ----
-    def evaluate(self, compiled, selection, operation, point, earlier):
+    def evaluate(self, compiled, selection, operation, point, earlier, allowed=None):
         """Degree-4 quadrature samples of the window elements (or the selected ones, by centroid as the build masks):
         mean / integral weighted by w det J (axisymmetric: x ring_angle r), max / min over the samples, 'at' the value
         at the point; every reduction but 'at' also over the mirror images of the selection (the unfolded model,
@@ -268,11 +269,20 @@ class TriangleAccess(ElementAccess):
                             for sample_namespace in [namespace] + images.namespaces(namespace)]
         values = drawn_and_images[0]
         if operation in ('max', 'min'):
-            pick = np.max if operation == 'max' else np.min
-            return float(pick([pick(array) for array in drawn_and_images]))
+            pick = np.argmax if operation == 'max' else np.argmin
+            places = [int(pick(array)) for array in drawn_and_images]
+            extremes = [float(array[place]) for array, place in zip(drawn_and_images, places)]
+            best = int(pick(extremes))
+            self.extreme_position = points[places[best]].tolist
+            return extremes[best]
         weights = samples.weight
         if view._has_axisymmetric_solver(compiled.names):
             weights = weights * view._ring_angle(compiled.names) * samples.x   # (r, z): x = r from the window's x_lo edge
+        if operation == 'exceeded_level':
+            level, count = level_of(np.concatenate(drawn_and_images), np.concatenate(
+                [images.unchanged * weights] + [weights] * (len(drawn_and_images) - 1)), allowed, np)
+            self.level_cells = count * np.count_nonzero(elements) / len(points)
+            return level
         integral = images.unchanged * float(np.sum(values * weights))   # the unfolded integral
         integral += sum(float(np.sum(array * weights)) for array in drawn_and_images[1:])
         if operation == 'mean':

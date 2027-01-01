@@ -24,7 +24,7 @@ _dynamic_depth, _initial_dofs, _initial_vector, _dynamic_shown_flags. numpy at m
 modules inside functions."""
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -373,6 +373,11 @@ class DynamicSolid:
     def dynamic(self) -> bool:
         """Inertia counts (a time_dependent study with time_integration newmark / generalized_alpha)."""
         return self.dynamics is not None
+
+    variable_time_step = True
+
+    def set_time_step(self, time_step) -> None:
+        self.dynamics = replace(self.dynamics, time_step=float(time_step))
 
     def dt_limit(self) -> float:
         return self.dynamics.time_step if self.dynamics is not None else math.inf

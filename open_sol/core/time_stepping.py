@@ -150,6 +150,12 @@ def step_factor(error, order) -> float:
 
 # --- step controller -------------------------------------------------------------------------------------------------
 
+def bdf_history(dt, dt_previous):
+    """dt_previous of a BDF2 step of dt, None (backward Euler) without one or when the step grows beyond RATIO_LIMIT:
+    the scheme extrapolates the last rate over dt, which amplifies what has decayed within the shorter step."""
+    return None if dt_previous is None or dt > RATIO_LIMIT * dt_previous * (1.0 + 1e-9) else dt_previous
+
+
 class StepController:
     """Step sizes of one implicit time integration (host floats; no arrays). Cycle: reset(t0); then per attempt
     dt = propose(t_end, breakpoints), solve the step with stage coefficients for (dt, previous_step) of scheme
@@ -199,6 +205,23 @@ class StepController:
         self.discarded = 0
         self.restarts = 0
         self.last_error = 0.0
+
+    def change_max_step(self, max_step) -> bool:
+        """Another longest step from the next step on (a stage of the run, PhysicsSolver.set_time_step); min_step keeps
+        its fraction of it. Adaptive steps go on from their proposal. Without adaptivity the next step is the new one;
+        True: it is too long for BDF2 after the last step (RATIO_LIMIT), so the caller restarts (mark_restart and its
+        own history)."""
+        if self._pending is not None:
+            raise RuntimeError(f'{self.label}: change_max_step with a proposed step pending')
+        if not (math.isfinite(max_step) and max_step > 0.0):
+            raise ValueError(f'{self.label}: StepController needs a finite max_step > 0, got {max_step}')
+        self.min_step *= max_step / self.max_step
+        self.max_step = float(max_step)
+        if self.initial_step is not None:
+            self.initial_step = min(self.initial_step, self.max_step)
+        if self._next is not None:
+            self._next = min(self._next, self.max_step) if self.adaptive else self.max_step
+        return not self.adaptive and self.scheme == 'bdf2' and bdf_history(self.max_step, self.previous_step) is None
 
     @property
     def restart(self) -> bool:

@@ -159,7 +159,7 @@ class CurieTemperatureWriter:
         self.target = target
         self.every = int(every)
         self.after_source_step = bool(after_source_step)
-        self.initial_transfer = True   # runner._initial_transfers: the built values hold at T_ref, not at the start T
+        self.initial_transfer = True   # runner.start: the built values hold at T_ref, not at the start T
         self.source_fields = frozenset({(source, TEMPERATURE_FIELD)})
         host_mask = np.asarray(to_host(mask), dtype=bool).reshape(-1) if mask is not None else None
         curie = np.asarray(to_host(materials.device_array(CURIE_TEMPERATURE)), dtype=np.float64).reshape(-1)

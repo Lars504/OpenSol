@@ -357,6 +357,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
 
     coordinate_grids = ('cartesian',)
     long_step = ONE_LONG_STEP
+    variable_time_step = True
 
     def __init__(self, domain, theory='euler_bernoulli', rotary_inertia=True, stepping=False,
                  time_integration='newmark', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,
@@ -473,6 +474,14 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
 
     def state(self) -> dict:
         return {}
+
+    def solve_start(self, t) -> None:
+        """quasi_static: the static solve of the loads at t."""
+        if self.stepping and not self.dynamic:
+            if self._dirty:
+                self._assemble()
+            self._static_solve(float(t))
+            self._solved = True
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Stationary (dt None / inf or not stepping): the static solve of the loads at t; time_dependent: one step to

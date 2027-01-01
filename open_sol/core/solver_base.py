@@ -94,6 +94,7 @@ class PhysicsSolver(ABC):
     # ONE_LONG_STEP / SUB_STEPS of a solver whose step(t, dt) is valid above dt_limit(); None: it is not (an explicit
     # scheme at its stability limit), so the runner refuses every * dt_sync > dt_limit
     long_step: str | None = None
+    solved_start: float | None = None   # start_is_solved
 
     @abstractmethod
     def prepare(self, domain) -> None:
@@ -110,6 +111,34 @@ class PhysicsSolver(ABC):
     @abstractmethod
     def state(self) -> dict:
         ...
+
+    def solve_start(self, t) -> None:
+        """Time-stepping solvers (dt_limit finite): make the state a run from time t starts from, when the first step
+        would compute it, so state() shows it before; no step, no probe sample (MultiphysicsRunner.start). The first
+        step(t, dt) then starts from it. Nothing to do where state() holds the initial state since finalize."""
+
+    # callback(t) after every accepted step between t and t + dt of a step(t, dt) that splits it (not after the last
+    # one), with state() and the fields at t: model.run_extremes. None: nobody listens
+    on_accepted_step = None
+
+    # --- stages of a time-dependent run (MultiphysicsRunner.change_step) ---
+    variable_time_step = False   # True: set_time_step works at any time of a run, and step(t, dt) at any dt
+
+    def time_step_refusal(self) -> str:
+        """Why the time step cannot change during the run ('' : it can); once built."""
+        return '' if self.variable_time_step else 'its time step is fixed by its mesh and scheme'
+
+    def set_time_step(self, time_step) -> None:
+        """The longest step [s] from now on (dt_limit); a factor kept for the old one may go, the history stays. A
+        solver that keeps more of its time step than the attribute overrides this."""
+        self.time_step = float(time_step)
+
+    def start_is_solved(self, t, dt) -> bool:
+        """For a quasi-static solver without a dirty check (`solves_every_step`), first thing in step(t, dt): True once
+        for the first time step of a run whose start solved this t already (MultiphysicsRunner.start sets solved_start),
+        a step that would only repeat that solve and its probe sample."""
+        solved, self.solved_start = self.solved_start, None
+        return solved is not None and solved == t and dt is not None and math.isfinite(dt)
 
     def inject_source(self, name: str, array) -> None:
         raise NotImplementedError(

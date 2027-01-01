@@ -113,9 +113,9 @@ from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
-from ...core.sub_steps import (FieldNotConverged, SubStepLoop, check_step_control, check_time_tolerance, controller_at,
-                               start_controller)
-from ...core.time_stepping import BDF_SCHEMES, StepController, bdf_coefficients
+from ...core.sub_steps import (FieldNotConverged, SubStepLoop, check_step_control, change_time_step,
+                               check_time_tolerance, controller_at, start_controller)
+from ...core.time_stepping import BDF_SCHEMES, StepController, bdf_coefficients, bdf_history
 from ...fem.assembly import assemble_edge_load, blocks_csr, element_basis_integrals, pattern_sum, scatter_local
 from ...fem.diffusion import window_face_edges
 from ...fem.dissection import expect_order, solved_rows
@@ -763,7 +763,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                              'time-step history): reset the solver first')
         dt = float(dt)
         if self.circuit is None:
-            self._accept(self._attempt(t + dt, dt, self._dt_previous if self._previous is not None else None))
+            self._accept(self._attempt(t + dt, dt, None if self._previous is None
+                                       else bdf_history(dt, self._dt_previous)))
         else:
             self._circuit_steps(t, t + dt)
         self._record_probes(t + dt)
@@ -797,6 +798,11 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
 
     def _sub_step_error(self, attempt, previous, order) -> float:
         return self.circuit.step_error(rtol=self.time_tolerance)
+
+    variable_time_step = True
+
+    def set_time_step(self, time_step) -> None:
+        change_time_step(self, time_step)
 
     def dt_limit(self) -> float:
         return self.time_step

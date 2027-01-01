@@ -71,6 +71,7 @@ from .schema import (EIGENFREQUENCY_STUDY, ELECTROSTATIC_PULL_IN_STUDY, FREQUENC
                      STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, known_physics,
                      resolved_solvers, solver_backend, solver_grid)
 from .time_estimate import BUILD_OWNER_PREFIX, estimation_runs, parameter_study_runs, study_counts
+from .time_stages import common_ticks, planned_steps, stage_rows
 
 # mesh kind -> its drop-down text ('Rectangular cells', ...)
 _MESH_KIND_LABELS = dict(next(param.choice_labels for param in MESH_PARAMS if param.name == 'kind'))
@@ -1842,7 +1843,7 @@ def physics_context(mesh, counts, backend, tolerance, study_summary, physics) ->
             if isinstance(values.get(name), (int, float)) and values[name] > 0:
                 context[key] = values[name]
         if 'dt' in context and 'duration' in context:
-            context['steps'] = int(math.ceil(context['duration'] / context['dt']))
+            context['steps'] = int(math.ceil(values.get('step_duration', context['duration']) / context['dt']))
     if tolerance is not None:
         context['tolerance'] = tolerance
     record = ((study_summary or {}).get('nonlinear_solve') or {}).get(physics) if isinstance(study_summary,
@@ -1921,8 +1922,12 @@ def _study_steps(spec, study_type, counts, run_time, registry):
     if name == TIME_DEPENDENT_STUDY:
         duration = values.get('duration')
         dt = run_time.dt_limit if run_time is not None else math.inf
-        ticks = (f'{int(round(duration / dt)):,} time steps of {dt:.4g} s' if duration and math.isfinite(dt) and dt > 0
-                 else f'{duration:.4g} s' if duration else '')
+        ticks = f'{duration:.4g} s' if duration else ''
+        stages = stage_rows(counts.values) if counts is not None else ()
+        if duration and math.isfinite(dt) and dt > 0:
+            steps = planned_steps(counts.values, dt, common_ticks(spec))
+            ticks = (f'{steps:,} time steps in {len(stages)} stages' if stages
+                     else f'{steps:,} time steps of {dt:.4g} s')
         return [('Time loop', ticks,
                  'Runs in chunks of about 0.1 s of real time. In each time step the couplings apply, every physics '
                  'advances (a physics with "every n" on every n-th step; steady-state physics re-solve when their '

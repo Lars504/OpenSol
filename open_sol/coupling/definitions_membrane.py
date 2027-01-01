@@ -57,8 +57,10 @@ def _create_tension(ctx, coupling_spec, values, every):
     terms = [CouplingTerm(coupling_spec.source, stress, coupling_spec.target, slot,
                           ScaledStress(thickness, coupling_spec.name), every=1, name=f'{coupling_spec.name}.{slot}')
              for stress, slot in STRESS_TO_TENSION]
-    return CouplingGroup(terms, every=every, name=coupling_spec.name,
-                         after_source_step=after_source_step(ctx, coupling_spec, every))
+    group = CouplingGroup(terms, every=every, name=coupling_spec.name,
+                          after_source_step=after_source_step(ctx, coupling_spec, every))
+    group.initial_transfer = True   # runner.start: a membrane that steps in time takes its tension before it starts
+    return group
 
 
 def _writes_tension(vctx, coupling_spec):

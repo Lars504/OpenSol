@@ -152,14 +152,14 @@ class CircuitDrive:
             solution = None if chord is None else core._chord_solve(chord, column.ravel())
             if solution is None:
                 solution, chord = core._linear_solve(values, core.newton_layout, core.pinned_unknowns.ravel(),
-                                                     column.ravel(), components)
+                                                     column.ravel(), components, core.unknown_scale(state))
             if not np.all(np.isfinite(solution)):
                 raise ContinuationFailed('the device response at the circuit terminals is not finite')
             solutions.append(np.asarray(solution, dtype=np.float64).reshape(core.n_cells, components))
         light = core.light
         if light is not None and light.solved:   # a laser: the photons answer to every column (light_emission header)
             _, row, column, diagonal = light.photon_system(state)
-            border, _ = core._photon_border(values, chord, column, row, diagonal)
+            border, _ = core._photon_border(state, values, chord, column, row, diagonal)
             solutions = [border.correct(solution.ravel())[0].reshape(core.n_cells, components)
                          for solution in solutions]
         self.rounds += 1

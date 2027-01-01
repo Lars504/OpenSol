@@ -280,6 +280,8 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         probe samples then belong to t + dt (the runner steps an every > 1 transient solver at its window's end, so
         that is the runner time)."""
         t = 0.0 if t is None else float(t)
+        if self.start_is_solved(t, dt):
+            return
         transient = (self.time_mode == 'transient' and dt is not None and math.isfinite(dt))
         solve_time_step = float(dt) if transient else math.inf
         if not solve_time_step > 0.0:
@@ -375,6 +377,8 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         """RerunSolver (reused sweep build): clear the probe series; the next run re-solves from the last field."""
         for probe in self.probes:
             probe.clear()
+
+    variable_time_step = True
 
     def dt_limit(self) -> float:
         return self.time_step if self.time_mode == 'transient' else math.inf

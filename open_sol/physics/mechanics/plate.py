@@ -179,6 +179,7 @@ class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
     """MITC3 Reissner-Mindlin plate on the window elements with youngs_modulus > 0 (module header)."""
 
     long_step = ONE_LONG_STEP
+    variable_time_step = True
     response_components, response_forces, response_displacements = COMPONENTS, {'F_z': 0}, {'w': 0}
 
     def __init__(self, domain, thickness=1e-3, shear_correction=5.0 / 6.0, target_frequency=0.0, stepping=False,
@@ -286,6 +287,14 @@ class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
             self.layers.inject(self._label(), array)
             return
         self._coupled.inject(self._label(), name, array)
+
+    def solve_start(self, t) -> None:
+        """quasi_static: the static solve of the loads at t (a fluid film starts as it is)."""
+        if self.stepping and not self.dynamic and self.film is None:
+            if self._dirty:
+                self._assemble()
+            self._static_solve(float(t))
+            self._solved = True
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Stationary (dt None / inf or not stepping): the static solve of the loads at t; time_dependent: one step to

@@ -12,6 +12,7 @@ from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
 from ...model.definition_helpers import numpy_calls, plain_number
 from ...model.expressions import is_identifier
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.time_stages import step_duration
 from .machine_outputs import (ALIGNMENTS, CONNECTIONS, DQ_MIN_PHASES, MachineOutputs, allowed_pole_pairs,
                               no_fundamental_text, output_names, parse_phases, record_columns, series_names)
 from .periodic import PERIODIC_FEATURE
@@ -179,7 +180,7 @@ def _memory_estimate(values, n_selected_cells, mesh, context):
         phases = len(parse_phases(values.get('phases', '')))
     except ValueError:
         return MemoryEstimate()
-    duration = plain_number(context.spec.study.settings.get('duration'), context.parameters)
+    duration = step_duration(context.spec, context.registry, context.parameters)
     time_step = plain_number(context.physics_spec.settings.get('time_step'), context.parameters)
     steps = (math.ceil(duration / time_step) if duration and time_step and duration > 0.0 and time_step > 0.0
              else _UNKNOWN_STEPS)

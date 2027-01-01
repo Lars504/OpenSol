@@ -13,6 +13,7 @@ from ..core.model_check import model_check_of
 from ..core.solver_base import ResultNotApplicable, ResultNotSolved, drop_attributes
 from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, derived_names, is_curve_source, result_value, split_key
 from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export
+from .exceeded_level import FEW_CELLS, AllowedPart, few_cells_text
 from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar
 from .field_access import DISPLAY_MAX_PIXELS, cut_plane, sharp_corner_text
 from .field_access_tensor import LineAccess, MappedAccess, TensorAccess
@@ -269,13 +270,26 @@ class Session:
         self._window_transfers = {}         # (source mesh, target mesh) -> window-to-window interpolating GridTransfer
         # {(mesh, physics, field): window array} while shared_field_reads is active (None: every read renders afresh)
         self._field_reads = None
+        self.run_extremes = None   # run_extremes.RunExtremes of the last time-dependent run (over_time values)
+        self._time_within_step = None   # at_time
         # {(mesh, renderer id, component): (renderer, plane source)} while shared_plane_reads is active
         self._plane_reads = None
 
     @property
     def time(self) -> float:
         self._require_open()
-        return float(self.runner.t)
+        root = self._parent or self
+        return float(self.runner.t) if root._time_within_step is None else root._time_within_step
+
+    @contextmanager
+    def at_time(self, time):
+        """Within the block `time` [s] is the session's (t of the derived values): a state between two ticks."""
+        root = self._parent or self
+        before, root._time_within_step = root._time_within_step, float(time)
+        try:
+            yield
+        finally:
+            root._time_within_step = before
 
     def close(self):
         """Release the GPU data (solvers, runner, couplings, feature objects, renderers, build caches) without
@@ -338,8 +352,7 @@ class Session:
         root.reruns += 1
         root.snapshots.clear()   # in place: mesh views share the list
         root.live_selections.clear()
-        root.runner.t, root.runner.tick = 0.0, 0
-        root.runner.solved.clear()
+        root.runner.rewind()
         for solver in root.runner.physics.values():
             solver.reset_records()
         if root.runner.switching is not None:
@@ -798,11 +811,12 @@ class Session:
         return plain_scalars(result)
 
     # ---- derived values ----
-    def evaluate(self, expression, selection=(), operation='mean', point='', earlier=None) -> float:
+    def evaluate(self, expression, selection=(), operation='mean', point='', earlier=None, allowed=None) -> float:
         """Reduce an expression of parameters, x, y (3D: z), t, scalar outputs, output fields and `earlier` {derived
         value name: number} over the window (or a domain selection): 'mean' (area-weighted), 'max', 'min', 'integral'
-        (sum of value * cell area), 'mode_volume' (integral / max, or / the value at point) or 'at' (the cell holding
-        point object `point`); 3D models: over the window volume; a model with an axisymmetric solver: over ring
+        (sum of value * cell area), 'mode_volume' (integral / max, or / the value at point), 'at' (the cell holding
+        point object `point`) or 'exceeded_level' (the smallest level exceeded over at most `allowed`, an
+        exceeded_level.AllowedPart); 3D models: over the window volume; a model with an axisymmetric solver: over ring
         volumes ring_angle r_c dx dy (2 pi, pi at an azimuthal order m != 0: the angle of the physics whose fields it
         reads, ValueError for orders that weigh differently, _ring_angle); polar / spherical: over the core.metric
         sector areas / shell volumes. Every operation but 'at' covers the unfolded selection: the drawn part plus its
@@ -817,25 +831,54 @@ class Session:
         if operation not in FIELD_DERIVED_OPERATIONS:
             raise ValueError(f"unknown operation {operation!r} for fields; valid: "
                              f"{', '.join(FIELD_DERIVED_OPERATIONS)}")
+        if (operation == 'exceeded_level') != (allowed is not None):
+            raise ValueError("operation 'exceeded_level', and no other, needs the allowed part (AllowedPart)")
         compiled = compile_expression(expression)
         view = self._evaluation_view(compiled.names)
         if view is not self:
-            return view.evaluate(expression, selection, operation, point, earlier)
-        return self.access.evaluate(compiled, selection, operation, point, earlier)
+            return view.evaluate(expression, selection, operation, point, earlier, allowed)
+        return self.access.evaluate(compiled, selection, operation, point, earlier, allowed)
 
-    def derived_value(self, derived, fetch=None, earlier=None, curves=None) -> float:
+    def extreme_position(self, expression):
+        """[x, y(, z)] [m] of the sample that held the last evaluate(expression, operation='max' | 'min')."""
+        return self._evaluation_view(compile_expression(expression).names).access.extreme_position()
+
+    def _allowed_part(self, derived) -> AllowedPart:
+        """The AllowedPart of a derived value of operation 'exceeded_level'."""
+        size, fraction = (None if raw is None else evaluate_scalar(raw, self.parameters)
+                          for raw in (derived.exceeded_size, derived.exceeded_fraction))
+        if (size is None) == (fraction is None):
+            raise ValueError("operation 'exceeded_level' needs exceeded_size or exceeded_fraction, one of them")
+        if not (size > 0.0 if fraction is None else 0.0 < fraction < 1.0):
+            raise ValueError('exceeded_size must be > 0 and exceeded_fraction in (0, 1), got '
+                             f'{size if fraction is None else fraction:g}')
+        return AllowedPart(size, fraction)
+
+    def derived_value(self, derived, fetch=None, earlier=None, curves=None, at_this_state=False) -> float:
         """Value of a DerivedValueSpec: evaluate() over its selection, or its source (a feature result, or a derived
         curve built from them) reduced by analytic.result_value; fetch('physics.feature') -> result dict (default
         feature_result); earlier: {name: value} of the derived values listed before it (expression names); curves:
         {name: DerivedCurveSpec} of curve sources (default the spec's). Operation 'expression' (source None): one
-        float64 number of parameters, scalar outputs, t and earlier."""
+        float64 number of parameters, scalar outputs, t and earlier. With over_time the extreme of the last run so far
+        (run_extremes), at_this_state: the value of the state held now."""
         earlier = earlier or {}
+        if derived.over_time and derived.source is None and not at_this_state:
+            self._require_open()
+            if self.run_extremes is None:
+                raise ValueError('over_time: no time-dependent run has followed this value')
+            return self.run_extremes.value(derived)
         if derived.source is None and derived.operation == GLOBAL_DERIVED_OPERATION:
             self._require_open()
             names = compile_expression(derived.expression).names
             return evaluate_scalar(derived.expression, self._plain_namespace(names, earlier))
         if derived.source is None:
-            value = self.evaluate(derived.expression, derived.selection, derived.operation, derived.point, earlier)
+            allowed = self._allowed_part(derived) if derived.operation == 'exceeded_level' else None
+            value = self.evaluate(derived.expression, derived.selection, derived.operation, derived.point, earlier,
+                                  allowed)
+            if allowed is not None:
+                cells = self._evaluation_view(compile_expression(derived.expression).names).access.level_cells
+                if cells < FEW_CELLS:
+                    self.derived_warning(derived.name)(few_cells_text(cells))
             unbounded = (self.mode_volume_problem(derived.expression)
                          if derived.operation == 'mode_volume' and not derived.point else None)
             if unbounded:

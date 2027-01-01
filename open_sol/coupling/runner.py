@@ -96,9 +96,11 @@ class MultiphysicsRunner:
         self._after_trailing = ()
         self._covered_tick = {}   # trailing solver name -> tick its last step reached
         self._hand_off = None   # the uncoupled stride-1 solvers of advance_uncoupled, None = tick loop
-        self._initial_couplings = ()   # couplings with initial_transfer: transferred once before tick 0 of a run
+        self._start_couplings = ()   # _start_transfer entries: transferred once before tick 0 of a run (start)
+        self._started = False         # start() ran for a run that has not ticked yet
         self.switching = None   # threshold_switch.ThresholdSwitching of a time run with switches: it runs the ticks
         self.prepare_warnings = []
+        self._own_steps = {}   # physics name -> its dt_limit as built, while change_step has put others in place
         self.long_step_warnings = {}   # physics name -> its part of prepare_warnings the builder reports (_long_steps)
 
     def add(self, name: str, solver, every: int = 1):
@@ -197,8 +199,7 @@ class MultiphysicsRunner:
             for coupling, after in zip(self.couplings, follows) if not after)
         self._after_trailing = tuple((coupling, int(coupling.every))
                                      for coupling, after in zip(self.couplings, follows) if after)
-        self._initial_couplings = tuple(coupling for coupling in self.couplings
-                                        if getattr(coupling, 'initial_transfer', False))
+        self._start_couplings = tuple(filter(None, map(self._start_transfer, self.couplings)))
         # solvers all at stride 1, no coupling and no trailing solver (time updates and dynamic materials are couplings
         # too): no per-tick work besides their steps, so advance_uncoupled lets each solver with advance_ticks take
         # whole chunks (the same ticks and clock); only worth it with at least one such solver
@@ -313,6 +314,50 @@ class MultiphysicsRunner:
             return self._dt_sync
         return min((float(s.dt_limit()) for s in self.physics.values()), default=math.inf)
 
+    # --- steps of another length (the stages of a time-dependent study) ---
+    def step_change_refusal(self) -> str:
+        """Why change_step cannot run ('' : it can): the first time-stepping physics whose step is fixed."""
+        for name, solver in self.physics.items():
+            if math.isfinite(solver.dt_limit()):
+                reason = solver.time_step_refusal()
+                if reason:
+                    return f"physics '{name}' cannot change its time step during a run: {reason}"
+        return ''
+
+    @property
+    def common_ticks(self) -> int:
+        """Ticks after which every physics and coupling is due again: the ends of a stage lie on multiples of it."""
+        return math.lcm(1, *self.strides.values(), *(int(coupling.every) for coupling in self.couplings))
+
+    def change_step(self, dt_sync=None) -> None:
+        """Steps of dt_sync [s] from now on: the dt_limit of every time-stepping physics scales with it, so the strides,
+        the order and the ratio of two physics stay. Only at a multiple of common_ticks (no window is half full there)
+        and where step_change_refusal is ''. None: back to the steps the physics were built with, after flush()."""
+        if not self._prepared:
+            self.prepare()
+        own = self._own_steps or {name: float(solver.dt_limit()) for name, solver in self.physics.items()
+                                  if math.isfinite(solver.dt_limit())}
+        built = min(own.values(), default=math.inf)
+        back = dt_sync is None
+        dt_sync = built if back else float(dt_sync)
+        if not (math.isfinite(dt_sync) and dt_sync > 0.0):
+            raise ValueError(f'change_step needs a finite time step > 0, got {dt_sync}')
+        if dt_sync == self._dt_sync:
+            return
+        refusal = self.step_change_refusal()
+        if refusal:
+            raise ValueError(refusal)
+        if self.tick % self.common_ticks and not back:
+            raise RuntimeError(f'the time step changes at tick {self.tick}, inside a window of {self.common_ticks} '
+                               'ticks (every of the physics and couplings)')
+        for name, step in own.items():
+            self.physics[name].set_time_step(dt_sync * (step / built))
+        self._own_steps = {} if dt_sync == built else own
+        self._dt_sync = dt_sync
+        self._schedule = tuple((solver, stride, stride * dt_sync) for solver, stride, _ in self._schedule)
+        # a solver whose dt_limit has another bound beside its time_step must take longer steps in parts
+        self._long_steps({name: float(solver.dt_limit()) for name, solver in self.physics.items()}, dt_sync)
+
     def advance(self, n_ticks: int, t_end: float = None, until=None) -> int:
         """Run up to n_ticks whole ticks (stopping once t >= t_end - dt_sync/2, or after the first tick at which
         until(), a host-only test, is True); returns ticks run."""
@@ -323,8 +368,10 @@ class MultiphysicsRunner:
             raise ValueError("nothing steps in time (every physics has an infinite dt_limit); "
                              "use a stationary study")
         stop_time = math.inf if t_end is None else t_end - 0.5 * dt_sync
-        if self.tick == 0 and self._initial_couplings and n_ticks > 0 and self.t < stop_time:
-            self._initial_transfers()   # a run starts (fresh, or after a clock reset): before any solver steps
+        if n_ticks > 0 and self.t < stop_time:
+            if self.tick == 0 and self._start_couplings and not self._started:
+                self.start()   # a run starts (fresh, or after a clock reset): before any solver steps
+            self._started = False
         # the same ticks as the loop below: t += dt_sync per tick
         if self._hand_off is not None and until is None and self.switching is None:
             return self.advance_uncoupled(self._hand_off, n_ticks, dt_sync, stop_time)
@@ -425,25 +472,109 @@ class MultiphysicsRunner:
         self.tick += n_done
         return n_done
 
-    def _initial_transfers(self):
-        """Before tick 0 of a run: each coupling with initial_transfer (coupling order) transfers its sources' state at
-        the start time, so its target's initial state and first step already see it (a staggered coupling otherwise
-        transfers only after tick 0's steps). A quasi-static source (dt_limit inf) is solved there first, step(t, inf)
-        once per run start (one more probe sample at t, as a stationary iteration's); a transient source is read as it
-        stands, its initial condition (never stepped: step(t, inf) is a steady solve for some, e.g. heat). The
-        coupling's own targets are not solved: they start from the transferred value. One-way: nothing flows back
-        before tick 0 (a coupling from the target, e.g. Joule / Peltier heat, transfers after tick 0's steps)."""
-        ready = set()   # sources already at their start state
-        for coupling in self._initial_couplings:
-            targets = {term.target for term in getattr(coupling, 'terms', (coupling,)) if hasattr(term, 'target')}
-            for name in sorted({physics for physics, _ in coupling.source_fields} - targets - ready):
-                solver = self.physics[name]
-                if not math.isfinite(solver.dt_limit()):
-                    with run_times.work(name):
-                        solver.step(self.t, math.inf)
-                ready.add(name)
-            with coupling_span(coupling):
-                coupling.apply_now(self.physics)
+    def start(self, show=False) -> list:
+        """Before tick 0 of a run: the state it starts from. Each physics in the order of what it reads (_start_order):
+        a quasi-static one (dt_limit inf) solves at the start time, step(t, inf), which is its solve of tick 0 as well
+        (its probes hold one sample at t, more only where a loop solves it again), a transient one makes its initial
+        state (PhysicsSolver.solve_start; never step(t, inf), a steady solve for some), but only where a start transfer
+        reads it or `show` asks for every state (a snapshot at the start); then the start transfers that now have all
+        they read (_start_transfer: a staggered coupling otherwise transfers only after tick 0's steps). Nothing else
+        flows back before tick 0 (Joule or Peltier heat into a transient heat physics arrives after tick 0's steps).
+        Physics that read each other: one pass; the one that starts first reads the other as it was built, the run
+        closes the loop over its first steps.
+        Returns messages about such loops."""
+        self._started = True
+        entries = self._start_couplings
+        read = frozenset().union(*(sources for _, _, sources, _ in entries))
+        done, waiting, late, messages = set(), list(entries), {}, []
+        for name in self._start_order(entries):
+            if show or name in read:
+                self._solve_start(name)
+            done.add(name)
+            held = []
+            for entry in waiting:
+                coupling, transfer, sources, targets = entry
+                if not sources <= done:
+                    held.append(entry)
+                    continue
+                with coupling_span(coupling):
+                    transfer(self.physics)
+                behind = sorted(targets & done - sources)
+                if behind:
+                    late.setdefault(tuple(behind), []).append(coupling_label(coupling))
+            waiting = held
+        for names, labels in late.items():
+            for name in names:   # quasi-static: solved again at tick 0 anyway, from the same inputs
+                if (show or name in read) and not math.isfinite(self.physics[name].dt_limit()):
+                    self._solve_start(name)
+            messages.append(f"{', '.join(names)} and what {'they read' if len(names) > 1 else 'it reads'} through "
+                            f"{', '.join(labels)} depend on each other: the start state is one pass through this loop, "
+                            'not its solution; the first steps of the run close it')
+        return messages
+
+    def _solve_start(self, name) -> None:
+        solver = self.physics[name]
+        with run_times.work(name):
+            if not math.isfinite(solver.dt_limit()):
+                solver.step(self.t, math.inf)
+                self.solved.add(name)
+                if getattr(solver, 'solves_every_step', False):
+                    solver.solved_start = self.t
+            else:
+                getattr(solver, 'solve_start', lambda t: None)(self.t)
+
+    def _start_transfer(self, coupling):
+        """(coupling, transfer(physics), sources, targets) of a coupling that start() transfers, None for the others.
+        Transferred: initial_transfer couplings (also the contributors of a SlotSum that have it), and into quasi-static
+        physics everything that is known before the first step, i.e. no loss averaged over the steps of a source
+        (LOSS_FIELDS): their state at the start follows from it. sources: the physics it reads, without its targets."""
+        def known(part):
+            return not any(field in LOSS_FIELDS and math.isfinite(self.physics[name].dt_limit())
+                           for name, field in part.source_fields)
+
+        targets = self._start_targets(coupling)
+        quasi_static = bool(targets) and not any(math.isfinite(self.physics[name].dt_limit()) for name in targets)
+        reads = coupling.source_fields
+        if isinstance(coupling, SlotSum):
+            terms = [term for term in coupling.contributors
+                     if coupling.writes_index or term.initial_transfer or (quasi_static and known(term))]
+            reads = frozenset().union(*(term.source_fields for term in terms))
+
+            def transfer(physics):
+                coupling.apply_terms(physics, terms)
+        elif getattr(coupling, 'initial_transfer', False) or (quasi_static and known(coupling)):
+            # a material update that holds the value of this state already (since the build) writes nothing
+            transfer = coupling.apply if hasattr(coupling, 'start_targets') else coupling.apply_now
+        else:
+            return None
+        sources = frozenset(name for name, _ in reads) - targets
+        return (coupling, transfer, sources, targets) if sources else None
+
+    def _start_targets(self, coupling) -> frozenset:
+        """The physics a coupling writes to; of a material update (start_targets) those that read its arrays."""
+        find = getattr(coupling, 'start_targets', None)
+        if find is not None:
+            return find(self.physics)
+        return frozenset(term.target for term in getattr(coupling, 'terms', (coupling,)) if hasattr(term, 'target'))
+
+    def _start_order(self, entries) -> list:
+        """The physics in attachment order, each after the ones its start transfers read; in a loop of them the first
+        attached one goes first."""
+        ahead = {name: set() for name in self.physics}   # everything that has to start before it, indirectly too
+        for _, _, sources, targets in entries:
+            for name in targets:
+                ahead[name] |= sources
+        for middle in self.physics:
+            for before in ahead.values():
+                if middle in before:
+                    before |= ahead[middle]
+        order, left = [], list(self.physics)
+        while left:
+            name = next(name for name in left
+                        if all(name in ahead[other] for other in ahead[name] & set(left) - {name}))
+            order.append(name)
+            left.remove(name)
+        return order
 
     @staticmethod
     def _step_ticks(solvers, n_ticks, t, dt, stop_time):
@@ -503,6 +634,11 @@ class MultiphysicsRunner:
             with coupling_span(coupling):
                 coupling.flush(self.physics)
 
+    def rewind(self):
+        """The clock back to 0 for a rerun of a kept build (the solvers reset their own records)."""
+        self.t, self.tick, self._started = 0.0, 0, False
+        self.solved.clear()
+
     def clear(self):
         """Drop every solver, stride, coupling and the cached schedule (e.g. when a Session closes)."""
         self.physics.clear()
@@ -514,7 +650,7 @@ class MultiphysicsRunner:
         self._after_trailing = ()
         self._covered_tick.clear()
         self._hand_off = None
-        self._initial_couplings = ()
+        self._start_couplings = ()
         self.switching = None
         self._prepared = False
         self._dt_sync = math.inf

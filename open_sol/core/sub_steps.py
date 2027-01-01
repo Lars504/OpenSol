@@ -95,6 +95,20 @@ def start_controller(t, circuit, scheme, time_step, adaptive, label) -> StepCont
     return controller
 
 
+def change_time_step(solver, time_step) -> None:
+    """PhysicsSolver.set_time_step of a solver with the sub-step loop: its time_step, and the kept controller
+    (solver._controller) goes on with it, restarted where the step grows too much for its history."""
+    solver.time_step = float(time_step)
+    controller, circuit = solver._controller, solver.circuit
+    if controller is None:
+        return
+    longest = (solver.time_step if circuit is None
+               else circuit.system.capped_step(solver.time_step, ladder=solver.adaptive_time_step))
+    if controller.change_max_step(longest) and not controller.restart:
+        controller.mark_restart()
+        solver._sub_step_restarted()
+
+
 class SubStepLoop:
     """Mixin of the sub-step loop (module header). The solver provides `circuit` (FieldCircuit or None),
     `time_scheme`, `adaptive_time_step`, `time_tolerance`, `_label()`, `_attempt(time, dt, previous, coefficients)`,
@@ -103,6 +117,7 @@ class SubStepLoop:
     other hooks have defaults."""
 
     RESTART_AFTER_FIRST = True   # an unjudged adaptive step is followed by a restart
+    on_accepted_step = None      # PhysicsSolver.on_accepted_step
 
     @property
     def long_step(self) -> str:
@@ -224,6 +239,8 @@ class SubStepLoop:
             if (flipped or (unjudged and adaptive and self.RESTART_AFTER_FIRST)) and not controller.restart:
                 controller.mark_restart()
             self._sub_step_accepted(attempt, controller.restart)
+            if self.on_accepted_step is not None and t_end - controller.t > tolerance:
+                self.on_accepted_step(controller.t)
             event_times = []
             retakes = 0
             last_failure = ''

@@ -450,6 +450,9 @@ class DerivedValueSpec:
     degree: int = 1                                # polyfit: polynomial degree; peak fits: number of lines
     point: str = ''                                # field operations 'at' / 'mode_volume': point object ('' = none)
     by: str = ''                                   # 'at_max' / 'at_min': the expression that chooses the sample
+    over_time: str = ''                            # no source: 'max' / 'min' over every step of a time_dependent run
+    exceeded_size: float | int | str | None = None        # 'exceeded_level': allowed m^2 (3D, axisymmetric m^3)
+    exceeded_fraction: float | int | str | None = None    # ... or allowed fraction of the selection
 
 
 @dataclass
@@ -1178,6 +1181,8 @@ class ModelSpec:
             derived.reference = _rename_value(derived.reference, rename)
             derived.window = _rename_value(derived.window, rename)
             derived.wavelength = _rename_value(derived.wavelength, rename)
+            derived.exceeded_size = _rename_value(derived.exceeded_size, rename)
+            derived.exceeded_fraction = _rename_value(derived.exceeded_fraction, rename)
         for curve in self.analytic_curves:
             curve.expression = _rename_value(curve.expression, item_rename(curve))
             curve.line = _rename_value(curve.line, rename)
@@ -1437,6 +1442,21 @@ def check_nested_specs(spec):
             check_nested_specs(item)
 
 
+# lists of entity names: one name alone stands for the list of it
+_ENTITY_LIST_FIELDS = {SelectionSpec: 'entities', MaterialSpec: 'selection', FeatureSpec: 'selection',
+                       DerivedValueSpec: 'selection'}
+
+
+def _set_entity_list(self, name, value):
+    if isinstance(value, str) and name == _ENTITY_LIST_FIELDS[type(self)]:
+        value = [value]
+    object.__setattr__(self, name, value)
+
+
+for _cls in _ENTITY_LIST_FIELDS:               # constructors assign their fields: this covers them too
+    _cls.__setattr__ = _set_entity_list
+
+
 _LIST_OR_NONE_FIELDS = {(MaterialSpec, 'dispersion'), (AppSpec, 'layout')}
 # Fields annotated str take only text, str | None also null (while the GUI has not chosen one); bool fields (switches
 # read by truthiness downstream: "false" would leave a feature on) only JSON true / false. The annotations are real
@@ -1472,6 +1492,8 @@ def _from_plain(cls, data, where):
             else:
                 kwargs[key] = _from_plain(child_cls, value, location)
             continue
+        if isinstance(value, str) and key == _ENTITY_LIST_FIELDS.get(cls):
+            value = [value]
         default_factory = known[key].default_factory
         if default_factory in (list, dict) and not isinstance(value, default_factory):
             raise ValueError(f'{location}: expected a {default_factory.__name__}, got {type(value).__name__}')

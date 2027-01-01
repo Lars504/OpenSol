@@ -42,7 +42,7 @@ def _create(ctx, coupling_spec, values, every):
     return CouplingTerm(coupling_spec.source, 'stress_xx', coupling_spec.target, RESISTIVITY_CHANGE_SLOT,
                         PiezoresistiveChange(coupling_spec.name, _rotation(values)), every=every,
                         name=coupling_spec.name, after_source_step=after_source_step(ctx, coupling_spec, every),
-                        also_reads=tuple((coupling_spec.source, name) for name in read))
+                        also_reads=tuple((coupling_spec.source, name) for name in read), initial_transfer=True)
 
 
 def _writes(vctx, coupling_spec):

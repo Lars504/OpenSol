@@ -40,6 +40,7 @@ from .definition_periodic import (PERIODIC_FEATURE, cut_contact, enabled_periodi
 from .expressions import is_identifier
 from .geometry import bounding_box, expand_entities, z_extent
 from .schema import FeatureType, Issue, Param, feature_path, resolve_values
+from .time_stages import step_duration
 
 FORCE_FEATURE = 'force_calculation'
 EVERY_PARAM = 'every_n_steps'
@@ -513,14 +514,14 @@ def _memory_estimate(values, n_selected_cells, mesh, context=None):
     """Host surface arrays of the body (per face: stress item, mesh face and body element int64, area and centre
     vectors float64; at most the faces of the selection's bounding box), built once from a fresh device body mask
     (build extra); with a context (a
-    time-stepped type's ForceSeries) also the per-step rows (at most twice the rows: the growing buffer, the study
-    duration / time_step / every_n_steps rows, _UNKNOWN_STEPS when either is no plain number)."""
+    time-stepped type's ForceSeries) also the per-step rows (at most twice the rows: the growing buffer, the study's
+    step_duration / time_step / every_n_steps rows, _UNKNOWN_STEPS when either is no plain number)."""
     dims, faces = _surface_faces(n_selected_cells, mesh)
     host_items = ((f'{FORCE_FEATURE} body surface (host)', (3 * INT64_BYTES + 2 * dims * FLOAT64_BYTES) * faces),)
     if context is not None:
         host_items += ((_RECORDS_ITEM, 2 * _ROW_COLUMNS * FLOAT64_BYTES * _recorded_steps(
-            values, context.spec.study.settings.get('duration'), context.physics_spec.settings.get('time_step'),
-            context.parameters)),)
+            values, step_duration(context.spec, context.registry, context.parameters),
+            context.physics_spec.settings.get('time_step'), context.parameters)),)
     return MemoryEstimate.from_items(build_extra=BOOL_BYTES * int(mesh.n_cells), host_items=host_items)
 
 

@@ -190,7 +190,7 @@ Shared by all types:
   needs no anchor when antiperiodic, still one when periodic.
 - An external field is refused in the A types, whose A holds the cut. The H types admit one that is its own image.
 - Refused at build in both orders: beside infinite elements (except magnetic_fields_transient_3d,
-  `periodic_layers = True`), beside thin layers / gaps / impedance boundaries on triangles, the coil
+  `periodic_layers = True`), beside thin layers / gaps / impedance boundaries on triangles, the 3D coil
   impedance matrix. Lifting one means wiring the solve numbering of both features through every load, matrix and
   prolongation of the solver.
 Per type:
@@ -721,6 +721,14 @@ Tetrahedra, Nedelec A types:
 - The scaled matrix is not symmetric when devices have different mirror factors: then the SPICE export writes
   export_note, never raises.
 - A planar `length` follows reused sweep builds (`ctx.follow_parameters`): a new resolved value read at build must too.
+- Windings, loss matrices, harmonic sums (`windings.py`, `harmonic_losses.py`): a new loss term of an AC solver must
+  also enter its `loss_forms` / `surface_loss_forms` and `loss_items`, else loss_balance and harmonic_losses miss it; a new
+  source of the field must enter `_foreign_sources`.
+- A solve with harmonic_losses publishes the fundamental, then `publish_losses` writes the period means over the loss
+  fields and `scalars` ends with the feature's. A new loss field or scalar needs both.
+- The bounds of harmonic_losses hold for resistor / inductor networks: what resonates or stores carrier energy
+  (displacement, superconductivity) stays refused.
+- iGSE and Bertotti densities from a waveform: `core_loss.waveform_densities` only, for the transient and the sum.
 
 ## Homogenized windings and cores (homogenization.py, transient_homogenization.py, foster_series.py)
 Formulas, and what is exact or approximated: the module headers.

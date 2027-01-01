@@ -257,12 +257,13 @@ def circuit_breakpoint_count(physics_spec, duration):
     return int(np.unique(np.concatenate(corners)).size) if corners else 0
 
 
-def circuit_substep_item(estimate, physics_spec, settings_values, duration):
+def circuit_substep_item(estimate, physics_spec, settings_values, duration, step_duration):
     """(TimeItem 'external circuit sub-steps' or None, not-estimated labels) of a transient physics' run-time
-    estimate (per-step items at dt_limit = time_step) with an enabled external_circuit: the steps beyond duration /
-    time_step, SUBSTEPS_PER_BREAKPOINT per source / switch corner (circuit_breakpoint_count) plus n duration /
-    time_step with the time_step divided by n for transmission lines (line_sub_steps), times ADAPTIVE_STEP_FACTOR_GUESS
-    with adaptive_time_step, each priced as one step of the estimate (core.time_estimate.per_step_ops); the switching
+    estimate (per-step items at dt_limit = time_step) with an enabled external_circuit (duration, step_duration:
+    TimeContext counts, for its corners and its steps): the steps beyond step_duration / time_step,
+    SUBSTEPS_PER_BREAKPOINT per source / switch corner (circuit_breakpoint_count) plus n step_duration / time_step with
+    the time_step divided by n for transmission lines (line_sub_steps), times ADAPTIVE_STEP_FACTOR_GUESS with
+    adaptive_time_step, each priced as one step of the estimate (core.time_estimate.per_step_ops); the switching
     events of D / S / M / Q / J, the landings on the arrivals of a line's echoes, retakes and the refactorisations per
     new c0 / dt (a linear model's factor is per run) stay not estimated. (None, ()) without an external circuit; the
     whole sub-step work not estimated when the duration (a study other than time_dependent) or the corners are
@@ -278,7 +279,7 @@ def circuit_substep_item(estimate, physics_spec, settings_values, duration):
     steps = SUBSTEPS_PER_BREAKPOINT * corners
     factor = line_sub_steps(_enabled_netlist(physics_spec), settings_values) * (
         ADAPTIVE_STEP_FACTOR_GUESS if settings_values.get(ADAPTIVE_TIME_STEP_SETTING) else 1.0)
-    steps += (factor - 1.0) * float(duration) / float(settings_values['time_step'])
+    steps += (factor - 1.0) * float(step_duration) / float(settings_values['time_step'])
     if steps <= 0.0:
         return None, (events,)
     return (te.TimeItem('external circuit sub-steps (breakpoint landings, adaptive steps)', 'step', steps, 'guess',

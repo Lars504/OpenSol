@@ -1333,7 +1333,8 @@ _PYROELECTRIC_HELP = (
     'Pyroelectric coefficient, component of P = p dT with dT = T - T_ref: the electric polarisation a temperature '
     'change adds to D = eps0 eps_dc E + P. Components in the model axes (axisymmetric: x is r, y is z; a 2D model has '
     'no effect of the out-of-plane one). dT comes from a heat physics (coupling heat_electric_pyroelectric; T_ref its '
-    'initial temperature) or a temperature_change feature; in a piezoelectric solid from the temperature change of its '
+    'initial temperature) or a temperature_change feature; in drift_diffusion from the lattice temperature and the '
+    'feature pyroelectric_polarization; in a piezoelectric solid from the temperature change of its '
     'thermal expansion. A coefficient depending on temperature is the mean (secant) value between T_ref and T. Which '
     'measured value: electrostatics and electric_currents_transient solve no strain, so give the value of the actual '
     'mounting: the constant-stress p^T (tables; primary plus secondary) for a free crystal, the constant-strain p^S '
@@ -1347,7 +1348,7 @@ _PYROELECTRIC_HELP = (
 
 def pyroelectric_params() -> tuple:
     """The material properties pyroelectric_x, _y, _z [C/(m^2 K)] (the same Params for every physics reading them:
-    electrostatics, electric_currents_transient, piezoelectric solids; registry rule)."""
+    electrostatics, electric_currents_transient, drift_diffusion, piezoelectric solids; registry rule)."""
     return tuple(optional_material_param(
         f'pyroelectric_{axis}', f'Pyroelectric coefficient along {axis}', 'C/(m^2 K)', (f'pyroelectric_{axis}',),
         help_text=_PYROELECTRIC_HELP,
@@ -2048,7 +2049,7 @@ def holds_azimuthal_order(physics_type) -> bool:
 
 # field derived-value operations that weight the (r, z) rings by ring_angle r_c (the field_access reductions; 'at',
 # 'max' and 'min' read values only): ring_angle_conflict applies to these
-RING_WEIGHTED_OPERATIONS = ('mean', 'integral', 'mode_volume')
+RING_WEIGHTED_OPERATIONS = ('mean', 'integral', 'mode_volume', 'exceeded_level')
 
 
 def ring_angle_conflict(ordered_angles, reads_fields, mesh_name) -> str:

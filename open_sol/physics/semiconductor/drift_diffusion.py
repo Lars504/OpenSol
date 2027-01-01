@@ -16,6 +16,8 @@ from ...core.model_check import STRICT
 from ...solvers.cudss_factor import CUDSS_REFUSALS, CudssAccuracyError
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, HOST_DIRECT_REFUSALS, HostDirectAccuracyError
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
+from ..potential.pyroelectric import PYROELECTRIC_ARRAYS
+from .bulk_traps import BULK_TRAPS
 from .carrier_models import (BAND_EDGES, CAUGHEY_THOMAS, CHYNOWETH, DOPING_MOBILITY_MODELS, IMPACT_MODELS,
                              VAN_OVERSTRAETEN, CarrierModels, CarrierStatistics, band_parameters, doping_mobility,
                              impact_coefficients, ionization_rate, saturation_factor, trap_tunneling_factor,
@@ -36,15 +38,24 @@ TRIGGER_FIELDS = ('trigger_n', 'trigger_p', 'trigger_pair')   # result fields of
 PERMITTIVITY_ARRAYS = ('eps_dc_xx', 'eps_dc_yy', 'eps_dc_zz')   # per face axis (tensor meshes: the first 2 in 2D)
 _SERIES_LIMIT = 1e-4              # |x| below which B(x) and B'(x) use their Taylor series
 _MIN_STEP_FRACTION = 1.0 / 64.0   # continuation step (fraction of the first one) below which a continuation fails
-_CARRIER_FLOOR = 1e-150           # scaled n, p floor of a Newton update (n exp(dn / n) never underflows to 0 / subnormal)
+_CARRIER_FLOOR = 1e-280           # scaled n, p floor of a Newton update (n exp(dn / n) never underflows to 0 / subnormal)
+# smallest scaled neutral minority density above which the Newton system keeps its absolute carrier unknowns; below (wide
+# gaps) they are solved as dn / n, dp / p: the round-off of the potential column (~1e-16) would else drown them
+_RELATIVE_CARRIERS = 1e-20
+_UNRESOLVED_BARRIER = 'the cells at a schottky_contact are thinner than its lowered barrier'
+_LOST_CURRENT = 'the current is below the round-off of the drift and diffusion parts that cancel in a contact'
+_CURRENT_ROUND_OFF = 1e-12        # of the gross current of a contact (contact_current_gross)
+_SMALLEST_SCALE = 1e10            # density scale [1/m^3] of a material without doping and with hardly any carriers
+_LARGEST_DENSITY_LOG = 65.0       # ln of 1.7e28 1/m^3: a barrier beyond the gap (refused) must not set the scale
 _UNIFORM_LOG_RATIO = 1e-12        # |band offset| below which a face counts as one material (round-off of node means)
 _THERMIONIC_MIN_STEP = 1e-6       # |theta step| [V_T] above which a thermionic_emission face is a heterointerface
 # surface_mobility (Lombardi) takes the normal field of the last converged state (lagged): solve re-solves until the
 # largest change of a face's mobility factor stays below the tolerance, at most this many times (then it raises)
 _SURFACE_MOBILITY_TOLERANCE = 1e-7
 _SURFACE_MOBILITY_RESOLVES = 40
-# lagged tunnelling terms re-solved in the same loop (Anderson-mixed, depth _LAGGED_MIXING_DEPTH): the Schottky face
-# factors until max |d ln factor| and the non-local band-to-band sources until max |d s| / max |s| settle below these
+# lagged tunnelling terms re-solved in the same loop (Anderson-mixed, depth _LAGGED_MIXING_DEPTH): the Schottky
+# thermionic-field factors until max |d ln factor| and the non-local band-to-band sources until max |d s| / max |s| settle
+# below these
 _SCHOTTKY_FACTOR_TOLERANCE = 1e-7
 _NONLOCAL_SOURCE_TOLERANCE = 1e-6
 _LAGGED_MIXING_DEPTH = 3
@@ -91,6 +102,10 @@ _TUNNELING_BLOCKS = tuple((side, row, column_side, column)
 # site's own n / p derivatives join the recombination site blocks; no new pattern entry)
 _TRAP_TUNNELING_BLOCKS = tuple((side, row, column_side, 0) for row in (1, 2) for side in (_LO, _HI)
                                for column_side in (_HI, _LO))
+# field-assisted release from bulk traps: the same field of a site, which changes the trapped charge and both captures;
+# per face d value_lo / d(u_hi, u_lo) on the rows u, n, p of the lower site and d value_hi / d(u_hi, u_lo) of the upper
+_FIELD_RELEASE_BLOCKS = tuple((side, row, column_side, 0) for row in (0, 1, 2) for side in (_LO, _HI)
+                              for column_side in (_HI, _LO))
 # element-based field generation (triangle meshes: drift_diffusion_fem): a source of a site depends on u, n, p of every
 # node of its elements; per face the neighbour columns (row lo of hi's u, n, p; row hi of lo's) of both continuity rows,
 # and the own u column as a site block (the own n / p derivatives join the recombination site blocks)
@@ -221,9 +236,8 @@ class DriftDiffusionCore:
         # balance as a bordered row of _newton (its photons go with the last accepted state); None: no light
         self.light = None
         self.geiger = None   # geiger.GeigerMode of a geiger_mode feature: evaluated on every solved state
-        # schottky_contact: contact index -> (barrier height [eV], A*_n, A*_p, image force (0 / 1), tunnelling mass m* /
-        # m_0 (nan: none), tunnelling length [m]) (set_schottky); their held cells, the per-carrier thermionic base
-        # coefficients (heterointerface faces first, then the Schottky faces from _schottky_offset), the lagged factor
+        # schottky_contact: contact index -> {option: number} (set_schottky; nan: none); their held cells, the per-carrier
+        # thermionic base coefficients (heterointerface faces first, then the Schottky faces from _schottky_offset), the lagged factor
         # evaluator (nonlocal_tunneling.SchottkyBarriers) and the lagged ln factors (2, faces), kept across set_inputs
         self.schottky_contacts = {}
         self.schottky_cells = None
@@ -271,10 +285,17 @@ class DriftDiffusionCore:
         # trap entry the occupation f and rate df/dt [1/s] of the last state (rate None: steady), and in a transient
         # stage trap_time = (c, h) beside time_term, df/dt = c f + h
         self.surface_features = []
+        self.pyroelectric_features = []   # (mask, reference temperature [K]) of pyroelectric_polarization
         self.surfaces = None
         self.mirror_faces = frozenset()
         self.trap_occupation = self.trap_rate = None
         self.trap_time = None
+        # light on the bulk traps: the factor of each surface feature's photon rates in the present equations (None:
+        # dark); hold_trap_filling: traps with a given initial filling keep it and capture nothing (the start solve of a
+        # transient, which goes on from there)
+        self.trap_light = None
+        self._trap_light_path = None   # its (start, end) along the ramp of a solve
+        self.hold_trap_filling = False
 
     @property
     def surface_recombination_features(self) -> list:
@@ -284,6 +305,25 @@ class DriftDiffusionCore:
     def interface_trap_features(self) -> list:
         return [feature for feature in self.surface_features if feature.kind == INTERFACE_TRAPS]
 
+    @property
+    def bulk_trap_features(self) -> list:
+        return [feature for feature in self.surface_features if feature.kind == BULK_TRAPS]
+
+    @property
+    def bulk_owners(self) -> np.ndarray:
+        """Whether each surface feature is a bulk_traps one (indexed by the entries' owner)."""
+        return np.array([feature.kind == BULK_TRAPS for feature in self.surface_features], dtype=bool)
+
+    def _trap_light_factors(self):
+        """Light factor per surface feature (the photon rates of bulk_traps), None without lit traps."""
+        if not any(feature.illuminated for feature in self.surface_features):
+            return None
+        return np.array([feature.light if feature.illuminated else 0.0 for feature in self.surface_features])
+
+    def apply_trap_light(self) -> None:
+        """The light factors of the features count in the equations now (a transient stage: no ramp)."""
+        self.trap_light = self._trap_light_factors()
+
     def add_surface_feature(self, kind, name, mask, outer, values) -> SurfaceFeature:
         """Register a surface_states.SurfaceFeature (applied by the next set_inputs; its values may be replaced)."""
         feature = SurfaceFeature(kind, name, np.asarray(mask, dtype=bool), bool(outer), dict(values))
@@ -292,7 +332,7 @@ class DriftDiffusionCore:
 
     @property
     def state_trap_time(self):
-        """(c, h) of the interface traps in the last state: (0, df/dt), None when steady."""
+        """(c, h) of the traps in the last state: (0, df/dt), None when steady."""
         return None if self.trap_rate is None else (0.0, self.trap_rate)
 
     def set_carrier_models(self, models) -> None:
@@ -349,6 +389,52 @@ class DriftDiffusionCore:
             self.bands['n_intrinsic'] = self.bands['n_intrinsic'] * np.exp(0.5 * (shift_n + shift_p))
         self.n_intrinsic = self.bands['n_intrinsic']
 
+    def _density_scale(self) -> float:
+        """Density [1/m^3] of the scaling: the largest doping, n_i or majority density of a Schottky contact, at least
+        _SMALLEST_SCALE (an undoped insulator; it only sets the size of the numbers)."""
+        densities = [np.max(self.donors), np.max(self.acceptors), np.max(self.n_intrinsic), _SMALLEST_SCALE]
+        for index, values in self.schottky_contacts.items():
+            if self.models.band_model != BAND_EDGES:   # refused by _schottky_equilibrium
+                break
+            member = self.contact_cells & (self.contact_index == index) & self.semiconductor
+            barrier = values['barrier'] / self.vt
+            electrons = np.log(self.bands['dos_n'][member]) - barrier
+            pairs = 2.0 * np.log(self.n_intrinsic[member])   # ln(n p)
+            densities += [math.exp(min(float(np.max(log, initial=-math.inf)), _LARGEST_DENSITY_LOG))
+                          for log in (electrons, pairs - electrons)]
+        return float(max(densities))
+
+    def _check_contact_densities(self) -> None:
+        """Run warning for ohmic contacts without carriers (an undoped wide-gap material): they inject nothing."""
+        empty = []
+        for index, name in enumerate(self.contact_names):
+            member = self.contact_cells & (self.contact_index == index)
+            if index in self.schottky_contacts or not np.any(member):
+                continue
+            if max(np.max(self.n_equilibrium[member]), np.max(self.p_equilibrium[member])) < 1.0:   # [1/m^3]
+                empty.append(name)
+        text = (f"{self.label()}: ohmic_contact {', '.join(empty)} holds less than one carrier per m^3 (undoped material "
+                'with a wide gap), so it takes carriers out but supplies none: for injection use a schottky_contact with '
+                'the barrier of the electrode, or dope the contact layer (an electrode that supplies as many carriers as '
+                'the material can carry)')
+        if empty and text not in self.runtime_warnings:
+            self.runtime_warnings.append(text)
+
+    def _pyroelectric_polarization(self, materials, axes):
+        """P = p (T - T_ref) (axes, cells / mesh elements) [C/m^2] of the pyroelectric features at the lattice temperature
+        (without a coupled one reference_temperature everywhere; a later feature takes shared cells), None without."""
+        columns = [materials.get(name) for name in PYROELECTRIC_ARRAYS[:axes]]
+        if not self.pyroelectric_features or all(column is None for column in columns):
+            return None
+        rise = np.zeros(next(column.size for column in columns if column is not None))
+        for mask, reference in self.pyroelectric_features:
+            rise[mask] = (self.reference_temperature if self.lattice_temperature is None
+                          else self.lattice_temperature[mask]) - reference
+        polarization = np.stack([np.zeros(rise.size) if column is None else column * rise for column in columns])
+        if not np.all(np.isfinite(polarization)):
+            raise ValueError(f'{self.label()}: the pyroelectric polarisation p (T - T_ref) is not finite in some cell')
+        return polarization
+
     def _checked_lattice_temperature(self, values, semiconductor):
         """The lattice temperature [K] of the cells / elements (float64), or None; ValueError unless finite and > 0 on
         the semiconductor, and with a feature that takes one uniform temperature."""
@@ -390,8 +476,7 @@ class DriftDiffusionCore:
         self.donors = np.where(semiconductor, self.donors, 0.0)
         self.acceptors = np.where(semiconductor, self.acceptors, 0.0)
         self.doping = self.donors - self.acceptors
-        self.scale = (float(max(np.max(self.donors), np.max(self.acceptors), np.max(self.n_intrinsic)))
-                      if self.held_scale is None else self.held_scale)
+        self.scale = self._density_scale() if self.held_scale is None else self.held_scale
         self._bound_density = (None if self.bound_charge is None
                                else self.bound_charge / (ELEMENTARY_CHARGE * self.scale * self.cell_area))
         self.statistics = CarrierStatistics(self.models, self.bands, self.donors, self.acceptors, semiconductor,
@@ -408,6 +493,15 @@ class DriftDiffusionCore:
         # converged relative to its own level, not to n_i (0 off the semiconductor)
         self.carrier_error_floor = np.stack([np.minimum(self.n_intrinsic, self.n_equilibrium),
                                              np.minimum(self.n_intrinsic, self.p_equilibrium)], axis=1) / self.scale
+        smallest = float(np.min(self.carrier_error_floor[semiconductor], initial=1.0))
+        if not smallest > 1e3 * _CARRIER_FLOOR:
+            raise ValueError(f'{self.label()}: a minority carrier density of {smallest * self.scale:.3g} 1/m^3 beside a '
+                             f'largest density of {self.scale:.3g} 1/m^3 is too small for the arithmetic (the gap is too '
+                             'wide for the temperature): raise n_intrinsic (with band_model band_edges: a smaller '
+                             'band_gap), which changes nothing as long as the carriers that matter come from contacts, '
+                             'doping, traps or light')
+        self.relative_carriers = smallest < _RELATIVE_CARRIERS
+        self._check_contact_densities()
         # SG band offsets per face where the bands vary (else None): electrons drift in u + theta_n + ln N_c (+ g_n),
         # holes in u - theta_p - ln N_v (- g_p), so a flat quasi-Fermi level carries no current (carrier_models header;
         # homojunction Boltzmann: +-ln(n_i,hi / n_i,lo))
@@ -434,6 +528,7 @@ class DriftDiffusionCore:
         self.newton_layout = (_COUPLED_LAYOUT + (_IMPACT_BLOCKS if self._impact is not None else ())
                               + (_TUNNELING_BLOCKS if self._tunneling is not None else ())
                               + (_TRAP_TUNNELING_BLOCKS if self._trap_tunneling is not None else ())
+                              + (_FIELD_RELEASE_BLOCKS if self._field_release() else ())
                               + (_ELEMENT_FIELD_BLOCKS if self._element_field is not None else ()))
         self.pinned = np.zeros((self.n_cells, COMPONENTS), dtype=bool)
         self.pinned[self.contact_cells, :] = True
@@ -452,6 +547,16 @@ class DriftDiffusionCore:
             self.light.prepare(self)
         self._inputs_ready = True
 
+    def _field_release(self) -> bool:
+        """Whether a bulk trap has field-assisted release (_FIELD_RELEASE_BLOCKS)."""
+        return self.surfaces is not None and self.surfaces.traps is not None and self.surfaces.traps.release is not None
+
+    def _feature_volumes(self, mask, values=None):
+        """Volume of the selected semiconductor (flat mask over cells / mesh elements) in every control volume, or the
+        integral of `values` (per cell / element) over it."""
+        selected = np.asarray(mask, dtype=bool) & self.semiconductor
+        return np.where(selected, self.cell_area if values is None else self.cell_area * values, 0.0)
+
     def _qr_grid(self, components):
         """(nx, ny) index grid of the cusolver_qr back end (geometries on a grid override it)."""
         raise ValueError(f"{self.label()}: back_end 'cusolver_qr' needs a tensor mesh; use 'auto' or 'scipy_splu'")
@@ -460,7 +565,7 @@ class DriftDiffusionCore:
 
     def solve(self):
         """Converge the state for the current inputs (_solve_state); with lagged terms (surface_mobility first, then the
-        Schottky image-force / thermionic-field factors and the non-local band-to-band sources) re-solve with the terms
+        Schottky thermionic-field factors and the non-local band-to-band sources) re-solve with the terms
         of each converged state until every term settles (_lagged_terms: its change over its tolerance < 1; RuntimeError
         after _SURFACE_MOBILITY_RESOLVES re-solves). A state outside the gain tables of `light` is refused. `geiger`
         follows the voltage ramp and evaluates the state."""
@@ -468,10 +573,25 @@ class DriftDiffusionCore:
             self.geiger.start(self)
         self._solve_state()
         self._settle_lagged_terms()
+        if self.relative_carriers and len(set(self.contact_voltages)) > 1:
+            self._check_contact_currents()
         if self.light is not None:
             self.light.check_density(self, self._state)
         if self.geiger is not None:
             self.geiger.finish(self)
+
+    def _check_contact_currents(self) -> None:
+        """Run warning when an insulator carries less current than the round-off of a contact's drift and diffusion parts,
+        which cancel almost completely where the contact holds many carriers."""
+        names = [name for index, name in enumerate(self.contact_names)
+                 if abs(sum(self.contact_currents(index))) < _CURRENT_ROUND_OFF * self.contact_current_gross(index)]
+        if not names or any(_LOST_CURRENT in text for text in self.runtime_warnings):
+            return
+        others = [name for name in self.contact_names if name not in names]
+        self.runtime_warnings.append(
+            f"{self.label()}: {_LOST_CURRENT} (contact {', '.join(names)}): its value is numerical noise there. "
+            + (f"Read it at {', '.join(others)}" if others else 'The fields and the trapped charge hold; the true current '
+               'is at most of this size'))
 
     def _settle_lagged_terms(self) -> None:
         """The re-solves of solve() with lagged terms (nothing without any)."""
@@ -526,7 +646,11 @@ class DriftDiffusionCore:
             raise RuntimeError(f'{self.label()}: set_inputs before solve')
         end_voltages = np.array(self.contact_voltages + self.gate_voltages, dtype=np.float64)
         end_generation = self.generation
+        light = self._trap_light_factors()
         if self._converged is not None:
+            if light is not None:   # a state kept from a run without this light was dark
+                kept = self._converged.get('trap_light')
+                self._trap_light_path = (np.zeros_like(light) if kept is None or kept.shape != light.shape else kept, light)
             start_state = self._scaled_state(self._converged['psi'], self._converged['n'], self._converged['p'])
             if self.light is not None:
                 self.light.start(self, start_state, self._converged.get('photons'))
@@ -538,6 +662,8 @@ class DriftDiffusionCore:
             except ContinuationFailed:
                 pass   # restart from equilibrium below
         self.cold_starts += 1
+        if light is not None:
+            self._trap_light_path = (np.zeros_like(light), light)
         if self.circuit_drive is not None:
             self.circuit_drive.forget()
         self._reset_lagged()
@@ -567,11 +693,13 @@ class DriftDiffusionCore:
 
     def _ramp(self, state, start_voltages, start_generation, end_voltages, end_generation):
         """(state, terminal voltages) at the end voltages and generation: _continue, or with a circuit_drive the
-        operating point the device and its circuit agree on (the end voltages of the driven terminals are ignored)."""
+        operating point the device and its circuit agree on (the end voltages of the driven terminals are ignored).
+        The light on the traps ramps with them from that of the start state."""
         drive = self.circuit_drive
         if drive is None:
             return (self._continue(state, start_voltages, start_generation, end_voltages, end_generation), end_voltages)
-        if self.light is not None:   # the drive ramps voltages and generation only: first the light of an amplifier
+        # the drive ramps voltages and generation only: first the light of an amplifier and on traps
+        if self.light is not None or self._trap_light_path is not None:
             state = self._continue(state, start_voltages, start_generation, start_voltages, start_generation)
         state, voltages = drive.solve_operating_point(state, start_voltages, start_generation, end_voltages,
                                                       end_generation)
@@ -585,10 +713,21 @@ class DriftDiffusionCore:
                            'voltages': voltages.copy(), 'generation': generation.copy()}
         if self.light is not None:
             self._converged['photons'] = np.array(self.light.photons)
+        if self.trap_light is not None:
+            self._converged['trap_light'] = self.trap_light.copy()
         traps = None if self.surfaces is None else self.surfaces.traps
         self.trap_rate = None   # steady; a transient step sets its own afterwards
-        self.trap_occupation = (None if traps is None else traps.occupation(
-            self, state[:, 1], state[:, 2], self._carrier_terms(state[:, 1], state[:, 2])))
+        self.trap_occupation = None
+        unresolved = 0.0 if self._schottky is None else self._schottky.unresolved(self, state[:, 0])
+        if unresolved and not any(_UNRESOLVED_BARRIER in text for text in self.runtime_warnings):
+            self.runtime_warnings.append(f'{self.label()}: {_UNRESOLVED_BARRIER}: the cells there should be at least '
+                                         f'{unresolved:.2g} m thick at this field, else the image force lowers the '
+                                         'barrier less than it does in a real contact')
+        if traps is not None:
+            arguments = (self, *state.T, self._carrier_terms(state[:, 1], state[:, 2]))
+            self.trap_occupation = traps.occupation(*arguments)
+            if self.hold_trap_filling:   # they start to empty or fill from here
+                self.trap_rate = traps.rate(*arguments, self.trap_occupation)
 
     def converged_state(self):
         """Copy of the last converged state {'psi', 'n', 'p', 'generation'} (per site, physical) + 'voltages' (contacts
@@ -607,6 +746,8 @@ class DriftDiffusionCore:
         self._converged = {key: np.array(converged[key], dtype=np.float64) for key in shapes}
         if self.light is not None and 'photons' in converged:
             self._converged['photons'] = np.array(converged['photons'], dtype=np.float64)
+        if 'trap_light' in converged:
+            self._converged['trap_light'] = np.array(converged['trap_light'], dtype=np.float64)
         return True
 
     def forget_converged_state(self) -> None:
@@ -654,7 +795,7 @@ class DriftDiffusionCore:
         return stream
 
     def _continue(self, state, start_voltages, start_generation, end_voltages, end_generation):
-        """Newton along voltages / generation (and an amplifier's light) = start + s (end - start), s from 0 (state
+        """Newton along voltages / generation (an amplifier's light, the light on traps) = start + s (end - start), s from 0 (state
         converged there) to 1; the step is at most max_bias_step in every applied voltage, halved on failure
         (ContinuationFailed below 1/64).
         From the second converged step Newton starts from the secant prediction of the last two (the bias change
@@ -672,6 +813,9 @@ class DriftDiffusionCore:
             targets = self._targets(voltages)
             if self.light is not None:
                 self.light.follow(trial)
+            if self._trap_light_path is not None:
+                dim, full = self._trap_light_path
+                self.trap_light = full if trial == 1.0 else dim + trial * (full - dim)
             converged = False
             if predict and earlier is not None:
                 converged, candidate = self._newton(
@@ -719,10 +863,12 @@ class DriftDiffusionCore:
         targets = self._targets(voltages)[:, 0]
         pinned = self.pinned[:, 0]
         u = np.where(pinned, targets, self.u_equilibrium)
-        chord, last_error = None, math.inf   # (factor, row norms) of the last factorised Jacobian; its update size
+        chord, last_error = None, math.inf   # _linear_solve's, of the last factorised Jacobian; its update size
         log = active_log()
         stream = self._iteration_stream('equilibrium') if log is not None else None
-        for iteration in range(1, self.max_newton_iterations + 1):
+        # a log-damped update moves u by ln(1 + du) only: a wide gap (contacts ~100 V_T above the bulk) needs more of them
+        limit = self.max_newton_iterations + int(0.5 * np.ptp(np.where(pinned, targets, self.u_equilibrium)))
+        for iteration in range(1, limit + 1):
             delta, chord_step = None, chord is not None and last_error <= _CHORD_START
             if chord_step:
                 residual, _ = self._poisson_system(u, jacobian=False)
@@ -755,8 +901,8 @@ class DriftDiffusionCore:
                 state[:, 1] = electrons
                 state[:, 2] = holes
                 return state
-        raise RuntimeError(f'{self.label()}: the equilibrium (nonlinear Poisson) solve did not converge in '
-                           f'{self.max_newton_iterations} Newton iterations')
+        raise RuntimeError(f'{self.label()}: the equilibrium (nonlinear Poisson) solve did not converge in {limit} Newton '
+                           'iterations')
 
     def _poisson_system(self, u, jacobian=True):
         """(residual, COO values in _POISSON_LAYOUT order) of the scaled equilibrium Poisson equation in u alone (n, p
@@ -804,16 +950,16 @@ class DriftDiffusionCore:
             light.photons = photons
         return converged, state
 
-    def _photon_border(self, values, chord, column, row, diagonal):
+    def _photon_border(self, state, values, chord, column, row, diagonal):
         """(light.border, chord) of the photon rows (light.photon_system: row, column b, diagonal; several unknowns: a
-        column each) beside the Jacobian `values` whose factor is `chord` (None or gone: factorised again)."""
+        column each) beside the Jacobian `values` of `state` whose factor is `chord` (None or gone: factorised again)."""
         columns = column.reshape(column.shape[0], -1)
         responses = np.empty(columns.shape, order='F')
         for index in range(columns.shape[1]):
             response = None if chord is None else self._chord_solve(chord, columns[:, index])
             if response is None:
                 response, chord = self._linear_solve(values, self.newton_layout, self.pinned.ravel(),
-                                                     columns[:, index], COMPONENTS)
+                                                     columns[:, index], COMPONENTS, self.unknown_scale(state))
             responses[:, index] = np.ravel(response)
         return self.light.border(row, responses.reshape(column.shape), diagonal), chord
 
@@ -835,7 +981,7 @@ class DriftDiffusionCore:
         quantum = self.quantum
         potentials = None if quantum is None else quantum.potentials(state[:, 1], state[:, 2])
         potential_scale = None   # densities of the last factorised Jacobian (its unknown is n dlambda)
-        chord, last_error = None, math.inf   # (factor, row norms) of the last factorised Jacobian; its update size
+        chord, last_error = None, math.inf   # _linear_solve's, of the last factorised Jacobian; its update size
         log = active_log()
         stream = self._iteration_stream('newton') if log is not None else None
         for iteration in range(1, (self.max_newton_iterations if max_iterations is None else max_iterations) + 1):
@@ -856,12 +1002,12 @@ class DriftDiffusionCore:
                     return False, state   # never factorise NaN / inf (SuperLU reports it as singular)
                 residual[pinned_unknowns] = 0.0
                 delta, chord = self._linear_solve(values, self.newton_layout, pinned_unknowns.ravel(),
-                                                  -residual.ravel(), self.components)
+                                                  -residual.ravel(), self.components, self.unknown_scale(state))
                 if quantum is not None:
                     potential_scale = quantum.densities(state)
                 if laser is not None:
                     photon_residual, row, column, diagonal = laser.photon_system(state)
-                    border, chord = self._photon_border(values, chord, column, row, diagonal)
+                    border, chord = self._photon_border(state, values, chord, column, row, diagonal)
                     delta, sigma = border.correct(np.asarray(delta).ravel(), photon_residual)
             self.newton_iterations += 1
             self.chord_steps += int(chord_step)
@@ -962,7 +1108,7 @@ class DriftDiffusionCore:
         traps = None if self.surfaces is None else self.surfaces.traps
         if traps is not None:   # own electron and hole captures: a transient stage fills or empties them
             trapped, captured_n, captured_p, trap_charge, trap_n, trap_p = traps.evaluate(
-                self, n, p, terms, None if self.time_term is None else self.trap_time, slopes=jacobian)
+                self, u, n, p, terms, None if self.time_term is None else self.trap_time, slopes=jacobian)
             cells = traps.cells
             residual[cells, 0] -= trapped
             residual[cells, 1] += area[cells] * captured_n
@@ -1047,6 +1193,12 @@ class DriftDiffusionCore:
             blocks += self._tunneling_blocks(tunneling)
         if trap is not None:
             blocks += self._trap_tunneling_blocks(trap)
+        if traps is not None and traps.release is not None:   # residual -charge, + volume x capture
+            volume = area[cells]
+            lower, upper = traps.face_slopes(self, u, np.stack([-trap_charge[2], volume * trap_n[2],
+                                                                volume * trap_p[2]]))
+            for low, high in zip(lower, upper):
+                blocks += (low, -low, high, -high)
         if element is not None:   # _ELEMENT_FIELD_BLOCKS: the same values on the n and p rows
             _, own, lower, upper = element
             blocks += (*lower, *upper, own[0]) * 2
@@ -1089,9 +1241,7 @@ class DriftDiffusionCore:
     def _trap_tunneling_blocks(self, trap):
         """_TRAP_TUNNELING_BLOCKS values (per face, 0 off the faces touching a trap-assisted tunnelling site): d Delta_lo
         / d(u_hi, u_lo) = (c_lo, -c_lo) on rows n_lo, p_lo and d Delta_hi / d(u_hi, u_lo) = (c_hi, -c_hi) on n_hi, p_hi."""
-        _, _, _, _, (faces, c_lo, c_hi) = trap
-        lower, upper = np.zeros(self.face_lo.size), np.zeros(self.face_lo.size)
-        lower[faces], upper[faces] = c_lo, c_hi
+        lower, upper = trap[4]
         return (lower, -lower, upper, -upper) * 2
 
     def _face_coefficients(self, u):
@@ -1398,23 +1548,28 @@ class DriftDiffusionCore:
         return richardson * np.sqrt(sides) * temperature[barrier] ** 1.5 / (ELEMENTARY_CHARGE * dos[barrier]) * area
 
     def set_schottky(self, index, barrier_height, richardson_n, richardson_p, image_force=False, tunneling_mass=None,
-                     tunneling_length=3e-8):
+                     tunneling_length=3e-8, image_permittivity=None, field_emission_mass_n=None,
+                     field_emission_mass_p=None):
         """Make contact `index` (add_contact) a Schottky contact: its held cells sit at the metal equilibrium of barrier
         height Phi_B [eV] (E_c - E_F at the contact; holes E_g - Phi_B) and its faces to free cells carry thermionic
-        emission with Richardson constants A*_n, A*_p [A/(m^2 K^2)]; image_force: image-force barrier lowering;
-        tunneling_mass m* / m_0 (None: off): thermionic-field emission through the barrier along the face axis within
-        tunneling_length [m] (both lagged)."""
-        values = (float(barrier_height), float(richardson_n), float(richardson_p))
-        mass = math.nan if tunneling_mass is None else float(tunneling_mass)
-        length = float(tunneling_length)
-        if not (all(math.isfinite(value) and value > 0.0 for value in values)
-                and (tunneling_mass is None or (math.isfinite(mass) and mass > 0.0))
-                and math.isfinite(length) and length > 0.0):
-            raise ValueError(f'{self.label()}: schottky_contact needs a barrier height, Richardson constants, '
-                             f'tunnelling mass and length > 0, got {values}, {tunneling_mass!r}, {tunneling_length!r}')
+        emission with Richardson constants A*_n, A*_p [A/(m^2 K^2)]; image_force: image-force barrier lowering
+        (image_permittivity, relative; None: the static one); field_emission_mass_n / _p m* / m_0 (None: off):
+        Fowler-Nordheim emission of that carrier from the metal; tunneling_mass m* / m_0 (None: off): thermionic-field
+        emission through the barrier along the face axis within tunneling_length [m] (lagged; holds the field emission
+        of a thin barrier: not with field_emission_mass)."""
+        values = {'barrier': barrier_height, 'richardson_n': richardson_n, 'richardson_p': richardson_p,
+                  'tunneling_mass': tunneling_mass, 'tunneling_length': tunneling_length,
+                  'image_permittivity': image_permittivity, 'field_emission_mass_n': field_emission_mass_n,
+                  'field_emission_mass_p': field_emission_mass_p}
+        if not all(value is None or (math.isfinite(float(value)) and float(value) > 0.0) for value in values.values()):
+            raise ValueError(f'{self.label()}: every number of a schottky_contact must be > 0, got {values}')
+        if tunneling_mass is not None and (field_emission_mass_n is not None or field_emission_mass_p is not None):
+            raise ValueError(f'{self.label()}: tunneling_mass and field_emission_mass of a schottky_contact both tunnel '
+                             'through the same barrier; give one of them')
+        values = {name: math.nan if value is None else float(value) for name, value in values.items()}
         if not 0 <= int(index) < len(self.contact_names):
             raise ValueError(f'{self.label()}: schottky_contact index {index} is no contact')
-        self.schottky_contacts[int(index)] = (*values, float(bool(image_force)), mass, length)
+        self.schottky_contacts[int(index)] = {**values, 'image_force': float(bool(image_force))}
         self._inputs_ready = False
 
     def _schottky_equilibrium(self):
@@ -1430,7 +1585,7 @@ class DriftDiffusionCore:
                              'measured from the conduction band edge)')
         barrier = np.full(self.n_cells, np.nan)
         for index, values in self.schottky_contacts.items():
-            barrier[self.contact_cells & (self.contact_index == index)] = values[0]
+            barrier[self.contact_cells & (self.contact_index == index)] = values['barrier']
         cells = np.isfinite(barrier)
         edge_n, edge_p = self.statistics.edge_shifts()
         gap = -self.vt * (edge_n + edge_p)
@@ -1460,19 +1615,24 @@ class DriftDiffusionCore:
             raise ValueError(f'{self.label()}: schottky_contact holds no cell next to a free semiconductor cell')
         held_site = np.where(held[lo[faces]], lo[faces], hi[faces])
         free_site = np.where(held[lo[faces]], hi[faces], lo[faces])
-        table = np.full((len(self.contact_names), 6), np.nan)
-        for index, values in self.schottky_contacts.items():
-            table[index] = values
-        barrier, richardson_n, richardson_p, image, mass, length = table[self.contact_index[held_site]].T
+        options, contact = {}, self.contact_index[held_site]
+        for name in next(iter(self.schottky_contacts.values())):
+            table = np.full(len(self.contact_names), np.nan)
+            for index, values in self.schottky_contacts.items():
+                table[index] = values[name]
+            options[name] = table[contact]
+        richardson_n, richardson_p = options['richardson_n'], options['richardson_p']
         self._schottky_offset = (parts[0][0].size, parts[1][0].size)
-        extended = []
-        for (hetero, coefficient), richardson, dos in ((parts[0], richardson_n, self.bands['dos_n']),
-                                                       (parts[1], richardson_p, self.bands['dos_p'])):
-            extended.append((np.concatenate([hetero, faces]),
-                             np.concatenate([coefficient, self._richardson_face(faces, held_site, richardson, dos)],
-                                            axis=-1)))
+        extended, metal_side = [], np.where(held_site == lo[faces], 0, 1)
+        for (hetero, coefficient), richardson, dos, density, name in (
+                (parts[0], richardson_n, self.bands['dos_n'], self.n_equilibrium, 'metal_flux_n'),
+                (parts[1], richardson_p, self.bands['dos_p'], self.p_equilibrium, 'metal_flux_p')):
+            emission = self._richardson_face(faces, held_site, richardson, dos)
+            extended.append((np.concatenate([hetero, faces]), np.concatenate([coefficient, emission], axis=-1)))
+            leaving = emission if emission.ndim == 1 else emission[metal_side, np.arange(faces.size)]
+            options[name] = ELEMENTARY_CHARGE * leaving * density[held_site] / self.face_length[faces]
         previous = self._schottky
-        self._schottky = SchottkyBarriers(self, faces, held_site, free_site, barrier, image > 0.0, mass, length)
+        self._schottky = SchottkyBarriers(self, faces, held_site, free_site, options)
         if (previous is None or self._schottky_log is None or not np.array_equal(previous.faces, faces)
                 or not self._schottky.lagged):
             self._schottky_log = np.zeros((2, faces.size))
@@ -1574,26 +1734,42 @@ class DriftDiffusionCore:
         exp(-(E_top - E_F) / kT) of that side."""
         parts = []
         for carrier, (carriers, argument, flux, sign) in enumerate(((n, d_n, flux_n, 1.0), (p, d_p, flux_p, -1.0))):
-            faces, forward, backward, a, inverse = self._thermionic_sides(carrier, u, argument)
+            faces, forward, backward, a, inverse, gains = self._thermionic_sides(carrier, u, argument)
             lower, upper = carriers[self.face_lo[faces]], carriers[self.face_hi[faces]]
             flux[faces] = forward * lower - backward * upper
             rising, falling = np.where(a[0] < 0.0, forward * lower, 0.0), np.where(a[1] < 0.0, 0.0, backward * upper)
             slope = rising + falling   # dS / da of a common shift of both arguments
             along = slope if inverse is None else rising * inverse[0] + falling * inverse[1]   # dS / d(sign u_hi)
-            parts.append((faces, forward, -backward, sign * along, sign * slope))
+            along = sign * along
+            if gains is not None:   # the factors of the contact field: dS / du_hi = S_side d ln(factor) / du_hi
+                start = self._schottky_offset[carrier]
+                along[start:] += (forward * lower)[start:] * gains[0] - (backward * upper)[start:] * gains[1]
+            parts.append((faces, forward, -backward, along, sign * slope))
         return tuple(parts)
 
     def _thermionic_sides(self, carrier, u, argument):
-        """(faces, c_lo e^min(a_lo, 0), c_hi e^min(-a_hi, 0), (a_lo, a_hi), (1 / tau_lo, 1 / tau_hi)) of the thermionic
-        faces of `carrier` (0 electrons, 1 holes) for its SG argument per face: a = d_n or -d_p, the same for both sides
-        and 1 / tau None at a uniform temperature. Local temperature: the SG argument divides the band edge difference D
+        """(faces, c_lo e^min(a_lo, 0), c_hi e^min(-a_hi, 0), (a_lo, a_hi), (1 / tau_lo, 1 / tau_hi), gains) of the
+        thermionic faces of `carrier` (0 electrons, 1 holes) for its SG argument per face: a = d_n or -d_p, the same for both
+        sides and 1 / tau None at a uniform temperature. Local temperature: the SG argument divides the band edge difference D
         = -+ d(E_c, E_v) / V_T by the face mean tau_f, a_side = a + D (1 / tau_side - 1 / tau_f) by the temperature of
-        the side the carriers leave."""
+        the side the carriers leave. gains: (2, Schottky faces) d ln(factor) / du_hi of the field factors (image force,
+        field emission) that the coefficients of the Schottky faces (the last ones) hold per side, None without."""
         faces, coefficient = self._thermionic[carrier]
+        gains = None
+        if self._schottky is not None and self._schottky.fields:
+            leaving, entering = self._schottky.field_factors(self, carrier, u)
+            upward = self._schottky.free > self._schottky.held   # the lower site is the metal
+            factors = np.ones((2, faces.size))
+            start = self._schottky_offset[carrier]
+            factors[:, start:] = np.where(upward, (leaving[0], entering[0]), (entering[0], leaving[0]))
+            slopes = np.where(upward, (leaving[1], entering[1]), (-entering[1], -leaving[1]))
+            gains = slopes / factors[:, start:]
+            coefficient = coefficient * factors   # (2, faces): per side
         a = argument[faces] if carrier == 0 else -argument[faces]
         if self.site_temperature is None:
-            forward, backward = np.exp(np.minimum(a, 0.0)), np.exp(np.minimum(-a, 0.0))
-            return faces, coefficient * forward, coefficient * backward, (a, a), None
+            lower, upper = coefficient if coefficient.ndim == 2 else (coefficient, coefficient)
+            return (faces, lower * np.exp(np.minimum(a, 0.0)), upper * np.exp(np.minimum(-a, 0.0)), (a, a), None,
+                    gains)
         lo, hi = self.face_lo[faces], self.face_hi[faces]
         statistics = self.statistics
         edge = u + statistics.shift_n if carrier == 0 else statistics.shift_p - u
@@ -1601,13 +1777,12 @@ class DriftDiffusionCore:
         inverse = (1.0 / statistics.tau[lo], 1.0 / statistics.tau[hi])
         a_lo, a_hi = (a + step * (value - slope) for value in inverse)
         return (faces, coefficient[0] * np.exp(np.minimum(a_lo, 0.0)), coefficient[1] * np.exp(np.minimum(-a_hi, 0.0)),
-                (a_lo, a_hi), inverse)
+                (a_lo, a_hi), inverse, gains)
 
     def _prepare_trap_tunneling(self):
-        """Site / face data of trap_assisted_tunneling (None without): the free semiconductor sites of the features
-        (contacts excluded), the faces touching them, per face its axis and 1 / (the number of faces of that axis at its
-        lower / upper site) (the site field is the mean face field per axis: the central-difference gradient), and per
-        site the Hurkx fields F_Gamma of electrons and holes. ValueError off tensor meshes."""
+        """(site_field_faces data, Hurkx fields F_Gamma (2, sites) of electrons and holes) of trap_assisted_tunneling
+        (None without) at the free semiconductor sites of the features (contacts excluded). ValueError off tensor
+        meshes."""
         self._trap_tunneling = None
         if not self.trap_tunneling_features:
             return
@@ -1620,6 +1795,13 @@ class DriftDiffusionCore:
         sites = np.flatnonzero(self.semiconductor & ~self.contact_cells & (masses[0] > 0.0))
         if not sites.size:
             return
+        temperature = self.reference_temperature if self.site_temperature is None else self.site_temperature[sites]
+        reference = trap_tunneling_field(temperature, masses[:, sites])   # (2, sites): F_Gamma of electrons, holes
+        self._trap_tunneling = (self.site_field_faces(sites), reference)
+
+    def site_field_faces(self, sites):
+        """Data of site_field at `sites` (sorted): (sites, faces touching them, their axis, per face 1 / (the number of
+        faces of that axis at its lower / upper site))."""
         lo, hi, axis = self.face_lo, self.face_hi, self.face_axis
         axes, cells = len(self.shape), self.n_cells
         counts = (np.bincount(axis * cells + lo, minlength=axes * cells)
@@ -1629,15 +1811,12 @@ class DriftDiffusionCore:
         touched[sites] = True
         faces = np.flatnonzero(touched[lo] | touched[hi])
         face_axis = axis[faces]
-        temperature = self.reference_temperature if self.site_temperature is None else self.site_temperature[sites]
-        reference = trap_tunneling_field(temperature, masses[:, sites])   # (2, sites): F_Gamma of electrons, holes
-        self._trap_tunneling = (sites, faces, face_axis, inverse[face_axis, lo[faces]], inverse[face_axis, hi[faces]],
-                                reference)
+        return sites, faces, face_axis, inverse[face_axis, lo[faces]], inverse[face_axis, hi[faces]]
 
-    def _trap_tunneling_field(self, u):
-        """(gradient (axes, cells) at the sites' faces, |grad psi| [V/m] per site of trap_assisted_tunneling): per axis
-        the mean of the face fields V_T du / length along +axis (sign of -E)."""
-        sites, faces, axis, inverse_lo, inverse_hi, _ = self._trap_tunneling
+    def site_field(self, data, u):
+        """(gradient (axes, cells) at the sites' faces, |grad psi| [V/m] per site) of site_field_faces data: per axis the
+        mean of the face fields V_T du / length along +axis (sign of -E): the central-difference gradient."""
+        sites, faces, axis, inverse_lo, inverse_hi = data
         lo, hi = self.face_lo[faces], self.face_hi[faces]
         cells, axes = self.n_cells, len(self.shape)
         component = self.vt * (u[hi] - u[lo]) / self.face_field_length[faces]
@@ -1645,23 +1824,43 @@ class DriftDiffusionCore:
                     + np.bincount(axis * cells + hi, component * inverse_hi, axes * cells)).reshape(axes, cells)
         return gradient, np.sqrt(np.sum(gradient[:, sites] ** 2, axis=0))
 
+    def site_field_slopes(self, data, u, per_field):
+        """(d value_lo / du_hi, d value_hi / du_hi) per face of the mesh (..., faces) for values of the sites with the
+        given derivatives (..., sites) by |grad psi|; d / du_lo is the negative. d|E| / du_hi of a face = grad psi .
+        (d grad psi / du_hi) / |E|; 0 at E = 0."""
+        sites, faces = data[:2]
+        gradient, field = self.site_field(data, u)
+        per_cell = np.zeros((*per_field.shape[:-1], self.n_cells))
+        per_cell[..., sites] = np.where(field > 0.0, per_field / np.where(field > 0.0, field, 1.0), 0.0)
+        slopes = []
+        for side, along in zip((self.face_lo[faces], self.face_hi[faces]), self._along_field(data, gradient)):
+            full = np.zeros((*per_field.shape[:-1], self.face_lo.size))
+            full[..., faces] = per_cell[..., side] * along
+            slopes.append(full)
+        return tuple(slopes)
+
+    def _along_field(self, data, gradient):
+        """grad psi . (d grad psi / du_hi) at the lower and at the upper site of the faces of site_field_faces data."""
+        _, faces, axis, inverse_lo, inverse_hi = data
+        base = self.vt / self.face_field_length[faces]
+        return (gradient[axis, self.face_lo[faces]] * base * inverse_lo,
+                gradient[axis, self.face_hi[faces]] * base * inverse_hi)
+
     def trap_tunneling_enhancement(self, u):
         """(sites, Gamma_n, Gamma_p) of trap_assisted_tunneling: the lifetimes there are tau / (1 + Gamma)."""
-        _, field = self._trap_tunneling_field(u)
-        reference = self._trap_tunneling[5]
-        return self._trap_tunneling[0], *(trap_tunneling_factor(field, value)[0] for value in reference)
+        data, reference = self._trap_tunneling
+        _, field = self.site_field(data, u)
+        return data[0], *(trap_tunneling_factor(field, value)[0] for value in reference)
 
     def _trap_tunneling_terms(self, u, n, p, terms):
-        """(sites, Delta, dDelta/dn, dDelta/dp, (faces, c_lo, c_hi)) of trap-assisted tunnelling: Delta = volume (R_tat -
+        """(sites, Delta, dDelta/dn, dDelta/dp, (c_lo, c_hi)) of trap-assisted tunnelling: Delta = volume (R_tat -
         R_srh) / C_s per site, the SRH rate with tau_n / (1 + Gamma_n(E)), tau_p / (1 + Gamma_p(E)) minus the plain one
         (a recombination term; < 0 generation where depleted), E = |grad psi| of the site (per axis the mean of its face
         fields V_T du / length); d/dn, d/dp per scaled carrier (the recombination site blocks) and c = dDelta_site /
         du_hi of each face for its lower / upper site (dDelta / du_lo = -c)."""
-        sites, faces, axis, inverse_lo, inverse_hi, reference = self._trap_tunneling
-        lo, hi = self.face_lo[faces], self.face_hi[faces]
-        cells = self.n_cells
-        length = self.face_field_length[faces]
-        gradient, field = self._trap_tunneling_field(u)
+        data, reference = self._trap_tunneling
+        sites = data[0]
+        _, field = self.site_field(data, u)
         gamma_n, dgamma_n = trap_tunneling_factor(field, reference[0])
         gamma_p, dgamma_p = trap_tunneling_factor(field, reference[1])
         scale = self.scale
@@ -1687,13 +1886,7 @@ class DriftDiffusionCore:
         # d effective / dE = -(short_p shift_n Gamma_p' / (1 + Gamma_p) + short_n shift_p Gamma_n' / (1 + Gamma_n))
         d_effective = -(short_p * shift_n * dgamma_p / (1.0 + gamma_p) + short_n * shift_p * dgamma_n / (1.0 + gamma_n))
         d_field = -weight * excess * d_effective / (effective ** 2 * scale)   # d Delta / d|E|
-        # d|E| / du_hi of a face = (gradient_axis / |E|) V_T / (length x faces of that axis at the site); 0 at E = 0
-        per_field = np.zeros(cells)
-        per_field[sites] = np.where(field > 0.0, d_field / np.where(field > 0.0, field, 1.0), 0.0)
-        base = self.vt / length
-        c_lo = per_field[lo] * gradient[axis, lo] * base * inverse_lo
-        c_hi = per_field[hi] * gradient[axis, hi] * base * inverse_hi
-        return sites, delta, d_dn, d_dp, (faces, c_lo, c_hi)
+        return sites, delta, d_dn, d_dp, self.site_field_slopes(data, u, d_field)
 
     def _prepare_field_generation(self):
         """Face data of the impact_ionization / band_to_band_tunneling features (None without): faces between two free
@@ -2047,20 +2240,35 @@ class DriftDiffusionCore:
             pattern = self._patterns[key] = _PinnedPattern(self._site_graph(), layout, components, pinned_rows)
         return pattern
 
-    def _linear_solve(self, values, layout, pinned_rows, rhs, components):
+    def unknown_scale(self, state):
+        """Scale of the coupled Newton unknowns of a state for _linear_solve (flat): with relative_carriers
+        the reference of their convergence test, 1 elsewhere; None: no scaling."""
+        if not self.relative_carriers:
+            return None
+        scale = np.ones((self.n_cells, self.components))
+        reference = state[:, 1:COMPONENTS] + self.carrier_error_floor
+        scale[:, 1:COMPONENTS] = np.where(reference > 0.0, reference, 1.0)
+        return scale.ravel()
+
+    def _linear_solve(self, values, layout, pinned_rows, rhs, components, unknown_scale=None):
         """(solution, chord) of the sparse system of COO values in `layout` order (pinned rows as identity rows) on the
         kept _PinnedPattern, rows L1-equilibrated, through the linear solver's back end (counted there): real cuDSS /
         MUMPS / PARDISO LU on KEPT_FACTOR_BACK_ENDS, else a real SuperLU (or cusolver_qr) solve; a refusal of the cuDSS
         or PARDISO back end an 'auto' runtime chose switches it to SuperLU (B1b) and the system is solved again there (a
-        chosen back end raises). chord = (factor, row norms) for _chord_solve, None on cusolver_qr (QR keeps no
-        factor)."""
+        chosen back end raises). unknown_scale: column scales (the factored system is that of solution / scale). chord =
+        (factor, row norms, column scales) for _chord_solve, None on cusolver_qr (QR keeps no factor)."""
         size = rhs.size
         pattern = self._pattern(layout, components, pinned_rows)
         data = pattern.csr_values(values)
+        if unknown_scale is not None:
+            data *= unknown_scale[pattern.indices]
         row_norm = np.add.reduceat(np.abs(data), pattern.indptr[:-1])   # every row holds an entry
         row_norm = np.where(row_norm > 0.0, row_norm, 1.0)
         data /= row_norm[pattern.slot_rows]   # a take: np.repeat by per-row counts was ~2x slower
         rhs = rhs / row_norm
+        # the resonance warning of a frequency_response (solvers.rounding) judges the driven solves, no Newton step: far
+        # from the solution carriers change by many orders of magnitude, |x| / |b| ~ 1e19 without a resonance
+        driven_residual = self.linear_solver.superlu_residual
         try:
             try:
                 solution, factor = self._factor_solve(pattern, data, rhs, components)
@@ -2074,21 +2282,25 @@ class DriftDiffusionCore:
         except RuntimeError as exc:   # SuperLU 'Factor is exactly singular', Cudss- / HostDirectSingularError
             raise ValueError(f'{self.label()}: linear solve of the Newton step failed '
                              f'({type(exc).__name__}: {exc})') from exc
+        self.linear_solver.superlu_residual = driven_residual
         back_end = self.linear_solver.back_end
         self.host_factor_bytes = None if back_end in CUDSS_BACK_ENDS else factor.host_bytes
-        return solution, (None if back_end == 'cusolver_qr' else (factor, row_norm))
+        if unknown_scale is not None:
+            solution = solution * unknown_scale
+        return solution, (None if back_end == 'cusolver_qr' else (factor, row_norm, unknown_scale))
 
     @staticmethod
     def _chord_solve(chord, rhs):
         """Solution of the last factorised (equilibrated) Jacobian for a new right-hand side (a chord step: one solve,
         no assembly or factorisation); None when its factor is gone or refuses the solve (the caller factorises)."""
-        factor, row_norm = chord
+        factor, row_norm, unknown_scale = chord
         if not getattr(factor, 'valid', True):
             return None
         try:
-            return factor.solve_host(rhs / row_norm)
+            solution = factor.solve_host(rhs / row_norm)
         except CUDSS_REFUSALS + HOST_DIRECT_REFUSALS:
             return None
+        return solution if unknown_scale is None else solution * unknown_scale
 
     def _factor_solve(self, pattern, data, rhs, components):
         """(solution, factor) of the equilibrated system (CSR data on `pattern`) on the runtime's current back end: a
@@ -2227,7 +2439,7 @@ class DriftDiffusionCore:
         heat += source * split
         if self.surfaces is not None and self.surfaces.traps is not None:   # each capture at its own Fermi level
             traps = self.surfaces.traps
-            _, captured_n, captured_p, _, _, _ = traps.evaluate(self, state[:, 1], state[:, 2], carrier_terms,
+            _, captured_n, captured_p, _, _, _ = traps.evaluate(self, u, state[:, 1], state[:, 2], carrier_terms,
                                                                 self.state_trap_time, slopes=False)
             cells = traps.cells
             heat[cells] += self.cell_area[cells] * scale * (phi_p[cells] * captured_p - phi_n[cells] * captured_n)
@@ -2309,7 +2521,7 @@ class DriftDiffusionCore:
         if self._thermionic is not None:   # Schottky faces: the two thermionic flux directions
             selected = np.flatnonzero(boundary)
             for carrier, (gross, carriers, argument) in enumerate(((gross_n, n, d_n), (gross_p, p, d_p))):
-                faces, forward, backward, _, _ = self._thermionic_sides(carrier, state[:, 0], argument)
+                faces, forward, backward, *_ = self._thermionic_sides(carrier, state[:, 0], argument)
                 position = np.full(boundary.size, -1)
                 position[faces] = np.arange(faces.size)
                 hit = position[selected] >= 0
@@ -2341,7 +2553,13 @@ class DriftDiffusionCore:
         state = self._require_state()
         if self.surfaces is None:
             return {}
-        return self.surfaces.totals(self, state[:, 1], state[:, 2], self._carrier_terms(state[:, 1], state[:, 2]))
+        return self.surfaces.totals(self, state[:, 0], state[:, 1], state[:, 2],
+                                    self._carrier_terms(state[:, 1], state[:, 2]))
+
+    def bulk_trap_fields(self) -> dict:
+        """SurfaceStates.bulk_fields of the last state ({} without bulk_traps)."""
+        self._require_state()
+        return self.surfaces.bulk_fields(self, self.trap_occupation) if self.bulk_trap_features else {}
 
     def _require_state(self):
         if self._state is None:
@@ -2486,6 +2704,7 @@ class DriftDiffusionSystem(DriftDiffusionCore):
             gate_lo & ~gate_hi, 2.0 * eps_hi * length / width_hi,
             np.where(gate_hi & ~gate_lo, 2.0 * eps_lo * length / width_lo,
                      _series_conductance(eps_lo, eps_hi, width_lo, width_hi, length)))   # F/m (F per ring in (r, z))
+        self.bound_charge = self._polarization_charge(materials, eps_lo, eps_hi, gate_lo, gate_hi)
         mobility_n, mobility_p = self._law_mobilities(materials, semiconductor, temperature)
         mobility_n, mobility_p = self._mobility_overrides(mobility_n, mobility_p, self.donors + self.acceptors,
                                                           semiconductor, temperature=temperature)
@@ -2502,6 +2721,21 @@ class DriftDiffusionSystem(DriftDiffusionCore):
         self.auger_n, self.auger_p = np.where(semiconductor, self.auger, 0.0)
         self.generation = np.where(semiconductor & ~self.contact_cells, np.asarray(generation, dtype=np.float64), 0.0)
         self._finish_inputs()
+
+    def _polarization_charge(self, materials, eps_lo, eps_hi, gate_lo, gate_hi):
+        """Bound charge [C/m; C] per cell of the pyroelectric polarisation, None without one. D continuous across a face
+        of two half cells in series: D L = G (psi_lo - psi_hi) + P_f L with P_f the mean of both P by their voltage
+        shares w / 2 eps (a gate: the free half cell's P); the cells' bound charge is -+P_f L, its sum 0."""
+        polarization = self._pyroelectric_polarization(materials, len(self.shape))
+        if polarization is None:
+            return None
+        lo, hi, axis = self.face_lo, self.face_hi, self.face_axis
+        share_lo = np.where(gate_lo, 0.0, self.face_width_lo / eps_lo)
+        share_hi = np.where(gate_hi, 0.0, self.face_width_hi / eps_hi)
+        total = share_lo + share_hi
+        flux = self.face_length * ((share_lo * polarization[axis, lo] + share_hi * polarization[axis, hi])
+                                   / np.where(total > 0.0, total, 1.0))
+        return np.bincount(hi, flux, self.n_cells) - np.bincount(lo, flux, self.n_cells)
 
     def site_generation(self, generation):
         """Per-site generation [1/(m^3 s)] of a flat window array as set_inputs takes it (free semiconductor cells only;
@@ -2570,7 +2804,10 @@ class DriftDiffusionSystem(DriftDiffusionCore):
             outputs.update({name: sites[name] for name in QUANTUM_FIELDS})
         if self.geiger is not None:
             outputs.update(self.geiger.report.fields())
-        outputs.update({'net_doping': self.doping, 'space_charge': ELEMENTARY_CHARGE * sites['charge_density'],
+        trapped = self.bulk_trap_fields()
+        outputs.update(trapped)
+        outputs.update({'net_doping': self.doping,
+                        'space_charge': ELEMENTARY_CHARGE * sites['charge_density'] + trapped.get('trapped_charge', 0.0),
                         'recombination': np.where(free, recombination, 0.0)})
         outputs = {name: values.reshape(shape) for name, values in outputs.items()}
         for axis, field_part, electron_part, hole_part in zip('xyz', self._face_average(field),

@@ -1156,6 +1156,7 @@ FLUID_FLOW_3D = PhysicsType(
     default_study={'type': STATIONARY_STUDY},
     create=_create_flow,
     steps_in_time=_steps_in_time,
+    fixed_time_step='the lattice step follows from the cells and the flow speed',
     validate=validate_flow_3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,

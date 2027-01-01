@@ -204,7 +204,8 @@ def _test_system(models, mobility=False, field_generation=False, thermionic=Fals
     thermionic_emission on every cell (the heterojunction face 3-4 switches to the Richardson flux). trap_tunneling:
     trap_assisted_tunneling (m* 0.25 / 0.4) on every cell. rows 2: the same 8 cells as 4 x 2 cells of 2 nm (flat
     order, so the state varies along both axes and the site field has two components). schottky: the contact is a
-    schottky_contact (Phi_B 0.6 eV; its face 0-1 switches to the Richardson flux; band_edges only). second_contact: an
+    schottky_contact (Phi_B 0.6 eV; its face 0-1 switches to the Richardson flux; band_edges only), a dict: with those
+    set_schottky options. second_contact: an
     ohmic contact on the last cell too."""
     from ...solvers.sparse_direct import SparseDirectSolver
     from .carrier_models import CHYNOWETH
@@ -233,7 +234,7 @@ def _test_system(models, mobility=False, field_generation=False, thermionic=Fals
     if second_contact:
         system.add_contact('right', np.arange(cells) == cells - 1, 0.0)
     if schottky:
-        system.set_schottky(0, 0.6, 1.12e6, 3.2e5)
+        system.set_schottky(0, 0.6, 1.12e6, 3.2e5, **(schottky if isinstance(schottky, dict) else {}))
     materials = {'eps_dc_xx': np.full(cells, 11.7), 'eps_dc_yy': np.full(cells, 11.7),
                  'mobility_n': np.where(left, 0.135, 0.08), 'mobility_p': np.where(left, 0.048, 0.03),
                  'lifetime_n': np.full(cells, 1e-8), 'lifetime_p': np.full(cells, 2e-8),
@@ -308,7 +309,9 @@ def _jacobian_cases():
         ('boltzmann_band_edges_thermionic', CarrierModels(BOLTZMANN, False, BAND_EDGES), {'thermionic': True}),
         ('boltzmann_trap_tunneling', CarrierModels(), {'trap_tunneling': True}),
         ('fermi_dirac_schottky', CarrierModels(FERMI_DIRAC, True, BAND_EDGES), {'schottky': True}),
-        ('boltzmann_band_edges_schottky', CarrierModels(BOLTZMANN, False, BAND_EDGES), {'schottky': True}),
+        # image force and field emission; masses that let the ~1e7 V/m of _test_state tunnel
+        ('boltzmann_band_edges_schottky', CarrierModels(BOLTZMANN, False, BAND_EDGES),
+         {'schottky': {'image_force': True, 'field_emission_mass_n': 1e-4, 'field_emission_mass_p': 1e-4}}),
         ('fermi_dirac_trap_tunneling_2d', CarrierModels(FERMI_DIRAC, True, BAND_EDGES),
          {'trap_tunneling': True, 'rows': 2, 'field_generation': True}),
         ('boltzmann_triangle_field_generation', CarrierModels(), {'triangles': True}),
@@ -404,7 +407,8 @@ STATISTICS_SELFTEST_CASES = (
                      'field-dependent mobility on every face, and both with impact ionisation (Chynoweth) and Hurkx '
                      'band-to-band tunnelling on every free face (Fermi-Dirac with that mobility too), thermionic emission across the heterojunction face '
                      '(Fermi-Dirac and Boltzmann band edges), a Schottky contact (Phi_B 0.6 eV: the Richardson flux on '
-                     'its face, Fermi-Dirac and Boltzmann band edges) and Hurkx trap-assisted tunnelling (Boltzmann 1D, '
+                     'its face, Fermi-Dirac and Boltzmann band edges, this one with image force and field '
+                     'emission) and Hurkx trap-assisted tunnelling (Boltzmann 1D, '
                      'and '
                      'Fermi-Dirac on the cells as a 4 x 2 grid with impact ionisation and band-to-band tunnelling: a '
                      'two-component site field), and the heterojunction on a jittered 3 x 2 triangle plate (12 nodes, '
