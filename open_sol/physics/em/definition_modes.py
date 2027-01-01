@@ -27,6 +27,7 @@ from .cross_section_modes import (BEND_MODELS, GROUP_TARGETED_APPLICATIONS, LINE
                                   mode_default_basis, mode_eigen_count, pml_basis, size_issue_for)
 from .definition_bloch import bloch_active_axes, bloch_params, fdfd_bloch_issues, fdfd_domain_requirements
 from .definition_quantum_em import cavity_drive_feature, modes_loss_budget_feature, quantum_readout_feature
+from .device_templates import DEVICE_TEMPLATES
 from .fibre_coupling import (FIBRE_MODES, FIBRE_POLARIZATIONS, LP11_CUTOFF_V, fibre_coupling_bytes,
                              fibre_coupling_result, gaussian_fibre, step_index_fibre)
 from .library_nonlinear import library_d_tensor, library_issues
@@ -1350,4 +1351,6 @@ def register(registry):
         pn_phase_shifter_electrostatics_spec,
         summary='The doped silicon rib waveguide of the prescribed-carrier phase shifter, but the electric potential '
                 'between the two contacts is solved first and the carriers follow it. Three bias voltages.')
+    for template in DEVICE_TEMPLATES:
+        registry.register_template(*template)
     registry.register_selftests(_selftest_cases)
