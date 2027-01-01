@@ -47,7 +47,7 @@ from .renderer import (DESIGN_DENSITY_INFO, MHD_FIELD_INFOS_3D, THREE_D_FIELD_IN
                        ElectrostaticsRenderer)
 from .selftests import THERMO_OPTIC_HEATER_DESCRIPTION, THERMO_OPTIC_HEATER_LABEL, thermo_optic_heater_spec
 from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES,
-                     KINDS, NEWTON_MAX_STEP,
+                     KINDS, NEWTON_MAX_STEP, CURRENTS_POCKELS_SCHEMA,
                      OPTIONAL_POCKELS_SCHEMA, OPTIONAL_SEEBECK_SCHEMA, POCKELS_TENSOR_ARRAYS, POCKELS_Z_ARRAYS,
                      POTENTIAL_PROPERTY_ARRAYS, SEEBECK_ARRAY, SEEBECK_COUPLING, SEEBECK_SLOT, STORED_ENERGY_SCALAR,
                      TERMINAL_WAVEFORMS, ElectrolyteRegion, HeldRegion, PotentialPhysics, TerminalWaveform,
@@ -56,8 +56,12 @@ from .solver_3d import PotentialPhysics3D
 from .piezoresistive import (GAUGE_FACTOR_ARRAY, OPTIONAL_PIEZORESISTIVE_SCHEMA, PI_ARRAYS, PIEZORESISTIVE_ARRAYS,
                              PIEZORESISTIVE_COUPLING, RESISTIVITY_CHANGE_SLOT,
                              piezoresistive_coupled)
+from .definition_photovoltaic import (LIGHT_SLOT_DOC, PHOTOVOLTAIC_MATERIAL_PROPERTIES, drive_counts,
+                                      drive_memory_items, photoconducts, photovoltaic_features, photovoltaic_issues,
+                                      transferred_photoconductivity)
 from .definition_pyroelectric import (PYROELECTRIC_SLOT_DOC, pyroelectric_feature, pyroelectric_issues,
                                       pyroelectric_source_count, pyroelectric_static_items)
+from .photovoltaic import OPTIONAL_LIGHT_SCHEMA
 from .pyroelectric import OPTIONAL_PYROELECTRIC_SCHEMA
 from .solver_fem import FEMHeldRegion, FEMPotentialPhysics
 from .mhd import (EMF_COUPLING as MHD_EMF_COUPLING, FEM_ELEMENT_VALUES, MOTIONAL_DRIVE_ROWS, MOTIONAL_DRIVE_SLOT,
@@ -310,6 +314,21 @@ _POCKELS_Z_HELP = (
     'the three arrays (12 B per cell).')
 _POCKELS_FIELD_AXES = {'1': 'x', '2': 'y', '3': 'z (3D models only)'}
 _POCKELS_TENSOR_ROWS = {'1': 'x', '2': 'y', '3': 'z (out of the plane)', '6': 'x and y together (the cross term)'}
+# read by electrostatics_em_pockels from the electric type that is its source (the same Param objects)
+POCKELS_MATERIAL_PROPERTIES = (
+    _material_property('r', 'Electro-optic coefficient', 'm/V', help_text=_POCKELS_HELP, tip=_POCKELS_TIP),
+    *(_material_property(f'r_{axis}{axis}', f'Electro-optic coefficient along {axis}', 'm/V',
+                         help_text=f'Overrides r for n_{axis}{axis} (light polarised along {axis}).',
+                         tip=_POCKELS_COMPONENT_TIP.format(axis=axis, where=where))
+      for axis, where in (('x', 'in the plane'), ('y', 'in the plane'), ('z', 'out of the plane'))),
+    *(_material_property(name, f'Electro-optic tensor {name[-3:]}', 'm/V',
+                         help_text=_POCKELS_Z_HELP if name in POCKELS_Z_ARRAYS else _POCKELS_TENSOR_HELP,
+                         tip=f'How strongly a static field along {_POCKELS_FIELD_AXES[name[-1]]} changes the '
+                             'refractive index seen by light polarised along '
+                             f'{_POCKELS_TENSOR_ROWS[name[-2]]}, for a crystal. Usually filled in by a crystal '
+                             'entry; empty means none.')
+      for name in (*POCKELS_TENSOR_ARRAYS, *POCKELS_Z_ARRAYS)),
+)
 _MATERIAL_PROPERTIES = {   # isotropic entries before their components (components override)
     'currents': (
         _material_property('sigma_dc', 'Static conductivity', 'S/m', 0.0, _SIGMA_DC_HELP, tip=_SIGMA_DC_TIP),
@@ -334,6 +353,8 @@ _MATERIAL_PROPERTIES = {   # isotropic entries before their components (componen
           for name in PI_ARRAYS),
         _material_property(GAUGE_FACTOR_ARRAY, 'Gauge factor', '1', help_text=_GAUGE_FACTOR_HELP,
                            tip=_GAUGE_FACTOR_TIP),
+        *POCKELS_MATERIAL_PROPERTIES,
+        *PHOTOVOLTAIC_MATERIAL_PROPERTIES,
     ),
     'electrostatics': (
         _permittivity_property('eps_dc', 'Static relative permittivity', _EPS_DC_HELP, tip=_EPS_DC_TIP),
@@ -351,18 +372,7 @@ _MATERIAL_PROPERTIES = {   # isotropic entries before their components (componen
         _material_property('eps_dc_xy', 'Static relative permittivity, cross term', '1',
                            help_text=_XY_HELP.format(**_XY_HELP_TEXTS['electrostatics']),
                            tip='Cross term of a rotated crystal. Usually empty.' + _CROSS_TERM_TIP_END),
-        _material_property('r', 'Electro-optic coefficient', 'm/V', help_text=_POCKELS_HELP, tip=_POCKELS_TIP),
-        *(_material_property(f'r_{axis}{axis}', f'Electro-optic coefficient along {axis}', 'm/V',
-                             help_text=f'Overrides r for n_{axis}{axis} (light polarised along {axis}).',
-                             tip=_POCKELS_COMPONENT_TIP.format(axis=axis, where=where))
-          for axis, where in (('x', 'in the plane'), ('y', 'in the plane'), ('z', 'out of the plane'))),
-        *(_material_property(name, f'Electro-optic tensor {name[-3:]}', 'm/V',
-                             help_text=_POCKELS_Z_HELP if name in POCKELS_Z_ARRAYS else _POCKELS_TENSOR_HELP,
-                             tip=f'How strongly a static field along {_POCKELS_FIELD_AXES[name[-1]]} changes the '
-                                 'refractive index seen by light polarised along '
-                                 f'{_POCKELS_TENSOR_ROWS[name[-2]]}, for a crystal. Usually filled in by a crystal '
-                                 'entry; empty means none.')
-          for name in (*POCKELS_TENSOR_ARRAYS, *POCKELS_Z_ARRAYS)),
+        *POCKELS_MATERIAL_PROPERTIES,
         *pyroelectric_params(),
     ),
 }
@@ -1004,7 +1014,8 @@ def _material_issues(vctx, physics_spec, kind, path):
             conducting.append(True)
             selected_conductor = selected_conductor or bool(material.selection)
             continue
-        has_conductivity = kind == 'currents' and conducts(properties, parameters, prefix)
+        has_conductivity = kind == 'currents' and (conducts(properties, parameters, prefix)
+                                                   or photoconducts(properties, parameters))
         conducting.append(has_conductivity)
         if not material.selection:
             continue
@@ -1120,6 +1131,7 @@ def _make_validate(kind):
         issues.extend(ferroelectric_refusal(vctx, physics_spec, names.type_name))   # electric_currents_transient only
         if kind == 'currents':
             issues.extend(_force_refusal(physics_spec))
+            issues.extend(photovoltaic_issues(vctx, physics_spec))
         if KINDS[kind].with_ions:
             issues.extend(_nonlinear_precision_issues(vctx, physics_spec, settings_values, path))
             issues.extend(_driven_issues(vctx, physics_spec, path))
@@ -1308,6 +1320,7 @@ def _seebeck_coupled(context) -> bool:
 
 
 _SEEBECK_LOAD_ITEM = 'Seebeck load per solve (temperature_gradient slot)'
+_IMPRESSED_LOAD_ITEM = 'impressed current load per solve (sources, light)'
 _PYROELECTRIC_LOAD_ITEM = 'pyroelectric load per solve (P = p dT)'
 
 
@@ -1467,6 +1480,8 @@ def _make_memory_estimate(kind):
             field_law_memory = field_law_memory_item(context, mesh, order)
             if field_law_memory is not None:
                 parts.append(field_law_memory)
+            if kind == 'currents':
+                parts.append(MemoryEstimate.from_items((), host_items=drive_memory_items(context, mesh, order)))
             if kind == 'electrostatics' and any(pyroelectric_source_count(context)):
                 parts.append(MemoryEstimate.from_items((), host_items=pyroelectric_static_items(mesh, order)))
             return _with_potential_method(combine(parts), kind, settings_values, context,
@@ -1705,11 +1720,13 @@ def _has_nonlinear_electrolyte(physics_spec) -> bool:
 def _operator_changes(context, spec) -> bool:
     """Whether the run re-assembles the operator: a nonlinear electrolyte or an electrode reaction (Newton), a
     coefficient of the kind that follows a state field (a piezo / coupling source leaves the build's factor) or a
-    piezoresistive / Hall coupling (each transfer re-assembles and re-factorises)."""
+    piezoresistive / Hall coupling or a coupled light with a photoconductivity (each transfer re-assembles and
+    re-factorises)."""
     return (_has_nonlinear_electrolyte(context.physics_spec)
             or material_follows_state(context, _coefficient_properties(spec, context.spec.is_3d))
             or (spec is KINDS['currents'] and (piezoresistive_coupled(context)
                                                or hall_coupled(context.spec, context.physics_spec)
+                                               or transferred_photoconductivity(context)
                                                or bool(enabled_reactions(context.physics_spec)))))
 
 
@@ -1736,7 +1753,8 @@ def _active_materials(context, kind):
         return None
     prefix = _KIND_NAMES[kind].property_prefix
     return possible_material_names(context.spec,
-                                   lambda properties: conducts(properties, context.parameters, prefix))
+                                   lambda properties: conducts(properties, context.parameters, prefix)
+                                   or photoconducts(properties, context.parameters))
 
 
 # where V is held, for the Jacobi-PCG condition estimate: voltages, terminals and the electrolyte's Debye screening
@@ -1769,6 +1787,12 @@ def _make_time_estimate(kind):
                 _, ops = gradient_load_estimates(mesh, order, '', corner_passes=2 * (order - 1))
                 linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
                     _SEEBECK_LOAD_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit,
+                    per_step=rhs.per_step, counter=rhs.counter),))))
+            if kind == 'currents' and any(drive_counts(context)):   # int J_0 . grad v per solve
+                rhs = next(item for item in linear.items if item.label == te.DIFFUSION_RHS_ITEM)
+                _, ops = gradient_load_estimates(mesh, element_order(settings_values), '')
+                linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
+                    _IMPRESSED_LOAD_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit,
                     per_step=rhs.per_step, counter=rhs.counter),))))
             if kind == 'electrostatics' and any(pyroelectric_source_count(context)):   # int P . grad v per solve
                 rhs = next(item for item in linear.items if item.label == te.DIFFUSION_RHS_ITEM)
@@ -1874,7 +1898,10 @@ _COMMON_DESCRIPTION = (
     'properties ({state_example}); time_dependent re-solves only when {coefficient}, a boundary condition, a held '
     'potential or a source changed ({cadence}).')
 _PHYSICS_DESCRIPTIONS = {
-    'currents': 'Quasi-static -div(sigma_dc grad V) = s, s the current_source features plus the coupled slot, ' +
+    'currents': 'Quasi-static -div(sigma_dc grad V) = s - div J_0, s the current_source features plus the coupled '
+                'slot, J_0 the impressed_current features and the photovoltaic current of light (light_intensity '
+                'features, em_modes_currents_light; material photovoltaic_x / _y / _z, its photoconductivity adds '
+                'to sigma_dc; triangle and tetrahedron meshes), ' +
                 _COMMON_DESCRIPTION.format(
                     insulated='zero normal current',
                     anchor='a voltage or terminal touching every conducting region',
@@ -2101,7 +2128,8 @@ def _potential_physics_type(kind):
         features += (BREAKDOWN_FEATURE_TYPE,)   # breakdown_integral (breakdown.py): field lines of E
         features += (pyroelectric_feature(),)   # temperature_change (definition_pyroelectric; element meshes)
     else:   # Butler-Volmer, Tafel, linear kinetics (definition_electrode_reactions; element meshes)
-        features += (electrode_reaction_feature(), *hall_features())
+        features += (electrode_reaction_feature(), *hall_features(),
+                     *photovoltaic_features())   # impressed_current, light_intensity (element meshes)
     scalar_outputs = with_force_scalars(with_breakdown_scalars(_make_scalar_outputs(kind)))
     if kind == 'electrostatics':
         scalar_outputs = _with_stored_energy(scalar_outputs)
@@ -2133,10 +2161,12 @@ def _potential_physics_type(kind):
         unset_values=CURRENTS_UNSET_VALUES if kind == 'currents' else ELECTROSTATICS_UNSET_VALUES,
         material_schema=spec.schema,
         # electrostatics: the Pockels tensor and pyroelectric_x / _y / _z (a material setting one); currents: S,
-        # allocated by heat_currents_seebeck, and pi_11 / pi_12 / pi_44 / gauge_factor, by solid_currents_piezoresistive
+        # allocated by heat_currents_seebeck, pi_11 / pi_12 / pi_44 / gauge_factor, by solid_currents_piezoresistive,
+        # and the photovoltaic and Pockels values when a material sets one
         optional_material_schema={**OPTIONAL_POCKELS_SCHEMA, **OPTIONAL_PYROELECTRIC_SCHEMA}
         if kind == 'electrostatics' else {
-            **OPTIONAL_SEEBECK_SCHEMA, **OPTIONAL_PIEZORESISTIVE_SCHEMA},
+            **OPTIONAL_SEEBECK_SCHEMA, **OPTIONAL_PIEZORESISTIVE_SCHEMA, **OPTIONAL_LIGHT_SCHEMA,
+            **CURRENTS_POCKELS_SCHEMA},
         state_fields=state_infos,
         # E_z, z flux, zz: 3D only, both mesh kinds (J_z also 2D with a motional drive, tensor or triangles, as the
         # Lorentz force fields: MHD couplings; lorentz_force_z on tetrahedra only)
@@ -2144,7 +2174,7 @@ def _potential_physics_type(kind):
             tuple(MHD_FIELD_INFOS_3D.values()) if kind == 'currents' else ()),
         source_slots={spec.slot: _SLOT_DOCS[kind],
                       **({**_SEEBECK_SLOT_DOC, **_PIEZORESISTIVE_SLOT_DOC, **HALL_SLOT_DOC,
-                          **_MOTIONAL_SLOT_DOC}
+                          **_MOTIONAL_SLOT_DOC, **LIGHT_SLOT_DOC}
                          if kind == 'currents' else PYROELECTRIC_SLOT_DOC)},
         supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY),
         default_study={'type': STATIONARY_STUDY},

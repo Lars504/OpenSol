@@ -26,6 +26,7 @@ from .electrolyte import (ELECTROLYTE_MODELS, MAX_BOLTZMANN_EXPONENT, boltzmann_
 from .fields import PotentialFields2D
 from .mhd import MOTIONAL_DRIVE_SLOT, MotionalCurrents
 from .piezoresistive import PIEZORESISTIVE_ARRAYS
+from .photovoltaic import LIGHT_ARRAYS
 from .pyroelectric import PYROELECTRIC_ARRAYS
 from .renderer import CurrentsRenderer, ElectrostaticsRenderer
 from .terminal_network import UnitSolve, mirror_drawn
@@ -62,6 +63,10 @@ POCKELS_TENSOR_ARRAYS = ('pockels_r11', 'pockels_r12', 'pockels_r21', 'pockels_r
 POCKELS_Z_ARRAYS = ('pockels_r13', 'pockels_r23', 'pockels_r33')
 OPTIONAL_POCKELS_SCHEMA = {**{name: (0.0, POCKELS_TENSOR_ARRAYS) for name in POCKELS_TENSOR_ARRAYS},
                            **{name: (0.0, POCKELS_Z_ARRAYS) for name in POCKELS_Z_ARRAYS}}
+# electric_currents and electric_currents_transient as the coupling's source: the diagonal too only where a material
+# sets a Pockels value (one of either group: the transform always reads r_ii).
+CURRENTS_POCKELS_SCHEMA = {**{name: (0.0, (*POCKELS_SCHEMA, *POCKELS_TENSOR_ARRAYS, *POCKELS_Z_ARRAYS, 'r'))
+                              for name in POCKELS_SCHEMA}, **OPTIONAL_POCKELS_SCHEMA}
 
 # Seebeck coefficient S [V/K] per element: an optional electric_currents MaterialGrid array allocated only by the
 # heat_currents_seebeck coupling (no trigger property: a material's S alone allocates nothing), read on element meshes
@@ -96,6 +101,7 @@ POTENTIAL_PROPERTY_ARRAYS = {
     SEEBECK_ARRAY: (SEEBECK_ARRAY,),
     **{name: (name,) for name in PIEZORESISTIVE_ARRAYS},   # read by solid_currents_piezoresistive (piezoresistive.py)
     **{name: (name,) for name in PYROELECTRIC_ARRAYS},   # P = p dT on element meshes (pyroelectric.py)
+    **{name: (name,) for name in LIGHT_ARRAYS},   # light on element meshes (photovoltaic.py)
 }
 
 # Scalar output (E5) prefix per kind: <prefix><feature> = held_flux of a voltage / terminal region [A/m | C/m].

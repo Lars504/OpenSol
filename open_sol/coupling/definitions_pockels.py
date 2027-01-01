@@ -1,7 +1,8 @@
 """Coupling type electrostatics_em_pockels (applied static field -> EM index, an E13 'index' contributor), its
 self-test and the 'ln_phase_modulator' template; discovered and registered by definitions.register.
 
-The electrostatics may have a mesh of its own (_pockels_field_view): each optical cell takes the mean field of the
+The source is any physics of a static field (SOURCE_TYPES: electrostatics, or the electric currents, whose field
+charges up in time). It may have a mesh of its own (_pockels_field_view): each optical cell takes the mean field of the
 electrostatics cells of its own material under it (fem.material_transfer: rule and errors), since the applied field
 jumps at every material interface."""
 import numpy as np
@@ -26,6 +27,8 @@ from .selftests_pockels import (LN_PHASE_MODULATOR_DESCRIPTION, LN_PHASE_MODULAT
 
 POCKELS_TYPE_NAME = 'electrostatics_em_pockels'   # = selftests_pockels.POCKELS_TYPE_NAME (not imported)
 ELECTROSTATICS_TYPE_NAME = 'electrostatics'   # = physics.potential.definition.ELECTROSTATICS_TYPE_NAME
+# = physics.potential definition(_transient) CURRENTS_TYPE_NAME, CURRENTS_TRANSIENT_TYPE_NAME
+SOURCE_TYPES = (ELECTROSTATICS_TYPE_NAME, 'electric_currents', 'electric_currents_transient')
 _POCKELS_PROPERTIES = {array: ('r', array) for array in POCKELS_ARRAYS.values()}   # array -> (isotropic, component)
 _POCKELS_NAMES = {'r', *POCKELS_ARRAYS.values()}
 _TENSOR_PREFIX = 'pockels_r'               # the tensor entries of a crystal
@@ -59,7 +62,7 @@ def _record_in_plane_indices(materials):
         in_plane_reference_indices(materials)
 
 
-def _material_labels(ctx) -> np.ndarray:
+def material_labels(ctx) -> np.ndarray:
     """Host int16 1 + number of the spec material of every cell / element of the context's mesh, flat (0: none)."""
     if ctx.material_index is not None:   # 3D box grids
         return np.asarray(to_host(ctx.material_index)).ravel()
@@ -78,9 +81,9 @@ def _pockels_field_view(ctx, source_ctx, coupling_spec) -> MaterialFieldView:
     labels = [index + 1 for index, region in enumerate(ctx.material_regions)
               if any(value not in (None, 0) and (name in _POCKELS_NAMES or name.startswith(_TENSOR_PREFIX))
                      for name, value in region.properties.items())]
-    target_labels = _material_labels(ctx)
+    target_labels = material_labels(ctx)
     cells = np.flatnonzero(np.isin(target_labels, labels))
-    transfer = material_transfer(source_ctx.domain, _material_labels(source_ctx), ctx.domain, target_labels, cells)
+    transfer = material_transfer(source_ctx.domain, material_labels(source_ctx), ctx.domain, target_labels, cells)
     if transfer.missing.size:
         names = [ctx.material_regions[label - 1].name for label in np.unique(target_labels[transfer.missing])]
         model_check_of(ctx.domain).refuse(
@@ -220,10 +223,11 @@ def _validate_pockels(vctx, coupling_spec, values):
 
 
 # ---- type ----
-def pockels_coupling_type(em_types):
-    """electrostatics_em_pockels from electrostatics to every registered family-'em' type (sorted names em_types)."""
+def pockels_coupling_type(em_types, source_types=(ELECTROSTATICS_TYPE_NAME,)):
+    """electrostatics_em_pockels from source_types (registered SOURCE_TYPES) to every registered family-'em' type
+    (sorted names em_types)."""
     return CouplingType(
-        POCKELS_TYPE_NAME, 'Pockels effect (electrostatics -> electromagnetic waves)', ELECTROSTATICS_TYPE_NAME,
+        POCKELS_TYPE_NAME, 'Pockels effect (static electric field -> electromagnetic waves)', tuple(source_types),
         em_types,
         params=(
             Param('field_component', 'choice', 'x', label='Applied field direction', choices=tuple(APPLIED_FIELDS),
@@ -240,12 +244,14 @@ def pockels_coupling_type(em_types):
                       "with the plain 'Electro-optic coefficient' values; a crystal entry and the z-cut lithium "
                       'niobate of the library always use the whole field.'),),
         summary='Changes the refractive index of a wave physics in proportion to the static electric field of an '
-                'electrostatics physics, as in an electro-optic modulator. It uses the electro-optic coefficients of '
-                'the materials.',
+                'electrostatics or electric currents physics, as in an electro-optic modulator or a crystal that '
+                'charges up in light. It uses the electro-optic coefficients of the materials.',
         description='Each transfer writes, per permittivity component ii of the EM type (E_z: zz via eps_r_update; '
                     'H_z: xx and yy via eps_xx_update / eps_yy_update; em_modes: all three), dn_ii = -1/2 n0_ii^3 '
                     'r_ii E_k (E = -grad V; r_xx / r_yy / r_zz the material Pockels coefficients of the '
-                    'electrostatics vocabulary, isotropic r sets all three, 0 where unset). '
+                    'electric types, isotropic r sets all three, 0 where unset). The source is electrostatics, or the '
+                    'field of electric_currents / electric_currents_transient: the photorefractive field of a '
+                    'crystal that light charges up (2D cells without sigma_dc have E = 0 in electric_currents). '
                     + INDEX_SUM_TEXT + ' This is the '
                     'Pockels diagonal for one applied direction: x-cut lithium niobate in top view (crystal z along '
                     'model x, electrodes either side of a waveguide along y, field_component x) has r_xx = r33 = '
@@ -303,7 +309,8 @@ def register(registry, physics):
     when an EM type and electrostatics are registered (physics: definitions.RegisteredPhysics)."""
     if not physics.em_types or ELECTROSTATICS_TYPE_NAME not in physics.names:
         return
-    registry.register_coupling(pockels_coupling_type(physics.em_types))
+    registry.register_coupling(pockels_coupling_type(
+        physics.em_types, [name for name in SOURCE_TYPES if name in physics.names]))
     registry.register_template('ln_phase_modulator', LN_PHASE_MODULATOR_LABEL, LN_PHASE_MODULATOR_DESCRIPTION,
                                ln_phase_modulator_spec, summary=LN_PHASE_MODULATOR_SUMMARY)
     registry.register_selftests(_selftest_cases)

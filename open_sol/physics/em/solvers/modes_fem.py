@@ -171,6 +171,13 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
         return all(bool(np.all(values[~materials.pec].imag <= 0.0))
                    for values in (materials.eps_xx, materials.eps_yy, materials.eps_zz, materials.mu))
 
+    def inject_source(self, name, array):
+        self._index_changes()
+        super().inject_source(name, array)
+
+    def materials_changed(self, names) -> None:
+        self.permittivity_writes += 1   # every solve reads the MaterialGrid afresh
+
     # --- TriangleEMPhysics hooks ---
 
     def _has_shown_field(self) -> bool:
