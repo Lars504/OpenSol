@@ -17,7 +17,8 @@ Read the first two sections always, then the section of your kind of data (`grep
   partial dict would hide that. Where k or cp has no source, rho and alpha stand in the mechanical dict.
 - youngs_modulus stands with poisson_ratio. The self-test library_elastic_data checks both rules for every entry.
 - A law of temperature is a `heat_T` expression in the description for the user to write (conductivity, E(T)), not a
-  property. Exceptions with properties of their own: the laws of drift_diffusion and the Curie data of magnets.
+  property. Exceptions with properties of their own: the laws of drift_diffusion, the Curie data of magnets and the
+  `resistivity_temperature_coefficient` of metals (at 20 C), which only heat's current_heating feature reads.
 - Room-temperature k and cp are wrong by orders of magnitude near 1 K. Low-temperature laws are functions with a range
   in `cryogenic_solids.py`, never in the plain entries; the description of the entry shows them as `heat_T` expressions
   made from the same coefficients (`polynomial_text`).

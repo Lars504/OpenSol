@@ -9,8 +9,8 @@ structure_conventions.md.
 - Three solvers share the field names, the 'volumetric_power' slot and the feature API: `HeatPhysics` (tensor meshes),
   `FEMHeatPhysics` (triangles), `FEMHeatPhysics3D` (tetrahedra).
 - A change to steps, state, sources, radiation or T0 of the element solvers goes into `solver_fem.FEMHeatMixin`, for
-  both. Rules that all three follow (time settings, radiation, phase fraction, warning texts) are functions and
-  constants of `solver.py`.
+  both. Rules that all three follow (time settings, phase fraction, warning texts) are functions and constants of
+  `solver.py`, heat that follows the temperature is `nonlinear.py`.
 - Values of t (temperature, heat_flux, Q, P) are taken at the step start t_n while the implicit step solves for t_n +
   dt: a first-order lag, the convention of every value of t.
 - With every > 1 heat steps at its window end (coupling sub file "Trailing solvers"), so T is at the runner time. A
@@ -52,12 +52,36 @@ structure_conventions.md.
   `add_volumetric_loss`.
 - contact_layer takes the whole outline; its one-sided facets are dropped at finalize.
 
-## Radiation and surface laws (surface_radiation.py, surface_law.py)
-- T <= 0 or NaN on a radiating cell raises (`check_radiating_temperature`). The settled steady loop does not write its
-  last linearisation, so the operator stays the solved one and heat_balance can judge it: keep `keep_settled` in a new
-  term of this loop.
-- Surface-to-surface: one enclosure per solver, built at finalize from every feature. Only the self slope K_ii 4 sigma
-  T^3 is in the operator, the exchange between patches is lagged. A closed enclosure anchors nothing
+## Heat that follows the temperature (nonlinear.py, state_sites.py, air_convection.py, current_heating.py)
+- One Newton loop (`StateSolveMixin._solve_rounds`) for every mesh, steady and transient. A loss or source q(T) is a
+  `StateTerm`: a law (`linearise(T)` -> slope, loss; `advance`: the next point) on a site (reads T, writes the
+  linearised loss). A new one needs a law and at most a site, never a loop of its own.
+- The slope is in the matrix only where it is a loss of its own cell. What a diagonal cannot hold (radiation between
+  patches, the redistribution of a current) goes through `unknowns` / `response` / `add_inflow`: few numbers z solved by
+  GMRES on the kept factor. Lagging it instead is what made closed enclosures of low emissivity diverge.
+- T^4 linearised at a cold point overshoots by thousands of kelvin: `radiated_point` takes the temperature that radiates
+  the linear solution's heat. Do not put Anderson mixing on top, it extrapolates to cold points.
+- An unsettled loop raises, with the last change; a warning only below ROUNDING_CHANGE. Contact layers and the coupled
+  surface law, which share the rounds, still warn.
+- Thermal runaway is judged by the eigenvalue of the map z -> F(z) (>= 1: heat grows faster than cooling) together
+  with a temperature no conductor has, because an early round far from the solution may pass 1 and still settle.
+- The settled loop does not write its last linearisation, so the operator stays the solved one and heat_balance can
+  judge it. T <= 0 or NaN on a radiating cell raises (`check_radiating_temperature`).
+- A condition with h(T) on an outer face belongs to `face_terms`: `set_face_bc` / `set_face_value` take it away, as the
+  later condition wins. On tensor faces T is that of the face, on object perimeters that of the cell.
+- `definition_temperature_laws.py` holds the features. sigma_dc is read from `BuildContext.material_regions`, not from
+  an array: declaring it a material property of heat would make every sigma(T) model of another physics a heat model
+  that rebuilds its matrix. So `FeatureType.reads_material_properties` names it.
+- The steady state a transient starts from (`SteadyStart`) is step(t, inf) of the same loop. Its step comes first in
+  `step`, and it may be solved several times: what it records or warns once is cleared in `reset_records`, not in
+  `_clear_probes`.
+
+## Radiation between surfaces and surface laws (surface_radiation.py, surface_law.py)
+- The build of an `Enclosure` holds at most two n^2 matrices beside temporaries of a fixed size (`_BLOCK_PAIRS`,
+  `_LEAF_TESTS`, `_LEAF_HITS`). `enclosure_memory` counts both, `_check_memory` refuses on the real patches before the
+  first matrix, `definition_enclosure` counts the patches before the build (tensor and builtin tetrahedra: exactly).
+  A new n^2 array or a new temporary per pair or ray changes these counts.
+- One enclosure per solver, built at finalize from every feature. A closed enclosure anchors nothing
   (`definition._has_anchor`).
 - Its patches on element meshes need a non-conducting medium, because an entity condition acts on both conducting sides.
   Validation judges a pixel preview; `mesh_patches` still raises at run start for thinner parts.
@@ -117,7 +141,7 @@ On tensor meshes (`ContactDiffusionSystem`, the system of every HeatPhysics):
   one cell count as aligned.
 
 On both: a resistance R(T) is read at the mean interface temperature, not at cell values. Steady rounds share the
-radiation loop, a transient step reads it once, before the capacity refresh. The point and the resistances in use belong
+Newton loop, a transient step reads it once, before the capacity refresh. The point and the resistances in use belong
 to `solution_state`.
 - Phonon radiation (`PhononRadiationLaw`, flux A_K (T1^4 - T2^4)) reads the two faces, not their mean. Its steady rounds
   mix ln h per face: mixing T or ln T diverges from a start far from the solution. One round with a T <= 0 is allowed,
@@ -139,10 +163,10 @@ to `solution_state`.
   is not reciprocal and stays out of the exported network.
 - K/W needs the device measure: `ring_measure` (elements assemble per radian, tensor cells hold the whole ring) x depth
   (planar only) x 2 per mirror plane. 1 W covers a source and its images.
-- A term of the heat operator that is lagged or nonsymmetric (surface-to-surface radiation, convection) must be refused
-  in `validate_network` and, for scripts, in `_refuse_nonlinear`; a coupling whose heat is proportional to T joins
-  `LAGGED_TRANSPORT` (Peltier, flow; a field_transfer of T back into the source: `_temperature_returns`). Else the
-  network is silently that of another model.
+- A term of the heat operator that is nonlinear or nonsymmetric (radiation, h(T), a current, convection by a flow)
+  must be refused in `validate_network` and, for scripts, in `_refuse_nonlinear`; a coupling whose heat is
+  proportional to T joins `LAGGED_TRANSPORT` (Peltier, flow; a field_transfer of T back into the source:
+  `_temperature_returns`). Else the network is silently that of another model.
 - The error of the reduced Z(t) is judged by the change of Z(t) itself, never by the residual or the response at real
   frequencies: those read 1e-8 where Z(t) near the shortest time is off by 1e-4.
 - A new storage term of the heat equation joins `ThermalSystem.capacity` and `_validate_impedance` (latent heat is left
@@ -182,8 +206,8 @@ to `solution_state`.
 
 ## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`, features of `model.definition_diffusion_design`)
 - HeatPhysics (2D tensor, steady) designs k_xx / k_yy; mean objectives report T, p_norm the rise.
-- What the adjoint does not cover is refused in `_design_refusal` (radiation, transient mode, contact layers): a new
-  nonlinear or per-face term joins it. k(T) and couplings never reach it, the study refuses them.
+- What the adjoint does not cover is refused in `_design_refusal` (radiation, h(T), a current, transient mode, contact
+  layers): a new nonlinear or per-face term joins it. k(T) and couplings never reach it, the study refuses them.
 
 ## Self-tests
 - Heat cases are discrete FV identities: source-free 1D conduction is exact on any widths, a uniformly heated slab or

@@ -283,13 +283,18 @@ def _kept_by_coupling(spec, registry, material, name) -> bool:
 
 def _material_follows(spec, registry, material, name, names, state_names) -> bool:
     """True when a reused build repaints property `name` of the material (builder._follow_material; x / y / z / t in it
-    are reported by reuse_issues): no state field in it, no 3D tensor mesh, and every type reading it declares it
-    state_dependent (materials_changed re-reads the array) and, for an EM type, _optics_repaintable."""
+    are reported by reuse_issues): no state field in it, no 3D tensor mesh, no feature that reads it, and every type
+    reading it declares it state_dependent (materials_changed re-reads the array) and, for an EM type,
+    _optics_repaintable."""
     if not names.isdisjoint(state_names):
         return False   # a DynamicMaterialUpdate writes it
     if spec.is_3d and any(mesh_spec.kind != TETRAHEDRON_MESH for mesh_spec in spec.meshes):
         return False   # 3D tensor materials are painted per z-slab run: no region mask is kept
     for physics_spec, physics_type in known_physics(spec, registry):
+        if any(name in feature_type.reads_material_properties
+               and any(feature.enabled and feature.type == feature_type.name for feature in physics_spec.features)
+               for feature_type in physics_type.features):
+            return False   # the feature read it at the build
         for param in physics_type.material_properties:
             if param.name == name and not (param.state_dependent and (
                     physics_type.family != 'em' or _optics_repaintable(spec, material, physics_spec, physics_type))):

@@ -306,6 +306,10 @@ class FeatureType:
     # the feature writes the permittivity of its cells over the material's: a reused sweep build repaints no material
     # of its physics (sweep_reuse._material_follows)
     writes_materials: bool = False
+    # material properties the feature reads itself from the merged material data of its cells, beside the arrays of its
+    # physics (names of any registered type; one without expands_to has no other reader): read while it is enabled
+    # (validate), and a reused sweep build repaints none of them (sweep_reuse._material_follows)
+    reads_material_properties: tuple = ()
 
     def result_applies(self, study, physics_name) -> bool:
         """False when the StudySpec runs another study than result_studies or does not solve the physics; True without
@@ -619,10 +623,13 @@ class PhysicsType:
         # a 'table' property writes no array (create reads the regions), nor does a 'bool' merge directive (a library
         # table opt-out of materials.TABLE_OPT_OUTS, read only by the library merge, never in merged properties; the
         # model layer may not import materials here, so a new bool property must be such an opt-out)
+        # nor one that only a feature reads
+        by_features = {name for feature in self.features for name in feature.reads_material_properties}
         for prop in self.material_properties:
-            if (prop.kind in ('table', 'bool')) == bool(prop.expands_to):
+            if bool(prop.expands_to) == (prop.kind in ('table', 'bool') or prop.name in by_features):
                 raise ValueError(f"{owner}: material property '{prop.name}' needs expands_to, except a 'table' "
-                                 "property or a 'bool' merge directive, which have none")
+                                 "property, a 'bool' merge directive or a property of "
+                                 'FeatureType.reads_material_properties, which have none')
         self._check_unset_values(owner)
         if not (isinstance(self.state_fields, tuple) and isinstance(self.output_fields, tuple)):
             raise TypeError(f'{owner}: state_fields and output_fields must be tuples (consumers concatenate them)')

@@ -387,9 +387,9 @@ Masks and paint order:
 - Reuse is on in the GUI worker, in `run_study` around loops and in `run_estimation`. It is off elsewhere, because a
   mesh kept from another self-test case would hide the mesher from the selftest cache.
 - A size rule has a twin in the estimate, which decides memory, run time and MAX_MESH_CELLS: `triangle_sizing` /
-  `tetrahedron_sizing` serve both; `raster_density` pairs with `mesher_size_field`, every gmsh size field
-  with `tetrahedron_element_density`, the curved walls gmsh sizes by itself with `gmsh3d.wall_pieces` (from the
-  outlines, never the voxels: pins are often thinner than one). Change both.
+  `tetrahedron_sizing` serve both; `size_density.raster_density` pairs with `mesher_size_field`, every gmsh size field
+  with `size_density.tetrahedron_element_density`, the curved walls gmsh sizes by itself with `gmsh3d.wall_pieces`
+  (from the outlines, never the voxels: pins are often thinner than one). Change both.
 - Every size is floored at h_min (`meshing._smallest_size`): unset it is h_max / 100, or the smallest typed size
   (refinement, size point, face size) below that; set above a typed size it is an error. Automatic sizes (auto mode, a
   physics' edge sizes, the curvature rule) lower nothing: below it they stay at the floor, a refinement with a warning.

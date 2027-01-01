@@ -934,6 +934,16 @@ class DiffusionSystem:
         self.extra_rhs.reshape(-1)[cells] += drive_change
         self._mark_diagonal_changed()
 
+    def add_loss_drive(self, change) -> None:
+        """Add a window array [c u] to the drive of the losses on the current assembly, whose operator and factor stay:
+        taken by the next build_rhs (and by later assemblies). RuntimeError while the operator is stale."""
+        if not self.assembled or self.operator_dirty:
+            raise RuntimeError(f'{self.label()}: add_loss_drive needs a current assembly')
+        change = change.astype(self.dtype, copy=False)
+        self.extra_rhs += change
+        self.rhs_drive += change
+        self.rhs_offset += self.free * change
+
     def assemble(self, c_xx, c_yy, c_xy, bcs, reference, capacity_over_dt=None, c_zz=None,
                  check_anchors: bool = True) -> None:
         """Assemble A_eff = A + diag(losses) (+ diag(C/dt)), eliminate fixed cells, check anchors, rebuild Jacobi;

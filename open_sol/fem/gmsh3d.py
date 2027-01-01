@@ -43,7 +43,7 @@ as fem.gmsh_io), the .msh 4.1 ASCII tetrahedra read back into a TetrahedronMesh.
 # min(h_max, min_i size_i + slope_i x distance_i) (the Balls' own ramp) sampled at the Delaunay tetrahedra (scipy, QJ)
 # of the points plus a lattice of spacing h_max over the box, written into the .geo as an inline 'View' of SS
 # elements and read by a PostView field (ViewIndex 0: the only view; linear inside its tetrahedra). The .geo text
-# stays the whole input (one file, the caches key on it); meshing.size_point_function stays the numpy twin.
+# stays the whole input (one file, the caches key on it); size_density.size_point_function stays the numpy twin.
 # Disk cache (D4): the raw `read_msh_tetrahedra` arrays (normalised coordinates, before clipping / snapping) are kept as
 # .npz per sha256 of (format, gmsh path / size / mtime, .geo text) in OPEN_SOL_MESH_CACHE ('' = off), unset = the
 # local_data/mesh_cache (default_mesh_cache_folder, at most MESH_CACHE_MAX_BYTES); off inside the self-tests

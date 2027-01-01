@@ -25,7 +25,7 @@ HEAT_FLUID_TYPE_NAME = 'heat_fluid'
 VELOCITY_FEATURE = 'velocity'
 VELOCITY_COUPLING = 'fluid_heat_fluid_velocity'   # = coupling/definitions_heat_fluid.VELOCITY_COUPLING (not imported)
 # heat features without a heat_fluid counterpart: the noise monitors (thermal_noise study), the adjoint design and
-# contact_layer (its dof copies are not wired into the convection operator; heat_fluid declares no scalar outputs),
+# contact_layer (its dof copies are not wired into the convection operator),
 # thermoelectric_junction (the thermoelectric couplings target heat only), the thermal networks (convection is not
 # symmetric)
 _EXCLUDED_FEATURES = frozenset({'thermorefractive_noise', 'particle_noise', DESIGN_FEATURE, OBJECTIVE_FEATURE,
@@ -322,4 +322,8 @@ HEAT_FLUID_PHYSICS = PhysicsType(
     steps_in_time=_steps_in_time,
     validate=_validate,
     memory_estimate=_memory_estimate,
+    scalar_outputs=heat._scalar_outputs,
+    scalar_outputs_help='Those of heat for a convection whose h_from is not value (<feature>_h_mean, _h_min, _h_max) '
+                        'and a current_heating (<feature>_heat_per_length, _voltage_per_length, '
+                        '_resistance_per_length).',
 )

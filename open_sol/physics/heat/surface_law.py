@@ -17,7 +17,7 @@ import numpy as np
 
 from ...core.iteration_log import IterationStream
 from ...fem.diffusion import EdgeCondition, element_means
-from .solver import RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE
+from .nonlinear import MAX_SOLVES, STATE_TOLERANCE
 
 SURFACE_LAW_SLOT = 'surface_law_state'                         # what the coupled physics hands to the law
 SURFACE_LAW_COUPLINGS = ('superfluid_heat_evaporation',)       # coupling types that attach one (coupling.definitions_*)
@@ -33,12 +33,12 @@ def surface_law_stream(name) -> IterationStream:
     return IterationStream(f'{name}/surface_law', name, 'settling the heat a coupled surface takes',
                            'Newton re-linearisation of the surface heat law, one heat solve each',
                            'largest temperature change of the surface / largest temperature',
-                           tolerance=RADIATION_TOLERANCE, solve_label='steady solve')
+                           tolerance=STATE_TOLERANCE, solve_label='steady solve')
 
 
 def surface_law_unconverged(name, change) -> str:
     return (f"heat '{name}': the temperature under the coupled surface heat law still changes by {change:.2g} "
-            f'(relative) after {RADIATION_MAX_ITERATIONS} solves (wanted: {RADIATION_TOLERANCE:g}); the last solve '
+            f'(relative) after {MAX_SOLVES} solves (wanted: {STATE_TOLERANCE:g}); the last solve '
             'is kept')
 
 
@@ -116,7 +116,7 @@ class SurfaceLawTerm:
         temperature = self.temperature()
         change = (math.inf if self.linearised_at is None else
                   float(np.abs(temperature - self.linearised_at).max()) / float(np.abs(temperature).max()))
-        if keep_settled and change <= RADIATION_TOLERANCE:
+        if keep_settled and change <= STATE_TOLERANCE:
             self.law.settle(temperature)
             return change
         heat_flux, slope = self.law.linearise(temperature)
