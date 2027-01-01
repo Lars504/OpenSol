@@ -22,15 +22,11 @@ _EXACT = 1e-12              # indicator / its scale of an exactly represented fi
 
 
 def _solved(spec, log=lambda level, message: None):
-    """(eta^2 values, solver) of a static solve on the cpu; the session is closed."""
+    """(eta^2 values, solver) of a static solve on the cpu; the session stays open: the checks go on with the solver."""
     from ...model.builder import build
-    session = build(spec, log=log)
-    try:
-        solver = session.sim.physics[spec.physics[0].name]
-        solver.step(0.0, math.inf)
-        return np.asarray(solver.error_indicator(), dtype=np.float64), solver
-    finally:
-        session.close()
+    solver = build(spec, log=log).sim.physics[spec.physics[0].name]
+    solver.step(0.0, math.inf)
+    return np.asarray(solver.error_indicator(), dtype=np.float64), solver
 
 
 def _block(title, type_name, size, cell, settings, features, *, geometry=(), kind=None, properties=None):

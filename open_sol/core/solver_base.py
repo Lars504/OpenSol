@@ -3,6 +3,7 @@ quasi_static_step: the step() skeleton of the quasi-static solvers (dt_limit inf
 the last solve does not define; ResultNotApplicable: one that the study type of the run does not fill."""
 import math
 from abc import ABC, abstractmethod
+from functools import lru_cache
 
 
 # PhysicsSolver.long_step: what step(t, dt) does with dt > dt_limit()
@@ -36,23 +37,53 @@ def quasi_static_step(t, dt, re_solve: bool, solve, record_probes) -> None:
         record_probes(t, t > 0.0)
 
 
+class SessionClosedError(RuntimeError):
+    """A read of a solver, domain or part of a session that is closed."""
+
+
+def _closed_read(part, name):
+    """__getattribute__ of a part of a closed session."""
+    if name.startswith('__') and name.endswith('__'):   # Python's own: isinstance, repr, copy
+        return object.__getattribute__(part, name)
+    raise SessionClosedError(
+        f"{part.__dict__['was']} belongs to a closed session and holds nothing any more, asked for {name!r}: read it "
+        'before the session closes (what a solve returned stays readable), or take the value from Results')
+
+
+def _closed_write(part, name, _value):
+    _closed_read(part, name)
+
+
+@lru_cache(maxsize=None)
+def closed_kind(kind) -> type:
+    """The class drop_attributes gives to objects of class kind: every read or write raises SessionClosedError. No
+    AttributeError: getattr(solver, name, default) and hasattr would take it for a value the solver does not have. A
+    subclass, since Python changes the class of an object only within one layout."""
+    return type(kind)(f'Closed{kind.__name__}', (kind,), {
+        'is_closed_part': True, '__getattribute__': _closed_read, '__setattr__': _closed_write})
+
+
 def drop_attributes(holders) -> None:
     """Empty the objects of this package among holders, and the solvers and the parts marked `one_session = True` that
     they hold, which breaks the reference cycles through them: a closed session then frees its arrays at once, not at
-    the next collection of Python, which counts objects, not bytes. Only for objects that one session owns and nobody
-    reads again (never a mesh, a spec or a result)."""
+    the next collection of Python, which counts objects, not bytes. From then on a read of one fails (closed_kind).
+    Only for objects that one session owns (never a mesh, a spec or a result: those stay whole for whoever keeps
+    them)."""
     pending = list(holders)
     while pending:
         holder = pending.pop()
-        attributes = getattr(holder, '__dict__', None)
-        if not attributes or not type(holder).__module__.startswith('open_sol.'):   # empty: done before
+        attributes, kind = getattr(holder, '__dict__', None), type(holder)
+        if not attributes or hasattr(kind, 'is_closed_part') or not kind.__module__.startswith('open_sol.'):
             continue
         for value in attributes.values():
             entries = (value.values() if isinstance(value, dict)
                        else value if isinstance(value, (list, tuple)) else (value,))
             pending.extend(entry for entry in entries
                            if isinstance(entry, PhysicsSolver) or getattr(type(entry), 'one_session', False))
+        name = attributes.get('name')
         attributes.clear()
+        attributes['was'] = f'{kind.__name__} {name!r}' if isinstance(name, str) else kind.__name__
+        object.__setattr__(holder, '__class__', closed_kind(kind))
 
 
 class PhysicsSolver(ABC):
