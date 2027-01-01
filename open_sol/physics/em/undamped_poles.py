@@ -4,11 +4,17 @@ material acts as a plain one of permittivity eps(omega). Damped poles (metals, n
 import numpy as np
 
 from ...core.backend import array_module_of, to_host
+from .materials import AxisPole, poles_along
 
 
-def undamped_regions(regions):
-    """The (pole, box, mask) entries of dispersive_regions whose pole is undamped; [] for None."""
-    return [region for region in regions or () if float(region[0].gamma) == 0.0]
+def undamped_regions(regions, axis=None):
+    """The (pole, box, mask) entries of dispersive_regions whose pole is undamped; [] for None. axis: only the poles
+    that act on E along it, as plain poles; None: of every axis, an AxisPole as it is (to ask whether there is one)."""
+    regions = regions or ()
+    if axis is not None:
+        regions = poles_along(regions, axis)
+    return [region for region in regions
+            if float((region[0].pole if isinstance(region[0], AxisPole) else region[0]).gamma) == 0.0]
 
 
 def undamped_chi(pole, omega) -> float:
@@ -39,10 +45,10 @@ def undamped_susceptibility(regions, omega, cells):
     return total
 
 
-def undamped_chi_grid(regions, omega, shape, xp=np, dtype=np.float64):
-    """`dtype` cell array (xp numpy: masks fetched, or cupy) of the undamped poles' summed chi(omega), None without
-    such a pole in dispersive_regions entries (pole, box or None, mask or None)."""
-    regions = undamped_regions(regions)
+def undamped_chi_grid(regions, axis, omega, shape, xp=np, dtype=np.float64):
+    """`dtype` cell array (xp numpy: masks fetched, or cupy) of the summed chi(omega) of the undamped poles acting on E
+    along `axis`, None without such a pole in dispersive_regions entries (pole, box or None, mask or None)."""
+    regions = undamped_regions(regions, axis)
     if not regions:
         return None
     total = xp.zeros(shape, dtype=dtype)

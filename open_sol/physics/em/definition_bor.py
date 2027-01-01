@@ -662,7 +662,7 @@ def _beam_end_messages(vctx, position, span, values, physics_type, wavelengths, 
     False after a quadrature error (an error message: the line is far too long for the beam); nothing without a known
     line index or aperture."""
     end = span[1]
-    index = _line_medium_index(vctx, 'x', position, span, physics_type)
+    index = _line_medium_index(vctx, 'x', position, span, physics_type, wavelengths)
     aperture = values['numerical_aperture']
     sign = 1.0 if values['direction'] == 'positive' else -1.0
     if aperture is None or not math.isfinite(index):

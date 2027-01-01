@@ -779,7 +779,8 @@ def _cutoff_issues(vctx, physics_spec, settings_values, path):
     lengths = [size * (2.0 if any(settings_values[f'bc_{axis}_{side}'] in MIRROR_TYPES_3D for side in ('lo', 'hi'))
                        else 1.0) for axis, size in zip(AXES, sizes)]
     material_params = vctx.registry.physics_type(physics_spec.type).material_properties
-    indices = [_refractive_index(material, vctx.parameters, [material_params]) for material in vctx.spec.materials
+    indices = [_refractive_index(material, vctx.parameters, [material_params], wavelength)
+               for material in vctx.spec.materials
                if material.selection]
     n_max = max([1.0] + [index for index in indices if math.isfinite(index)])
     longest = 2.0 * n_max * max(lengths)

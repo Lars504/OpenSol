@@ -1161,7 +1161,8 @@ class ModelSpec:
             material.properties = {key: _rename_value(value, rename) for key, value in material.properties.items()}
             if material.dispersion is not None:
                 material.dispersion = [
-                    {key: value if key == 'model' else _rename_value(value, rename) for key, value in pole.items()}
+                    {key: value if key in ('model', 'axis') else _rename_value(value, rename)
+                     for key, value in pole.items()}
                     if isinstance(pole, dict) else pole
                     for pole in material.dispersion]
         for derived in self.derived_values:

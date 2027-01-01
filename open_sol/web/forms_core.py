@@ -290,7 +290,7 @@ def param_field(param, raw, ctx, key, disabled=None) -> dict:
         if kind == 'choice':
             texts = dict(param.choice_labels)
             entries = [(choice, texts.get(choice, str(choice))) for choice in param.choices]
-            none_text = '(default)'
+            none_text = texts.get(None, '(default)')
         else:
             entries = [(name, name) for name in ctx.reference_names(param.ref_kind)]
             raw = None if raw == '' else raw

@@ -314,7 +314,8 @@ _SPEC_FIELD_HELP = {
                                'overriding the library values (see materials).',
     'MaterialSpec.dispersion': 'EM dispersion poles [{"model": "drude" | "lorentz" | "nk_fit", ...}], plus at most '
                                'one {"model": "crystal", ...} entry (elastic / piezoelectric crystal data, not a '
-                               'pole); null, [] and a list: see materials.',
+                               'pole); a drude / lorentz pole with "axis": "x" | "y" | "z" acts on that permittivity '
+                               'entry alone; null, [] and a list: see materials.',
     'MaterialSpec.selection': 'Domain entities the material covers (all = a background material, PML included: see '
                               'materials); an empty list assigns it nowhere (warning).',
     'PhysicsSpec.name': 'Instance name (identifier) used in field names <name>_<field>, stored fields '
@@ -1023,12 +1024,18 @@ _MATERIAL_NOTES = (
     'eps_yy, em_modes all three.',
     'Library optical values (eps_r, sigma_e) are for 1.55 um; without dispersion poles the index is the same at '
     'every wavelength, so group index, ring free spectral range and broadband spectra miss the material dispersion: '
-    'use the library entries silicon_dispersive, silica_dispersive and silicon_nitride_dispersive (lossless poles) '
-    'or an nk_fit entry for them. Thermal data use the model property names (cp = specific heat). sigma_dc / eps_dc '
+    'use a library entry *_dispersive (lossless poles: silicon, silica, silicon nitride and, with both indices of the '
+    'crystal, lithium_niobate_x_cut / _z_cut / _z_cut_cross_section, lithium_tantalate_x_cut / _z_cut, '
+    'aluminum_nitride_z_cut, kdp_z_cut, zinc_germanium_phosphide_z_cut, gallium_selenide_z_cut) or an nk_fit entry. A run at the pump and harmonic of a frequency conversion needs them '
+    'too; validation warns where a one-wavelength library index is more than 0.3 % off at the wavelength of a run. Thermal data use the model property names (cp = specific heat). sigma_dc / eps_dc '
     'are static values for electric_currents / electrostatics, distinct from the optical sigma_e / eps_r.',
     'Dispersion poles are dicts {"model": "drude" | "lorentz", ...} with the params below (EM only); for a Drude '
     'material that sets no permittivity property for an array (eps_r or that component) the first Drude eps_inf is '
-    'the background permittivity of that array.',
+    'the background permittivity of that array. A Sellmeier formula n^2 = A + sum B lambda^2 / (lambda^2 - C) [um] is '
+    'eps_r = A and one {"model": "lorentz", "delta_eps": B, "omega_0": 1.8836516e15 / sqrt(C) in rad/s, "gamma": 0} '
+    'per term. A birefringent crystal takes one set per axis ("axis": "x" | "y" | "z", model axes), e.g. n_e of x-cut '
+    'lithium niobate: {"model": "lorentz", "delta_eps": 2.9804, "omega_0": 1.3165e16, "gamma": 0, "axis": "x"} and its '
+    'further terms.',
     'An {"model": "nk_fit", ...} entry (one per material; library materials with tabulated n, k only: their '
     'description names the data set) is replaced by eps_inf (>= 1) + an optional Drude pole + Lorentz poles fitted '
     'to the table over [wavelength_start, wavelength_stop] (passive: all pole values >= 0); the library optical '

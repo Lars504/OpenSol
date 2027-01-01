@@ -19,13 +19,26 @@ _FORMULA_BOUNDS = (
     ('silica_dispersive', 1.2e-6, 1.7e-6, 1e-6), ('silica_dispersive', 0.4e-6, 0.4e-6, 2e-5),
     ('silica_dispersive', 3.71e-6, 3.71e-6, 1e-6),
     ('silicon_nitride_dispersive', 1.2e-6, 1.7e-6, 1e-6), ('silicon_nitride_dispersive', 0.31e-6, 0.31e-6, 1e-5),
-    ('silicon_nitride_dispersive', 5.504e-6, 5.504e-6, 1e-5))
-# (entry, [m], n, tolerance): Li's formula at 293 K as refractiveindex.info tabulates it (4 decimals; plus the
+    ('silicon_nitride_dispersive', 5.504e-6, 5.504e-6, 1e-5),
+    # uniaxial entries: every axis against its own formula, whose terms the poles are
+    *((name, start, stop, 1e-6) for name in (
+        'lithium_niobate_x_cut_dispersive', 'lithium_niobate_z_cut_dispersive',
+        'lithium_niobate_z_cut_cross_section_dispersive', 'lithium_tantalate_x_cut_dispersive',
+        'lithium_tantalate_z_cut_dispersive', 'aluminum_nitride_z_cut_dispersive')
+      for start, stop in ((1.2e-6, 1.7e-6), (0.775e-6, 0.775e-6), (3.9e-6, 3.9e-6))),
+    ('kdp_z_cut_dispersive', 0.532e-6, 1.5e-6, 1e-6), ('gallium_selenide_z_cut_dispersive', 1.2e-6, 10.6e-6, 1e-6),
+    ('zinc_germanium_phosphide_z_cut_dispersive', 2.1e-6, 9.0e-6, 1e-6))
+# (entry, [m], n, tolerance[, axis]): Li's formula at 293 K as refractiveindex.info tabulates it (4 decimals; plus the
 # oscillator's 1.1e-3 at 1.2 um), fused silica n_d of the glass catalogues; the others are the formulas by hand
 _INDEX_REFERENCES = (
     ('silicon_dispersive', 1.20e-6, 3.5167, 1.3e-3), ('silicon_dispersive', 1.55e-6, 3.4757, 1e-4),
     ('silicon_dispersive', 1.70e-6, 3.4653, 2e-4), ('silica_dispersive', 0.58756e-6, 1.4585, 1e-4),
-    ('silica_dispersive', 1.55e-6, 1.444023, 5e-6), ('silicon_nitride_dispersive', 1.55e-6, 1.996280, 5e-6))
+    ('silica_dispersive', 1.55e-6, 1.444023, 5e-6), ('silicon_nitride_dispersive', 1.55e-6, 1.996280, 5e-6),
+    # congruent lithium niobate listed by Shoji et al. 1997: which axis holds n_e, and which n_o
+    *(row for name, axes in (('lithium_niobate_x_cut_dispersive', 'xyz'), ('lithium_niobate_z_cut_dispersive', 'zxy'),
+                             ('lithium_niobate_z_cut_cross_section_dispersive', 'yzx'))
+      for row in ((name, 0.852e-6, 2.1704, 1e-3, axes[0]), (name, 0.852e-6, 2.2491, 1e-3, axes[1]),
+                  (name, 0.852e-6, 2.2491, 1e-3, axes[2]))))
 # (entry, n_g at 1.55 um, tolerance): n - lambda dn/dlambda of the published formulas, evaluated by hand
 _GROUP_INDEX_REFERENCES = (('silicon_dispersive', 3.59903, 1e-4), ('silica_dispersive', 1.46260, 2e-5),
                            ('silicon_nitride_dispersive', 2.03957, 2e-5))
@@ -40,26 +53,31 @@ _VARIANT_ABSORPTION = (
 _PLAIN_ABSORPTION = (
     ('silicon', 4.3e-4, 1e-3), ('silica', 4.605e-5, 1e-3), ('silicon_nitride', 8.09e-3, 2e-3),
     ('lithium_niobate_z_cut', 0.0527, 5e-3), ('lithium_tantalate_z_cut', 0.0921, 1e-3),
-    ('lithium_niobate_z_cut_cross_section', 0.0527, 5e-3), ('lithium_niobate_x_cut_775nm', 0.04, 1e-3),
-    ('lithium_niobate_z_cut_775nm', 0.04, 1e-3), ('lithium_niobate_z_cut_cross_section_775nm', 0.04, 1e-3),
-    ('gallium_arsenide', 6.5, 1e-3), ('gallium_nitride', 3.914, 2e-3),
+    ('lithium_niobate_z_cut_cross_section', 0.0527, 5e-3), ('gallium_arsenide', 6.5, 1e-3),
+    ('gallium_nitride', 3.914, 2e-3),
     ('aluminum_nitride_z_cut', 1.059, 2e-3), ('pmma', 29.59, 2e-3), ('calcium_fluoride', 3.21e-3, 5e-3),
     ('barium_fluoride', 9.26e-4, 5e-3), ('magnesium_fluoride_z_cut', 6.58e-4, 5e-3),
     ('sapphire_z_cut', 7.08e-3, 5e-3), ('n_bk7', 0.808, 2e-3), ('water_532nm', 0.0516, 2e-3))
 
 
 def _merged_poles(name):
-    """(background permittivity, pole dicts, [(pole object, None), ...]) of a library entry as the model builder
-    merges it."""
-    from ..physics.em.materials import DrudePole, LorentzPole
+    """{axis: (background permittivity, pole dicts, [(pole object, None), ...])} of a library entry as the model
+    builder merges it."""
+    from ..physics.em.materials import POLE_AXES, DrudePole, LorentzPole
     from . import effective_material_data
     properties, models = effective_material_data(name, {}, None)
     classes = {'drude': DrudePole, 'lorentz': LorentzPole}
-    poles = [(classes[model['model']](**{key: value for key, value in model.items() if key != 'model'}), None)
-             for model in models]
-    drude = [model for model in models if model['model'] == 'drude']
-    background = properties.get('eps_r', drude[0]['eps_inf'] if drude else 1.0)
-    return background, models, poles
+    merged = {}
+    for axis in POLE_AXES:
+        acting = [{key: value for key, value in model.items() if key != 'axis'} for model in models
+                  if model.get('axis') in (None, axis)]
+        poles = [(classes[model['model']](**{key: value for key, value in model.items() if key != 'model'}), None)
+                 for model in acting]
+        drude = [model for model in acting if model['model'] == 'drude']
+        background = properties.get(f'eps_{axis}{axis}',
+                                    properties.get('eps_r', drude[0]['eps_inf'] if drude else 1.0))
+        merged[axis] = background, acting, poles
+    return merged
 
 
 def check_dispersive_materials(add):
@@ -68,28 +86,32 @@ def check_dispersive_materials(add):
     from . import DISPERSIVE_FORMULAS
     merged = {name: _merged_poles(name) for name in DISPERSIVE_FORMULAS}
 
-    def permittivity(name, wavelength):
-        background, _, poles = merged[name]
+    def permittivity(name, wavelength, axis='x'):
+        background, _, poles = merged[name][axis]
         return complex(complex_permittivity(background, 0.0, poles, 2.0 * math.pi * C0 / wavelength))
 
-    def index(name, wavelength):
-        return math.sqrt(permittivity(name, wavelength).real)
+    def index(name, wavelength, axis='x'):
+        return math.sqrt(permittivity(name, wavelength, axis).real)
 
-    for name, (background, models, _) in merged.items():
+    for name, axes in merged.items():
+        background = min(background for background, _, _ in axes.values())
+        models = [model for _, acting, _ in axes.values() for model in acting]
         values = [value for model in models for key, value in model.items() if key != 'model']
         add(f'{name}_passive', background >= 1.0 and min(values) >= 0.0, value=background, poles=models)
-        lossless = max(abs(permittivity(name, wavelength).imag) for wavelength in _TELECOM)
+        lossless = max(abs(permittivity(name, wavelength, axis).imag) for wavelength in _TELECOM for axis in axes)
         add(f'{name}_lossless', lossless == 0.0, value=lossless)
 
     for name, start, stop, tolerance in _FORMULA_BOUNDS:
-        formula = DISPERSIVE_FORMULAS[name]
+        formulas = DISPERSIVE_FORMULAS[name]
+        formulas = formulas if isinstance(formulas, dict) else {'x': formulas}
         inside = [wavelength for wavelength in _TELECOM if start < wavelength < stop]
-        error = max(abs(index(name, wavelength) - formula.index(wavelength)) for wavelength in (start, *inside, stop))
+        error = max(abs(index(name, wavelength, axis) - formula.index(wavelength))
+                    for wavelength in (start, *inside, stop) for axis, formula in formulas.items())
         add(f'{name}_formula_{start * 1e6:g}_{stop * 1e6:g}_um', error <= tolerance, error=error, tolerance=tolerance)
 
-    for name, wavelength, expected, tolerance in _INDEX_REFERENCES:
-        value = index(name, wavelength)
-        add(f'{name}_index_{wavelength * 1e6:g}_um', abs(value - expected) <= tolerance, value=value,
+    for name, wavelength, expected, tolerance, *axis in _INDEX_REFERENCES:
+        value = index(name, wavelength, *axis)
+        add('_'.join([name, *axis, f'index_{wavelength * 1e6:g}_um']), abs(value - expected) <= tolerance, value=value,
             expected=expected, tolerance=tolerance)
 
     for name, expected, tolerance in _GROUP_INDEX_REFERENCES:

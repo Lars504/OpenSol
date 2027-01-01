@@ -953,7 +953,7 @@ def make_param_editor(param, value, ctx, on_commit, disabled_choices=None):
         choice_texts = dict(param.choice_labels)
         entries = [(choice, choice_texts.get(choice, str(choice))) for choice in param.choices]
         if param.optional:   # None = the type's own default (e.g. em_fdfd_nonlinear: the channel's field)
-            entries.insert(0, (None, '(default)'))
+            entries.insert(0, (None, choice_texts.get(None, '(default)')))
         editor = ValueComboBox(entries, value, help_text, disabled=disabled_choices)
     elif kind in ('str', 'definitions'):
         editor = _TextEditor(param, value)

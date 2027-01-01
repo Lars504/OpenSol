@@ -254,9 +254,13 @@ class MaterialFormMixin:
             model_combo.value_committed.connect(_slot(self._set_pole_model, material_name, index, model))
             form.addRow(tip_label('Model', _POLE_MODEL_TIP), model_combo)
             for field_param in fields:
-                editor = self._expression_edit(
-                    field_param, pole.get(field_param.name), ctx,
-                    _slot(self._set_pole_field, material_name, index, model, field_param.name))
+                on_commit = _slot(self._set_pole_field, material_name, index, model, field_param.name)
+                value = pole.get(field_param.name)
+                if field_param.kind == 'choice':   # the axis
+                    editor = make_param_editor(field_param, value, ctx,
+                                               lambda _name, choice, commit=on_commit: commit(choice))
+                else:
+                    editor = self._expression_edit(field_param, value, ctx, on_commit)
                 form.addRow(param_row_label(field_param), editor)
         remove_button = QtWidgets.QPushButton('Remove pole')
         _on_click(remove_button, partial(self._remove_pole, material_name, index))

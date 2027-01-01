@@ -40,7 +40,7 @@ from ..focused_beam import DriveFields, FocusedBeamDrive, focused_beam_line
 from ..harmonic import (HarmonicSystem, absorbed_power_ez, absorbed_power_hz, cell_permeability, cell_permittivity,
                         face_mean_at_centres, off_diagonal_entries)
 from ..index_reference import OFF_DIAGONAL_ARRAY
-from ..materials import (GYRATION_Z, DrudePole, LorentzPole, material_solution_state, register_em_arrays,
+from ..materials import (GYRATION_Z, check_pole, material_solution_state, register_em_arrays,
                          restore_material_solution, tfsf_outline_warnings)
 from ..operators import (EDifference, KeptYeeOperators, active_coupling_faces, bloch_wrap_phases,
                          helmholtz_operator, off_diagonal_face_couplings, pin_image_cells, stretched_cell_areas,
@@ -1546,8 +1546,7 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
     def add_dispersive(self, pole, mask):
         """Record a Drude / Lorentz pole on a bool cell mask of the run backend (None = everywhere) for the assembly (no
         ADE); the permittivity arrays stay the background."""
-        if not isinstance(pole, (DrudePole, LorentzPole)):
-            raise TypeError(f"add_dispersive needs a DrudePole or LorentzPole, got {type(pole).__name__}")
+        check_pole(pole)
         if mask is not None:
             check_backend_array(mask, self._field_re.shape, self.xp.bool_, 'Pole mask', xp=self.xp)
         record_dispersive_region(self.dispersive_regions, pole, mask)

@@ -31,6 +31,7 @@ from ...solvers.arpack_shift_invert import LDLT_FACTORIZATIONS, ArpackShiftInver
 from ...solvers.direct_estimates import runtime_size_issue, vector_3d_size_issue
 from ..em.bloch_bands import BlochPencil, solve_band_diagrams, yee_axis_positions
 from ..em.eigenfrequency import solve_resonances
+from ..em.materials import POLE_AXES, AxisPole, check_pole
 from ..em.resonance_mode_shape import yee_grid_shape
 from ..em.resonance_shifts import MultiShiftResonances
 from ..em.undamped_poles import undamped_chi_grid
@@ -40,7 +41,7 @@ from .kernels3d import pec_face_values
 from .operators3d import (curl_curl_operator, face_dual_volumes, face_stretches, live_unknowns_3d,
                           nested_dissection_ordering, with_pec_walls, yee_operators_3d)
 from .fem_tensor3d import TENSOR_ARRAYS
-from .physics3d import MATERIAL_ARRAYS, StaticEM3DContract, check_pole, complex_cell_materials
+from .physics3d import MATERIAL_ARRAYS, StaticEM3DContract, complex_cell_materials
 from .renderer_fdfd3d import FDFD_3D_COMPONENTS, FDFDRenderer3D
 from .subpixel_smoothing3d import FACE_KINDS, interface_eps
 
@@ -91,8 +92,9 @@ def face_permittivities(cell_eps, pec, cell_widths, periodic):
 def smoothing_deltas(interface_faces, background_eps, pec, cell_widths, periodic, undamped_chi=None):
     """(3 N,) float64 averaged minus face-mean background eps on the subpixel interface faces (0 elsewhere and where a
     face or representative cell is PEC); interface_faces = per component the host _INTERFACE_ARRAYS of its
-    InterfaceSet3D, background_eps = per component the real (nx, ny, nz) eps it averages, undamped_chi = None or the
-    (nx, ny, nz) chi added to it on the faces whose representative cells both stay positive with it."""
+    InterfaceSet3D, background_eps = per component the real (nx, ny, nz) eps it averages, undamped_chi = None or per
+    component the (nx, ny, nz) chi (None: none) added to it on the faces whose representative cells both stay positive
+    with it."""
     shape = pec.shape
     n_cells = math.prod(shape)
     flat_pec = pec.ravel()
@@ -108,8 +110,8 @@ def smoothing_deltas(interface_faces, background_eps, pec, cell_widths, periodic
         partner[last] = location[last] - index[last] * stride if periodic[axis] else location[last]
         lower_share, upper_share = face_shares(cell_widths[axis], periodic[axis], np.float64)
         eps_a, eps_b, eps_lower, eps_upper = (eps[cells] for cells in (cell_a, cell_b, location, partner))
-        if undamped_chi is not None:
-            chi = [undamped_chi.ravel()[cells] for cells in (cell_a, cell_b, location, partner)]
+        if undamped_chi is not None and undamped_chi[axis] is not None:
+            chi = [undamped_chi[axis].ravel()[cells] for cells in (cell_a, cell_b, location, partner)]
             counted = (eps_a + chi[0] > 0.0) & (eps_b + chi[1] > 0.0)
             eps_a, eps_b, eps_lower, eps_upper = (
                 values + np.where(counted, shift, 0.0)
@@ -364,7 +366,11 @@ class FDFDPhysics3D(MultiShiftResonances, StaticEM3DContract, PhysicsSolver):
         eps_faces = face_permittivities(cell_eps, pec, self.widths, self.periodic)
         del cell_eps
         if self.interface_faces is not None:
-            undamped_chi = undamped_chi_grid(self.dispersive_regions, omega, self.shape)
+            if any(isinstance(region[0], AxisPole) for region in self.dispersive_regions):
+                undamped_chi = [undamped_chi_grid(self.dispersive_regions, axis, omega, self.shape)
+                                for axis in POLE_AXES]
+            else:
+                undamped_chi = (undamped_chi_grid(self.dispersive_regions, 'x', omega, self.shape),) * 3
             eps_faces += smoothing_deltas(self.interface_faces, background_eps, pec, self.widths, self.periodic,
                                           undamped_chi)
         return eps_faces, np.tile((1.0 / mu).ravel(), 3)

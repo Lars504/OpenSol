@@ -119,6 +119,7 @@ class Simulation:
         from .model.builder import merged_property_params, owned_property_writes
         from .model.schema import get_registry
         from .physics.em.definition_common import background_permittivity, make_pole
+        from .physics.em.materials import pole_of_arrays
         from .physics.magnetic.materials import BH_CURVE_PROPERTY
         if self.domain is None:
             raise RuntimeError('simulation cleared')
@@ -203,7 +204,10 @@ class Simulation:
                 written_arrays.append(array)
             for solver in dispersive_solvers:
                 for pole in dispersive_poles:
-                    solver.add_dispersive(pole, mask)
+                    if not getattr(solver, 'isotropic_permittivity', False):   # else add_dispersive refuses an AxisPole
+                        pole = pole_of_arrays(pole, solver.permittivity_arrays)
+                    if pole is not None:   # None: of a permittivity entry this solver has no field along
+                        solver.add_dispersive(pole, mask)
         if written_arrays:
             changed_names = tuple(dict.fromkeys(written_arrays))
             for solver in on_domain.values():

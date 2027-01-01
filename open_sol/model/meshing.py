@@ -28,6 +28,7 @@ from ..core.model_check import STRICT
 from ..fem.mesh import wrapped_shift
 from ..materials import effective_material_data
 from ..physics.em.dispersion import complex_permittivity
+from ..physics.em.materials import PERMITTIVITY_ARRAY_AXES, poles_along
 from ..viz.display_reduce import reduction_temporaries
 from .expressions import ExpressionError, evaluate_scalar
 from .field_access import DISPLAY_MAX_PIXELS
@@ -1620,7 +1621,7 @@ def mean_index_power(spec, physics_type, mesh, parameters, wavelength, power) ->
 def _material_index(material, parameters, present_types, wavelength, part=abs):
     """Largest part(sqrt(eps(omega) mu_r)) (>= 1; part: abs or the real part) over the present types' permittivity
     arrays at the vacuum wavelength: background (owning property, else first Drude eps_inf, else 1) - j
-    sigma_e/(omega eps0) + used poles' chi(omega)."""
+    sigma_e/(omega eps0) + chi(omega) of the used poles acting on it."""
     from ..physics.em.definition_common import background_permittivity, make_pole
     try:
         properties, dispersion = effective_material_data(material.library, material.properties, material.dispersion)
@@ -1646,7 +1647,8 @@ def _material_index(material, parameters, present_types, wavelength, part=abs):
             label = array_owner(array, physics_type.material_properties, set_names) or 'drude eps_inf'
             background = _index_value(material, label, background_permittivity(
                 properties, dispersion, physics_type.material_properties, array), parameters)
-            permittivity = complex(complex_permittivity(background, sigma_e, poles_with_masks, omega))
+            permittivity = complex(complex_permittivity(
+                background, sigma_e, poles_along(poles_with_masks, PERMITTIVITY_ARRAY_AXES[array]), omega))
             index = max(index, part(cmath.sqrt(permittivity * mu_r)))
     return index
 
@@ -2903,9 +2905,25 @@ class MaterialRegionInfo:
     'all': every cell, PML included; an upper bound of the effective region) and its dispersion poles per model."""
     name: str
     box_cells: int
-    n_drude: int
+    n_drude: int                # poles of every axis
     n_lorentz: int
     box_bounds: tuple = ()      # per axis (first, last) full-grid cell of that box; () when nothing resolves
+    axis_poles: tuple = ()      # (model, 'x' | 'y' | 'z') of every pole that acts along one axis (em AxisPole)
+
+    @property
+    def has_poles(self) -> bool:
+        return bool(self.n_drude or self.n_lorentz or self.axis_poles)
+
+    def pole_components(self, model, axes) -> int:
+        """Number of (pole, E component) pairs of a 'drude' / 'lorentz' model over the components along `axes`: each
+        keeps the states of one component."""
+        common = self.n_drude if model == 'drude' else self.n_lorentz
+        return common * len(axes) + sum(name == model and axis in axes for name, axis in self.axis_poles)
+
+    def poles_on(self, model, axes) -> int:
+        """Number of poles of a model that a solver with E components along `axes` records (one region mask each)."""
+        common = self.n_drude if model == 'drude' else self.n_lorentz
+        return common + sum(name == model and axis in axes for name, axis in self.axis_poles)
 
 
 @dataclass(frozen=True)
@@ -3242,16 +3260,17 @@ def _material_region_infos(spec, shapes, mesh, present_types):
     uses_dispersion = any(physics_type.uses_dispersion for physics_type in present_types)
     regions = []
     for material in spec.materials:
-        models = []
+        poles = []
         if uses_dispersion:
             try:
                 _, dispersion = effective_material_data(material.library, material.properties, material.dispersion)
             except (ValueError, TypeError):   # reported by validate
                 dispersion = []
-            models = [pole.get('model') for pole in dispersion if isinstance(pole, dict)]
+            poles = [(pole.get('model'), pole.get('axis')) for pole in dispersion if isinstance(pole, dict)]
         bounds = _selection_bounds(spec, material.selection, shapes, mesh) if mesh.kind == TENSOR_MESH else ()
         regions.append(MaterialRegionInfo(material.name, selection_cells(spec, material.selection, shapes, mesh),
-                                          models.count('drude'), models.count('lorentz'), bounds))
+                                          poles.count(('drude', None)), poles.count(('lorentz', None)), bounds,
+                                          tuple(pole for pole in poles if pole[1] is not None)))
     return tuple(regions)
 
 

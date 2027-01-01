@@ -67,17 +67,19 @@ Read the first two sections always, then the section of your kind of data (`grep
 - A table holds the rows of its source unchanged. Rows known to be unphysical are left out, with the reason at the
   table.
 - Uniaxial entries (`*_z_cut`, eps_zz = n_e^2) carry no nk_table: nk_fit drops the whole optical dict, so a table would
-  make them isotropic without a word. Poles are isotropic too, so they get no dispersive entry either.
+  make them isotropic without a word. Their dispersive entry has one set of poles per axis (`AxisPole`).
 - A cut is named for a top view: the optic axis of a `*_z_cut` entry is model z, which in a cross-section (em_modes)
   runs along the guide. A `*_z_cut_cross_section` entry holds the same film with the axis along y; `*_x_cut`
   serves both.
-- Entries of one crystal at two wavelengths of a frequency conversion take their indices from the same formulas: a
-  difference of 4e-4 between two sources already moves a poling period by 0.2 %.
+- Never a second entry of a crystal at another wavelength: one dispersive entry serves pump and harmonic, from one
+  source (4e-4 between two sources already move a poling period by 0.2 %).
 - An undamped pole has gamma exactly 0: only then do the frequency-domain solvers count it as permittivity in subpixel
   smoothing and index couplings (`physics/em/undamped_poles.py`).
 - A dispersive entry stands beside the plain one, joins `DISPERSIVE_FORMULAS` (not `INDEX_FORMULAS`: its eps_r is only
-  the part under the poles), and gets bounds and reference numbers in `materials.selftests`. The rules for its poles are
-  in the header of `dispersive.py`.
+  the part under the poles; `{axis: formula}` for a crystal), and gets bounds and reference numbers in
+  `materials.selftests`. `dispersive_entry` finds it by its name, `<plain entry>_dispersive` (without an ending such as
+  `_1064nm`), for the one-wavelength index warning (`definition_common._index_elsewhere`), which reads any entry's
+  source through `permittivity_source`. The rules for its poles are in the header of `dispersive.py`.
 
 ## Nonlinear data and strengths
 - Each record holds one source at one wavelength or condition, with uncertainty and reference, never a mean of sources.

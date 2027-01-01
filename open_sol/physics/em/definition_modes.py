@@ -363,6 +363,14 @@ def _apply_shg_overlap(ctx, solver, feature_spec, values, selection):
                                   values['ring_crystal'])
 
 
+def _converted_wavelengths(spec, physics_spec, settings_values, parameters, registry):
+    """Pump and harmonic wavelengths [m] of an shg_overlap feature (None without one): em_unset_values converted."""
+    if not any(feature.enabled and feature.type == 'shg_overlap' for feature in physics_spec.features):
+        return None
+    pumps = all_solved_wavelengths(spec, physics_spec, settings_values, parameters, registry) or ()
+    return [wavelength / harmonic for wavelength in pumps for harmonic in (1, 2)]
+
+
 def _validate_shg_overlap(vctx, physics_spec, feature_spec, values):
     """Errors: mirror faces, pump_mode above n_modes, harmonic_mode above n_harmonic_modes; warning: all d_il 0."""
     path = feature_path(physics_spec, feature_spec)
@@ -1139,7 +1147,7 @@ EM_MODES = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES + _GYRATION_PROPERTIES,
-    unset_values=em_unset_values(_MATERIAL_PROPERTIES, MODE_PERMITTIVITY_SLOTS),
+    unset_values=em_unset_values(_MATERIAL_PROPERTIES, MODE_PERMITTIVITY_SLOTS, converted=_converted_wavelengths),
     material_schema=EM_MATERIAL_SCHEMAS[MODE_POLARIZATION],
     optional_material_schema={name: (0.0, (name,)) for name in GYRATION_ARRAYS[MODE_POLARIZATION]},
     state_fields=tuple(ModeRenderer.field_infos[name]

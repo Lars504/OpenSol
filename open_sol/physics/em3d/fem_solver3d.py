@@ -45,7 +45,7 @@ from ...core.iteration_log import IterationStream, active_log
 from ...core.model_check import model_check_of
 from ...core.solver_base import PhysicsSolver
 from ...fem.mesh3d import POOR_RADIUS_RATIO
-from ..em.materials import material_solution_state, restore_material_solution
+from ..em.materials import check_pole, material_solution_state, restore_material_solution
 from ..em.resonance_shifts import MultiShiftResonances
 from .fem3d import FEMPhysics3D
 from .fem_absorption3d import element_losses, power_balance_record
@@ -57,7 +57,7 @@ from .fem_nonlinear3d import (HarmonicGeneration3D, NonlinearMedium3D, Nonlinear
 from .fem_indicator3d import nedelec_error_indicator
 from .fem_mixing3d import NonlinearMixing3D
 from .fem_tensor3d import GYRATION_ARRAYS_3D, SHEAR_ARRAYS, SHEAR_SHIFT_SLOTS, TENSOR_ARRAYS, tensor_materials
-from .physics3d import MATERIAL_ARRAYS, StaticEM3DContract, check_pole, complex_cell_materials
+from .physics3d import MATERIAL_ARRAYS, StaticEM3DContract, complex_cell_materials
 from .renderer_fem3d import FEMRenderer3D
 
 _AXIS_VECTORS = {'x': (1.0, 0.0, 0.0), 'y': (0.0, 1.0, 0.0), 'z': (0.0, 0.0, 1.0)}

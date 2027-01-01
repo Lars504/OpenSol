@@ -8,13 +8,22 @@ from .index_formulas import IndexFormula
 # Phys. 80, 6561 (1996): n^2 = A + B / (lambda^2 - C^2) - D lambda^2, lambda [um], congruent crystal, room temperature.
 # Coefficients as quoted by the EMode material database (the paper itself not opened). Checked against the n_o / n_e
 # that Casson et al. 2004 (below) list at 632.8, 980, 1330 and 1558 nm: within 3e-4 (n_o) and 8e-4 (n_e).
+LITHIUM_TANTALATE_ORDINARY_COEFFICIENTS = (4.51224, 0.0847522, 0.19876, 0.0239046)        # A, B, C, D
+LITHIUM_TANTALATE_EXTRAORDINARY_COEFFICIENTS = (4.52999, 0.0844313, 0.20344, 0.0237909)
+
+
+def _abedin(constant, ultraviolet, resonance, infrared):
+    def n_squared(wavelength):
+        square = wavelength * wavelength
+        return constant + ultraviolet / (square - resonance ** 2) - infrared * square
+    return n_squared
+
+
 LITHIUM_TANTALATE_ORDINARY_INDEX = IndexFormula(
-    lambda wavelength: (4.51224 + 0.0847522 / (wavelength * wavelength - 0.19876 ** 2)
-                        - 0.0239046 * wavelength * wavelength), 0.4, 4.0,
+    _abedin(*LITHIUM_TANTALATE_ORDINARY_COEFFICIENTS), 0.4, 4.0,
     'Abedin and Ito, J. Appl. Phys. 80, 6561 (1996), ordinary, congruent, room temperature')
 LITHIUM_TANTALATE_EXTRAORDINARY_INDEX = IndexFormula(
-    lambda wavelength: (4.52999 + 0.0844313 / (wavelength * wavelength - 0.20344 ** 2)
-                        - 0.0237909 * wavelength * wavelength), 0.4, 4.0,
+    _abedin(*LITHIUM_TANTALATE_EXTRAORDINARY_COEFFICIENTS), 0.4, 4.0,
     'Abedin and Ito, J. Appl. Phys. 80, 6561 (1996), extraordinary, congruent, room temperature')
 
 _ORDINARY_PERMITTIVITY = LITHIUM_TANTALATE_ORDINARY_INDEX.permittivity()
@@ -39,10 +48,9 @@ _ELASTIC = dict(youngs_modulus=2.22e11, poisson_ratio=0.204)
 
 _INDEX_TEXT = ('n_o and n_e from the Abedin and Ito 1996 formulas of the congruent crystal (0.4-4.0 um, room '
                'temperature), within 8e-4 of the values listed by Casson et al. 2004 at 633-1558 nm: no table (an '
-               'nk_fit entry would drop the extraordinary value); at another wavelength set the permittivities from '
-               'materials.lithium_tantalate.LITHIUM_TANTALATE_ORDINARY_INDEX / _EXTRAORDINARY_INDEX '
-               '.permittivity(lambda). n_e is larger than n_o by only 0.004, the opposite sign and a twentieth of '
-               'lithium niobate: an index error of 1e-3 matters where two polarisations meet. ')
+               'nk_fit entry would drop the extraordinary value). n_e is larger than n_o by only 0.004, the '
+               'opposite sign and a twentieth of lithium niobate: an index error of 1e-3 matters where two '
+               'polarisations meet. ')
 _ABSORPTION_TEXT = ('sigma_e: 0.4 dB/m (0.092 1/m), the absorption limit of rings in a 600 nm film annealed in oxygen '
                     '(Wang et al., Nature 629, 784 (2024), arXiv:2306.16492; what the silica around it absorbs is in '
                     'it), the same along every axis. Waveguides lose more by scattering (5.6 dB/m in their best '
@@ -78,8 +86,10 @@ LITHIUM_TANTALATE_Z_CUT = Material(
     description='Z-cut congruent lithium tantalate film at 1.55 um and room temperature, optic axis z (out of plane): '
                 'eps_zz = n_e^2 is seen by E_z (em_fdtd_ez, em_fdfd_ez), eps_r = n_o^2 by E_x / E_y (em_fdtd_hz, '
                 'em_fdfd_hz). An eps_r override therefore does not change E_z: set eps_zz. For an x-cut film use '
-                f'lithium_tantalate_x_cut. {_INDEX_TEXT}{_ABSORPTION_TEXT}Pockels coefficients of a field along the '
-                'optic axis (electrostatics_em_pockels in 3D models, E_z): pockels_r33 = r33 (n_e, E_z of the light), '
+                'lithium_tantalate_x_cut. Non-dispersive: for another wavelength, a group index or frequency '
+                f'conversion use lithium_tantalate_z_cut_dispersive. {_INDEX_TEXT}{_ABSORPTION_TEXT}'
+                'Pockels coefficients of a field along the optic axis (electrostatics_em_pockels in 3D models, E_z): '
+                'pockels_r33 = r33 (n_e, E_z of the light), '
                 f'pockels_r13 = pockels_r23 = r13 (n_o), {_POCKELS_TEXT}2D models have no E_z and ignore them; a '
                 'field in the plane acts through r22 and r51, not included. '
                 f'{_OTHER_TEXT}alpha_zz is the expansion along the optic axis (an alpha override alone keeps it).',
@@ -101,8 +111,10 @@ LITHIUM_TANTALATE_X_CUT = Material(
     electrical=dict(eps_dc=_EPS_A, eps_dc_xx=_EPS_C, r=_R13, r_xx=_R33),
     description='X-cut congruent lithium tantalate film at 1.55 um and room temperature in top view, optic axis '
                 '(crystal z) along model x: eps_xx = n_e^2 is seen by E_x (em_fdtd_hz, em_fdfd_hz, em_modes), eps_r = '
-                f'n_o^2 by E_y and E_z. {_INDEX_TEXT}{_ABSORPTION_TEXT}Pockels coefficients for an applied field along '
-                "the optic axis (electrostatics_em_pockels with field_component 'x'): r_xx = r33 (n_e, E_x of the H_z "
+                'n_o^2 by E_y and E_z. Non-dispersive: for another wavelength, a group index or frequency '
+                f'conversion use lithium_tantalate_x_cut_dispersive. {_INDEX_TEXT}{_ABSORPTION_TEXT}'
+                "Pockels coefficients for an applied field along the optic axis (electrostatics_em_pockels with "
+                "field_component 'x'): r_xx = r33 (n_e, E_x of the H_z "
                 f'types), r = r13 on r_yy and r_zz (n_o), {_POCKELS_TEXT}A field along y or z acts through r22 and '
                 "r51, not included (keep field_component 'x', in 3D models too). "
                 f'{_OTHER_TEXT}alpha_xx is the expansion along the optic axis (an alpha override alone keeps it).',

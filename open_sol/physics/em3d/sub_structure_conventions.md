@@ -10,9 +10,9 @@ models"; 2D EM rules: `open_sol/physics/em/sub_structure_conventions.md`.
 - em_fdfd_3d on the Yee grid takes grid, faces, mirrors, PEC face rule and material vocabulary from em_fdtd_3d: a
   changed FDTD rule changes the eigensolver too.
 - Reuse the shared members, never a local copy: `physics3d` (`EM3DSlots`, `StaticEM3DContract`,
-  `complex_cell_materials`, `check_pole`), `renderer3d.YeeRenderer3D`, `mode_ports3d.axis_permittivity` (E component
-  -> MaterialGrid array), `boundaries3d.along`. CPML grading comes only from `axis_cpml_profile`, and every host 3D
-  curl-curl on the Yee grid from `operators3d`.
+  `complex_cell_materials`), `em.materials.check_pole`, `renderer3d.YeeRenderer3D`,
+  `mode_ports3d.axis_permittivity` (E component -> MaterialGrid array), `boundaries3d.along`. CPML grading comes only
+  from `axis_cpml_profile`, and every host 3D curl-curl on the Yee grid from `operators3d`.
 - A feature apply shared by both types (`_apply_pec`, `write_dispersive_regions_3d`) handles tensor and tetrahedra:
   branch on `ctx.domain.grid_kind`.
 - Placement refusals at build have a twin in the validate of the feature (`definition_sources3d.window_axes`,
@@ -51,6 +51,8 @@ Materials:
 Poles and losses:
 - The box rule of `_pole_region` (one cell to the low side; a periodic axis from cell 0 spans the axis) is also in
   `deposit_pole_work` and in `definition._pole_box_cells`, the estimate: change them together.
+- An `AxisPole` has its own state and one-component kernels (`_AxisPoleState`, `pole_*_axis_3d`): a third of the
+  memory; a change of the pole update goes into both kernel pairs.
 - q_accum and the last window live on the loss box `engine.q_box`. Read them through `q_selection`, `q_grid` and
   `host_last_q_accum` (it waits for the copy), never by grid slices.
 - A new loss term writes inside q_box and joins `_loss_boxes`; every rebuild or new pole must refit the box

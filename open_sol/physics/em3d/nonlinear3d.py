@@ -43,6 +43,7 @@ from ...core.kernels import raw_twin
 from ...core.model_check import model_check_of
 from ..em.solvers.fdtd_nonlinear import nonlinear_cell_coefficients
 from .boundaries3d import mirror_planes
+from ..em.materials import AxisPole
 from .kernels3d import _PREAMBLE, _box_of, _cached_face_coefficients, _row_shape, launch
 
 SWEEPS = 2               # cell + face passes per step (header)
@@ -532,7 +533,8 @@ class NonlinearMedia3D:
                                 for mine, cells in zip(window, pole_window))
                 if any(part.stop <= part.start for part in overlap):
                     continue
-                change = DTYPE(complex(pole.susceptibility(coefficients['omega_pump'])).real)
+                plain, share = (pole.pole, 1.0 / 3.0) if isinstance(pole, AxisPole) else (pole, 1.0)   # of the mean
+                change = DTYPE(share * complex(plain.susceptibility(coefficients['omega_pump'])).real)
                 squared[tuple(slice(part.start - mine.start, part.stop - mine.start)
                               for part, mine in zip(overlap, window))] += change * pole_mask[
                     tuple(slice(part.start - cells.start, part.stop - cells.start)

@@ -22,7 +22,7 @@ from ....solvers.sparse_direct import (CUDSS_BACK_ENDS, SUPERLU_BLAS_THREADS, SY
                                        symmetric_permutation)
 from ..fdfd_monitors import CentrePhasorProbe
 from ..harmonic import write_float32
-from ..materials import DrudePole, LorentzPole, material_solution_state, restore_material_solution
+from ..materials import check_pole, material_solution_state, restore_material_solution
 from ..placement import window_cell
 from .fdtd_2d_base import add_pec_cells, record_dispersive_region
 from .kept_factor import KeptFactor
@@ -432,8 +432,7 @@ class HostFDFDBase:
     def add_dispersive(self, pole, mask):
         """Record a Drude / Lorentz pole on a run-backend bool cell mask (None = everywhere): its chi(omega) joins every
         solve (all three components); the permittivity arrays stay the background."""
-        if not isinstance(pole, (DrudePole, LorentzPole)):
-            raise TypeError(f'add_dispersive needs a DrudePole or LorentzPole, got {type(pole).__name__}')
+        check_pole(pole)
         if mask is not None:
             check_backend_array(mask, self.fields['e_intensity'].shape, self.xp.bool_, 'Pole mask', xp=self.xp)
         record_dispersive_region(self.dispersive_regions, pole, mask)
