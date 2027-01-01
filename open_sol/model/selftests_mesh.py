@@ -242,11 +242,11 @@ def _check_per_physics_spec(results_by_name):
     floored = _meshes_spec([PhysicsSpec('heat', 'heat')], [
         MeshSpec(kind=TRIANGLE_MESH, mode='nonuniform', dx=_TRIANGLE_H,
                  refinements=[RefinementSpec('dot', _TRIANGLE_H / 200)])], geometry=[dot])
-    floor_warnings = _messages(validate(floored, registry), 'warning', ('mesh', 'mesh'), 'below the minimum element')
-    add('h_min_floor_warning', len(floor_warnings) == 1 and "'dot'" in floor_warnings[0], floor_warnings)
-    floored.meshes[0].h_min = _TRIANGLE_H / 400
-    floor_warnings = _messages(validate(floored, registry), 'warning', ('mesh', 'mesh'), 'below the minimum element')
-    add('h_min_set_silent', not floor_warnings, floor_warnings)
+    lowered = triangle_sizing(floored, floored.meshes[0], {}, registry).h_min
+    add('typed_size_lowers_h_min', lowered == _TRIANGLE_H / 200, lowered)
+    floored.meshes[0].h_min = _TRIANGLE_H / 150
+    refused = _messages(validate(floored, registry), 'error', ('mesh', 'mesh'), 'below the minimum element')
+    add('h_min_above_typed_size', len(refused) == 1 and "refinement 1 (dot)" in refused[0], refused)
 
     report = api.check(split)
     add('check_json_meshes', [record['name'] for record in report['meshes']] == ['fine', 'coarse']
@@ -470,10 +470,10 @@ MESH_SELFTEST_CASES = (
                     'an unused mesh warning; the triangle element estimate of a physics-free model (TRIANGLE_FILL 2.3 '
                     'x 4 / sqrt(3) x area / h^2 within 1e-3), h_min = h / 100, growth 1.3, and more elements with a '
                     'refined circle; a 6 x 0.3 um beam counts the elements inside it (equal on its built mesh, '
-                    'within 15 % before); the h_min floor warning for a circle refined to h / 200 (below the default '
-                    'h_min), silent with h_min = h / 400 set; api.check meshes records; an AdaptationSpec round trip, unknown target error and '
-                    'target rename (also of a \'sweep\' analytic-curve series). error = number of failed sub-checks, '
-                    'tolerance 0.',
+                    'within 15 % before); h_min = h / 200 follows a circle refined to it, and h_min = h / 150 set '
+                    'above it is an error; api.check meshes records; an AdaptationSpec round trip, unknown target '
+                    'error and target rename (also of a \'sweep\' analytic-curve series). error = number of failed '
+                    'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_per_physics_spec,
         max_wall_time=60.0),

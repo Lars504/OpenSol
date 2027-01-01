@@ -36,13 +36,14 @@ from ..em.definition_feature_validation import bloch_period_line_issues, conduct
 from ..em.library_nonlinear import (MATERIAL_CHOICE, check_library_data, validated_library_values, with_library_chi2,
                                     with_library_chi3, with_library_raman)
 from ..em.materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
-from ..em.memory_estimates import ASSEMBLY_PHASE, fdfd_memory_estimate
+from ..em.memory_estimates import ASSEMBLY_PHASE, designs_loss, fdfd_memory_estimate
 from ..em.placement import PERMITTIVITY_SLOTS
 from .adjoint import ADJOINT_MAX_PRODUCTS
 from .continuation import SWEEP_BUFFERS
 from .definition_continuation import POWER_SWEEP, sweep_values, sweep_work
 from .definition_design import (DESIGN_RESPONSE_PARAMS, POLING_DESIGN, design_response, follows_design,
                                 with_design_response, with_sheet_checks)
+from .definition_goals import NONLINEAR_OPTICS_GOALS
 from .definition_raman import RAMAN_NEEDS_INDEX, RAMAN_PARAMS, instantaneous_chi3, raman_issues, raman_response
 from .definition_sheets import SHEET_NONLINEARITY, SURFACE_CHI2, sheet_mixing_tensors
 from .iteration import (ANDERSON_GRAM_CHUNK, GMRES_MAX_ITERATIONS, GMRES_RESTART, ITERATION_METHODS,
@@ -1010,8 +1011,9 @@ _NONLINEAR_SETTINGS = (
                'operator residual. Picard GMRES reaches 1e-10: stay above ~1e-9.',
           tip='How little the fields may still change between iterations when the self-consistent solve stops.'),
     Param('max_iterations', 'int', 50, label='Iteration limit', min=1, visible_if=_PUMP_DEPLETED,
-          help='Sweeps (picard) or Newton steps per continuation step; not converged: warning, last iterate kept '
-               '(snapshot labels say so, summary nonlinear_solve converged false).',
+          help='Sweeps (picard) or Newton steps per continuation step; newton also stops when its steps no longer '
+               'lower the residual. Not converged: warning with the reason, last iterate kept (snapshot labels say so, '
+               'summary nonlinear_solve converged false).',
           tip='Largest number of iterations of the self-consistent solve (per continuation step).'),
     Param('relaxation', 'float', 1.0, label='Relaxation', unit='1', min=0.0, max=1.0, min_exclusive=True,
           visible_if=_PUMP_DEPLETED,
@@ -1636,8 +1638,9 @@ def _memory_estimate(settings_values, mesh, context):
     adjoint_run, adjoint_transient = [], []
     if _enabled_features(physics_spec, 'adjoint_objective'):   # one EpsSensitivity per physics (eps_r, eps_xx, eps_yy
         # + float32 density), computed when read
-        adjoint_run.append(('cascade adjoint gradients (3 x float64 + float32)',
-                            (3 * FLOAT64_BYTES + FLOAT32_BYTES) * n_cells))
+        n_gradients = 3 + int(designs_loss(physics_spec))   # sigma_e of a design_region with a loss
+        adjoint_run.append((f'cascade adjoint gradients ({n_gradients} x float64 + float32)',
+                            (n_gradients * FLOAT64_BYTES + FLOAT32_BYTES) * n_cells))
         temporaries = _CASCADE_ADJOINT_TEMPORARIES
         adjoint_transient.append(('cascade adjoint', f'cascade adjoint temporaries ({temporaries} x complex128, '
                                   'approximate)', temporaries * COMPLEX128_BYTES * n_cells))
@@ -1830,4 +1833,5 @@ def register(registry):
     registry.register_physics(EM_FDFD_NONLINEAR)
     for template in NLFD_TEMPLATES + SHEET_TEMPLATES + ADJOINT_TEMPLATES:
         registry.register_template(*template)
+    registry.register_goals(NONLINEAR_OPTICS_GOALS)
     registry.register_selftests(_selftest_cases)

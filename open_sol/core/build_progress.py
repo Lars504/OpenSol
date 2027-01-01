@@ -32,6 +32,7 @@ class BuildProgress:
         _ACTIVE.progress = self._previous
         self._stopped.set()
         self._thread.join()
+        self._thread = None   # it knows this object: a cycle that would keep the log's callback
 
     def log(self, level, message):
         with self._lock:

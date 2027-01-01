@@ -1742,18 +1742,26 @@ def far_field_memory_estimate(values, n_selected_cells, mesh):
                                        2 * n_wavelengths * COMPLEX128_BYTES * outline_samples),))
 
 
+def designs_loss(physics_spec) -> bool:
+    """Whether an enabled design_region varies the loss of its cells (sigma_e_min / sigma_e_max set): its sensitivities
+    hold one more float64 gradient."""
+    return any(feature.enabled and feature.type == 'design_region'
+               and (feature.params or {}).get('sigma_e_max') is not None for feature in physics_spec.features)
+
+
 def adjoint_objective_memory_estimate(polarization):
     """FeatureType.memory_estimate of an FDFD adjoint_objective (adjoint.eps_sensitivity): ADJOINT_PHASE items of the
     one transposed solve all objectives share (its own phase per feature, so the largest counts once)."""
     n_gradients, n_densities, n_temporaries = (1, 1, 6) if polarization == 'ez' else (2, 2, 18)
     n_mean_maps = 0 if polarization == 'ez' else 4   # adjoint._eta_cotangent: 2 entries per row each
 
-    def estimate(values, n_selected_cells, mesh):
+    def estimate(values, n_selected_cells, mesh, context):
         n_cells = int(mesh.n_cells)
+        n_kept = n_gradients + int(designs_loss(context.physics_spec))
         # the EpsSensitivity (float64 gradients, float32 densities) stays cached until the next solve starts
         # (fdfd_2d._solve drops it before the factorisation); small beside the temporaries
-        items = [(ADJOINT_PHASE, f'adjoint sensitivity cache ({n_gradients} x float64 + {n_densities} x float32)',
-                  (n_gradients * FLOAT64_BYTES + n_densities * FLOAT32_BYTES) * n_cells),
+        items = [(ADJOINT_PHASE, f'adjoint sensitivity cache ({n_kept} x float64 + {n_densities} x float32)',
+                  (n_kept * FLOAT64_BYTES + n_densities * FLOAT32_BYTES) * n_cells),
                  (ADJOINT_PHASE, f'adjoint solve temporaries ({n_temporaries} x complex128)',
                   n_temporaries * COMPLEX128_BYTES * n_cells)]
         if n_mean_maps:
@@ -1765,7 +1773,7 @@ def adjoint_objective_memory_estimate(polarization):
 
 def design_region_memory_estimate(values, n_selected_cells, mesh):
     """FeatureType.memory_estimate of an FDFD design_region (design_density.DesignRegion): the cropped bool mask kept
-    (bounding-box cells); the fresh full-grid domain_mask and the float32 box eps values as the extra."""
+    (bounding-box cells); the fresh full-grid domain_mask and the float32 box values as the extra."""
     box_cells = int(n_selected_cells)
     return MemoryEstimate.from_items((('design region mask (bool, box)', BOOL_BYTES * box_cells),),
                                      build_extra=BOOL_BYTES * int(mesh.n_cells) + FLOAT32_BYTES * box_cells)

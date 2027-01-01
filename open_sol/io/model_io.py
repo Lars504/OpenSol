@@ -56,7 +56,8 @@ def export_field(field_data, path):
     ('plane') and the value axes ('axes', e.g. ['x', 'z'] for a y cut; ['r', 'phi' | 'theta'] on native polar /
     spherical cells, which add the drawing-plane centres: .npz 'x_mapped' / 'y_mapped' (nu, nv), .csv x / y columns),
     the model mesh ('mesh', S7.2); a triangle-mesh field's .npz adds its display triangulation 'nodes' (n, 2),
-    'triangles' (k, 3) and 'node_values' (values = the raster), and, where known, 'active_triangles' (bool (k,))."""
+    'triangles' (k, 3) and 'node_values' (values = the raster), and, where known, 'active_triangles' (bool (k,)); the
+    means per element 'element_values' (m,) with 'element_centroids' (m, 2) and 'element_areas' (m,)."""
     path = Path(path)
     file_format = _export_format(path)
     values = np.asarray(field_data.values)
@@ -99,6 +100,10 @@ def export_field(field_data, path):
                           node_values=np.asarray(triangulation[2], dtype=np.float32))
             if field_data.active_triangles is not None:
                 arrays['active_triangles'] = np.asarray(field_data.active_triangles, dtype=bool)
+        elements = getattr(field_data, 'elements', None)
+        if elements is not None:
+            arrays.update(element_values=elements.values, element_centroids=elements.centroids,
+                          element_areas=elements.areas)
         _write_npz(path, arrays, metadata)
         return
     x_grid, y_grid = np.meshgrid(x_centers, y_centers, indexing='ij')

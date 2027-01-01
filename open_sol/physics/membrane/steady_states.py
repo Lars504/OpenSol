@@ -470,7 +470,11 @@ def _joined(follower, back, ahead):
 def solve_steady_states(system, stretching, options, peak_of, checkpoint, label) -> SteadyStates:
     """All steady states the options ask for (_Run) on an assembled system. peak_of(free-dof vector) -> largest |w| [m];
     checkpoint(text): progress, may raise to cancel."""
+    run = _Run(system, stretching, options, peak_of, checkpoint, label)
     try:
-        return _Run(system, stretching, options, peak_of, checkpoint, label).run()
+        return run.run()
     finally:
+        for part in (getattr(run, 'operator', None), getattr(run, 'reduction', None), run):
+            if part is not None:   # scipy's root searches keep their function, and so the curves, in a cycle
+                vars(part).clear()
         stretching.release()

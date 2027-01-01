@@ -285,6 +285,7 @@ class HarmonicSystemBase:
     """Dimension-free part of the scalar harmonic systems: coefficients, active selection, conditions by sequence,
     sources, assembly into a HarmonicPencil, the per-frequency factor and solve, reactions and the eigen pencil.
     Subclasses provide face_entities, active_elements, _assemble_terms, _source_load, _element_rows (+ frequency_terms)."""
+    one_session = True   # core.solver_base.drop_attributes: its label and hooks belong to the physics
     faces = FACES_2D
 
     def __init__(self, n_full, linear_solver, pml, pml_outer, symmetric, label):

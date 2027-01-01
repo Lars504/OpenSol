@@ -263,10 +263,9 @@ class _DesignProblem:
                 sensitivity = solver.eps_sensitivity()
             objective += sensitivity.objective
             materials = self.mesh_materials[name]
-            for array_name, cell_gradient in sensitivity.cell_gradients.items():
-                for index, region in enumerate(self.regions):
-                    if array_name in region.array_names and self.region_materials[index] is materials:
-                        eps_gradients[index] += region.gather(cell_gradient)
+            for index, region in enumerate(self.regions):
+                if self.region_materials[index] is materials:
+                    eps_gradients[index] += region.gather_gradient(sensitivity.cell_gradients)
         return objective, eps_gradients
 
     def _combined(self, objectives, gradients):

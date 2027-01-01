@@ -62,9 +62,9 @@ class DesignResponse:
         sign = 1.0 if self.carrier == 'solid' else -1.0
         return sign * self.exponent * self._share(physical) ** (self.exponent - 1.0)
 
-    def carrying_value(self, eps_min, eps_max) -> float:
-        """The permittivity of the material that holds chi."""
-        return float(eps_max if self.carrier == 'solid' else eps_min)
+    def carrying_value(self, at_void, at_solid) -> float:
+        """The value (permittivity, sigma_e) of the material that holds chi, of those at density 0 and 1."""
+        return float(at_solid if self.carrier == 'solid' else at_void)
 
 
 @dataclass(frozen=True, eq=False)

@@ -122,6 +122,7 @@ class LinearFilm:
     superfluid_density rho_s [kg/m^3] are coefficients of the space (number, per element or per quadrature point);
     density rho [kg/m^3] and surface_tension [N/m] numbers. add_* calls come before the first solve or between solves
     (the assembled system is then rebuilt)."""
+    one_session = True   # core.solver_base.drop_attributes: its system knows it
 
     def __init__(self, space, *, thickness, restoring, superfluid_density, density, surface_tension, name='superfluid film'):
         self.space, self.name = space, str(name)

@@ -190,7 +190,8 @@ def boundary_settings_params(bc_help):
                   'cells. The drawn domain keeps its size.\n\n'
                   '10 to 20 is typical. Use more if waves reflect from the edges.',
               help='Added outside every cpml face (the domain keeps its size); dx wide on a uniform grid, on a graded '
-                   'one growing by max_ratio per cell from the edge cell to the base size. 10-20 typical; thicker '
+                   'one growing by max_ratio per cell from the edge cell up to the base size (an edge cell wider '
+                   'than that, as with outer_dx or edges of an axis: all at its width). 10-20 typical; thicker '
                    'absorbs grazing and long waves better.'),
         Param('pml_order', 'int', 3, label='Absorbing layer grading', min=1, visible_if=_PML_VISIBLE,
               tip='How steeply the absorption rises from the inner to the outer side of the absorbing layer.\n\n'

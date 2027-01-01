@@ -54,6 +54,7 @@ class ProbeRows:
     the recorded rows move to a host table at study chunk boundaries (park, via park_probe_rows): the device counter
     rewinds to 0 and the same device table (same pointer: graphs stay valid) takes the next rows, so the device part
     stays ~PROBE_PARK_ROWS rows whatever the run length. Subclasses build the launch."""
+    one_session = True   # core.solver_base.drop_attributes: its probes know it
 
     def __init__(self, xp):
         self._xp = xp

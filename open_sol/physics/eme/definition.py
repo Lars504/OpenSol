@@ -456,7 +456,7 @@ OBJECTIVE_FEATURE = FeatureType(   # definition3d replaces its description and s
     summary='Marks a transmitted or reflected power fraction as a goal, so the solver also maps where a small change '
             'of the material would raise or lower it. Use it to optimise the device.',
     apply=_apply_objective, result=object_result(objective_result), validate=_validate_objective)
-_FDFD_DESIGN_REGION = design_region_feature()
+_FDFD_DESIGN_REGION = design_region_feature(loss=False)
 _DESIGN_DESCRIPTION = (
     'Density design region on the selected domains: each window cell density rho in [0, 1] is conic-filtered and '
     'tanh-projected to rho_bar, which sets eps_r (ez) or eps_xx and eps_yy (hz, isotropic), overwriting the material '

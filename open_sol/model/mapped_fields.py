@@ -242,6 +242,6 @@ def mapped_field(grid, physics, component, cells, max_pixels, display_mode, info
         component=component, extent=grid.domain_map.extent(), info=info, time=time, time_label=time_label,
         x_centers=None, y_centers=None, native_shape=tuple(int(count) for count in grid.shape), plane=plane,
         axes=('x', 'y'), unfolded=False, mapped_centres=None, mesh=mesh, triangulation=None,
-        active_triangles=None,
+        active_triangles=None, elements=None,
         reduction=grid.picture_shape(int(max_pixels))[1])
     return result

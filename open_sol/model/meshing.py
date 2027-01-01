@@ -400,6 +400,7 @@ class _Refinement:
     margin: float | None        # None -> 3 * the axis dx
     axis_dx: dict = field(default_factory=dict)   # per-axis sizes (RefinementSpec dx_x / dx_y / dx_z)
     where: str = 'inside'       # RefinementSpec.where: 'edges' / 'surface' size gmsh tetrahedra only
+    entry: str = ''             # the model's refinement entry that gives it, for messages; '' = an automatic size
 
     def along(self, axis):
         return self.axis_dx.get(axis, self.dx)
@@ -1332,7 +1333,8 @@ def _explicit_refinements(spec, mesh_spec, parameters, shapes, places=('inside',
             if axis == 'z' and spec.domain.size_z is None:
                 raise ValueError(f'{label}: dx_z needs a 3D model (domain size_z)')
             axis_dx[axis] = _positive_length(value, parameters, f'{label} dx_{axis}')
-        refinements.append(_Refinement(refinement.object, dx, margin, axis_dx, where))
+        refinements.append(_Refinement(refinement.object, dx, margin, axis_dx, where,
+                                       '' if refinement.automatic else label))
     return refinements
 
 
@@ -1804,6 +1806,23 @@ def _geometry_order(label, mesh, three_d, swept) -> int:
     return order
 
 
+def _smallest_size(label, typed_h_min, h_max, typed_sizes) -> float:
+    """h_min [m], the floor of every element size: the MeshSpec value, else h_max / 100 or a smaller size typed in the
+    model (typed_sizes: [(size [m], where it is set)] of refinements, size points and face sizes; the automatic sizes of
+    a physics lower nothing). ValueError for a typed h_min above h_max or above a typed size."""
+    finest, where = min(typed_sizes, default=(math.inf, ''))
+    if typed_h_min is None:
+        return min(h_max / 100.0, finest)
+    h_min = float(typed_h_min)
+    if h_min > h_max:
+        raise ValueError(f'{label}: h_min {h_min:g} m exceeds the maximum element size {h_max:g} m')
+    if finest < h_min * (1.0 - _REFINEMENT_RTOL):
+        raise ValueError(f'{where}: the size {finest:g} m is below the minimum element size h_min = {h_min:g} m of the '
+                         'same mesh, which the mesher never goes below: lower h_min, leave it empty (then it follows '
+                         'the smallest size given), or give a larger size')
+    return h_min
+
+
 def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters, registry, shapes):
     """The sizes of a triangle / tetrahedron mesh (triangle_sizing); PML widths over `faces`."""
     registry = registry if registry is not None else get_registry()
@@ -1839,7 +1858,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
     if mesh['mode'] == 'nonuniform' or mesh['film_only'] is True or (auto is not None and auto.rule != 'uniform_flow'):
         refinements = ([] if auto is None else auto.refinements) + _explicit_refinements(spec, mesh_spec, parameters,
                                                                                         shapes, places)
-    object_sizes, surface_sizes, refined_edges = {}, {}, []
+    object_sizes, surface_sizes, refined_edges, typed_sizes = {}, {}, [], []
     for refinement in refinements:
         problem = swept_refinement_problem(refinement) if swept else ''
         if problem:
@@ -1849,21 +1868,26 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
                              'meshes and builtin tetrahedra only; give dx')
         if not refinement.dx < h_max * (1.0 - _REFINEMENT_RTOL):
             continue
+        if refinement.entry:
+            typed_sizes.append((refinement.dx, refinement.entry))
         if refinement.where == 'edges':   # joins the physics' edge sizes (smallest per object)
             refined_edges.append((refinement.object_name, refinement.dx))
             continue
         sizes = surface_sizes if refinement.where == 'surface' else object_sizes
         sizes[refinement.object_name] = min(sizes.get(refinement.object_name, math.inf), refinement.dx)
     sheet_faces = _sheet_sized_faces(shapes, object_sizes, surface_sizes) if three_d else ()
-    h_min = h_max / 100.0 if mesh['h_min'] is None else float(mesh['h_min'])
-    if h_min > h_max:
-        raise ValueError(f'{label}: h_min {h_min:g} m exceeds the maximum element size {h_max:g} m')
     dimensions = 3 if three_d else 2
     try:
-        size_points = quantised_size_points(size_point_values(mesh_spec.size_points, parameters, dimensions), h_min,
-                                            dimensions)
+        size_rows = size_point_values(mesh_spec.size_points, parameters, dimensions)
     except ValueError as exc:
         raise ValueError(f'{label}: {exc}') from exc
+    if size_rows:
+        index = min(range(len(size_rows)), key=lambda row: size_rows[row][-1])
+        typed_sizes.append((size_rows[index][-1], f'{label} size_points[{index}]'))
+    face_sizes = _sized_faces(spec, mesh_spec, parameters, shapes, h_max) if three_d else ()
+    typed_sizes += [(face.size, f'{label} face_sizes') for face in face_sizes]
+    h_min = _smallest_size(label, mesh['h_min'], float(h_max), [] if graded_builtin else typed_sizes)
+    size_points = quantised_size_points(size_rows, h_min, dimensions)
     pml_widths = {face: int(sides.get(face, 0)) * float(h_max) for face in faces}
     for axis in mirror_axes:
         if pml_widths[f'{axis}_lo'] != pml_widths[f'{axis}_hi']:
@@ -1891,7 +1915,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
         edge_sizes=(_edge_sizes(spec, (*requirements.edge_sizes, *refined_edges), shapes, h_max) if three_d
                     else {}),
         mirror_axes=mirror_axes,
-        face_sizes=(*_sized_faces(spec, mesh_spec, parameters, shapes, h_max), *sheet_faces) if three_d else (),
+        face_sizes=(*face_sizes, *sheet_faces),
         surface_sizes=surface_sizes,
         boundary_layers=boundary_layer_sizing(spec, mesh_spec, parameters, shapes, three_d, swept, mesh['mesher'],
                                               periodic_axes, mirror_axes))

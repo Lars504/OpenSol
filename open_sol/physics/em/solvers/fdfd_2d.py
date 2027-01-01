@@ -2038,15 +2038,15 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
     # --- design regions (design_density.py, optimization study) ---
 
     def add_design_region(self, mask, eps_min, eps_max, initial_density=0.5, filter_radius=0.0, projection_beta=0.0,
-                          projection_eta=0.5):
+                          projection_eta=0.5, loss=None):
         """Density design region on the window cells of a bool (nx, ny) mask of the run backend; writes eps_min + rho_bar
         (eps_max - eps_min) of initial_density into the permittivity arrays (ValueError when it overlaps an earlier
-        region)."""
+        region); loss = (sigma_e at density 0, at density 1) [S/m] does the same in sigma_e."""
         self._require_cartesian('add_design_region')
         check_backend_array(mask, self._field_re.shape, self.xp.bool_, 'Design region mask', xp=self.xp)
         return self._add_region(DesignRegion(
             self.domain, mask, self.permittivity_arrays, eps_min, eps_max, initial_density, filter_radius,
-            projection_beta, projection_eta, objective_unit=self.objective_unit))
+            projection_beta, projection_eta, objective_unit=self.objective_unit, loss=loss))
 
     def add_shape_region(self, mask, outline, eps_min, eps_max):
         """Design region whose variables are the parameters of a core.shape_map.ShapeOutline on the window cells of a
@@ -2063,7 +2063,7 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
             raise ValueError('design regions of one physics must not share cells')
         self.design_regions.append(region)
         region.write()
-        self.materials_changed(self.permittivity_arrays)
+        self.materials_changed(region.array_names)
         return region
 
     def design_density(self):

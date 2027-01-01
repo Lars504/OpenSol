@@ -45,7 +45,9 @@ _SENSE_SHARE = 0.35
 # What people ask for whole -> the topic that does it, listed first: their words are mostly names of other things (a
 # solver's tolerance, a material's yield stress). Any order, number or ending of the words.
 PURPOSES = {phrase: 'spec.ParameterStudySpec' for phrase in (
-    'tolerances', 'tolerance analysis', 'tolerance study', 'fabrication tolerance',
+    'tolerances', 'tolerance analysis', 'tolerance study', 'fabrication tolerance', 'fabrication error',
+    'manufacturing error', 'uncertainty', 'uncertainty analysis',
+    'uncertainty quantification', 'statistics', 'statistical analysis', 'error bars', 'variability',
     'manufacturing tolerance', 'fabrication variation', 'manufacturing variation', 'process variation',
     'monte carlo', 'monte carlo analysis', 'yield', 'yield analysis', 'process corners', 'corner analysis',
     'worst case', 'random samples', 'sampling')}
@@ -81,8 +83,8 @@ _SUFFIXES = ('izations', 'isations', 'ization', 'isation', 'ations', 'ation', 'a
              'ate', 'ities', 'ity', 'ically', 'ical', 'ics', 'ic', 'ings', 'ing', 'izes', 'ized', 'ize',
              'ised', 'ise', 'ions', 'ion', 'ives', 'ive', 'ally', 'als', 'al', 'ly', 'ers', 'er', 'ors', 'or', 'ed',
              'es', 'e', 's')   # longest first
-_IRREGULAR = {'vortices': 'vortex', 'vertices': 'vertex', 'matrices': 'matrix', 'indices': 'index', 'axes': 'axis',
-              'tetrahedra': 'tetrahedron', 'modes': 'mode', 'modal': 'mode'}
+_IRREGULAR = {'errors': 'error', 'vortices': 'vortex', 'vertices': 'vertex', 'matrices': 'matrix', 'indices': 'index',
+              'axes': 'axis', 'tetrahedra': 'tetrahedron', 'modes': 'mode', 'modal': 'mode'}
 
 
 @dataclass(eq=False)
@@ -186,7 +188,12 @@ def _add_model_entries(found, reference):
                   'library material', '', item['description'], item, ' '.join(
                       labels.get(prop, prop) for prop in [*item['properties'], *item['tables']])
                   + (' refractive index permittivity' if item['dispersion'] else ''))
+    poles = {**reference['materials'], 'library': {}, 'property_vocabulary': {}}
     for model, params in reference['materials']['dispersion_models'].items():
+        fields = ', '.join(param['name'] for param in params)
+        _add_part(found, reference_text._materials_blocks, poles, 'dispersion_models', model, 'materials',
+                  'dispersion model', 'Item of MaterialSpec.dispersion', f'Fields of a "{model}" item: {fields}.',
+                  params)
         _add_params(found, f'materials.{model}', params, f'materials dispersion pole model {model}')
     for kind, item in reference['mesh']['kinds'].items():
         found.append(Entry(f'mesh.{kind}', 'mesh kind', kind, item['label'], '', 'mesh'))
@@ -489,7 +496,7 @@ def _look_up_model(query, registry, brief=False, index=None, search=False):
         index = _Index(_entries(reference_text._checked_reference(registry, _SECTIONS)))
     if len(words) == 1 and not search:
         named = _named(index, words[0])
-        if named:
+        if named and _purpose_entry(index, words) is None:   # 'statistics': a setting too, listed behind the purpose
             return _name_answer(index, query, named, registry, brief)
     if len(words) == 2 and not search:   # 'mesh triangles' in any order and number is the topic mesh.triangles
         both = {_stem(word.lower()) for word in words}
@@ -502,6 +509,9 @@ def _look_up_model(query, registry, brief=False, index=None, search=False):
     are_topics, offer = (False, '') if search or len(words) == 1 else _named_words(index, words, registry)
     if are_topics:
         return _show_each(index, query, words, registry, brief)
+    unknown = [] if search else _unknown_names(index, words, registry)
+    if unknown:
+        return _show_each(index, query, [word for word in words if word not in unknown], registry, brief, unknown)
     is_name = len(words) == 1 and not search and re.search(r'[._/-]', words[0])
     stems, notes, is_guess, all_words = _query_stems(index, words)
     notes += [offer] if offer else []
@@ -594,13 +604,29 @@ def _named_words(index, words, registry):
     return False, f"Each word is a topic of its own too: {'; '.join(f'describe {word}' for word in words)}."
 
 
+def _unknown_names(index, words, registry) -> list:
+    """The words that name nothing in a query that lists topics and names, one of them at least written as a name (with
+    a _ or a dot): each unknown one is written so too or, beside two or more known ones, stands in no text. []: nothing
+    is unknown, or the words are ones to search for."""
+    topics = set(reference_text.describe_topics(registry))
+    words = list(dict.fromkeys(words))
+    known = [word for word in words if word in topics or _is_name(word) and _named(index, word)]
+    unknown = [word for word in words if word not in known]
+    if not any(map(_is_name, known)):   # 'heat fluid_flow': ordinary words to search for
+        return []
+    if unknown and all(not _tools_named(word) and (
+            _is_name(word) or len(known) > 1 and _stem(word.lower()) not in index.by_stem) for word in unknown):
+        return unknown
+    return []
+
+
 def _is_name(word):
     return re.search(r'[._]', word) is not None
 
 
-def _show_each(index, query, words, registry, brief):
-    """(record, text) of several names: what describe gives for each; brief None: all of them short where the whole
-    texts together are longer than SHORT_VIEW_CHARS."""
+def _show_each(index, query, words, registry, brief, unknown=()):
+    """(record, text) of several names: what describe gives for each, then the unknown ones with the closest names;
+    brief None: all of them short where the whole texts together are longer than SHORT_VIEW_CHARS."""
     words, topics = list(dict.fromkeys(words)), set(reference_text.describe_topics(registry))
 
     def answers(short):
@@ -611,8 +637,11 @@ def _show_each(index, query, words, registry, brief):
     found = list(answers(bool(brief)))
     if brief is None and sum(len(text) for _, text in found) > reference_text.SHORT_VIEW_CHARS:
         found = list(answers(True))
-    note = (f'{len(words)} topics, one after the other. To search the texts for these words: python -m open_sol '
-            f'describe --search {query}')
+    counted = f"{len(words)} topic{'s, one after the other' if len(words) > 1 else ''}"
+    note = f'{counted}. To search the texts for these words: python -m open_sol describe --search {query}'
+    for word in reversed(unknown):
+        close = ', '.join(f'`{entry.topic}`' for entry in _closest_names(index, word)[0][:3])
+        note = f"Unknown: `{word}`{f' (close to it: {close})' if close else ''}. {note}"
     record = _record(query, 'topics', note, len(words), [hit for answer, _ in found for hit in answer['hits']])
     record['entry'] = {word: answer['entry'] for word, (answer, _) in zip(words, found)}
     legend = f'{reference_text._LEGEND_LINE}\n\n'
@@ -1022,7 +1051,12 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('goals.time_held', 'entry', 'goals.helium_vortices.time_held'),
     ('solid_mechanics_3d.solvers', 'entry', 'solid_mechanics_3d.solvers'),
     ('tolerance analysis', 'search', 'spec.ParameterStudySpec'), ('yield', 'search', 'spec.ParameterStudySpec'),
-    ('corners', 'names', 'spec.ParameterStudySpec.corners'),
+    ('fabrication errors', 'search', 'spec.ParameterStudySpec'), ('statistics', 'search', 'spec.ParameterStudySpec'),
+    ('uncertainty', 'search', 'spec.ParameterStudySpec'), ('corners', 'names', 'spec.ParameterStudySpec.corners'),
+    ('materials.lorentz', 'entry', 'materials.lorentz'), ('nk_fit', 'entry', 'materials.nk_fit'),
+    ('heat.convection no_such_name', 'topics', 'heat.convection'),
+    ('second harmonic ring', 'search', 'goals.nonlinear_optics.shg_ring'),
+    ('heating of a ring', 'search', 'goals.nonlinear_optics.ring_heating'),
     ('dwell time', 'search', 'charged_particle_tracing.dwell_time'),
     ('vortex dwell time', 'search', 'goals.helium_vortices.time_held'),
     ('vortex lifetime', 'search', 'goals.helium_vortices.time_held'),

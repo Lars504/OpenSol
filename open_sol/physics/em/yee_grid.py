@@ -46,13 +46,19 @@ def yee_inverse_spacings(dx_cells, dy_cells):
 
 
 def cpml_grading_cell_size(domain):
-    """PML cell size [m] of the CPML sigma grading: mesh dx_base on graded grids (from_mesh grades the PML toward it),
-    else grid.dx; a padding-free Domain.from_widths (no mesh_config, no CPML cells): its finest x cell."""
-    if domain.non_uniform:
-        if domain.mesh_config is None:
-            return float(np.min(np.asarray(domain.grid.dx_arr)))
-        return float(domain.mesh_config.dx_base)
-    return float(domain.grid.dx)
+    """PML cell size [m] of the CPML sigma grading: grid.dx on uniform grids; on graded ones the mesh dx_base
+    (from_mesh grows the layer up to it) or the outermost cell of a CPML side, if that is coarser; a padding-free
+    Domain.from_widths (no mesh_config, no CPML cells): its finest x cell."""
+    if not domain.non_uniform:
+        return float(domain.grid.dx)
+    if domain.mesh_config is None:
+        return float(np.min(np.asarray(domain.grid.dx_arr)))
+    cell_size = float(domain.mesh_config.dx_base)
+    for face, active in getattr(domain.boundary_config, 'cpml_sides', {}).items():
+        if active:
+            widths = domain.cell_widths()['xy'.index(face[0])]
+            cell_size = max(cell_size, float(widths[0 if face.endswith('_lo') else -1]))
+    return cell_size
 
 
 def sheet_launch_factor(index_squared, omega, normal_spacing, dt=None, xp=np):

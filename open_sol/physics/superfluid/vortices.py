@@ -210,6 +210,7 @@ def _listed(frequencies) -> str:
 
 class FilmVortices:
     """Module header. Features add sources before the first solve; positions change through `motion` only."""
+    one_session = True             # core.solver_base.drop_attributes
 
     no_place = (None, None)        # coordinates of what has no place, in the rows of the splitting
 

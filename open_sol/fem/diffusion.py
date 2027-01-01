@@ -54,6 +54,7 @@ class FEMDiffusionSystemCommon:
     """Dimension-free part of FEMDiffusionSystem (triangles) and diffusion3d.FEMDiffusionSystem3D (tetrahedra): the
     linear solver, condition sequences and factor reuse, held regions, volumetric losses, the anchor check and the
     factorisation / solve of the reduced operator. Subclasses provide `values`, `face_conditions` and _full_ids."""
+    one_session = True   # core.solver_base.drop_attributes: its extra_operator may belong to an object that knows it
 
     def __init__(self, mesh, order, linear_solver, backend, label, unknown_name, anchor_text, remedy_text,
                  require_anchors):

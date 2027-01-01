@@ -222,11 +222,16 @@ class Results(ResultsPages):
         'physics.component' or a component unique among field_names() (or narrowed by physics). 3D models: plane
         (axis 'x' | 'y' | 'z', position [m]) picks the cut (live Results only; saved fields are the mid-height z
         cut). Triangle meshes, native or not, live or saved: values is an image over the window, NaN outside the
-        mesh; the numbers on the mesh are in triangulation (None for a field constant per element):
+        mesh. The numbers per element are in .elements (None in older saves): values (m,), centroids (m, 2) [m] and
+        areas (m,) [m^2] of the elements that hold the field, with integrate(w) and mean(w) of a weight w(x, y):
+            results.field('heat.T').elements.mean(lambda x, y: np.exp(-(x**2 + y**2) / w0**2))
+        (the same at every output time: a derived value, e.g. T*exp(-(x**2 + y**2)/w0**2) with operation integral, in
+        summary()['derived_series']). The numbers at the nodes are in triangulation (None for a field constant per
+        element):
             nodes, triangles, node_values = results.field('heat.T').triangulation   # (n, 2) m, (k, 3), (n,)
-        with the edge midpoints among the nodes at quadratic order, of the drawn part also with unfold. The triangles
-        cover the whole mesh, walls and holes of the physics too: integrate or average only those of .active_triangles
-        (bool (k,), True where the field is; None: not known, as in older saves). A node on a
+        with the edge midpoints among the nodes at quadratic order; both of the drawn part also with unfold. These
+        triangles cover the whole mesh, walls and holes of the physics too: integrate or average only those of
+        .active_triangles (bool (k,), True where the field is; None: not known, as in older saves). A node on a
         material outline has the mean of both sides where the field jumps: derived values and values keep them apart.
         Tetrahedra: samples on the cut plane only, 96 along the longest window side, or `samples` of them (live Results
         only; study cut_samples stores such pictures: snapshot_field(...).display). unfold: the field mirrored over the
@@ -389,6 +394,7 @@ class Results(ResultsPages):
         window cells with x_centers / y_centers up to 250,000 cells, else the cell under each pixel centre (x_centers
         None, reduction 'nearest'; FieldData.display: the peak-per-pixel image the GUIs show, display paths only;
         tetrahedra with the study setting cut_samples: display.values are the finer samples of the same plane).
+        Triangle meshes: an image, with the numbers in .elements and .triangulation as in field().
         3D: plane None = the mid-height z cut, (axis, position [m]) = the study stored_cuts plane on that axis nearest
         position (FieldData.plane says where), an int = that stored cut. native as in field(): the (r, angle) cells of a
         polar / spherical domain, of every stored mode and time."""
