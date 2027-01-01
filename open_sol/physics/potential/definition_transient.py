@@ -33,6 +33,7 @@ from ...model.definition_force import (EVERY_PARAM, FORCE_FEATURE, force_scalars
                                        with_force_scalars)
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, closed_axes, enabled_periodic, periodic_mesh_axes
+from ...model.braced_text import with_numbers
 from ...model.expressions import ExpressionError, referenced_names
 from ...model.field_laws import field_laws, rebuilt_by_state
 from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
@@ -44,7 +45,7 @@ from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE, TIME_TOLERANCE_SETTING,
                                circuit_port_count, circuit_probe_feature, circuit_step_params, external_circuit_feature,
-                               validate_circuit_drive)
+                               netlist_text, validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, TRANSIENT_FILM_UNITS
 from .definition import (MATERIAL_PROPERTIES as DC_MATERIAL_PROPERTIES, PIEZORESISTIVE_HOST_VALUES,
@@ -412,7 +413,7 @@ def _has_circuit(physics_spec) -> bool:
     return bool(_enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE))
 
 
-def _circuit_ic_issues(physics_spec) -> list:
+def _circuit_ic_issues(physics_spec, parameters) -> list:
     """initial 'stationary': an external circuit starts from its coupled DC operating point, so C / L IC= values
     (which it would ignore) are errors (core.circuit_transient's rule for 'operating_point'); a netlist that does not
     parse is the feature's own issue."""
@@ -420,7 +421,8 @@ def _circuit_ic_issues(physics_spec) -> list:
     issues = []
     for feature in _enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE):
         try:
-            ic = ic_elements(parse_netlist(_params(feature).get('netlist'), feature.name, reported_elsewhere()))
+            ic = ic_elements(parse_netlist(netlist_text(_params(feature), parameters), feature.name,
+                                           reported_elsewhere()))
         except (ValueError, TypeError):
             continue
         if ic:
@@ -442,7 +444,7 @@ def _validate_transient(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     if (settings_values or {}).get(FIT_SETTING):
         issues = dispersion_fit_issues(vctx, physics_spec, settings_values, _study_duration(
-            vctx.spec, vctx.registry, vctx.parameters), _sources(vctx.spec, physics_spec))
+            vctx.spec, vctx.registry, vctx.parameters), _sources(vctx.spec, physics_spec, vctx.parameters))
     else:
         issues = list(dispersion_issues(vctx, time_domain=True))
     issues.extend(ferroelectric_issues(vctx))
@@ -462,7 +464,7 @@ def _validate_transient(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, 'no ground, voltage-driven terminal, infinite elements or antiperiodic '
                                            'condition: the potential has no reference; add a ground feature'))
     if (settings_values or {}).get('initial') == 'stationary':
-        issues.extend(_circuit_ic_issues(physics_spec))
+        issues.extend(_circuit_ic_issues(physics_spec, vctx.parameters))
         if not selected_material_sets(vctx, _CONDUCTIVITY_NAMES):
             issues.append(Issue('error', path, "initial 'stationary' is the DC conduction state, but no material sets "
                                                'sigma_dc (0 everywhere: the potential is undetermined); use '
@@ -576,7 +578,8 @@ def _create(ctx, physics_spec, values):
     hand_material_parts(ctx, physics_spec, solver)
     if fit is not None and any(fitted_pole_count(fit, region.properties, ctx.parameters) != (0, 0)
                                for region in ctx.material_regions):
-        for message, consequence in fit_refusals(fit, _sources(ctx.spec, physics_spec), duration):   # as the validation
+        for message, consequence in fit_refusals(fit, _sources(ctx.spec, physics_spec, ctx.parameters),
+                                                 duration):   # as the validation
             validated_check(ctx.domain).refuse(f"physics '{physics_spec.name}': {message}", consequence)
     return solver
 
@@ -598,15 +601,15 @@ def _study_duration(spec, registry, parameters):
     return float(duration) if isinstance(duration, (int, float)) and duration > 0 else None
 
 
-def _sources(spec, physics_spec, lights_only=False) -> list:
+def _sources(spec, physics_spec, parameters, lights_only=False) -> list:
     """SourceSpecs of the enabled features' waveforms, of the coupled lights (em_modes_currents_light) and of the
-    external circuit's sources and time-controlled switches (raw params; text that does not parse is left out:
-    validation reports it); lights_only: of the light_intensity features and coupled lights."""
+    external circuit's sources and time-controlled switches (raw params at the parameters; text that does not parse
+    is left out: validation reports it); lights_only: of the light_intensity features and coupled lights."""
     from ...core.circuit_netlist import parse_netlist
     sources = []
     for name, text in mode_light_waveforms(spec, physics_spec):
         try:
-            sources.append(parse_source(text.split(), name, reported_elsewhere()))
+            sources.append(parse_source(with_numbers(text, 'braces', parameters).split(), name, reported_elsewhere()))
         except (ValueError, TypeError):
             continue
     for feature in physics_spec.features:
@@ -618,9 +621,10 @@ def _sources(spec, physics_spec, lights_only=False) -> list:
                                                        params.get('drive', 'voltage') in _DRIVEN):
                 text = _waveform(params)
                 if text is not None:
-                    sources.append(parse_source(text.split(), feature.name, reported_elsewhere()))
+                    sources.append(parse_source(with_numbers(text, 'braces', parameters).split(), feature.name,
+                                                reported_elsewhere()))
             elif feature.type == EXTERNAL_CIRCUIT_FEATURE:
-                netlist = parse_netlist(params.get('netlist'), feature.name, reported_elsewhere())
+                netlist = parse_netlist(netlist_text(params, parameters), feature.name, reported_elsewhere())
                 sources.extend(element.source for element in netlist.elements
                                if element.kind in 'VIS' and element.source is not None)
         except (ValueError, TypeError):
@@ -628,13 +632,13 @@ def _sources(spec, physics_spec, lights_only=False) -> list:
     return [source for source in sources if not source.is_constant]
 
 
-def _breakpoint_count(spec, physics_spec, duration) -> int:
+def _breakpoint_count(spec, physics_spec, duration, parameters) -> int:
     """Waveform / circuit corners inside the study (each costs a landing step and up to two operators), 0 without a
     duration."""
     if duration is None:
         return 0
     count = 0
-    for source in _sources(spec, physics_spec):
+    for source in _sources(spec, physics_spec, parameters):
         try:
             count += int(source.breakpoints(0.0, duration).size)
         except ValueError:   # a window over the waveform's period limit
@@ -729,7 +733,7 @@ def _memory_estimate(settings_values, mesh, context):
     physics_spec = context.physics_spec
     scheme = settings_values['time_scheme']
     adaptive = bool(settings_values[ADAPTIVE_TIME_STEP_SETTING])
-    corners = _has_circuit(physics_spec) or bool(_sources(context.spec, physics_spec))
+    corners = _has_circuit(physics_spec) or bool(_sources(context.spec, physics_spec, context.parameters))
     ferro_elements = ferroelectric_element_count(context.spec, mesh)
     law_item = field_law_memory_item(context, mesh, order)
     traps = TrapWork(context.spec, settings_values, mesh, order)
@@ -739,7 +743,8 @@ def _memory_estimate(settings_values, mesh, context):
     strained = piezoresistive_coupled(context)
     duration = _study_duration(context.spec, context.registry, context.parameters)
     records = 0 if duration is None else (int(math.ceil(duration / float(settings_values['time_step']))) + 1
-                                          + _breakpoint_count(context.spec, physics_spec, duration))
+                                          + _breakpoint_count(context.spec, physics_spec, duration,
+                                                              context.parameters))
     poles = _pole_counts(context.spec, context.parameters, mesh, dofs, entries, local,
                          _estimated_fit(settings_values, context))
     past = (2 if scheme == 'bdf2' else 1) + int(adaptive)
@@ -854,13 +859,14 @@ def _time_estimate(settings_values, mesh, context):
     physics_spec = context.physics_spec
     adaptive = bool(settings_values[ADAPTIVE_TIME_STEP_SETTING])
     duration = context.count('duration')
-    corners = _breakpoint_count(context.spec, physics_spec, duration)
+    corners = _breakpoint_count(context.spec, physics_spec, duration, context.parameters)
     counts = transient_solve_counts(0, time_scheme=settings_values['time_scheme'], breakpoints=corners,
                                     initial=settings_values['initial'],
                                     circuit_ports=circuit_port_count(physics_spec, ('terminal',)))
     moving = moving_mesh_target(context)
     rebuilds = (rebuilt_by_state(context, _OPERATOR_PROPERTY_NAMES) or moving
-                or light_changes_every_step(context, _sources(context.spec, physics_spec, lights_only=True)))
+                or light_changes_every_step(context, _sources(context.spec, physics_spec, context.parameters,
+                                                                  lights_only=True)))
     csr_entry_bytes = FLOAT64_BYTES + te.INDEX_BYTES
     points = _POST_POINTS[dimensions] * elements
     n_fields = len(transient_field_names(dimensions))
@@ -1000,7 +1006,7 @@ def _time_estimate(settings_values, mesh, context):
         ('Lagrange assembly and reduction', True),
         ('adaptive sub-steps (counted at time_step)', adaptive),
         ('waveform / circuit corner landings (study duration unknown)',
-         duration is None and bool(_sources(context.spec, physics_spec))),
+         duration is None and bool(_sources(context.spec, physics_spec, context.parameters))),
         ('external circuit network solve, switching events, retakes, steps shortened for its transmission lines',
          _has_circuit(physics_spec))) if present]
     parts.append(te.TimeEstimate(not_estimated=tuple(missing)))
@@ -1040,8 +1046,11 @@ _WAVEFORM_HELP = (
     'SIN(vo va freq [td [theta [phase_deg]]]), PWL(t1 v1 t2 v2 ...), PULSE(v1 v2 td tr tf pw per [ncycles]) (all '
     'seven values; ncycles 0 = no end), PWM(vlo vhi freq duty [td [tr [tf [fmod [index [phase_deg]]]]]]) (one pulse '
     'per carrier period, centred in it), or a bare number / DC v (a constant factor); SPICE suffixes f p n u m k meg '
-    'g t. Ideal edges (tr or tf 0) are left-continuous jumps: the old level holds at the edge time. The steps land on '
-    'every corner (backward Euler restarts after it). A normalised waveform (PULSE(0 1 ...)) keeps the value '
+    'g t. Each value may also be an expression of parameters and units in braces, e.g. PWL(0 0 {t_rev} 1 {t_rev + '
+    '2*ms} '
+    '-1), so a switching time can be swept (inside the braces m is no suffix: write 2*ms). Ideal edges (tr or tf 0) '
+    'are left-continuous jumps: the old level holds at the edge time. The steps land on every corner (backward Euler '
+    'restarts after it). A normalised waveform (PULSE(0 1 ...)) keeps the value '
     'sweepable.')
 _GROUND_DESCRIPTION = (
     'V = 0 on the selected boundaries (outer faces or object outlines / interfaces). Result \'table\': a row [time, '
@@ -1054,7 +1063,8 @@ _TERMINAL_DESCRIPTION = (
     'external_circuit feature of this physics sets its current. Grounds and terminals must not touch (a shared mesh '
     "node is a build error). Result 'table': a row [time, " + ', '.join(TRANSIENT_TERMINAL_KEYS) + '] per accepted '
     'sub-step and the initial state (the potential [V] and the current into the domain [A] = conduction + '
-    'displacement, whole device: 2D planar x thickness, axisymmetric whole ring; reaching a symmetry plane the unfolded '
+    'displacement, whole device: 2D planar x thickness, axisymmetric whole ring; reaching a symmetry plane the '
+    'unfolded '
     'terminal, its image in parallel, x 2 per plane, the current drive value too); also scalars <feature>_<key> of '
     'the latest step.')
 _SOURCE_DESCRIPTION = (
@@ -1174,7 +1184,8 @@ _FEATURES = (
                               help='Into the domain; whole device (2D planar x thickness, axisymmetric ring); scaled '
                                    'by the waveform when one is given.',
                               tip='Current fed into the electrode (multiplied by the waveform, if any).'),
-                        Param('waveform', 'str', '', label='Waveform', visible_if=(('drive', _DRIVEN),),
+                        Param('waveform', 'str', '', label='Waveform', parameter_text='braces',
+                              visible_if=(('drive', _DRIVEN),),
                               help=_WAVEFORM_HELP,
                               tip='Time shape of the drive in SPICE notation, e.g. PULSE(0 1 0 1u 1u 1m 2m); empty '
                                   'for a constant value.')),
@@ -1186,12 +1197,13 @@ _FEATURES = (
                 params=(Param('current_density', 'float', 1.0, label='Current density', unit='A/m^3',
                               help='Volume source density q; scaled by the waveform when one is given.',
                               tip='Current created per unit volume (multiplied by the waveform, if any).'),
-                        Param('waveform', 'str', '', label='Waveform', help=_WAVEFORM_HELP,
+                        Param('waveform', 'str', '', label='Waveform', parameter_text='braces', help=_WAVEFORM_HELP,
                               tip='Time shape of the source in SPICE notation; empty for a constant value.')),
                 summary='Creates current inside the selected domains, constant or following a waveform.',
                 description=_SOURCE_DESCRIPTION, apply=_apply_current_source, result=_source_result,
                 validate=_waveform_issues, grids=_GRIDS),
-    current_density_feature('transient', Param('waveform', 'str', '', label='Waveform', help=_WAVEFORM_HELP,
+    current_density_feature('transient', Param('waveform', 'str', '', label='Waveform', parameter_text='braces',
+                                               help=_WAVEFORM_HELP,
                                                tip='Time shape of the current in SPICE notation, e.g. PULSE(0 1 0 1u '
                                                    '1u 1m 2m); empty for a constant value.'),
                             apply=_apply_current_density, result=_current_density_result, validate=_waveform_issues),
@@ -1216,11 +1228,11 @@ _FEATURES = (
                 summary='Records the potential, field or current density at a point in time.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
-    pyroelectric_feature(Param('waveform', 'str', '', label='Waveform', help=_WAVEFORM_HELP,
+    pyroelectric_feature(Param('waveform', 'str', '', label='Waveform', parameter_text='braces', help=_WAVEFORM_HELP,
                                tip='Time shape of the temperature change in SPICE notation, e.g. PWL(0 0 1 1) for a '
                                    'linear rise over one second; empty for a constant change, which drives nothing.'),
                          apply=_apply_temperature_change, validate=_validate_temperature_change),
-    *photovoltaic_features(Param('waveform', 'str', '', label='Waveform', help=_WAVEFORM_HELP,
+    *photovoltaic_features(Param('waveform', 'str', '', label='Waveform', parameter_text='braces', help=_WAVEFORM_HELP,
                                  tip='Time shape in SPICE notation, e.g. PULSE(0 1 0 1m 1m 60 120) for a minute on '
                                      'and a minute off; empty for a constant value.'),
                            _waveform_issues),   # impressed_current, light_intensity (definition_photovoltaic)

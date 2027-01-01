@@ -212,7 +212,8 @@ LINEAR_SLIDING_FEATURE_TYPE = FeatureType(
                   tip='Mass of everything that slides with the mover.'),
             Param('damping', 'float', 0.0, label='Viscous damping', unit='N s/m', min=0.0, visible_if=DYNAMIC_ONLY,
                   help='b of the friction force b v, whole machine.', tip='Friction force per unit speed; 0 for none.'),
-            Param('load_force', 'str', '0', label='Load force', unit='N', visible_if=DYNAMIC_ONLY,
+            Param('load_force', 'str', '0', parameter_text='expression', label='Load force', unit='N',
+                  visible_if=DYNAMIC_ONLY,
                   help='Expression of the parameters, t [s], v [m/s] and x [m] (the position); > 0 opposes motion '
                        'along +direction, e.g. 5 + 2 * v; whole machine.',
                   tip='Force the load takes from the mover; may depend on time t, speed v and position x.'),

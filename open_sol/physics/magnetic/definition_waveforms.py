@@ -3,6 +3,7 @@ vocabulary of every coil, conductor and face drive), waveform_issues (validation
 solver-side waveforms.Waveform, an expression compiled over the model parameters and t)."""
 import math
 
+from ...model.braced_text import with_numbers
 from ...model.expressions import ExpressionError, compile_expression, error_message
 from ...model.schema import Issue, Param, feature_path
 from .waveforms import Waveform
@@ -38,13 +39,16 @@ def waveform_params(visible_if=()):
               help='Constant added to the periodic part, relative to the amplitude (0.5: the drive swings between '
                    '-0.5 and 1.5 amplitudes for a plain sine). Ramped together with it.',
               tip='Constant part of the excitation, as a fraction of the amplitude.'),
-        Param('harmonics', 'str', '1 1 0', label='Harmonics', unit='', visible_if=shown(('sum_of_sines',)),
+        Param('harmonics', 'str', '1 1 0', label='Harmonics', unit='', parameter_text='braces',
+              visible_if=shown(('sum_of_sines',)),
               help="Terms 'order amplitude phase' separated by ';' (e.g. '1 1 0; 3 0.2 90'): order n_k > 0 of the "
-                   'fundamental frequency, relative amplitude a_k [1], phase_k [deg]. Whole orders keep the '
-                   'waveform periodic at 1 / frequency (else no harmonic analysis period).',
+                   'fundamental frequency, relative amplitude a_k [1], phase_k [deg]; each also an expression of '
+                   'parameters in braces (3 {a3} {phi_3}). Whole orders keep the waveform periodic at 1 / frequency '
+                   '(else no harmonic analysis period).',
               tip="Sine terms of the waveform, each as 'harmonic order, relative amplitude, phase in degrees', "
                   "separated by semicolons."),
         Param('waveform_expression', 'str', 'sin(2*pi*50*t)', label='Waveform expression', unit='1',
+              parameter_text='expression',
               visible_if=shown(('expression',)),
               help='f(t) as an expression of t [s] and the model parameters, multiplied by the amplitude. Evaluated '
                    'once per drive and step (at the step end of the implicit schemes); must stay finite.',
@@ -77,6 +81,11 @@ def parse_harmonics(text) -> tuple:
     if not terms:
         raise ValueError('harmonics: no term')
     return tuple(terms)
+
+
+def feature_harmonics(params, parameters) -> tuple:
+    """parse_harmonics of raw feature params at the model's parameters."""
+    return parse_harmonics(with_numbers(params.get('harmonics', '1 1 0'), 'braces', parameters))
 
 
 def _expression_function(parameters, text):

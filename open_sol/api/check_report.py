@@ -108,10 +108,12 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
         parameter_values, meshes = estimates.parameters, estimates.estimated_meshes()
         unbuilt = [name for name, estimate in meshes.items() if has_estimated_counts(estimate)]
         if unbuilt and not any(issue.level == 'error' for issue in issues):
-            issues.append(Issue('info', ('mesh', unbuilt[0]),
-                                f"not built for this check: {', '.join(repr(name) for name in unbuilt)}. The number of "
-                                'elements is an estimate, and problems of the mesher (outlines it cannot follow, '
-                                'curved elements that fold) show only in the build, at the start of the run'))
+            which = ('the mesh is' if len(meshes) == 1 else   # names only where there is a choice
+                     f"{'the mesh' if len(unbuilt) == 1 else 'the meshes'} {', '.join(map(repr, unbuilt))} "
+                     f"{'is' if len(unbuilt) == 1 else 'are'}")
+            issues.append(Issue('info', ('mesh',), f'{which} built at the start of the run. The number of elements '
+                                                   'here is an estimate, and problems of the mesher (outlines it '
+                                                   'cannot follow, curved elements that fold) show only then'))
         mesh_errors = {name: str(error) for name, error in estimates.mesh_errors.items() if error is not None}
         memory = estimates.memory
         by_mesh = estimates.memory_parts if memory is not None else {}

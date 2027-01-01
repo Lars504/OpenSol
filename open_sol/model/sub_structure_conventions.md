@@ -45,6 +45,9 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   `describe_search._entries`. `SYNONYMS` holds only words that no text has; `SENSES` those that mean something else
   beside a certain word ('vortex lifetime'); `PURPOSES` leads a whole phrase to the topic that does it when its words
   are names of other things ('tolerances', 'yield').
+- The list at the head of plain `describe` (`describe_brief.WISHES`: what one wants -> the model entry that does it)
+  holds what people otherwise write a script for. A new entry of that kind goes there, and the words people use for it
+  into its help text.
 - Which features belong together for a goal is a `GoalTable` a definition module registers (`register_goals`; chapter
   'goals', `describe_goals`). Names in its texts go in backticks: describe checks those against the parts of the goal. A
   search with none of the `subjects` of a table ranks its goals behind the best other hit. `Goal.examples`
@@ -75,6 +78,9 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   numbers exist only inside one expression.
 - A new function gets: its table with arity, a FUNCTION_DESCRIPTIONS entry, a rule in `DERIVATIVE_RULES` (else
   differentiating it raises), and `_REAL_ONLY_FUNCTIONS` if it takes real values only. It must act element by element.
+- A new built-in unit makes the name reserved: a model that has a parameter of that name fails at the check, and
+  `rename_parameter` renames such a parameter in every expression too. Its dimension goes into
+  `app_state.parameter_units`.
 - `gradient` and `cumtrapz` exist only in derived curves (`analytic.CURVE_FUNCTION_ARITY`): every place that compiles
   such an expression passes them as `functions=`, else they are unknown names.
 - Which names an expression may use is in `describe('expressions')`, "Names available where". The rules behind it are
@@ -94,6 +100,11 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   default. `check_value` and `resolve_values` judge the hard limits only; validation judges numbers and parameter
   expressions, the builder what depends on x, y, state, t or a followed sweep value: its `_check_range` calls that
   pass `model_check`.
+- A text with parameters inside (a 'str' Param that is no name, choice or free text) declares `Param.parameter_text`:
+  'braces' (SPICE waveforms, harmonics), 'netlist' or 'expression'. That alone makes validation, sweeps, reused builds,
+  renames and describe see them. Resolved values hold plain numbers; code that reads the raw feature params
+  (estimates, validation before a build) puts them in itself: `braced_text.with_numbers`, for a circuit
+  `circuit_feature.netlist_text`.
 - An `optional_material_schema` array exists only when triggered: a solver asks `materials.property_names()` before it
   reads one.
 

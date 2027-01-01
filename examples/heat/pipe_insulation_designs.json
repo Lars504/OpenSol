@@ -1,0 +1,70 @@
+{
+  "title": "Pipe insulation: named designs against limits (parameter study, analytic)",
+  "description": "Which insulation of a hot-water pipe keeps both the heat loss and the surface temperature below a limit? Five named designs, each a set of three parameters, run one after the other; every result is checked against the limits and the heat loss against its closed form.\n\n### Model\n- Axisymmetric (r, z) slice, x = r: a pipe of outer radius `a_pipe` held at `T_pipe`, insulation of conductivity `k_ins` and thickness `t_ins` around it, still air at `T_air` outside.\n- `outer_air`: convection with `h_air`, which also stands for the heat radiation: an aluminium foil radiates little and lowers it.\n- Triangles of size `dx_mesh` with nodes on the surface; the z faces are insulated, so heat flows along r only.\n\n### Parameter study\n- `study.parameter_study` with method `corners`: each corner is a name and the values of the parameters it sets; what it leaves out keeps the value of the model.\n- `limits` names derived values and the largest (or smallest) accepted value of each; the yield is the share of the designs within all limits.\n- The values of the designs are typical ones of such products, the limits are chosen for this example: put in your own.\n\n| Design | `t_ins` | `k_ins` | `h_air` |\n|---|---|---|---|\n| `foam_13mm` | 13 mm | 0.040 | 9 (the model's values) |\n| `foam_13mm_foil` | 13 mm | 0.040 | 5 |\n| `foam_20mm` | 20 mm | 0.040 | 9 |\n| `mineral_wool_30mm` | 30 mm | 0.035 | 9 |\n| `aerogel_10mm` | 10 mm | 0.018 | 9 |\n\n### Analytic\n- heat loss per metre q' = 2 pi (T_pipe - T_air) / (ln(b / a) / k_ins + 1 / (h_air b)), b = a + t_ins\n- surface temperature T(b) = T_air + q' / (2 pi b h_air)\n\n### Derived values tab\n| Value | Meaning | Limit | Expected agreement |\n|---|---|---|---|\n| `heat_loss` | heat loss per metre of pipe [W/m] | `loss_max` | 1e-6 |\n| `surface_temperature` | temperature of the outer surface [degC] | `touch_max` | 1e-6 |\n\n### Result\n- The mineral wool and the aerogel pass both limits (yield 40 %). The 20 mm foam passes the temperature only.\n- The foil lowers the heat loss of the 13 mm foam, but its surface is hotter: the smaller coefficient needs a larger temperature step to the air.\n- The report of the run lists each design with its values and the limit it breaks; `parameter_study.csv` is the same table.",
+  "version": 2,
+  "parameters": [
+    {"name": "T_pipe", "expression": 343.15, "description": "pipe temperature, hot water of 70 degC [K]"},
+    {"name": "T_air", "expression": 293.15, "description": "air temperature, 20 degC [K]"},
+    {"name": "a_pipe", "expression": "14*mm", "description": "outer radius of the pipe [m]"},
+    {"name": "t_ins", "expression": "13*mm", "description": "thickness of the insulation [m]; set by the designs"},
+    {"name": "k_ins", "expression": 0.04,
+     "description": "thermal conductivity of the insulation [W/(m K)]; set by the designs"},
+    {"name": "h_air", "expression": 9.0,
+     "description": "heat transfer coefficient of the surface, air and radiation [W/(m^2 K)]; set by the designs"},
+    {"name": "loss_max", "expression": 10.0, "description": "largest accepted heat loss per metre [W/m]"},
+    {"name": "touch_max", "expression": 28.0, "description": "largest accepted surface temperature [degC]"},
+    {"name": "b_outer", "expression": "a_pipe + t_ins", "description": "outer radius of the insulation [m]"},
+    {"name": "dx_mesh", "expression": "1*mm", "description": "size of the triangles [m]"},
+    {"name": "H_slab", "expression": "2*mm",
+     "description": "height of the slice along the pipe [m]; insulated end faces"},
+    {"name": "q_exact", "expression": "2*pi*(T_pipe - T_air)/(log(b_outer/a_pipe)/k_ins + 1/(h_air*b_outer))",
+     "description": "closed form of the heat loss per metre [W/m]"}
+  ],
+  "domain": {"size_x": "b_outer", "size_y": "H_slab"},
+  "geometry": [
+    {"name": "pipe", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "a_pipe", "y1": "H_slab"}},
+    {"name": "surface_point", "kind": "point", "params": {"x": "b_outer", "y": "H_slab/2"}}
+  ],
+  "selections": [],
+  "materials": [{"name": "insulation", "properties": {"k": "k_ins"}, "selection": ["all"]}],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"geometry": "axisymmetric", "T0": "T_air"},
+      "features": [
+        {"name": "hot_pipe", "type": "fixed_temperature_domain", "selection": ["pipe"],
+         "params": {"temperature": "T_pipe"}, "enabled": true},
+        {"name": "outer_air", "type": "convection", "selection": ["x_hi"], "params": {"h": "h_air", "T_ext": "T_air"},
+         "enabled": true},
+        {"name": "surface", "type": "temperature_probe", "selection": ["surface_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {"linear": "cg"}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_mesh"}],
+  "solvers": [{"name": "cg", "type": "pcg", "settings": {"tolerance": 1e-10}}],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["heat.T"],
+    "parameter_study": {
+      "method": "corners",
+      "parameters": [{"name": "t_ins"}, {"name": "k_ins"}, {"name": "h_air"}],
+      "corners": [
+        {"name": "foam_13mm", "values": {}},
+        {"name": "foam_13mm_foil", "values": {"h_air": 5.0}},
+        {"name": "foam_20mm", "values": {"t_ins": "20*mm"}},
+        {"name": "mineral_wool_30mm", "values": {"t_ins": "30*mm", "k_ins": 0.035}},
+        {"name": "aerogel_10mm", "values": {"t_ins": "10*mm", "k_ins": 0.018}}
+      ],
+      "limits": [{"result": "heat_loss", "upper": "loss_max"}, {"result": "surface_temperature", "upper": "touch_max"}],
+      "nominal_run": false
+    }},
+  "derived_values": [
+    {"name": "heat_loss", "expression": "heat_flux_abs/((b_outer - a_pipe)*H_slab)", "selection": [],
+     "operation": "integral", "reference": "q_exact", "tolerance": 1e-05},
+    {"name": "surface_temperature", "expression": "values - 273.15", "selection": [], "operation": "last",
+     "source": "heat.surface", "reference": "T_air - 273.15 + q_exact/(2*pi*b_outer*h_air)", "tolerance": 1e-05}
+  ]
+}

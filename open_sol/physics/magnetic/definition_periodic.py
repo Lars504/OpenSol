@@ -12,7 +12,7 @@ from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, INT32_BYTES
 from ...fem.diffusion import cudss_back_end
 from ...model.definition_helpers import linear_host_direct_at, plain_number, selected_material_data
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue, feature_path
-from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE
+from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, netlist_text
 from .harmonic_balance import MIN_TIME_POINTS, OVERSAMPLING, base_frequency, source_fundamental
 from .materials import JA_INITIAL_ARRAYS
 from .periodic_band import WOODBURY_COLUMNS, WOODBURY_LIMIT
@@ -105,7 +105,8 @@ def circuit_issues(vctx, path, feature) -> list:
     elements (periodic_circuit has no delay). Tones of the other drives are checked with them at the solve."""
     params = feature.params if isinstance(feature.params, dict) else {}
     try:
-        netlist = parse_netlist(params.get('netlist'), f"external_circuit '{feature.name}'", reported_elsewhere())
+        netlist = parse_netlist(netlist_text(params, vctx.parameters), f"external_circuit '{feature.name}'",
+                                reported_elsewhere())
     except (ValueError, TypeError):
         return []
     issues = []
@@ -161,7 +162,8 @@ def periodic_netlist(context):
         if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE:
             params = feature.params if isinstance(feature.params, dict) else {}
             try:
-                return parse_netlist(params.get('netlist'), f"external_circuit '{feature.name}'", reported_elsewhere())
+                return parse_netlist(netlist_text(params, context.parameters), f"external_circuit '{feature.name}'",
+                                     reported_elsewhere())
             except (ValueError, TypeError):
                 return None
     return None

@@ -30,8 +30,10 @@ _CONSTANT_QUANTITIES = {
     'e_const': Quantity((0, 0, 1, 1, 0, 0)), 'kB_const': Quantity((2, 1, -2, 0, -1, 0)),
     'NA_const': Quantity((0, 0, 0, 0, 0, -1)),
     **dict.fromkeys(('nm', 'um', 'mm', 'cm'), Quantity((1, 0, 0, 0, 0, 0))),
-    **dict.fromkeys(('fs', 'ps', 'ns', 'us', 'ms'), Quantity((0, 0, 1, 0, 0, 0))),
+    **dict.fromkeys(('fs', 'ps', 'ns', 'us', 'ms', 'minute', 'hour'), Quantity((0, 0, 1, 0, 0, 0))),
     **dict.fromkeys(('THz', 'GHz', 'MHz', 'kHz'), Quantity(_HERTZ)),
+    **dict.fromkeys(('mV', 'kV', 'MV'), Quantity((2, 1, -3, -1, 0, 0))), 'kA': Quantity((0, 0, 0, 1, 0, 0)),
+    'kW': Quantity((2, 1, -3, 0, 0, 0)), **dict.fromkeys(('MPa', 'GPa'), Quantity((-1, 1, -2, 0, 0, 0))),
 }
 if set(_CONSTANT_QUANTITIES) != set(BUILTIN_CONSTANTS):
     raise RuntimeError('parameter_units: _CONSTANT_QUANTITIES does not match expressions.BUILTIN_CONSTANTS: '
