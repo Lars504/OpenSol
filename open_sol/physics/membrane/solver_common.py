@@ -509,6 +509,14 @@ class MembraneBase(PhysicsSolver):
         raise ValueError(f'{self._label()}: {WIDTH_ARRAY} is the width of a ribbon in a 1D model; a 2D model draws it')
 
     _tension_unit = 'N/m'   # of MembraneCoefficients' tension in messages
+    _ribbon_hint = ''       # why a film between two clamps is slack (2D), in messages
+
+    def _plate_advice(self, coefficients) -> str:
+        """The cure of a film that is too slack to go without bending."""
+        instead = f' in place of {FILM_BENDING_ARRAY}' if coefficients.film_bending.any() else ''
+        layers = (', with the first elements at clamped edges at most twice as high as sqrt(D / T)'
+                  if coefficients.bending_lossy else '')
+        return f'{BENDING_ARRAY} (a plate){instead}{layers}'
 
     def _check_bending_loss(self, bending, bending_loss, film_bending, hole) -> None:
         """ValueError for a bending loss without a bending stiffness to act on, for both kinds of bending stiffness in
@@ -522,8 +530,8 @@ class MembraneBase(PhysicsSolver):
         bare = np.flatnonzero((bending_loss != 0.0) & (bending + film_bending == 0.0) & ~hole)
         if bare.size:
             raise ValueError(f'{self._label()}: {BENDING_LOSS_ARRAY} acts on the bending of the film, but the film '
-                             f'{self._places_text(bare)} has no bending stiffness: set {FILM_BENDING_ARRAY} (a film '
-                             f'that stays a film) or {BENDING_ARRAY} (a plate)')
+                             f'{self._places_text(bare)} has no bending stiffness: set {BENDING_ARRAY} (a plate; any '
+                             f'film, ribbons too) or {FILM_BENDING_ARRAY} (a film held all round, or a 1D model)')
         if np.any(bending_loss * film_bending != 0.0) and self.order != 2:
             raise ValueError(f'{self._label()}: {BENDING_LOSS_ARRAY} needs discretization quadratic (the curvature of '
                              'the film)')
@@ -580,8 +588,8 @@ class MembraneBase(PhysicsSolver):
             if not bends:
                 model_check_of(self.domain).refuse(
                     f'{self._label()}: {text}. Without bending such a film has no valid mode or motion: it wrinkles as '
-                    f'finely as the mesh allows. Set {BENDING_ARRAY} (a plate) instead of a film without bending, or '
-                    'raise the tension there', SLACK_CONSEQUENCE, key=(self.name, 'slack film'))
+                    f'finely as the mesh allows. Set {self._plate_advice(coefficients)}, or raise the tension there'
+                    f'{self._ribbon_hint}', SLACK_CONSEQUENCE, key=(self.name, 'slack film'))
                 continue
             width = self._region_width(elements)
             length = math.pi * math.sqrt(float(np.average(coefficients.bending[elements], weights=areas[elements]))
@@ -635,7 +643,8 @@ class MembraneBase(PhysicsSolver):
                 f'{self._label()}: {BENDING_LOSS_ARRAY}: the elements are too small for a film without bending '
                 f'{self._places_text(np.flatnonzero(fine))}: {BENDING_LOSS_ARRAY} (sqrt(D / T) / element size)^2 is above '
                 f'{FINE_MESH:g}', 'the Q factor comes out too high and rises as the mesh is refined: take larger '
-                f'elements, or {BENDING_ARRAY} (a plate) in place of {FILM_BENDING_ARRAY}', key=(self.name, 'fine film mesh'))
+                f'elements or, where the film is hardly pulled in one direction, {self._plate_advice(coefficients)}',
+                key=(self.name, 'fine film mesh'))
 
     def _slack_tension(self, coefficients) -> np.ndarray:
         """Per element, the tension [N/m] whose sign decides whether short waves are held."""
@@ -1495,9 +1504,10 @@ class MembraneBase(PhysicsSolver):
                 f'{self._label()}: {BENDING_LOSS_ARRAY}: {len(lame)} of {len(states)} resonances, {_modes_text(lame)}, lose the '
                 f'share in brackets in film that is slack, compressed or held by less tension than its bending '
                 f'(T^2 < D rho_s omega^2), lowest {self._places_text(np.array([place]))}. A film without bending has no right '
-                f'curvature there, so these Q factors mean nothing: use {BENDING_ARRAY} (a plate) in place of '
-                f'{FILM_BENDING_ARRAY}, or raise the tension there',
-                'their Q factors and loss rates are wrong by a factor, often by orders of magnitude',
+                f'curvature there, so these Q factors mean nothing: use {self._plate_advice(coefficients)}, or raise the '
+                f'tension there{self._ribbon_hint}',
+                'their Q factors and loss rates are wrong by a factor, often by orders of magnitude, their frequencies too '
+                'low, and false modes stand between the right ones',
                 key=(self.name, 'slack loss', self._reruns))
         self._warn_film_loss(found, place, None if solve is None else len(states))
 
@@ -1512,7 +1522,7 @@ class MembraneBase(PhysicsSolver):
         corners, self._unresolved_text = self._unresolved_text, ''
         if not found and not corners:
             return
-        told, advice = [], f'use {BENDING_ARRAY} (a plate) in place of {FILM_BENDING_ARRAY}'
+        told, advice = [], f'use {self._plate_advice(self._read_coefficients())}'
         if found:
             self._low_tension_told = True
             who = 'the motion at' if count is None else f'{len(found)} of {count} resonances,'
@@ -1523,7 +1533,9 @@ class MembraneBase(PhysicsSolver):
             result = ('at the sharp corners of relaxed holes the Q factor of a film comes out far too low, and falls further '
                       f'as the mesh is refined: {CORNER_ADVICE}, or {advice} (elsewhere, refine the mesh)')
         else:
-            result = f'their bending loss is unreliable, usually too high by up to about that share: {advice}'
+            result = ('their bending loss is unreliable, usually too high by up to about that share (too low where the '
+                      'film is held across the direction of low tension), and their frequencies are too low, since this '
+                      f'film does not resist bending: {advice}')
         model_check_of(self.domain).warn(f"{self._label()}: {BENDING_LOSS_ARRAY}: {'; '.join(told)}", result,
                                          key=(self.name, 'film loss', self._reruns))
 

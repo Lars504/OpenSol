@@ -222,6 +222,8 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
                          dynamics=dynamics)
 
     outline_jumps = dict.fromkeys((*PHASOR_FIELD_NAMES, 'w_velocity'), ())   # w ends at a free edge beside a hole
+    _ribbon_hint = ('. A ribbon with free sides is always so, since nothing pulls it across: a plate, or a 1D model '
+                    'with ribbon_width')
 
     # --- geometry hooks -------------------------------------------------------------
     def _prepare_geometry(self) -> None:

@@ -23,6 +23,8 @@ Host numpy, scipy inside functions."""
 # edge of radius R; the plate elements hold them. Where the tension varies its local value counts (tension_field.py: with
 # one value per element the film kinks at every element border and the inside loss does not converge); where it goes to 0,
 # at the free edge of a relaxed film, l / L is not small whatever the mesh, and MembraneBase._judge_low_tension says so.
+# What no mesh cures: a film without bending pulled in one direction alone (a ribbon between two clamps, T = 0 across it) is
+# a set of independent strings side by side, whose modes of one frequency mix at will: no shape, no curvature, no Q.
 # L is a small part of K only while eta_b (l / h)^2 << 1 on the mesh (FINE_MESH). A PML ring takes no
 # term: what reaches it is absorbed there.
 from typing import NamedTuple
@@ -307,5 +309,6 @@ def layer_text(ratio) -> str:
     size = 'by roughly 5 to 30 %' if ratio <= LAYER_REFUSE else 'by tens of percent or more'
     return (f'the first elements at a clamped edge are {ratio:.3g} x as high as the layer sqrt(D / T) in which the film '
             f'bends there and loses most of its energy, so the loss (Q, loss_rate) is off {size}: refine the mesh at the '
-            'clamped edges until they are at most twice as high as the layer, or leave bending_stiffness out and give the film '
-            'film_bending_stiffness, which takes the layer from its closed form')
+            'clamped edges until they are at most twice as high as the layer. Only a 1D model, or a film that is pulled in '
+            'every direction (held all round, no ribbon), may take film_bending_stiffness in place of bending_stiffness: the '
+            'layer then comes from a closed form')
