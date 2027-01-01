@@ -581,7 +581,8 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
             return squared_cayley
         apply_on_backend = mapped(solve)
         # several vectors in one solve (solvers/block_krylov): not the corrected solves of a mixed factor
-        apply_block = None if on_device or refine else mapped(getattr(factorization, 'solve_host_block', None))
+        solve_block = getattr(factorization, 'solve_host_block', None)   # a line-block factor has none
+        apply_block = None if on_device or refine or solve_block is None else mapped(solve_block)
         sizes = mass_sizes(b_mass.diagonal if b_mass.matrix is None else b_mass.matrix)   # of a host search
         resonance_filter = _ResonanceFilter(operator, b_mass, energy_weights, in_window, in_region,
                                             row_scale if polish else None,

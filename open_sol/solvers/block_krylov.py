@@ -284,7 +284,7 @@ class BlockKrylovSchur(_HostKrylovSchur):
             start_vector = start_vector if self.dtype.kind == 'c' else np.real(start_vector)
             share = WARM_START_RANDOM_SHARE * np.linalg.norm(start_vector) / np.linalg.norm(rows[0])
             rows[0] = start_vector + share * rows[0]   # a symmetric start lacks the modes of the other symmetry
-        self._append(rows, 0)
+        self._append(self._mapped(rows), 0)
 
     def widen(self, n_wanted, basis_size):
         """The search goes on for n_wanted pairs in basis_size rows, its decomposition kept. The rows of a next widening
@@ -392,7 +392,9 @@ class BlockKrylovSchur(_HostKrylovSchur):
         self._truncate(schur, turned, np.zeros((self.block, turned.shape[1])))
         self._dropped.append(residual)   # no part of the search any more, but of S x (_purify)
         self.keep, self._mass_blocks = keep, []
-        self._append(self._random_rows(self.block) * self._held, first)
+        rows, locked = self._random_rows(self.block) * self._held, self.basis[:first]
+        rows -= np.conj(np.conj(self._products(rows)) @ locked.T) @ locked   # else S rows are the locked pairs mostly
+        self._append(self._mapped(rows), first)
         self._locked = values
         self._last_test = None
         self._next_test = self.size + self.block
@@ -426,18 +428,24 @@ class BlockKrylovSchur(_HostKrylovSchur):
     def _expand(self):
         """One block step: the map on the last block of rows, orthonormalised into the next one."""
         size, block = self.size, self.block
-        operand = (self.basis[size:size + block] if self.takes_rows else self._mass_blocks[-1][1]).T
+        rows = self.basis[size:size + block]
+        coefficients, turn = self._append(
+            self._mapped(rows, None if self.takes_rows else self._mass_blocks[-1][1]), size + block)
+        self.hessenberg[:size + block, size:size + block] = coefficients
+        self.hessenberg[size + block:size + 2 * block, size:size + block] = turn
+        self.size = size + block
+
+    def _mapped(self, rows, weighted=None):
+        """S rows (b, n), a new array; weighted: their M products, if known."""
+        operand = (rows if self.takes_rows else self._products(rows) if weighted is None else weighted).T
         if self.real_map and operand.dtype.kind == 'c':
             product = self.apply_block(operand.real) + 1j * self.apply_block(operand.imag)
         else:
             product = self.apply_block(operand)
-        if product.shape != (self.n_unknowns, block):
-            raise ValueError(f'the block map returned {product.shape} for {(self.n_unknowns, block)}')
-        self.applications += block
-        coefficients, turn = self._append(np.array(product.T, dtype=self.dtype, order='C'), size + block)
-        self.hessenberg[:size + block, size:size + block] = coefficients
-        self.hessenberg[size + block:size + 2 * block, size:size + block] = turn
-        self.size = size + block
+        if product.shape != operand.shape:
+            raise ValueError(f'the block map returned {product.shape} for {operand.shape}')
+        self.applications += self.block
+        return np.array(product.T, dtype=self.dtype, order='C')
 
     def _products(self, rows):
         """M rows, each row a vector (without M the rows themselves)."""

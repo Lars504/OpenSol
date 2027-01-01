@@ -236,7 +236,7 @@ def solve_harmonic_resonances(stiffness, mass, target_frequency, n_resonances, *
     resonances in the summary ('membrane'); strain: the K whose energy tells a buckled mode (None = stiffness; a K with
     frozen frequency terms: the K without them), buckling_cause() -> text naming the compressive part."""
     from ..solvers.arpack_shift_invert import (EIGSH_SHIFT_RELATIVE_OFFSET, SINGLE_BASIS_MIN_TOLERANCE,
-                                               ArpackShiftInvertSolver, device_factor_matvec)
+                                               ArpackShiftInvertSolver, device_factor_matvec, mass_sizes)
     started = time.perf_counter()
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     target_frequency = float(target_frequency)
