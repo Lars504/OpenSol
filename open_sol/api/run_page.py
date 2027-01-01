@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from ..app_state.markdown_html import markdown_html
+from ..model.analytic import PASSAGES
 from ..model.expressions import error_message
 from ..model.field_data import display_data
 from ..model.parameter_study import CORNERS, result_verdicts, scatter_xy
@@ -333,9 +334,15 @@ def derived_units(results) -> dict:
     curves = {curve.name: curve.unit for curve in spec.derived_curves}
     for value in spec.derived_values:
         expression, unit = str(value.expression).strip(), None
-        if value.operation not in _SAME_UNIT_OPERATIONS:
+        if value.over_time in PASSAGES:
+            units[value.name] = 's'
             continue
-        if not value.source and expression in fields:
+        if value.operation in PASSAGES:
+            digest = (summary.get('results') or {}).get(value.source) or {}
+            unit = 's' if digest.get('kind') == 'timeseries' else digest.get('x_unit')
+        elif value.operation not in _SAME_UNIT_OPERATIONS:
+            continue
+        elif not value.source and expression in fields:
             digest = (summary.get('fields') or {}).get('.'.join(fields[expression])) or {}
             unit = None if digest.get('normalised') else digest.get('unit')
         elif value.source in curves:

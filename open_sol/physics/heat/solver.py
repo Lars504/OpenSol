@@ -31,9 +31,13 @@ from .thermal_noise import HarmonicHeatOperator, HarmonicParticleOperator, solve
 _OPERATOR_MATERIALS = frozenset({'k_xx', 'k_yy', 'k_zz', 'k_xy'})
 CAPACITY_MATERIALS = frozenset({'rho', 'cp'})
 
+# setting initial_state (as physics/mechanics/nonlinear_state)
+INITIAL_VALUES, STATIC_EQUILIBRIUM = 'initial_values', 'static_equilibrium'
+INITIAL_STATES = (INITIAL_VALUES, STATIC_EQUILIBRIUM)
 # Anchor message parts of the singular-system check (FV DiffusionSystem and the FEM systems: solver_fem).
 ANCHOR_TEXT = 'temperature / convection {boundary}, fixed-temperature {held} or volumetric loss'
-REMEDY_TEXT = 'Anchor every conducting region, or solve in transient mode with rho and cp set there.'
+REMEDY_TEXT = ('Anchor every conducting region, or solve in transient mode from given temperatures (initial_state '
+               'initial_values) with rho and cp set there.')
 # Surface-to-ambient radiation (Newton-linearised at the radiating cells' T): re-linearisations of a steady solve, and
 # its convergence = the largest change of a radiating cell's T between two linearisations over the largest T
 RADIATION_MAX_ITERATIONS = 50
@@ -47,6 +51,41 @@ _ENTHALPY_INVERSION_ITERATIONS = 80   # safeguarded Newton per cell (bisection a
 
 
 # Rules HeatPhysics and solver_fem.FEMHeatMixin (triangles, tetrahedra) share.
+class SteadyStart:
+    """initial_state of transient heat: the T of the features ('initial_values'), or the steady solution of the loads
+    and couplings at the start ('static_equilibrium'), which step(t, inf) solves: the one steady loop of step, with its
+    radiation and contact rounds (MultiphysicsRunner.start; loops with other physics or k(T): study
+    ._solve_steady_start)."""
+
+    initial_state = INITIAL_VALUES
+    _start_solved = False   # since the last reset_records
+
+    def set_initial_state(self, initial_state) -> None:
+        if initial_state not in INITIAL_STATES:
+            raise ValueError(f"heat '{self.name}': initial_state must be one of {', '.join(INITIAL_STATES)}, got "
+                             f'{initial_state!r}')
+        self.initial_state = initial_state
+
+    @property
+    def starts_steady(self) -> bool:
+        return self.time_mode == 'transient' and self.initial_state == STATIC_EQUILIBRIUM
+
+    def solve_start(self, t) -> None:
+        if self.starts_steady:
+            self.step(t, math.inf)
+
+    def _begin_step(self, t, transient) -> None:
+        """First thing in step: a first time step that nobody made the start state for solves it; a steady solve of
+        the start leaves one probe sample, however often the loop repeats it."""
+        if not self.starts_steady:
+            return
+        if not transient:
+            self._start_solved = True
+            self._clear_probes()
+        elif not self._start_solved:
+            self.solve_start(t)
+
+
 def check_time_settings(time_mode, time_step) -> None:
     """ValueError unless time_mode is 'stationary' / 'transient' and a transient time_step is finite and > 0."""
     if time_mode not in ('stationary', 'transient'):
@@ -161,7 +200,7 @@ _temperature_to_rise = twin('heat.temperature_to_rise', cp.ElementwiseKernel(
     'heat_temperature_to_rise'), _temperature_to_rise_host)
 
 
-class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
+class HeatPhysics(SteadyStart, DiffusionDesignMixin, DiffusionPhysicsBase):
     """Anisotropic heat conduction on the physical window (2D planar, axisymmetric (r, z) with x = r, polar (r, phi) /
     spherical (r, theta) on a polar Domain, or 3D on a Domain3D): steady or implicit-Euler transient, a DiffusionSystem
     (`system`) solving the rise T - T0 by its linear_solver (None: Jacobi-PCG; models: the 'linear' role,
@@ -286,6 +325,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         solve_time_step = float(dt) if transient else math.inf
         if not solve_time_step > 0.0:
             raise ValueError(f"heat '{self.name}': transient step needs dt > 0, got {dt}")
+        self._begin_step(t, transient)
 
         system = self.system
         # contact layers with R(T): the mean interface temperature of the step start (transient, lagged as k(T)); a
@@ -375,6 +415,10 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
 
     def reset_records(self) -> None:
         """RerunSolver (reused sweep build): clear the probe series; the next run re-solves from the last field."""
+        self._clear_probes()
+        self._start_solved = False
+
+    def _clear_probes(self) -> None:
         for probe in self.probes:
             probe.clear()
 

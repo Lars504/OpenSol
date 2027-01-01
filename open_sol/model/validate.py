@@ -16,7 +16,8 @@ from ..fem.domain3d import SAMPLES_PER_LONGEST_SIDE
 from ..materials import REGISTRY as MATERIAL_LIBRARY, TABLE_KINDS, crystal_axis_conflict, crystal_entries
 from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESULT_KINDS, CURVE_VARIABLES,
                        DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, FOLLOWED_ROW,
-                       RATIO_SERIES, RESULT_SAMPLE_NAMES, ROW_DERIVED_OPERATIONS, SEGMENT_SAMPLINGS, complex_fit_series,
+                       PASSAGES, RATIO_SERIES, RESULT_SAMPLE_NAMES, ROW_DERIVED_OPERATIONS, SEGMENT_SAMPLINGS,
+                       complex_fit_series,
                        curve_variables, field_on_elements, fit_problem, is_curve_source, is_segment_3d,
                        split_curve_input, split_key)
 from .braced_text import text_names
@@ -73,7 +74,7 @@ LARGE_HOST_BYTES = 8 * 2 ** 30  # without a host budget: warn above this estimat
 MAX_COVERAGE_TEST_CELLS = 1e6   # empty-object / override checks: more bounding-box cells to rasterise are skipped
 _CHORD_SHIFT = 1e-4             # relative shift of a resonance by the chords of a sampled curve that gets a warning
 _AREA_PIXELS = 256              # per side: area of the object cut from such a curve
-_COUPLING_EXPRESSION_NAMES = frozenset({'value'})    # coupling 'expression' params see the transferred field value
+_COUPLING_EXPRESSION_NAMES = frozenset({'value', 't'})   # of a coupling's 'expression' param: transferred field, time
 _EXPRESSION_KINDS = frozenset({'float', 'int', 'expression'})   # Param kinds whose string values are expressions
 _ENTITY_KIND_TEXT = {'domain': "a domain object or 'all'", 'boundary': 'an outer face or a domain object perimeter',
                      'point': 'a point object', 'line': 'a line object', 'interface': 'a domain object outline'}
@@ -2945,7 +2946,9 @@ class _Validator:
             elif derived.source is None and derived.operation not in SOURCE_FREE_DERIVED_OPERATIONS:
                 self.error(path, f"operation '{derived.operation}' needs a source (feature result or derived curve); "
                                  f"over fields: {', '.join(FIELD_DERIVED_OPERATIONS)}; without fields: "
-                                 f"'{GLOBAL_DERIVED_OPERATION}'")
+                                 f"'{GLOBAL_DERIVED_OPERATION}'"
+                                 + (f'. The time a value over fields reaches a level: over_time {derived.operation}'
+                                    if derived.operation in PASSAGES else ''))
             elif derived.source is not None and derived.operation == GLOBAL_DERIVED_OPERATION:
                 self.error(path, f"operation '{GLOBAL_DERIVED_OPERATION}' evaluates one number of parameters, scalar "
                                  'outputs, t and the derived values listed above, not a source: clear the source')
@@ -2975,6 +2978,7 @@ class _Validator:
                                  'clear the selection')
             self._check_derived_point(path, derived)
             self._check_derived_over_time(path, derived)
+            self._check_derived_level(path, derived)
             self._check_exceeded_part(path, derived)
             if derived.source is not None and derived.operation == 'at' and derived.at is None:
                 self.error(path, "at: operation 'at' needs the abscissa value at (m for wavelength, s for t, the x "
@@ -3101,17 +3105,36 @@ class _Validator:
                              f"{', '.join(OVER_TIME)}")
             return
         if derived.source is not None:
-            self.error(path, 'over_time: a result with a source already holds the whole run; take operation max or min '
-                             'over its samples and clear over_time')
+            self.error(path, 'over_time: a result with a source already holds the whole run; take operation '
+                             f"{', '.join(OVER_TIME)} over its samples and clear over_time")
             return
         if self.spec.study.type != TIME_DEPENDENT_STUDY:
             self.error(path, f"over_time follows the steps of a time_dependent study; this study is "
                              f"{self.spec.study.type}: clear it")
-        sourced = [needed.name for needed in needed_derived_values(self.spec, derived.name)
+        reads = needed_derived_values(self.spec, derived.name)
+        late = [needed.name for needed in reads if needed is not derived and needed.over_time in PASSAGES]
+        if late:
+            self.error(path, f"over_time: it reads {_name_list(late)}, a time that is known only once the level is "
+                             'reached; read it in a value without over_time')
+        sourced = [needed.name for needed in reads
                    if needed.source is not None]
         if sourced:
             self.error(path, f"over_time: it reads {_name_list(sourced)}, computed from a result after the run and not "
                              'at every step; read the fields or computed numbers themselves')
+
+    def _check_derived_level(self, path, derived):
+        """Errors at path for DerivedValueSpec.level of the operations and the over_time values PASSAGES."""
+        setting = ('over_time' if derived.over_time in PASSAGES else
+                   'operation' if derived.operation in PASSAGES else None)
+        if setting is None:
+            if derived.level is not None:
+                self.error(path, f"level applies to operation or over_time {' / '.join(PASSAGES)} only; clear it")
+        elif derived.level is None:
+            self.error(path, f"level: {setting} '{getattr(derived, setting)}' needs the value to reach")
+        else:
+            message = self._scalar(derived.level)[1]
+            if message is not None:
+                self.error(path, f'level: {message}')
 
     def _check_exceeded_part(self, path, derived):
         """Errors at path for exceeded_size / exceeded_fraction of operation 'exceeded_level'."""

@@ -53,6 +53,8 @@ WISHES = (
     ('a switching time or a level of a waveform as a parameter', '"PWL(0 0 {t_on} 1)"',
      'expressions.parameters_in_waveforms'),
     ('a number out of the fields, its peak over the whole run', 'derived_values, over_time', 'spec.DerivedValueSpec'),
+    ('the time until a value is reached', 'derived_values, rises_to', 'spec.DerivedValueSpec.level'),
+    ('a run that starts from the steady state', 'heat initial_state', 'heat.initial_state'),
     ('a check against a formula or measured values', 'reference, tolerance; analytic_curves',
      'spec.AnalyticCurveSpec'),
     ('a curve computed from results', 'derived_curves', 'spec.DerivedCurveSpec'),

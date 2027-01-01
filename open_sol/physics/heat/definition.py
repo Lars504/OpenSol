@@ -59,7 +59,8 @@ from .definition_contact_layers import (PHONON_RADIATION, STAIRCASE_LIMIT, apply
 from .definition_thermal_network import NETWORK_FEATURE_TYPES, network_memory, network_time
 from .materials import THERMAL_PROPERTY_ARRAYS, THERMAL_SCHEMA
 from .renderer import HeatRenderer
-from .solver import PHASE_MAX_ITERATIONS, RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, HeatPhysics
+from .solver import (INITIAL_STATES, INITIAL_VALUES, PHASE_MAX_ITERATIONS, RADIATION_MAX_ITERATIONS,
+                     RADIATION_TOLERANCE, STATIC_EQUILIBRIUM, HeatPhysics)
 from .solver_fem import PELTIER_COUPLING, THERMOELECTRIC_SLOT, FEMHeatPhysics
 from .solver_fem3d import FEMHeatPhysics3D
 from .surface_law import SURFACE_LAW_SLOT, surface_law_coupled
@@ -132,7 +133,7 @@ _SETTINGS = (
               'materials apply.\n\nTypically 293.15 K.',
           help='Initial temperature of every cell and reference of the thermo-optic change n = n0 + dndT (T - T0). '
                'Cells that neither conduct, lose heat nor (transient, rho and cp set) store heat keep T0 (or their '
-               'initial temperature) and ignore heat sources.'),
+               'initial temperature) and ignore heat sources. A run that starts from a steady state: initial_state.'),
     Param('time_step', 'float', 1e-3, label='Time step', unit='s', min=0.0, min_exclusive=True,
           visible_if=(('time_mode', ('transient',)),),
           tip='Largest time step of transient heat. Any step is stable, but keep it well below the time heat needs to '
@@ -153,6 +154,25 @@ _SETTINGS = (
         'Point sources are rings (on the axis: a point) with their total power in watts.'),
     AZIMUTHAL_ORDER_PARAM,
     DISCRETIZATION_PARAM,
+    Param('initial_state', 'choice', INITIAL_VALUES, label='Initial state', choices=INITIAL_STATES,
+          choice_labels=((INITIAL_VALUES, 'Given temperatures'),
+                         (STATIC_EQUILIBRIUM, 'Steady state of the start loads')),
+          visible_if=(('time_mode', ('transient',)),),
+          help='Where a transient run starts. initial_values: T0 and the initial_temperature features. '
+               'static_equilibrium: the steady temperature of the same model, i.e. the one it has carried its loads '
+               'for a long time at, with every value of time t at its value at t = 0, threshold switches in their '
+               'initial state, radiation, k(T), contact resistances and the coupled quasi-static physics (Joule heat '
+               'of electric currents at the resistivity of that temperature) iterated as in a stationary study. '
+               'A load that changes at the start: where(t > 0, 1500, 600) is 600 in the start state and 1500 from the '
+               'first time step on; t >= 0 would put 1500 into the start state too (a warning says so); a later '
+               'change: where(t >= 10, 1500, 600). Needs something that fixes the temperature level, as every steady '
+               'state. Latent heat plays no part in it: the liquid fraction follows from the temperature '
+               'found. A physics that steps in time itself (waves, transient currents) has not heated anything '
+               'yet. Cells without conduction keep T0 or their initial temperature.',
+          tip='The temperature the run starts from.\n\n'
+              '- Given temperatures: the reference temperature, or what Initial temperature features set.\n'
+              '- Steady state of the start loads: the temperature the model has reached after carrying the loads of '
+              'the start for a long time, for example a rated current before an overload.'),
 )
 _BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # FeatureType.grids of the features that run on triangle meshes too
 _FEM_GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)   # ... and on tetrahedra (FEMHeatPhysics3D)
@@ -768,11 +788,20 @@ def _study_text(vctx):
         return str(vctx.study_type)
 
 
+def _starts_steady(vctx, physics_spec, settings_values=None) -> bool:
+    """True for transient heat that starts from the steady state of its start loads (setting initial_state)."""
+    values = settings_values or vctx.values(settings_params(physics_spec), physics_spec.settings) or {}
+    return (not _is_steady(vctx.study_type, values.get('time_mode'))
+            and values.get('initial_state') == STATIC_EQUILIBRIUM)
+
+
 def _validate_initial_temperature(vctx, physics_spec, feature_spec, values):
-    if _is_steady(vctx.study_type, _time_mode(vctx, physics_spec)):
+    starts_steady = _starts_steady(vctx, physics_spec)
+    if starts_steady or _is_steady(vctx.study_type, _time_mode(vctx, physics_spec)):
         return [Issue('info', feature_path(physics_spec, feature_spec),
-                      'initial temperature only drives transient heat; a steady solve uses it as the starting '
-                      'guess and as the temperature of non-conducting cells')]
+                      ('the run starts from the steady state of its start loads (initial_state static_equilibrium), '
+                       'which ' if starts_steady else 'initial temperature only drives transient heat; a steady solve ')
+                      + 'uses it as the starting guess and as the temperature of non-conducting cells')]
     return []
 
 
@@ -1389,10 +1418,13 @@ def _validate_heat(vctx, physics_spec, settings_values):
         issues.append(Issue('info', path, f"time_mode 'transient' is ignored in a {_study_text(vctx)} study: heat "
                                           'is solved as a steady state (only a time-dependent study runs it '
                                           'transient)'))
-    if (steady and vctx.study_type != THERMAL_NOISE_STUDY and not _has_anchor(vctx, physics_spec)
+    starts_steady = _starts_steady(vctx, physics_spec, settings_values)
+    if ((steady or starts_steady) and vctx.study_type != THERMAL_NOISE_STUDY and not _has_anchor(vctx, physics_spec)
             and not azimuthal_order_of(settings_values)):   # an order m != 0 anchors by its m^2 / r^2 term
         issues.append(Issue('error', path,
-                            'a steady heat solve needs a temperature anchor: add a Temperature or Convection '
+                            ('initial_state static_equilibrium: this model has no steady state to start from, since '
+                             'nothing fixes its temperature; ' if starts_steady else '')
+                            + 'a steady heat solve needs a temperature anchor: add a Temperature or Convection '
                             'boundary condition, a Fixed temperature (domain) or an Out-of-plane convection '
                             'feature (otherwise the temperature level is undetermined)'))
     issues.extend(cg_solver_issues(vctx, physics_spec, path, all_cell_sink=_has_all_cell_sink(vctx, physics_spec)))
@@ -1438,20 +1470,24 @@ def _create_heat(ctx, physics_spec, values):
         heat = FEMHeatPhysics(ctx.domain, T0=values['T0'], order=element_order(values), time_mode=time_mode,
                               time_step=time_step, axisymmetric=is_axisymmetric(values),
                               linear_solver=solvers['linear'])
+        heat.set_initial_state(values['initial_state'])
         heat.awaits_surface_law = surface_law_coupled(ctx.spec, physics_spec.name)
         return heat
     if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # FEM 3D (fem.diffusion3d): discretization order, diagonal k
         from ..mechanics.contact_conduction import announce_contact_links
         heat = FEMHeatPhysics3D(ctx.domain, T0=values['T0'], order=element_order(values), time_mode=time_mode,
                                 time_step=time_step, linear_solver=solvers['linear'])
+        heat.set_initial_state(values['initial_state'])
         announce_contact_links(ctx.spec, physics_spec.name, heat)
         heat.awaits_surface_law = surface_law_coupled(ctx.spec, physics_spec.name)
         return heat
-    return HeatPhysics(ctx.domain, bcs=HeatBoundaryConfig(), T0=values['T0'], time_mode=time_mode,
+    heat = HeatPhysics(ctx.domain, bcs=HeatBoundaryConfig(), T0=values['T0'], time_mode=time_mode,
                        time_step=time_step,
                        axisymmetric=is_axisymmetric(values), azimuthal_order=azimuthal_order_of(values),
                        require_anchor=ctx.study_type != THERMAL_NOISE_STUDY,
                        linear_solver=solvers['linear'], shifted_solver=solvers.get('shifted'))
+    heat.set_initial_state(values['initial_state'])
+    return heat
 
 
 def _steps_in_time(settings_values):
@@ -1624,13 +1660,16 @@ def _run_memory_estimate(settings_values, mesh, context):
 
 
 def _run_time_estimate(settings_values, mesh, context):
-    """_time_estimate, and beside threshold switches the work whose number is not known before the run."""
-    estimate = _time_estimate(settings_values, mesh, context)
-    if not _switched(settings_values, context.spec):
-        return estimate
-    return combine_time((estimate, TimeEstimate(not_estimated=(
-        'switchings of the threshold switches (each takes about 2 to 4 more time steps of other lengths to find its '
-        'moment)',))))
+    """_time_estimate, and what has a number of solves that is not known before the run: a steady start, threshold
+    switches."""
+    estimate, missing = _time_estimate(settings_values, mesh, context), ()
+    if (context.time_dependent and settings_values['time_mode'] == 'transient'
+            and settings_values['initial_state'] == STATIC_EQUILIBRIUM):
+        missing += ('the steady state the run starts from (initial_state)',)
+    if _switched(settings_values, context.spec):
+        missing += ('switchings of the threshold switches (each takes about 2 to 4 more time steps of other lengths to '
+                    'find its moment)',)
+    return combine_time((estimate, TimeEstimate(not_estimated=missing))) if missing else estimate
 
 
 # what the temperature is on the mesh (completes 'The temperature is ...'), per FEM element order
@@ -1741,10 +1780,16 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
                            '(enthalpy), shortened when a round would overshoot, until the phase-change cells settle '
                            f'(at most {PHASE_MAX_ITERATIONS} rounds): every round refreshes their heat capacity and '
                            'sets the solver up again (a new factorisation with a direct solver).')
+        changed = bool(changes)
+        if settings_values.get('initial_state') == STATIC_EQUILIBRIUM:
+            changes.append('Before the first step the steady temperature of the start loads is solved, without the '
+                           'heat capacity term'
+                           + (', repeated until the temperatures and the values that follow them settle.'
+                              if refactorizes else '.'))
         repeat = (f'Step through time{count} (implicit Euler)',
                   f"'{words.sources_title}', the solve and the write-back repeat at every time step of "
                   f'{time_step:.3g} s, starting from the last temperature. '
-                  + (' '.join(changes) if changes else 'The matrix and the solver set-up are kept.'),
+                  + ' '.join(changes if changed else ['The matrix and the solver set-up are kept.', *changes]),
                   dict(equation=(rf'\left( \frac{{{capacity}}}{{\Delta t}} + \mathbf{{K}} \right) '
                                  rf'\mathbf{{T}}^{{n+1}} = \frac{{{capacity}}}{{\Delta t}} \mathbf{{T}}^{{n}} + '
                                  r'\mathbf{b}^{n}'),

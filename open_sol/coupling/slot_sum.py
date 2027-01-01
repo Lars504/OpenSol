@@ -106,6 +106,13 @@ class SlotSum:
             term.apply_now(physics_by_name)
         self._inject(physics_by_name)
 
+    def part(self, terms):
+        """The coupling into this slot of some contributors only: itself when they are all, None without one."""
+        terms = tuple(terms)
+        if not terms:
+            return None
+        return self if len(terms) == len(self.contributors) else SlotSumPart(self, terms)
+
     def flush(self, physics_by_name: dict):
         """End-of-run transfer: every contributor's flush, then inject."""
         self._refresh(physics_by_name, flush=True)
@@ -210,6 +217,30 @@ class SlotSum:
         if self.contribution == 'sum':
             return total
         return self._to_permittivity(physics_by_name, total)
+
+
+class SlotSumPart:
+    """Some contributors of a SlotSum as one coupling: the start of a time run, when the others have no value yet
+    (a loss averaged over steps that are still to come)."""
+
+    def __init__(self, slot_sum, terms):
+        self._sum, self._terms = slot_sum, terms
+        self.target, self.name = slot_sum.target, slot_sum.name
+        self.source_fields = frozenset().union(*(term.source_fields for term in terms))
+
+    def apply_now(self, physics_by_name: dict):
+        self._sum.apply_terms(physics_by_name, self._terms)
+
+    apply = apply_now
+
+    def transfer_value(self, physics_by_name: dict):
+        self._sum._record_reference(physics_by_name)
+        for term in self._terms:
+            term.apply_now(physics_by_name)
+        return self._sum._combine(physics_by_name)
+
+    def write(self, physics_by_name: dict, value):
+        self._sum.write(physics_by_name, value)
 
 
 def slot_contributions(coupling):

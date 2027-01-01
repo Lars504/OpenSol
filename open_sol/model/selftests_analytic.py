@@ -134,6 +134,7 @@ def _check_analytic_calculus(results_by_name):
     add('far_field_window_across_zero', derived('p.ff', 'power', 'integral', window=[-0.5, 0.5]),
         _BEAM_WIDTH * math.sqrt(math.pi / (4.0 * math.log(2.0))), 1e-4)
     _add_table_checks(checks)
+    _add_level_checks(checks)
     return checks.result()
 
 
@@ -160,6 +161,25 @@ def _add_table_checks(checks):
                {name: list(band) for name, band in bands.items()})
     gaps = [(gap['below_band'], gap['from'], gap['to']) for gap in complete_band_gaps(tables)]
     checks.add('complete_gaps', gaps == [(1, 1.0, 2.0), (2, 3.0, 4.5)], gaps)
+
+
+def _add_level_checks(checks):
+    """Where a curve first rises / falls to a level: linear between the samples, over a gap of NaN, inside a window;
+    a start past the level warns, a level never reached is an error that names the value that came closest."""
+    from .analytic import result_value
+
+    history = {'kind': 'timeseries', 't': np.array([0.0, 1.0, 2.0, 3.0, 5.0, 6.0]),
+               'values': np.array([1.0, 3.0, 2.0, math.nan, 5.0, 0.0])}
+    told = []
+
+    def reached(operation, level, expression='values', **options):
+        derived = DerivedValueSpec('v', expression, operation=operation, source='p.probe', level=level, **options)
+        return result_value(history, derived, {'limit': 2.0}, told.append)
+    values = [reached('rises_to', 'limit'), reached('rises_to', 4.0), reached('falls_to', 0.5, window=[1.0, 6.0]),
+              reached('falls_to', -4.5, '-values')]
+    checks.add('level_reached', bool(np.allclose(values, [0.5, 4.0, 5.9, 4.5], atol=1e-12)) and not told, values)
+    checks.add('level_passed_at_the_start', reached('falls_to', 2.0) == 0.0 and len(told) == 1, list(told))
+    checks.add_raises('level_not_reached', lambda: reached('rises_to', 9.0))
 
 
 def _two_wave(y, period, forward, backward):

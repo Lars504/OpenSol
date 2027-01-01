@@ -7,8 +7,8 @@ import math
 import numpy as np
 
 from ..core.solver_base import ResultNotSolved
-from .analytic import (DEGREE_FIT_OPERATIONS, ROW_DERIVED_OPERATIONS, derived_curve_plots, relative_error, split_key,
-                       sweep_derived_xy, sweep_overlay_xy, sweep_quantities, sweep_table_xy)
+from .analytic import (DEGREE_FIT_OPERATIONS, PASSAGES, ROW_DERIVED_OPERATIONS, derived_curve_plots, relative_error,
+                       split_key, sweep_derived_xy, sweep_overlay_xy, sweep_quantities, sweep_table_xy)
 from .expressions import ExpressionError, error_message, evaluate_scalar
 
 _REFERENCE_ERRORS = (ValueError, KeyError, ExpressionError)   # a failing reference: shown as its error text
@@ -169,12 +169,15 @@ def operation_text(derived, label=str):
         text += f' {derived.at if derived.at is not None else derived.point}'
     if derived.operation in ROW_DERIVED_OPERATIONS:
         text += f' {derived.by}'
+    if derived.operation in PASSAGES:
+        text += f' {derived.level}'
     if derived.exceeded_size is not None:
         text += f' {derived.exceeded_size}'
     if derived.exceeded_fraction is not None:
         text += f' {derived.exceeded_fraction} of the selection'
     if derived.over_time:
-        text += f' ({derived.over_time} over time)'
+        text += (f' ({derived.over_time} {derived.level})' if derived.over_time in PASSAGES else
+                 f' ({derived.over_time} over time)')
     if derived.fit:
         text += f' {derived.fit}'
     if derived.operation in DEGREE_FIT_OPERATIONS:

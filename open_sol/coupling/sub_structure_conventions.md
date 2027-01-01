@@ -29,6 +29,13 @@ rules".
   state, if the target takes the slot before it starts. Not for a heat or loss over a step: there is none yet. A
   CouplingGroup has no such argument: set the attribute.
 - The start solves a quasi-static physics only where a start transfer or the snapshot at t0 reads it.
+- A solver with `starts_steady` (heat, setting `initial_state` 'static_equilibrium': its `step(t, inf)` is the steady
+  solve) counts as a quasi-static target there. A study solves these starters first, with every quasi-static physics
+  and coupling that reaches them (`runner.steady_start_system`, `study._solve_steady_start`), as a stationary study
+  does; a script's `advance` makes one pass and warns about loops.
+- After a steady start the clock still reads t0 while the values of t are those just after it: whatever evaluates an
+  expression of t reads `runner.value_time`, never `runner.t`. So `where(t > 0, after, before)` starts from `before`
+  and acts from the first step. A coupling that reads t sets `time_dependent = True`.
 - `flush()` ends a time-dependent run, also after a cancel. The after_source_step couplings go last and leave their
   quasi-static targets dirty, not re-solved. Only the thermal strain and swelling term (mechanics `coupling.StrainTerm`)
   solves its target again; couplings that read this target and stand before the term in the model hand over the state

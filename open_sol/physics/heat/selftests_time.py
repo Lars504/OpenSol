@@ -1,14 +1,15 @@
 """Self-test heat_time_dependent_values: feature values and a material property of time t in transient heat
 (insulated box with a ramped heat_source; heat capacity cp(t); a slab whose x_lo temperature and x_hi heat flux ramp in
-time) against the exact implicit-Euler recursions with every t-value taken at the step start."""
+time) against the exact implicit-Euler recursions with every t-value taken at the step start; runs that start from the
+steady state of their start loads."""
 import math
 
 import numpy as np
 
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import EXACT_CG_TOLERANCE, with_exact_cg
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           StudySpec)
+from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
+                           MeshSpec, ModelSpec, PhysicsSpec, StudySpec)
 
 HEAT_TYPE_NAME = 'heat'            # = definition.PHYSICS_TYPE_NAME (definition imports this module)
 PHYSICS_NAME = 'heat'
@@ -36,6 +37,15 @@ SLAB_STEPS = 20
 T_RATE = 2.5e4                     # K/s: 50 K at the end
 FLUX_RATE = 2.5e9                  # W/(m^2 s): 5e6 W/m^2 at the end
 SLAB_PROBE_CELL = 5
+# run 'steady_start': the box cooled through its faces by LOSS (T - T0), from the steady state of Q_BEFORE; Q_AFTER from
+# the first step on: theta_n = theta_1 - (theta_1 - theta_0) / (1 + dt LOSS / (rho cp))^n, theta = Q / LOSS
+LOSS = 1e8                         # W/(m^3 K): time constant 10 ms
+Q_BEFORE, Q_AFTER = 1e9, 4e9       # W/m^3: 10 K, 40 K
+LEVEL = 25.0                       # K, half-way: reached after ln 2 time constants
+# run 'current_start': the box heated by a current along x, conductivity 1 / (RESISTIVITY (1 + ALPHA (T - T0)));
+# current density J_BEFORE in the start state, where LOSS theta = RESISTIVITY J^2 (1 + ALPHA theta), J_AFTER in the step
+RESISTIVITY, ALPHA = 1e-3, 1e-3
+J_BEFORE, J_AFTER = 1e6, 2e6       # A/m^2
 BOX_PROBE = (0.5 * BOX_CELL, 0.5 * BOX_CELL)   # m, centre of cell (0, 0)
 
 
@@ -75,7 +85,42 @@ def _time_value_runs():
             FeatureSpec('probe', 'temperature_probe', ['probe_point'])])],
         mesh=MeshSpec(mode='uniform', dx=CELL),
         study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': SLAB_STEPS * SLAB_STEP})))
+    cooling = FeatureSpec('cooling', 'out_of_plane_convection', ['all'],
+                          {'h': LOSS, 'T_ext': REFERENCE_T, 'thickness': 1.0, 'sides': 1})
+    level = {'expression': f'heat_T - {REFERENCE_T!r}', 'level': LEVEL}
+    steady = runs['steady_start'] = _box_spec('Self-test: start from the steady state', material,
+                                              f'where(t > 0, {Q_AFTER!r}, {Q_BEFORE!r})', SOURCE_STEPS)
+    steady.derived_values = [
+        DerivedValueSpec('reached', operation='max', over_time='rises_to', **level),
+        DerivedValueSpec('reached_probe', f'values - {REFERENCE_T!r}', operation='rises_to', source='heat.centre',
+                         level=LEVEL)]
+    current = runs['current_start'] = _box_spec(
+        'Self-test: start from the steady state of a current',
+        {**material, 'sigma_dc': f'1 / ({RESISTIVITY!r} * (1 + {ALPHA!r} * (heat_T - {REFERENCE_T!r})))'}, 0.0, 1)
+    current.physics.append(PhysicsSpec('currents', 'electric_currents', features=[
+        FeatureSpec('feed', 'voltage', ['x_lo'], {
+            'drive': 'current', 'current': f'where(t > 0, {J_AFTER!r}, {J_BEFORE!r}) * {BOX!r}'}),
+        FeatureSpec('return_side', 'voltage', ['x_hi'], {'voltage': 0.0})]))
+    current.couplings = [CouplingSpec('joule', 'currents_heat_joule', 'currents', PHYSICS_NAME)]
+    for spec in (steady, current):
+        spec.physics[0].settings['initial_state'] = 'static_equilibrium'
+        spec.physics[0].features.append(cooling)
     return runs
+
+
+def _steady_start_rises():
+    """theta_n [K], n = 0..SOURCE_STEPS, from the steady state of Q_BEFORE under Q_AFTER."""
+    before, after = Q_BEFORE / LOSS, Q_AFTER / LOSS
+    growth = 1.0 + SOURCE_STEP * LOSS / (DENSITY * CAPACITY)
+    return after - (after - before) * growth ** -np.arange(SOURCE_STEPS + 1.0)
+
+
+def _current_start_rises():
+    """(theta_0, theta_1) [K]: the steady state of J_BEFORE, then a step with the heat J_AFTER makes at theta_0."""
+    before, after = RESISTIVITY * J_BEFORE ** 2, RESISTIVITY * J_AFTER ** 2
+    start = before / (LOSS - ALPHA * before)
+    storage = DENSITY * CAPACITY / SOURCE_STEP
+    return np.array([start, (storage * start + after * (1.0 + ALPHA * start)) / (storage + LOSS)])
 
 
 def _source_rises():
@@ -116,21 +161,22 @@ def _slab_rises():
     return np.array(rises)
 
 
-def _probe_error(results, feature, expected_rises, time_step):
-    """(max |T - T0 - theta_n| / max theta, max |t_n - n dt| / dt) of a probe series; inf for a wrong sample count."""
+def _probe_error(results, feature, expected_rises, time_step, first_step=1):
+    """(max |T - T0 - theta_n| / max theta, max |t_n - n dt| / dt) of a probe series; inf for a wrong sample count.
+    first_step: 0 for a run with a sample of its start state."""
     probe = results.result(PHYSICS_NAME, feature)
     values = np.asarray(probe['values'], dtype=np.float64)
     times = np.asarray(probe['t'], dtype=np.float64)
     if values.shape != expected_rises.shape:
         return math.inf, math.inf
     scale = float(np.max(np.abs(expected_rises)))
-    expected_times = time_step * np.arange(1, expected_rises.size + 1)
+    expected_times = time_step * (np.arange(expected_rises.size) + first_step)
     return (float(np.max(np.abs(values - REFERENCE_T - expected_rises))) / scale,
             float(np.max(np.abs(times - expected_times))) / time_step)
 
 
 def _check_time_values(results_by_name):
-    """Probe series of the three runs and the final slab profile against the recursions."""
+    """Probe series of the runs, the final slab profile and the time a level is reached against the recursions."""
     errors = {}
     errors['source'], errors['source_times'] = _probe_error(results_by_name['source'], 'centre', _source_rises(),
                                                             SOURCE_STEP)
@@ -143,6 +189,12 @@ def _check_time_values(results_by_name):
     final = slab[-1]
     errors['slab_final_field'] = (float(np.max(np.abs(field - REFERENCE_T - final[:, None])))
                                   / float(np.max(np.abs(final))))
+    rises = _steady_start_rises()
+    for name, expected in (('steady_start', rises), ('current_start', _current_start_rises())):
+        errors[name], errors[f'{name}_times'] = _probe_error(results_by_name[name], 'centre', expected, SOURCE_STEP, 0)
+    reached = float(np.interp(LEVEL, rises, SOURCE_STEP * np.arange(rises.size)))
+    derived = results_by_name['steady_start'].summary()['derived']
+    errors['level_times'] = max(abs(derived[name] / reached - 1.0) for name in ('reached', 'reached_probe'))
     lagged_first = Q_RAMP * SOURCE_STEP ** 2 / (DENSITY * CAPACITY)   # what an end-of-step Q would add in step 1
     return {'measured': float(slab[-1, SLAB_PROBE_CELL]), 'expected': float(slab[-1, SLAB_PROBE_CELL]),
             'error': float(np.max(np.asarray(list(errors.values())))), 'tolerance': TOLERANCE,
@@ -164,7 +216,13 @@ TIME_SELFTEST_CASES = (
                      f'{SLAB_CELLS} cells of {CELL * 1e6:g} um along x, temperature T0 + {T_RATE:g} t on x_lo (the '
                      'in-place face rhs update), '
                      f'heat_flux {FLUX_RATE:g} t on x_hi: the exact 1D finite-volume implicit Euler with both face '
-                     f'values at t_n ({SLAB_STEPS} steps of {SLAB_STEP:g} s), probe series and final profile. error = '
+                     f'values at t_n ({SLAB_STEPS} steps of {SLAB_STEP:g} s), probe series and final profile. Runs '
+                     'with initial_state static_equilibrium: steady_start, the box cooled by '
+                     f'{LOSS:g} W/(m^3 K) under where(t > 0, {Q_AFTER:g}, {Q_BEFORE:g}) W/m^3, starts at the steady '
+                     'rise Q / loss of the value before and follows the recursion toward that of the value after, '
+                     f'with the time {LEVEL:g} K is reached (rises_to, from the probe and over_time); current_start, '
+                     'heated by a current through a resistivity that grows with T, starts at the coupled steady '
+                     'state and takes the heat of the new current in its first step. error = '
                      'max over the runs of |T - T0 - theta| / max theta and of the sample times; tolerance '
                      f'{TOLERANCE:g} (float32 T, CG to {EXACT_CG_TOLERANCE:g}). A value taken at the step end instead '
                      'misses by about 1 / n (5e-2 and more), a constant value by O(1).'),

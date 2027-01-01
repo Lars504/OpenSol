@@ -161,18 +161,18 @@ class TimeDependentUpdate:
         self.target = target              # physics whose feature this is (study code: a coupling target)
         self.value_at = value_at          # t [s] -> float
         self.setter = setter              # float -> None, the feature's own update of its solver
-        self.clock = clock                # object with the runner time `t` [s] (the MultiphysicsRunner)
+        self.clock = clock                # its value_time [s] is the t of the values (the MultiphysicsRunner)
         self.every = int(every)
         self.after_source_step = False
         self.source_fields = frozenset()
-        self._applied_time = float(clock.t)   # clock time of the last setter call
+        self._applied_time = float(clock.value_time)   # time of the last setter call
 
     def apply(self, physics_by_name: dict):
         self.apply_now(physics_by_name)
 
     def apply_now(self, physics_by_name: dict):
         """setter(value at the clock time), skipped when the clock did not move since the last call."""
-        time = float(self.clock.t)
+        time = float(self.clock.value_time)
         if time != self._applied_time:
             self._applied_time = time
             self.setter(self.value_at(time))
