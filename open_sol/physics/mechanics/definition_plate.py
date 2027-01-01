@@ -27,6 +27,7 @@ from .definition_laminate import (TEMPERATURE_SLOT_DOC, in_plane_note, layer_fea
 from .definition_plate_film import FILM_FEATURE_TYPES, film_issues, film_memory_items, film_time_items
 from .definition_plate_shell_response import (LOSS_FACTOR_PARAM, LOSS_SCHEMA, response_features, response_issues,
                                               response_memory_items, response_support_result, response_time_items)
+from .definition_reaction_history import with_reaction_history
 from .definition_structural_dynamics import (ENERGY_SCALARS_HELP, TIME_FACTOR_PARAM, dynamics_kwargs,
                                              energy_monitor_feature, energy_scalar_outputs, initial_values_feature,
                                              mass_issues, node_values, selected_nodes, steps_in_time, time_function,
@@ -214,6 +215,7 @@ _FEATURES = tuple(
     *response_features('plate', ('w',), ('z',), lambda solver, functions, values: solver.add_base_acceleration(
         functions[0])),
 )
+_FEATURES = with_reaction_history(_FEATURES, _support_result, (TRIANGLE_MESH,))
 
 
 # ---- validation ----

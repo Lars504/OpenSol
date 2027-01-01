@@ -33,6 +33,7 @@ from .definition_methods import linear_back_end
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_object_surfaces import CUT_TEXT
 from .definition_pressure_load import pressure_load_feature
+from .definition_reaction_history import with_reaction_history
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
                                          FIELD_PLACE_TEXT, SOURCE_SLOT_DOCS, _contact_features, _contact_rounds,
@@ -227,6 +228,7 @@ _FEATURES = with_load_path((
     point_constraint_feature(TETRAHEDRON_MESH, tuple(_time_displacement(axis) for axis in _AXES),
                              _apply_point_constraint, _support_result, _SUPPORT_TEXT),
 ), TETRAHEDRON_MESH, 'N')
+_FEATURES = with_reaction_history(_FEATURES, _support_result, (TETRAHEDRON_MESH,))
 
 
 # ---- validation ----

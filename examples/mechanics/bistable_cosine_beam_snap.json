@@ -1,0 +1,85 @@
+{
+  "title": "Bistable microbeam: clamped cosine beam that snaps through",
+  "description": "A thin silicon beam etched in the shape of a shallow arch is pushed at its middle, flips to the other side and stays there without power: the element of bistable switches and latches in microsystems. Force over travel, with the push force and the holding force against beam theory.\n\n### Model\n- Arch of span `l_b` 3 mm, thickness `t_b` 10 um in the plane, depth `d_b` 0.5 mm, both ends clamped, drawn and stress-free as y = h (1 - cos(2 pi x / l)) / 2 with the rise `h_b` 60 um.\n- Two such beams joined at their middle cannot turn there. This is what the `guided` support of the middle stands for (Qiu, Lang and Slocum, J. Microelectromech. Syst. 13 (2004) 137). So one half of one beam is enough: 20 straight `frame` members with `large_rotation`, and half of the force.\n- `e_b`, one ten-thousandth of the rise, makes the two quarters slightly unequal, as any real beam is. Without it the path runs through an exact branch point, and the computed beam would go on in the shape a real one leaves there.\n- `load_path` study: the load factor f multiplies the force F_y = -P_half.\n\n### What happens\nThe force climbs steeply to `F_push`. There the compressed arch gives way sideways into an S in each half, and from then on its axial force stays the same while the force falls in proportion to the travel, through zero at 4/3 of the rise to `-F_hold`. The beam then rests in its second shape and has to be pulled back with `F_hold`. Under a dead force it jumps from the peak to the far branch (table `snap`).\n\n### Reference\nShallow beam theory, E I (w'''' - w0'''') + N w'' = force. While each half keeps the S shape, N = 16 pi^2 E I / l^2, and the force on a whole beam is F = 64 pi^2 (E I h / l^3) (4/3 - d / h) at the travel d. The ends of this line follow from the shortening of the beam that makes the axial force N: with Q = h / t and S = sqrt(256/81 + 8 pi^2/3 - 16 pi^2/Q^2), F_push = (32 pi^2/3)(E I h / l^3)(S + 16/9) and F_hold the same with S - 16/9. The small `e_b` rounds both corners, so the computed forces stay about 1 to 2 % below.\n\n### Derived values tab\n| Value | Meaning | Expected |\n|---|---|---|\n| `F_push` | force on one beam that makes it flip [N] | 11.2 mN, within 2 % |\n| `F_hold` | force that holds it in the second shape [N] | 5.3 mN, within 2 % |\n| `jump` | travel of the jump under a dead force [m] | - |\n\n### Results tab\nTable `path`: draw the load factor over `middle` for the force-travel curve. `shape` draws the beam of the chosen state.\n\n### Try next\nLower `h_b` below about 2.3 times `t_b`: the beam no longer stays in its second shape by itself.\n\n### Run time\nAbout 2 s on a CPU.",
+  "version": 1,
+  "parameters": [
+    {"name": "l_b", "expression": "3*mm", "description": "span between the clamps [m]"},
+    {"name": "h_b", "expression": "60*um", "description": "rise of the middle [m]"},
+    {"name": "t_b", "expression": "10*um", "description": "thickness in the plane [m]"},
+    {"name": "d_b", "expression": "500*um", "description": "depth out of the plane [m]"},
+    {"name": "E_si", "expression": 169000000000.0, "description": "Young's modulus of silicon along <110> [Pa], rounded"},
+    {"name": "e_b", "expression": "1e-4*h_b", "description": "shape error that makes the two quarters unequal [m]"},
+    {"name": "x_0", "expression": "0.2*mm", "description": "position of the left clamp [m]"},
+    {"name": "y_0", "expression": "0.2*mm", "description": "height of the clamp [m]"},
+    {"name": "F_unit", "expression": "E_si*d_b*t_b**3/12*h_b/l_b**3", "description": "force scale E I h / l^3 [N]"},
+    {"name": "P_half", "expression": "500*F_unit", "description": "force on the half beam at load factor 1 [N]"},
+    {"name": "S_q", "expression": "sqrt(256/81 + 8*pi**2/3 - 16*pi**2*(t_b/h_b)**2)", "description": "S of the reference"},
+    {"name": "F_push_ref", "expression": "32*pi**2/3*F_unit*(S_q + 16/9)", "description": "largest force [N]"},
+    {"name": "F_hold_ref", "expression": "32*pi**2/3*F_unit*(S_q - 16/9)", "description": "holding force of the second shape [N]"}
+  ],
+  "domain": {"size_x": "x_0 + l_b/2 + 0.1*mm", "size_y": "y_0 + h_b + 0.1*mm"},
+  "geometry": [
+    {"name": "clamp", "kind": "point", "params": {"x": "x_0", "y": "y_0"}},
+    {"name": "apex", "kind": "point", "params": {"x": "x_0 + l_b*20/40", "y": "y_0 + h_b"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": null,
+     "properties": {"youngs_modulus": "E_si", "poisson_ratio": 0.06},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "beam",
+      "type": "frame",
+      "settings": {"large_rotation": true, "newton_tolerance": 1e-7},
+      "features": [
+        {"name": "arch", "type": "member_table", "selection": [],
+         "params": {"rectangles": [["t_b", "d_b"]], "members": [
+            ["x_0", "y_0", 0.0, "x_0 + l_b*1/40", "y_0 + h_b*(1 - cos(pi*1/20))/2 + e_b*(1 - cos(pi*1/10))/2", 0.0],
+            ["x_0 + l_b*1/40", "y_0 + h_b*(1 - cos(pi*1/20))/2 + e_b*(1 - cos(pi*1/10))/2", 0.0, "x_0 + l_b*2/40", "y_0 + h_b*(1 - cos(pi*2/20))/2 + e_b*(1 - cos(pi*2/10))/2", 0.0],
+            ["x_0 + l_b*2/40", "y_0 + h_b*(1 - cos(pi*2/20))/2 + e_b*(1 - cos(pi*2/10))/2", 0.0, "x_0 + l_b*3/40", "y_0 + h_b*(1 - cos(pi*3/20))/2 + e_b*(1 - cos(pi*3/10))/2", 0.0],
+            ["x_0 + l_b*3/40", "y_0 + h_b*(1 - cos(pi*3/20))/2 + e_b*(1 - cos(pi*3/10))/2", 0.0, "x_0 + l_b*4/40", "y_0 + h_b*(1 - cos(pi*4/20))/2 + e_b*(1 - cos(pi*4/10))/2", 0.0],
+            ["x_0 + l_b*4/40", "y_0 + h_b*(1 - cos(pi*4/20))/2 + e_b*(1 - cos(pi*4/10))/2", 0.0, "x_0 + l_b*5/40", "y_0 + h_b*(1 - cos(pi*5/20))/2 + e_b*(1 - cos(pi*5/10))/2", 0.0],
+            ["x_0 + l_b*5/40", "y_0 + h_b*(1 - cos(pi*5/20))/2 + e_b*(1 - cos(pi*5/10))/2", 0.0, "x_0 + l_b*6/40", "y_0 + h_b*(1 - cos(pi*6/20))/2 + e_b*(1 - cos(pi*6/10))/2", 0.0],
+            ["x_0 + l_b*6/40", "y_0 + h_b*(1 - cos(pi*6/20))/2 + e_b*(1 - cos(pi*6/10))/2", 0.0, "x_0 + l_b*7/40", "y_0 + h_b*(1 - cos(pi*7/20))/2 + e_b*(1 - cos(pi*7/10))/2", 0.0],
+            ["x_0 + l_b*7/40", "y_0 + h_b*(1 - cos(pi*7/20))/2 + e_b*(1 - cos(pi*7/10))/2", 0.0, "x_0 + l_b*8/40", "y_0 + h_b*(1 - cos(pi*8/20))/2 + e_b*(1 - cos(pi*8/10))/2", 0.0],
+            ["x_0 + l_b*8/40", "y_0 + h_b*(1 - cos(pi*8/20))/2 + e_b*(1 - cos(pi*8/10))/2", 0.0, "x_0 + l_b*9/40", "y_0 + h_b*(1 - cos(pi*9/20))/2 + e_b*(1 - cos(pi*9/10))/2", 0.0],
+            ["x_0 + l_b*9/40", "y_0 + h_b*(1 - cos(pi*9/20))/2 + e_b*(1 - cos(pi*9/10))/2", 0.0, "x_0 + l_b*10/40", "y_0 + h_b*(1 - cos(pi*10/20))/2 + e_b*(1 - cos(pi*10/10))/2", 0.0],
+            ["x_0 + l_b*10/40", "y_0 + h_b*(1 - cos(pi*10/20))/2 + e_b*(1 - cos(pi*10/10))/2", 0.0, "x_0 + l_b*11/40", "y_0 + h_b*(1 - cos(pi*11/20))/2 + e_b*(1 - cos(pi*11/10))/2", 0.0],
+            ["x_0 + l_b*11/40", "y_0 + h_b*(1 - cos(pi*11/20))/2 + e_b*(1 - cos(pi*11/10))/2", 0.0, "x_0 + l_b*12/40", "y_0 + h_b*(1 - cos(pi*12/20))/2 + e_b*(1 - cos(pi*12/10))/2", 0.0],
+            ["x_0 + l_b*12/40", "y_0 + h_b*(1 - cos(pi*12/20))/2 + e_b*(1 - cos(pi*12/10))/2", 0.0, "x_0 + l_b*13/40", "y_0 + h_b*(1 - cos(pi*13/20))/2 + e_b*(1 - cos(pi*13/10))/2", 0.0],
+            ["x_0 + l_b*13/40", "y_0 + h_b*(1 - cos(pi*13/20))/2 + e_b*(1 - cos(pi*13/10))/2", 0.0, "x_0 + l_b*14/40", "y_0 + h_b*(1 - cos(pi*14/20))/2 + e_b*(1 - cos(pi*14/10))/2", 0.0],
+            ["x_0 + l_b*14/40", "y_0 + h_b*(1 - cos(pi*14/20))/2 + e_b*(1 - cos(pi*14/10))/2", 0.0, "x_0 + l_b*15/40", "y_0 + h_b*(1 - cos(pi*15/20))/2 + e_b*(1 - cos(pi*15/10))/2", 0.0],
+            ["x_0 + l_b*15/40", "y_0 + h_b*(1 - cos(pi*15/20))/2 + e_b*(1 - cos(pi*15/10))/2", 0.0, "x_0 + l_b*16/40", "y_0 + h_b*(1 - cos(pi*16/20))/2 + e_b*(1 - cos(pi*16/10))/2", 0.0],
+            ["x_0 + l_b*16/40", "y_0 + h_b*(1 - cos(pi*16/20))/2 + e_b*(1 - cos(pi*16/10))/2", 0.0, "x_0 + l_b*17/40", "y_0 + h_b*(1 - cos(pi*17/20))/2 + e_b*(1 - cos(pi*17/10))/2", 0.0],
+            ["x_0 + l_b*17/40", "y_0 + h_b*(1 - cos(pi*17/20))/2 + e_b*(1 - cos(pi*17/10))/2", 0.0, "x_0 + l_b*18/40", "y_0 + h_b*(1 - cos(pi*18/20))/2 + e_b*(1 - cos(pi*18/10))/2", 0.0],
+            ["x_0 + l_b*18/40", "y_0 + h_b*(1 - cos(pi*18/20))/2 + e_b*(1 - cos(pi*18/10))/2", 0.0, "x_0 + l_b*19/40", "y_0 + h_b*(1 - cos(pi*19/20))/2 + e_b*(1 - cos(pi*19/10))/2", 0.0],
+            ["x_0 + l_b*19/40", "y_0 + h_b*(1 - cos(pi*19/20))/2 + e_b*(1 - cos(pi*19/10))/2", 0.0, "x_0 + l_b*20/40", "y_0 + h_b", 0.0]]},
+         "enabled": true},
+        {"name": "left_end", "type": "fixed", "selection": ["clamp"], "params": {}, "enabled": true},
+        {"name": "mirror", "type": "guided", "selection": ["apex"], "params": {"axis": "y"}, "enabled": true},
+        {"name": "push", "type": "nodal_load", "selection": ["apex"], "params": {"F_y": "-P_half"}, "enabled": true},
+        {"name": "middle", "type": "frame_probe", "selection": ["apex"], "params": {"component": "u_y"}, "enabled": true},
+        {"name": "path", "type": "equilibrium_path", "selection": [], "params": {}, "enabled": true},
+        {"name": "snap", "type": "load_cycle", "selection": [], "params": {"probe": "beam.middle", "driven_by": "force"},
+         "enabled": true},
+        {"name": "shape", "type": "frame_shape", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "cells", "kind": "tensor", "mode": "uniform", "dx": "l_b/100"}
+  ],
+  "study": {"type": "load_path", "settings": {"load_factor_max": 1.0, "load_factor_min": -0.8, "largest_load_step": 0.05, "max_points": 120},
+            "stored_fields": ["beam.u_abs", "beam.bending_moment_z", "beam.axial_force"]},
+  "derived_values": [
+    {"name": "F_push", "expression": "2*P_half*first_limit_load_factor", "operation": "last", "source": "beam.path",
+     "reference": "F_push_ref", "tolerance": 0.02},
+    {"name": "F_hold", "expression": "-2*P_half*second_limit_load_factor", "operation": "last", "source": "beam.path",
+     "reference": "F_hold_ref", "tolerance": 0.02},
+    {"name": "jump", "expression": "jump_travel", "operation": "last", "source": "beam.snap"}
+  ]
+}

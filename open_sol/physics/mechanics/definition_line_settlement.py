@@ -4,8 +4,8 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIM
                              feature_path)
 
 SETTLEMENT_TEXT = (' at the prescribed values (0 = held in place; stationary and quasi_static states, may use t; also '
-                   'the static state of linear_buckling, scaled with the loads unless constant_load is ticked, and of '
-                   'prestressed_modes)')
+                   'the static state of linear_buckling and, for frames, load_path, scaled with the loads unless '
+                   'constant_load is ticked, and of prestressed_modes)')
 _DYNAMIC = ('newmark', 'generalized_alpha')
 _LABELS = {'u_x': ('Displacement x', 'm', 'along global x'), 'u_y': ('Displacement y', 'm', 'along global y'),
            'u_z': ('Displacement z', 'm', 'along global z'),
@@ -30,7 +30,7 @@ def settlement_values(ctx, values, names, time_function) -> tuple:
 
 
 def settlement_issues(vctx, physics_spec, settings_values, support_types, plain) -> list:
-    """Errors for moving supports in dynamic steps and with large_rotation, a warning where the study ignores them.
+    """Errors for moving supports in dynamic steps, a warning where the study ignores them.
     plain(raw): the number of a raw value or None."""
     issues = []
     for feature in physics_spec.features:
@@ -43,9 +43,6 @@ def settlement_issues(vctx, physics_spec, settings_values, support_types, plain)
         if vctx.study_type == TIME_DEPENDENT_STUDY and settings_values.get('time_integration') in _DYNAMIC:
             issues.append(Issue('error', path, f'{what}: a support moving in the newmark / generalized_alpha steps is '
                                                'not built: use quasi_static or set 0'))
-        elif settings_values.get('large_rotation'):
-            issues.append(Issue('error', path, f'{what}: prescribed support displacements are not built with '
-                                               'large_rotation: load the point instead, or switch large_rotation off'))
         elif (vctx.study_type in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY)
               and not settings_values.get('prestressed_modes')):
             issues.append(Issue('warning', path, f'{what} has no effect in this {vctx.study_type} study (it is static '

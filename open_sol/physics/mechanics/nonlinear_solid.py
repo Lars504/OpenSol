@@ -95,6 +95,7 @@ from .contact import CONTACT_TOLERANCE, ContactCrowded, ContactSearchStale, Rigi
 from .contact_pair import MortarContactPair
 from .continued_solid import ContinuedSolid, SnapAhead
 from .nonlinear_state import INITIAL_STATES, INITIAL_VALUES, STATIC_EQUILIBRIUM, NonlinearState
+from .reaction_history import record_reactions
 from .self_contact import SelfContact
 from .snap_through import NotConverged as _NotConverged
 from .snap_through import SnapThrough
@@ -1324,6 +1325,7 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
     def _record_probes(self, t, replace_same_time):
         if self._solved:
             record_fatigue(self, t)
+            record_reactions(self, t)
         if self._averages and self._assembler is not None:
             self._record_averages(t, replace_same_time)
         for probe, value in self._sampled_probes():

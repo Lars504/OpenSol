@@ -251,6 +251,10 @@ def _joined_spec(space):
                                                    'kind': 'truss'}),
         FeatureSpec('clamp', 'fixed', ['a']), FeatureSpec('foot', 'pinned', ['d']),
         FeatureSpec('spring', 'spring_support', ['c'], springs), FeatureSpec('push', 'member_load', params=loads),
+        FeatureSpec('stop', 'stop', ['c'], {'gap': 0.05, 'stiffness': 4e5, 'direction_x': -1.0, 'direction_y': -0.5,
+                                            'smoothing_travel': 2.0}),
+        FeatureSpec('link', 'force_travel_spring', ['d', 'b'], {
+            'between': 'nodes', 'curve': [[-3.0, -4e5], [0.0, 0.0], [0.4, 2e5], [3.0, 3e5]]}),
         FeatureSpec('hot', 'thermal_load', params={'temperature_change': 300.0, 'temperature_gradient_y': 2e4})],
         [_point(name, place if space else place[:2]) for name, place in places.items()])
 
@@ -323,7 +327,8 @@ FRAME_LARGE_ROTATION_CASES = (
         name='frame_large_rotation_space',
         label='Frame: large rotations in space',
         description=('The 45 degree bend (tip position of Simo and Vu-Quoc 1986 within 0.5 % of the radius), the '
-                     'elastica on an oblique cantilever, and the tangent of a joined frame against central '
-                     'differences in space and in the plane. measured = error in tolerance units, tolerance 1.'),
+                     'elastica on an oblique cantilever, and the tangent of a joined frame with a stop and a '
+                     'force-travel spring against central differences in space and in the plane. '
+                     'measured = error in tolerance units, tolerance 1.'),
         specs=_space_specs, check=_check_space),
 )

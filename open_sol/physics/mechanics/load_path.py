@@ -8,6 +8,10 @@ and the table of the points."""
 # s are the element loads the Newton solver takes beside the nodal ones: initial stress resultants of a shell, member
 # and thermal loads of a frame; f_int is affine in them, so the drive is
 # dr/dlambda = f_l - (f_int(u; s_l) - f_int(u; 0)).
+# Supports of a frame that move (held values h_c + lambda h_l): the drive has - K_fh h_l more on the free unknowns, and
+# on the held ones their rate h_l, which the factor passes on as their part of du/dlambda. So the arc length counts the
+# motion of the supports (the free unknowns alone may stand still, as in a symmetric truss). `equilibrium` and `show`
+# put the held unknowns at their exact values (LargeRotation.placed).
 # States on the path are never refused as unstable: the number of unstable motions is reported per point. The Newton
 # solver keeps its rule (LargeDeflection.show marks a path state as shown only: the next static solve starts from the
 # unloaded structure).
@@ -35,7 +39,8 @@ class _PathFactor:
         newton.n_factorizations += 1
 
     def solve(self, rhs) -> np.ndarray:
-        solution = np.zeros(self.newton.n_dofs)
+        """K_ff^-1 on the free unknowns; the held ones as in rhs (0, or their rate in a drive)."""
+        solution = np.array(rhs)
         solution[self.newton.free] = self.factor.solve(rhs[self.newton.free])
         return solution
 
@@ -59,22 +64,30 @@ class _PathFactor:
 
 
 class NewtonPathProblem(PathProblem):
-    """PathProblem of a LargeDeflection solver (or subclass): constant and live = (nodal loads (n_dofs,), element loads
-    (m, 6)); weight as PathProblem.weight; symmetric: whether the tangent is."""
+    """PathProblem of a LargeDeflection solver (or subclass): constant and live = the loads its `solve` takes (nodal
+    (n_dofs,), element (m, 6)[, held values (n_dofs,)]); weight as PathProblem.weight; symmetric: whether the tangent
+    is."""
 
     def __init__(self, newton, constant, live, weight, symmetric=True):
         self.newton, self.constant, self.live, self.symmetric = newton, constant, live, symmetric
-        self.weight = np.where(newton.free_mask, weight, 0.0)
         self._live_elements = bool(np.any(live[1]))
+        self._moves = len(live) > 2   # supports with prescribed values
+        self._live_held = self._moves and bool(np.any(live[2]))
+        self.weight = np.where(newton.free_mask | (live[2] != 0.0 if self._moves else False), weight, 0.0)
         self._linearised = None
 
     def loads(self, load_factor) -> tuple:
-        """(nodal loads, element loads) at lambda."""
-        return tuple(fixed + load_factor * scaled for fixed, scaled in zip(self.constant, self.live))
+        """What the solver's `solve` takes, at lambda."""
+        return tuple(fixed + load_factor * scaled for fixed, scaled in zip(self.constant, self.live, strict=True))
+
+    def placed(self, state, load_factor) -> np.ndarray:
+        """A state of the continuation with its held unknowns at their values."""
+        return self.newton.placed(state, self.loads(load_factor)[2]) if self._moves else state
 
     def equilibrium(self, state, load_factor):
         newton = self.newton
-        nodal, elements = self.loads(load_factor)
+        nodal, elements, *held = self.loads(load_factor)
+        state = self.placed(state, load_factor)
         try:
             operator, resultants = newton.tangent_operator(state), newton.resultants(state, elements)
             internal = newton._forces(state, operator, resultants)
@@ -85,19 +98,33 @@ class NewtonPathProblem(PathProblem):
             raise StepFailed(str(exc)) from None
         residual = nodal - internal
         residual[~newton.free_mask] = 0.0
-        drive[~newton.free_mask] = 0.0
+        self._tangent = self._drive_size = None
+        if self._live_held:
+            self._tangent = newton.tangent_data(operator, resultants)
+            rate = newton.held_rate(held[0], self.live[2])
+            drive -= newton.pattern.full(self._tangent) @ rate
+            self._drive_size = newton._norm(drive)   # with the change of the support forces
+            drive = np.where(newton.free_mask, drive, rate)
+        else:
+            drive[~newton.free_mask] = 0.0
         self._linearised = operator, resultants
         return residual, drive, max(newton._norm(nodal), newton._norm(internal))
 
     def factorize(self):
         newton = self.newton
-        return _PathFactor(newton, newton.pattern.reduced(newton.tangent_data(*self._linearised)), self.symmetric)
+        tangent = newton.tangent_data(*self._linearised) if self._tangent is None else self._tangent
+        return _PathFactor(newton, newton.pattern.reduced(tangent), self.symmetric)
 
     def measure(self, force):
+        if self._drive_size is not None and np.any(force[~self.newton.free_mask]):   # a drive that moves supports
+            return self._drive_size
         return self.newton._norm(force)
 
     def advance(self, state, increment):
         return self.newton._moved(state, increment)
+
+    def difference(self, state, other):
+        return self.newton.between(state, other)
 
     # what LoadPathFollowing asks beside
     @property
@@ -112,16 +139,31 @@ class NewtonPathProblem(PathProblem):
     def max_iterations(self) -> int:
         return self.newton.max_iterations
 
+    def work(self, state, load_factor) -> tuple:
+        """(u at a point of the path, the forces (n_dofs,) the scaled loads exert there per unit load factor, the force
+        of the moved supports: their reactions times their displacement per unit load factor [J])."""
+        newton = self.newton
+        nodal, elements, *held = self.loads(load_factor)
+        state = self.placed(state, load_factor)
+        forces, support_force = self.live[0], 0.0
+        operator = newton.tangent_operator(state)
+        if self._live_elements:
+            forces = forces - newton.element_load_forces(state, operator, self.live[1])
+        if self._live_held:
+            reaction = newton._forces(state, operator, newton.resultants(state, elements)) - nodal
+            support_force = float(reaction @ newton.held_rate(held[0], self.live[2]))
+        return state, forces, support_force
+
     @property
     def scales_nothing(self) -> bool:
-        return not (np.any(self.live[0]) or np.any(self.live[1]))
+        return not any(np.any(part) for part in self.live)
 
     def finish(self, path) -> None:
         """Take the work of a followed path into the solver's counters."""
         newton = self.newton
         newton.n_iterations += path.n_iterations
         newton.n_cuts += path.n_cuts
-        newton._note_rotation(max((point.state for point in path.points),
+        newton._note_rotation(max((self.placed(point.state, point.load_factor) for point in path.points),
                                   key=lambda state: float(np.abs(state).max())))
 
 
@@ -134,10 +176,10 @@ class _ShownProblem(NewtonPathProblem):
 
     def show(self, state, load_factor) -> None:
         """The physics at a point of the path."""
-        nodal, elements = self.loads(load_factor)
-        reaction = self.newton.internal_forces(state, elements) - nodal
-        self.newton.show(state, nodal, elements)
-        self.physics._show_path_state(state, (nodal, elements), reaction, load_factor)
+        loads, state = self.loads(load_factor), self.placed(state, load_factor)
+        reaction = self.newton.internal_forces(state, loads[1]) - loads[0]
+        self.newton.show(state, *loads)
+        self.physics._show_path_state(state, loads, reaction, load_factor)
 
 
 def checked_scales(value) -> str:
@@ -154,6 +196,8 @@ class LoadPathSolve:
     points: list = field(default_factory=list)
     rows: list = field(default_factory=list)   # {'largest_displacement', 'probes': {name}, 'reactions': {name: {..}}}
     path: object = None
+    work: list = field(default_factory=list)   # (travel of the scaled loads [J], force of the moved supports [J])
+    cycles: dict = field(default_factory=dict)   # load_cycle feature: its table
 
     def label(self, index) -> str:
         point = self.points[index]
@@ -187,13 +231,21 @@ class PathStop:
     value: float
 
 
+@dataclass(frozen=True)
+class CycleRequest:
+    """A load_cycle feature: the probe feature that measures the travel, and whether the force is driven."""
+    name: str
+    probe: str
+    by_force: bool
+
+
 class LoadPathFollowing:
     """solve_load_path / select_path_point of a physics with a LargeDeflection solver (a nonlinear solid:
     solid_load_path.py, with its own _path_problem). The physics provides
-      _path_start() -> (LargeDeflection, (nodal, element) constant loads, the same scaled ones, symmetric): solves the
-          static state of the constant loads first; ValueError without its large-deflection setting,
+      _path_start() -> (LargeDeflection, constant loads as its `solve` takes them, the same scaled ones, symmetric):
+          solves the static state of the constant loads first; ValueError without its large-deflection setting,
       _path_weight() -> PathProblem.weight over the unknowns,
-      _show_path_state(u, loads, reaction, load_factor): loads = (nodal, element); reaction over the unknowns,
+      _show_path_state(u, loads, reaction, load_factor): loads as of `solve`; reaction over the unknowns,
       _path_reactions() -> {support: {column: force}}, _largest_displacement() [m],
       _probe_values() -> {probe feature: value of the shown state}, _probe_unit(probe feature) -> str,
       _reaction_unit: of the forces of _path_reactions."""
@@ -201,10 +253,14 @@ class LoadPathFollowing:
     _reaction_unit = 'N'
 
     def _prepare_load_path(self) -> None:
-        self.path_solve, self.selected_path_point, self.path_stops = None, None, []
+        self.path_solve, self.selected_path_point, self.path_stops, self.path_cycles = None, None, [], []
 
     def add_path_stop(self, name, probe, value) -> None:
         self.path_stops.append(PathStop(name, probe, abs(float(value))))
+
+    def add_load_cycle(self, name, probe, by_force) -> None:
+        """Evaluate loading and unloading (load_cycle.py) of the path, its travel read by the probe feature `probe`."""
+        self.path_cycles.append(CycleRequest(name, probe, bool(by_force)))
 
     def solve_load_path(self, options, progress=None) -> LoadPathSolve:
         """The path of the load_path study (options: its settings by name); progress(points kept, label) after every
@@ -213,9 +269,11 @@ class LoadPathFollowing:
         if problem.scales_nothing:
             raise ValueError(f'{self._label()}: the load path has nothing to scale with load_path_scales '
                              f'{self.load_path_scales}: it is constant or zero at t = 0')
-        for stop in self.path_stops:
-            if stop.probe not in self._probe_values():
-                raise ValueError(f"{self._label()}: '{stop.name}' stops at '{stop.probe}', which is no probe of it")
+        for reader in (*self.path_stops, *self.path_cycles):
+            if reader.probe not in self._probe_values():
+                raise ValueError(f"{self._label()}: '{reader.name}' reads '{reader.probe}', which is no probe of it")
+        if self.path_cycles and self.load_path_scales != SCALE_LOADS:
+            raise ValueError(f'{self._label()}: a load_cycle needs load_path_scales {SCALE_LOADS}')
         solve = self.path_solve = LoadPathSolve(problem)
         largest = float(options['largest_displacement'])
 
@@ -224,6 +282,14 @@ class LoadPathFollowing:
             self.select_path_point(len(solve.points))
             solve.rows.append({'largest_displacement': self._largest_displacement(), 'probes': self._probe_values(),
                                'reactions': self._path_reactions()})
+            if self.path_cycles:
+                state, forces, support_force = problem.work(point.state, point.load_factor)
+                travel = 0.0
+                if solve.work:   # trapezoidal rule, exact for forces that keep their size and direction
+                    travel = solve.work[-1][0] + 0.5 * float((keep.forces + forces)
+                                                             @ problem.difference(keep.state, state))
+                keep.state, keep.forces = state, forces
+                solve.work.append((travel, support_force))
             if progress is not None:
                 progress(len(solve.points), solve.label(-1))
 
@@ -242,7 +308,39 @@ class LoadPathFollowing:
             max_points=int(options['max_points']), tolerance=problem.tolerance, max_iterations=problem.max_iterations,
             max_cuts=int(options['max_step_cuts'])), stop, keep)
         problem.finish(solve.path)
+        for request in self.path_cycles:
+            table = solve.cycles[request.name] = self._load_cycle(solve, request)
+            if table['stopped']:
+                solve.warnings.append(f"'{request.name}': {table['stopped']}")
+            if not table['probe_follows_load']:
+                solve.warnings.append(f"'{request.name}': the probe '{request.probe}' does not move in proportion to "
+                                      'the travel of the scaled loads (for one force: the displacement of its point '
+                                      'along it), so the forces at it are unknown (nan); load factors and energies '
+                                      'hold')
         return solve
+
+    def _load_cycle(self, solve, request) -> dict:
+        """Result 'table' of a load_cycle feature (load_cycle.py)."""
+        from .load_cycle import CyclePath, cycle_table
+        factors = np.array([point.load_factor for point in solve.points])
+        travel, support_force = np.array(solve.work).T
+        if np.any(travel) and np.any(support_force):
+            raise ValueError(f"{self._label()}: '{request.name}': the load factor scales forces and prescribed "
+                             'displacements together, which have no common force and travel: tick constant_load on '
+                             'one of them')
+        loaded = bool(np.any(travel))
+        path = CyclePath([point.arc for point in solve.points], factors if loaded else support_force,
+                         travel if loaded else factors, loaded, [point.slope for point in solve.points],
+                         [point.negative for point in solve.points],
+                         [point.kind == LIMIT_KIND for point in solve.points])
+        return cycle_table(path, request.by_force, [row['probes'][request.probe] for row in solve.rows],
+                           self._probe_unit(request.probe), self._reaction_unit)
+
+    def load_cycle_table(self, name) -> dict:
+        solve = self.path_solve
+        if solve is None or name not in solve.cycles:
+            raise ValueError(f"{self._label()}: no load path: run a 'load_path' study")
+        return solve.cycles[name]
 
     def _path_problem(self) -> PathProblem:
         """The PathProblem of the study with what NewtonPathProblem adds to it (start, show, ...), after the static

@@ -72,6 +72,7 @@ from .piezo_fem3d import (block_layout, check_permittivity_3d, coupled_mass_3d, 
 from .piezo_mirror import PotentialMirrors
 from .plate_shell_dynamics import validated_check
 from .pml3d import DEFAULT_PML_REFLECTION, elastic_pml_shell_3d, ring_only_dofs, ring_wave_speed
+from .reaction_history import record_reactions
 from .renderer3d import SolidRenderer3D
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue, reset_fatigue
 from .modal_superposition import MODAL_FIELDS, modal_field, shown_modal_fields
@@ -2371,6 +2372,7 @@ class SolidMechanicsFEMPhysics3D(PotentialMirrors, DynamicSolid, FEMSolidCommon,
 
     def _record_probes(self, t, replace_same_time):
         record_fatigue(self, t)
+        record_reactions(self, t)
         names = {probe.field_component for probe, _, _ in self.probes}
         measured = names.intersection(STRESS_MEASURES_3D)
         self._ensure_outputs(names.union(STRESS_COMPONENTS_3D) if measured else names)

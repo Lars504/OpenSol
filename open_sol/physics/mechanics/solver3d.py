@@ -15,6 +15,7 @@ from ...core.solver_base import ResultNotSolved
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .fields3d import INPUT_ARRAYS_3D, OUTPUT_ARRAYS_3D, SOURCE_SLOTS_3D, MechanicsFields3D
 from .materials import DENSITY_SCHEMA, MECHANICAL_SCHEMA
+from .reaction_history import record_reactions
 from .renderer3d import SolidRenderer3D
 from .safety import tensor_samples
 from .solver_common import MATERIAL_STATE_ARRAYS, SolidMechanicsBase, _require_published
@@ -249,6 +250,7 @@ class SolidMechanics3DPhysics(SolidMechanicsBase):
 
     def _record_probes(self, t, replace_same_time) -> None:
         """Probes by component (each output computed once per record)."""
+        record_reactions(self, t)
         fields = _OutputFields(self)
         measured = [probe for probe in self.probes if probe.field_component in STRESS_MEASURES_3D]
         for probe in sorted(self.probes, key=lambda probe: probe.field_component):

@@ -59,6 +59,7 @@ STALLED_ITERATIONS = 5      # iterations without a smaller residual before a ste
 CHORD_SLACK = 0.02          # of a step's chord from the mean of its end tangents / its arc, beyond their turning
 BRANCH_SHARE = 1.0 / 16.0   # arc / the one at which an unexplained change of the unstable motions was first seen
 NEAR_RETURN = 0.1           # distance of an earlier point from the cubic of a step / its arc that is looked into
+SMALLEST_STEP = 1e-8        # arc length of a step / that of the path so far below which the path ends
 SAME_STATE = 1e-3           # distance of two states / arc of the step that makes them one
 LIMIT_KIND, LANDED_KIND = 'limit point', 'end of the load range'
 
@@ -74,7 +75,8 @@ class _BranchDoubt(StepFailed):
 
 class PathProblem:
     """What the continuation knows of a structure. Vectors are float64 (n,) over dofs of the problem's choice; held ones
-    are allowed when they are 0 in every vector returned."""
+    are allowed when they are 0 in every vector returned. Held ones that move with lambda may have their rate in the
+    drive, which `solve` returns there: the arc then counts their motion."""
 
     weight = None   # (n,) >= 0: |a|_W^2 = sum weight a^2. Translations and rotations need one unit: a rotation theta
     #                 counts as the length r theta, r a radius of gyration of the section; with weights of the
@@ -458,12 +460,15 @@ class _Continuation:
                 radius *= 0.5
                 if cuts > options.max_cuts:
                     ended, complete = f'no further point after {options.max_cuts} halvings of the step ({exc})', False
+                elif radius < SMALLEST_STEP * last.arc:
+                    ended, complete = f'the steps shrink to nothing before a state the path cannot pass ({exc})', False
                 continue
             cuts = 0
             if self._doubt is not None and (not _explained(last, new) or new.arc > self._doubt_end):
                 self._doubt = None
-            if self._doubt is None:
-                radius *= min(max(math.sqrt(DESIRED_ITERATIONS / max(new.iterations, 1)), 0.5), LARGEST_GROWTH)
+            radius *= min(max(math.sqrt(DESIRED_ITERATIONS / max(new.iterations, 1)), 0.5), LARGEST_GROWTH)
+            if self._doubt is not None:
+                radius = min(radius, BRANCH_SHARE * self._doubt)
             earlier = self._return(last, new, increment)
             if earlier is not None:
                 index, new, increment = earlier

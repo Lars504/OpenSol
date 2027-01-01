@@ -113,6 +113,7 @@ from .definition_modal_response import modal_field_issues, modal_response_featur
 from .definition_piezo_mirror import CUTS_HELP, grounded_by_plane, plane_issues, solid_mirror_planes
 from .definition_point_hold import hold_points, point_constraint_feature, point_held
 from .definition_process_steps import process_features, process_issues, with_process_time
+from .definition_reaction_history import reaction_time_items, with_reaction_history
 from .definition_reduced_model import reduced_model_features
 from .definition_rigid_connector import connector_held, connector_issues, rigid_connector_feature
 from .definition_rotating_frame import ACCELERATION_LOAD, CENTRIFUGAL_LOAD, frame_features
@@ -1599,10 +1600,12 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
                               factorizations_per_step=per_step and refactor, warm_start=per_step and not refactor)
     # system_fem3d's DiffusionDirectSolver factorises the host K_ff: planned from it, later ones upload its values
     # (piezoelectric: PiezoSystem's own host route)
-    return context.solver_work('linear', unknowns=unknowns, solves=solves, **scales,
+    work = context.solver_work('linear', unknowns=unknowns, solves=solves, **scales,
                                solves_kind=kind, factorizations=solves if refactor else 1.0,
                                factorizations_kind=kind if refactor else 'exact', per_step=per_step,
                                factorizations_per_step=per_step and refactor)
+    reactions = reaction_time_items(context, scales['nnz'], solves, kind, per_step)
+    return te.combine((work, te.TimeEstimate(reactions))) if reactions else work
 
 
 def _squeeze_film_unknowns(mesh) -> int:
@@ -2702,6 +2705,7 @@ _FEATURES = (
 _FEATURES = with_constant_loads(
     _FEATURES, ('boundary_load', 'body_force', 'temperature_change', ACCELERATION_LOAD, CENTRIFUGAL_LOAD),
     supports=('displacement', 'prescribed_displacement_domain'))
+_FEATURES = with_reaction_history(_FEATURES, _support_result, _GRIDS)
 
 _FIELD_INFOS = (*SolidRenderer3D.field_infos.values(), *DYNAMIC_FIELD_INFOS_3D.values(), *SAFETY_FIELD_INFOS.values(),
                 *FATIGUE_FIELD_INFOS.values(), *MODAL_FIELD_INFOS[3].values(), DESIGN_FIELD_INFO)

@@ -137,14 +137,14 @@ class _Kinematics:
 
 
 class LargeRotation(LargeDeflection):
-    """Newton solver of one assembled frame: solve(external, element loads) -> the unknowns u; the load steps, halvings,
-    limit point and stability messages are those of LargeDeflection. springs: (nodes' dofs (k, per_node), stiffness (k,
-    6)); diagonal and free as there, over the unknowns."""
+    """Newton solver of one assembled frame: solve(external, element loads[, held values (n_dofs,)]) -> the unknowns u;
+    the load steps, halvings, limit point and stability messages are those of LargeDeflection. springs: (nodes' dofs
+    (k, per_node), stiffness (k, 6)); links: frame_links.LinkSet; diagonal and free as there, over the unknowns."""
     topic = 'large rotation'
     unstable_advice = 'Add a small load or a slight crookedness that selects the buckled shape'
 
-    def __init__(self, label, elements, springs, diagonal, free, load_steps=1, tolerance=1e-6, max_iterations=30,
-                 max_cuts=6, model_check=STRICT):
+    def __init__(self, label, elements, springs, links, diagonal, free, load_steps=1, tolerance=1e-6,
+                 max_iterations=30, max_cuts=6, model_check=STRICT):
         self.label, self.model_check = label, model_check
         self.load_steps, self.tolerance = int(load_steps), float(tolerance)
         self.max_iterations, self.max_cuts = int(max_iterations), int(max_cuts)
@@ -158,14 +158,15 @@ class LargeRotation(LargeDeflection):
         self.bowing = elements.geometric[:, rotations][:, :, rotations]
         self.load_moment = np.where(elements.truss, 0.0, elements.lengths ** 2 / 12.0)
         self.spring_dofs, self.spring_stiffness = springs
+        self.links = links
         self.free_mask = np.asarray(free, dtype=bool)
         self.free = np.flatnonzero(self.free_mask)
-        self.pattern = FixedPatternCsr(self.n_dofs, [self.dofs, self.spring_dofs], free=self.free_mask)
+        self.pattern = FixedPatternCsr(self.n_dofs, [self.dofs, self.spring_dofs, links.dofs], free=self.free_mask)
         self.scale = np.zeros(self.n_dofs)
         positive = diagonal > 0.0
         self.scale[positive] = 1.0 / np.sqrt(diagonal[positive])
         self.n_factorizations = self.n_iterations = self.n_cuts = 0
-        self.accepted = None      # (u, nodal loads, element loads) of the last converged state
+        self.accepted = None      # (u, nodal loads, element loads[, held values]) of the last converged state
         self.shown_only = False
         self._factor, self._last_change, self._first_update = None, 0.0, 0.0
         self._rates, self._jumps = [], []
@@ -187,6 +188,37 @@ class LargeRotation(LargeDeflection):
         moved = (u + update).reshape(-1, 6)
         moved[:, 3:] = composed(update.reshape(-1, 6)[:, 3:], u.reshape(-1, 6)[:, 3:])
         return moved.reshape(-1)
+
+    def between(self, u, other) -> np.ndarray:
+        if not self.space:
+            return other - u
+        update = (other - u).reshape(-1, 6)
+        update[:, 3:] = composed(other.reshape(-1, 6)[:, 3:], -u.reshape(-1, 6)[:, 3:])
+        return update.reshape(-1)
+
+    def _turned_nodes(self) -> np.ndarray:
+        """Nodes of a space frame whose rotation is held (a support or a node without rotation holds all three)."""
+        return np.flatnonzero(~self.free_mask.reshape(-1, 6)[:, 3])
+
+    def _held_motion(self, u, held):
+        """The update (n_dofs,) that takes the held unknowns of u to their values; None where they are there."""
+        motion = np.where(self.free_mask, 0.0, held - u)
+        if not np.any(motion):
+            return None
+        return np.where(self.free_mask, 0.0, self.between(u, self.placed(u, held)))
+
+    def held_rate(self, held, rate) -> np.ndarray:
+        """The update of the held unknowns per unit s where their values are `held` and change at `rate`."""
+        motion = np.where(self.free_mask, 0.0, rate)
+        if self.space:   # spins of a changing rotation vector
+            nodes = self._turned_nodes()
+            rows, values = motion.reshape(-1, 6), held.reshape(-1, 6)
+            rows[nodes, 3:] = np.linalg.solve(log_derivative(values[nodes, 3:]), rows[nodes, 3:, None])[..., 0]
+        return motion
+
+    def placed(self, u, held) -> np.ndarray:
+        """u with the held unknowns at their values."""
+        return np.where(self.free_mask, u, held)
 
     # --- element state --------------------------------------------------------------
 
@@ -271,7 +303,7 @@ class LargeRotation(LargeDeflection):
         return state.forces
 
     def _forces(self, u, state, loads) -> np.ndarray:
-        """Internal forces over every unknown: elements less the member loads, plus the springs."""
+        """Internal forces over every unknown: elements less the member loads, plus the springs and links."""
         ends = self._element_forces(state, loads)['ends'].reshape(self.m, 4, 3)
         ends = np.einsum('mai,mpa->mpi', state.frame, ends)
         ends[:, 0::2] -= (0.5 * self.elements.lengths[:, None] * loads[:, :3])[:, None]
@@ -279,6 +311,8 @@ class LargeRotation(LargeDeflection):
         if len(self.spring_dofs):
             total += scatter_local(self.n_dofs, self.spring_dofs,
                                    self.spring_forces(self.spring_stiffness, u[self.spring_dofs]))
+        if len(self.links):
+            total += scatter_local(self.n_dofs, self.links.dofs, self.links.nodal_forces(u))
         return total
 
     def spring_forces(self, stiffness, displacement) -> np.ndarray:
@@ -336,6 +370,8 @@ class LargeRotation(LargeDeflection):
         data = self.pattern.summed(0, _to_global(blocks, state.frame)[:, selected][:, :, selected])
         if len(self.spring_dofs):
             self.pattern.add(data, 1, self._spring_blocks(u=state.u))
+        if len(self.links):
+            self.pattern.add(data, 2, self.links.blocks(state.u))
         return data
 
     def _gradient_change(self, state, total, relative) -> np.ndarray:
@@ -376,7 +412,7 @@ class LargeRotation(LargeDeflection):
 
     def _line_search(self, u, update, state, loads, residual) -> float:
         """Full steps; an update against its own force ends the increment (the tangent is not positive)."""
-        if not float(residual @ update) > 0.0:
+        if not float(residual @ update) >= 0.0:   # 0: a support that moves without a force on the free unknowns
             raise _NotConverged('the tangent stiffness is indefinite: a limit or bifurcation point')
         return 1.0
 
@@ -393,9 +429,9 @@ class LargeRotation(LargeDeflection):
 
     # --- outputs ------------------------------------------------------------------------
 
-    def state_forces(self, u, external, loads) -> tuple:
-        """(start-end forces (m, 12) in the turned element frames and q (m, 3) in them, as frame.section_forces takes
-        them; internal - external (n_dofs,): the reactions at the held unknowns)."""
+    def state_forces(self, u, external, loads, held=None) -> tuple:
+        """Of a state as in `accepted`: (start-end forces (m, 12) in the turned element frames and q (m, 3) in them, as
+        frame.section_forces takes them; internal - external (n_dofs,): the reactions at the held unknowns)."""
         state = self.tangent_operator(u)
         reaction = self._forces(u, state, loads) - external
         forces = state.forces

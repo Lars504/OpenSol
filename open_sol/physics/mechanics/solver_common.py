@@ -27,6 +27,7 @@ from .materials import (EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PHOTOE
                         STIFFNESS_ARRAYS, lame_coefficients, lame_from_moduli)
 from .nonlinear_start import LAST_START, MAX_STEP_CUTS, solve_from_start
 from .point_hold import PointHolds
+from .reaction_history import record_reactions
 from .safety import UTILISATION, element_utilisation, require_solution
 from .solid_design import SolidDesign
 from .solid_outlines import SolidOutlines
@@ -1438,6 +1439,7 @@ class SolidMechanicsBase(PhysicsSolver):
     def _record_probes(self, t, replace_same_time) -> None:
         """Record every probe at time t from the output fields, a stress measure from the stress components at its cell
         (the 3D solid computes its outputs on read)."""
+        record_reactions(self, t)
         fields = self.fields
         for probe in self.probes:
             if probe.field_component in STRESS_MEASURES_2D:

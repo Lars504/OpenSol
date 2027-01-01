@@ -21,25 +21,29 @@ from .definition_beam import (_RHO_PARAM, _SETTINGS as _BEAM_SETTINGS, LINE_OPTI
 from .definition_buckling import buckling_table_feature
 from .definition_common import (background_context, frequency_probe_feature, harmonic_support_result, plain_value,
                                 solid_study)
-from .definition_constant_loads import (FRAME_CONSTANT_LOAD_PARAM, constant_memory_items, constant_time_items,
-                                        with_constant_loads, with_constant_settings)
+from .definition_constant_loads import (CONSTANT_LOAD, FRAME_CONSTANT_LOAD_PARAM, FRAME_CONSTANT_SUPPORT_PARAM,
+                                        constant_memory_items, constant_time_items, with_constant_loads,
+                                        with_constant_settings)
 from .definition_line_settlement import (SETTLEMENT_TEXT, settlement_issues, settlement_params,
                                          settlement_values)
 from .definition_line_thermal import (EXPANSION_PARAM, HEAT_BEAM_THERMAL_STRAIN,
                                       TEMPERATURE_SLOT_DOC, THERMAL_LOAD_FEATURE, thermal_load_feature,
                                       validate_thermal)
-from .definition_load_path import (equilibrium_path_feature, load_path_issues, path_iterations, path_memory_items,
+from .definition_load_path import (load_path_features, load_path_issues, path_iterations, path_memory_items,
                                    scaled_loads)
+from .definition_reaction_history import with_reaction_history
 from .definition_shell import _SETTINGS as _SHELL_SETTINGS
 from .frame import (DISPLACEMENT_NAMES, DISPLACEMENT_UNITS, FIELD_INFOS, FORCE_NAMES, FORCE_UNITS, MEMBER_KINDS,
                     NEGATIVE_SPRING_CONSEQUENCE, PROBE_COMPONENTS, RELEASES, ROLLER_NORMALS, SECTION_FORCE_NAMES,
-                    SECTION_FORCE_UNITS, THEORIES, FrameMarker, FramePhysics, frame_section)
+                    SECTION_FORCE_UNITS, THEORIES, FrameMarker, FramePhysics, frame_section, rectangle_section)
+from .frame_links import GROUND_LINK, NODE_LINK, STOP, STOP_SMOOTHING, TABLE, stop_curve, table_curve
 from .definition_unset import FRAME_UNSET_VALUES
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 
 FRAME_TYPE_NAME = 'frame'
 _MEMBER_TYPES = ('member', 'member_table')
-_SUPPORT_TYPES = ('fixed', 'pinned', 'roller', 'spring_support')
+_SUPPORT_TYPES = ('fixed', 'pinned', 'roller', 'guided', 'spring_support')
+_STOP, _CURVED_SPRING = 'stop', 'force_travel_spring'
 _SCALED_LOADS = ('nodal_load', 'member_load', 'self_weight')
 _DYNAMIC = ('newmark', 'generalized_alpha')
 _ELEMENT_BLOCKS = 8              # local K, M, K_G, T_c, W and global K, M, K_G (12 x 12 float64) per element
@@ -139,11 +143,43 @@ _MEMBER_TABLE = Param('members', 'table', ((0.0, 0.0, 0.0, 1.0, 0.0, 0.0),), lab
                       help='One member per row from (x0, y0, z0) to (x1, y1, z1) [m] in model coordinates (2D models: '
                            'z0 = z1 = 0). Rows are named <feature>[k] (k from 1) in the member_forces table.',
                       tip='Start and end coordinates of each member, one row per member.')
+_MEMBER_SECTION_NAMES = ('area', 'second_moment_y', 'second_moment_z', 'torsion_constant')
+_MEMBER_SECTIONS = (
+    Param('rectangles', 'table', None, label='Rectangular sections', optional=True, min=0.0, min_exclusive=True,
+          columns=(('thickness', 'm'), ('depth', 'm')),
+          help='Solid rectangles in place of area, second moments and torsion constant: thickness along the local y '
+               'axis (2D: in the plane), depth along local z (2D: out of it). One row per member, or one row for all. '
+               'A = t d, I_z = d t^3 / 12, I_y = t d^3 / 12, J of the rectangle. In 2D, members wide out of the plane '
+               '(plane strain) need E / (1 - nu^2) as youngs_modulus.',
+          tip='Thickness and depth of each member, one row per member or one row for all members; the other section '
+              'values then follow.'),
+    Param('member_sections', 'table', None, label='Sections per member', optional=True, min=0.0, min_exclusive=True,
+          columns=tuple((name, 'm^2' if name == 'area' else 'm^4') for name in _MEMBER_SECTION_NAMES),
+          help='Section constants of every member in place of the shared ones: one row per member.',
+          tip='Cross-section values of each member, one row per member, for members that differ.'))
 
 
 def _section_of(values):
     return frame_section(values['area'], values['second_moment_y'], values['second_moment_z'],
                          values['torsion_constant'], values['shear_area_y'], values['shear_area_z'])
+
+
+def _table_sections(values) -> list:
+    """The FrameSection of every row of a member_table; ValueError for tables of another length."""
+    rectangles, sections, count = values['rectangles'], values['member_sections'], len(values['members'])
+    if rectangles is None and sections is None:
+        return [_section_of(values)] * count
+    if rectangles is not None and sections is not None:
+        raise ValueError('set rectangles or member_sections, not both')
+    if sections is not None:
+        if len(sections) != count:
+            raise ValueError(f'member_sections has {len(sections)} row(s) for {count} member(s)')
+        return [frame_section(*row) for row in sections]
+    if len(rectangles) not in (1, count):
+        raise ValueError(f'rectangles has {len(rectangles)} row(s) for {count} member(s): one for all, or one per '
+                         'member')
+    found = [rectangle_section(*row) for row in rectangles]
+    return found * count if len(found) == 1 else found
 
 
 def _member_options(values) -> dict:
@@ -173,8 +209,8 @@ def _apply_member(ctx, solver, feature_spec, values, selection):
 
 def _apply_member_table(ctx, solver, feature_spec, values, selection):
     options = _member_options(values)
-    members = [solver.add_member(f'{feature_spec.name}[{number}]', row[:3], row[3:], **options)
-               for number, row in enumerate(values['members'], start=1)]
+    members = [solver.add_member(f'{feature_spec.name}[{number}]', row[:3], row[3:], **{**options, 'section': section})
+               for number, (row, section) in enumerate(zip(values['members'], _table_sections(values)), start=1)]
     return solver.add_members(feature_spec.name, members)
 
 
@@ -190,9 +226,82 @@ def _support_apply(kind):
         if kind == 'spring_support':
             return solver.add_spring_support(feature_spec.name, _points(ctx, selection),
                                              [values[name] for name in _SPRING_NAMES])
+        if kind == 'guided':
+            return solver.add_support(feature_spec.name, _points(ctx, selection), kind, values['axis'])
         return solver.add_support(feature_spec.name, _points(ctx, selection), kind, values.get('normal', 'y'),
-                                  settlement_values(ctx, values, _SETTLEMENTS[kind], _time_function))
+                                  settlement_values(ctx, values, _SETTLEMENTS[kind], _time_function),
+                                  values[CONSTANT_LOAD])
     return apply
+
+
+def _stop_of(values):
+    gap, smoothing = values['gap'], values['smoothing_travel']
+    if smoothing is None:
+        if not gap > 0.0:
+            raise ValueError('a stop without a gap needs its smoothing_travel')
+        smoothing = STOP_SMOOTHING * gap
+    return stop_curve(gap, values['stiffness'], smoothing)
+
+
+_CURVES = {_STOP: _stop_of, _CURVED_SPRING: lambda values: table_curve(values['curve'])}
+
+
+def _link_apply(kind):
+    def apply(ctx, solver, feature_spec, values, selection):
+        points = _points(ctx, selection)
+        direction = [values[f'direction_{axis}'] for axis in 'xyz']
+        if values['between'] == NODE_LINK and len(points) == 2:
+            first, second = (point[1] for point in points)
+            sign = 1.0 if kind == _STOP else -1.0   # a stop closes, a spring lengthens
+            direction = [sign * (b - a) for a, b in zip(first, second)]
+        return solver.add_link(feature_spec.name, STOP if kind == _STOP else TABLE, values['between'], points,
+                               direction, _CURVES[kind](values))
+    return apply
+
+
+def _link_result(session, solver, link, feature_spec, options):
+    rows = solver.link_rows(link)
+    return {'kind': 'table', 'columns': ['feature', 'point', 'travel', 'F_along'], 'units': ['', '', 'm', 'N'],
+            'rows': rows, 'travel': max(row[2] for row in rows), 'F_along': float(sum(row[3] for row in rows))}
+
+
+def _validate_link(vctx, physics_spec, feature_spec, values):
+    issues = list(validate_points_inside(vctx, physics_spec, feature_spec, values))
+    path = feature_path(physics_spec, feature_spec)
+    if not (physics_spec.settings or {}).get('large_rotation'):
+        issues.append(Issue('error', path, 'its force is not proportional to its travel: switch large_rotation on (the '
+                                           'solve then iterates; stationary, load_path and quasi_static '
+                                           'time_dependent studies)'))
+    count = len(vctx.objects(feature_spec.selection))
+    if values['between'] == NODE_LINK and count != 2:
+        issues.append(Issue('error', path, f'between nodes: select two points, got {count}'))
+    if values['between'] == GROUND_LINK:
+        direction = [values[f'direction_{axis}'] for axis in 'xyz']
+        if vctx.spec.dimensions == 2 and direction[2] != 0.0:
+            issues.append(Issue('error', path, 'direction_z must be 0 in a 2D plane frame'))
+        elif not any(direction):
+            issues.append(Issue('error', path, 'between ground: the direction has no length'))
+    try:
+        _CURVES[feature_spec.type](values)
+    except ValueError as exc:
+        issues.append(Issue('error', path, str(exc)))
+    return issues
+
+
+def _validate_member_table(vctx, physics_spec, feature_spec, values):
+    path = feature_path(physics_spec, feature_spec)
+    try:
+        _table_sections(values)
+    except ValueError as exc:
+        return [Issue('error', path, str(exc))]
+    given = feature_spec.params if isinstance(feature_spec.params, dict) else {}
+    table = next((name for name in ('rectangles', 'member_sections') if values[name] is not None), None)
+    unread = [name for name in (*_MEMBER_SECTION_NAMES, 'shear_area_y', 'shear_area_z')
+              if table and given.get(name) is not None]
+    if unread:
+        return [Issue('error', path, f"{', '.join(unread)}: not read beside {table} (shear areas are then 5/6 A); "
+                                     'remove the one or the other')]
+    return []
 
 
 def _support_result(session, solver, support, feature_spec, options):
@@ -318,12 +427,34 @@ _POINT_TEXT = ('A point inside a member becomes a node there (an interior suppor
 
 def _support_feature(kind, label, summary, held_text, params=()):
     if kind in _SETTLEMENTS:
-        params, held_text = params + settlement_params(_SETTLEMENTS[kind]), held_text + SETTLEMENT_TEXT
+        params = (*params, *settlement_params(_SETTLEMENTS[kind]), FRAME_CONSTANT_SUPPORT_PARAM)
+        held_text += SETTLEMENT_TEXT
     return FeatureType(kind, label, 'boundary_condition', 'point', params=params, object_kinds=('point',),
                        result_kind='table', summary=summary,
                        description=f'At the nodes of the selected points: {held_text}. {_POINT_TEXT}{_SUPPORT_TEXT}',
                        apply=_support_apply(kind), result=_support_result, validate=validate_points_inside,
                        grids=(TENSOR_MESH,))
+
+
+def _link_feature(kind, label, summary, description, direction, params):
+    motion = 'the way to the stop' if kind == _STOP else 'the direction in which its travel counts as positive'
+    return FeatureType(
+        kind, label, 'boundary_condition', 'point', object_kinds=('point',), result_kind='table', summary=summary,
+        params=(Param('between', 'choice', GROUND_LINK, label='Between', choices=(GROUND_LINK, NODE_LINK),
+                      choice_labels=((GROUND_LINK, 'Each point and the ground'), (NODE_LINK, 'Two points')),
+                      help='ground: every selected point against a fixed place, along the direction given here; nodes: '
+                           'the two selected points against each other, along the line between them in the drawing.',
+                      tip='Whether the points act against something fixed or against each other.'),
+                *(Param(f'direction_{axis}', 'float', value, label=f'Direction {axis}', unit='1',
+                        visible_if=(('between', (GROUND_LINK,)),),
+                        help=f'{axis} of a vector (any length): {motion}. between ground only.',
+                        tip=f'The {axis} part of {motion}.') for axis, value in zip('xyz', direction)), *params),
+        description=(f'{description} The force keeps its direction while the frame turns: nodes that slide past each '
+                     'other carry it as frictionless plates do. Needs large_rotation (stationary, load_path, '
+                     f'quasi_static time_dependent). {_POINT_TEXT} '
+                     "Result 'table' [feature, point, travel, F_along], one row per point or pair; extras travel "
+                     '(the largest) and F_along (the sum). equilibrium_path: column <name>_F_along.'),
+        apply=_link_apply(kind), result=_link_result, validate=_validate_link, grids=(TENSOR_MESH,))
 
 
 _MEMBER_FEATURES_PARAM = Param('member_features', 'names', (), label='Member features',
@@ -338,12 +469,14 @@ _FEATURES = (
                             'section constants and joints; member ends that meet are one node. Material (E, nu, rho) '
                             'from the cell at each element midpoint.',
                 apply=_apply_member, validate=None, grids=(TENSOR_MESH,)),
-    FeatureType('member_table', 'Members (table)', 'domain_condition', None, params=(_MEMBER_TABLE,) + _SECTION_PARAMS,
+    FeatureType('member_table', 'Members (table)', 'domain_condition', None,
+                params=(_MEMBER_TABLE, *_SECTION_PARAMS, *_MEMBER_SECTIONS),
                 summary='Adds frame members given by their end coordinates, such as columns and braces in 3D.',
                 description='One member per table row with these section constants and joints (the way to draw '
                             'columns and inclined members of a space frame: line objects lie at one height). Member '
-                            'ends that meet are one node.',
-                apply=_apply_member_table, grids=(TENSOR_MESH,)),
+                            'ends that meet are one node. Members of different sections: rectangles or '
+                            'member_sections, one row per member.',
+                apply=_apply_member_table, validate=_validate_member_table, grids=(TENSOR_MESH,)),
     _support_feature('fixed', 'Fixed support', 'Clamps the frame at the selected points: no displacement, no rotation.',
                      'Holds every displacement and rotation'),
     _support_feature('pinned', 'Pinned support', 'Holds the frame in place at the selected points but lets it rotate.',
@@ -355,6 +488,46 @@ _FEATURES = (
                                    tip='The direction in which the support stops the frame.'),)),
     _support_feature('spring_support', 'Spring support', 'Connects the selected points to the ground by springs.',
                      'Springs to ground (global axes)', params=_SPRING_PARAMS),
+    _support_feature('guided', 'Guided support',
+                     'Lets the frame slide along one axis at the selected points, without turning.',
+                     'Holds every rotation and every translation but the one along axis (a slider, or a mirror plane '
+                     'parallel to axis)',
+                     params=(Param('axis', 'choice', 'y', label='Free direction', choices=ROLLER_NORMALS,
+                                   help='Global axis of the free translation (z: 3D models only).',
+                                   tip='The direction in which the frame can slide.'),)),
+    _link_feature(_STOP, 'Stop', 'Stops the motion of a point after a gap, or two points that come together.',
+                  'A one-sided spring: no force until the travel has closed the gap, then a stiff push back.',
+                  (0.0, -1.0, 0.0), (
+                      Param('gap', 'float', 1e-3, label='Gap', unit='m', min=0.0,
+                            help='Travel before the first contact: of the point along the direction, or by which the '
+                                 'two points approach each other.',
+                            tip='How far the point moves freely before it touches.'),
+                      Param('stiffness', 'float', 1e6, label='Contact stiffness', unit='N/m', min=0.0,
+                            min_exclusive=True,
+                            help='k of the stop: a force F presses it in by F / k + smoothing_travel / 2. Take some '
+                                 '100 times the stiffness of the frame there; a much larger one only makes the path '
+                                 'follow a sharper corner.',
+                            tip='How hard the stop is: the larger, the less it gives way.'),
+                      Param('smoothing_travel', 'float', None, label='Smoothing travel', unit='m', optional=True,
+                            min=0.0, min_exclusive=True,
+                            help='w: behind the gap the force grows as k x^2 / (2 w) over the first w of travel x, '
+                                 'then as k (x - w / 2), so that it starts without a kink. null: '
+                                 f'{STOP_SMOOTHING:g} x gap (a gap of 0 needs a value).',
+                            tip='The travel over which the contact becomes stiff; empty uses '
+                                f'{100 * STOP_SMOOTHING:g} % of the gap.'))),
+    _link_feature(_CURVED_SPRING, 'Spring with a force curve',
+                  'A spring whose force is given by a table of force over travel, for example a measured one.',
+                  'A spring on a force-travel curve. Ground: a positive force pushes the point back against the '
+                  'direction; two points: the travel is their lengthening, a positive force pulls them together.',
+                  (0.0, 1.0, 0.0), (
+                      Param('curve', 'table', ((0.0, 0.0), (1e-3, 1.0)), label='Force over travel',
+                            columns=(('travel', 'm'), ('force', 'N')),
+                            help='Rows with increasing travel that reach over travel 0, where the force must be 0. '
+                                 'Smooth monotone cubics between the rows (no overshoot); beyond both ends, so also '
+                                 'for negative travel when the first row is travel 0, straight on with the slope at '
+                                 'the end: give rows on both sides. Falling forces are allowed.',
+                            tip='Travel and force of the spring, one row per point of its curve, starting at or '
+                                'before travel 0.'),)),
     FeatureType('nodal_load', 'Nodal load', 'source', 'point', params=_LOAD_PARAMS, object_kinds=('point',),
                 summary='Applies a force and a moment at points of the frame.',
                 description='Force and moment (global axes, expressions of t evaluated at the end of each step) at the '
@@ -441,10 +614,11 @@ _FEATURES = (
                                         '0.2 % - 5 % of the frame size so that slender members stay visible; released '
                                         'ends turn by their own rotation'),
     buckling_table_feature((TENSOR_MESH,)),
-    equilibrium_path_feature('frame_probe', (TENSOR_MESH,), 'forces [N] and moments [N m], as its own table'),
+    *load_path_features('frame_probe', (TENSOR_MESH,), 'forces [N] and moments [N m], as its own table'),
 )
 _FEATURES = with_constant_loads(_FEATURES, (*_SCALED_LOADS, 'thermal_load'),
                                 supports=tuple(_SETTLEMENTS))
+_FEATURES = with_reaction_history(_FEATURES, _support_result, (TENSOR_MESH,), also=(_STOP, _CURVED_SPRING))
 
 
 # ---- validation ----
@@ -464,6 +638,13 @@ def _plain(raw, vctx):
         return None
 
 
+def _moved_supports(vctx, physics_spec) -> list:
+    """Names of the supports whose prescribed displacement a load path scales."""
+    return [feature.name for feature in _enabled(physics_spec, tuple(_SETTLEMENTS))
+            if not (feature.params or {}).get(CONSTANT_LOAD)
+            and any(_plain((feature.params or {}).get(name, 0.0), vctx) != 0.0 for name in _SETTLEMENTS[feature.type])]
+
+
 def _validate(vctx, physics_spec, settings_values):
     """Members and supports present, a drawn line in one member feature only, member ends inside the domain, the plane
     of 2D models, truss elements, member_features names, stiffness and density of the materials."""
@@ -476,8 +657,8 @@ def _validate(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, 'a frame needs members: add a member feature (drawn line objects) or a '
                                            'member_table feature'))
     if not _enabled(physics_spec, _SUPPORT_TYPES):
-        issues.append(Issue('error', path, 'a frame needs a support (fixed, pinned, roller or spring_support at '
-                                           'points on it)'))
+        issues.append(Issue('error', path, 'a frame needs a support (fixed, pinned, roller, guided or spring_support '
+                                           'at points on it)'))
     owner = {}
     size = vctx.domain_size
     for feature in members:
@@ -542,11 +723,12 @@ def _validate(vctx, physics_spec, settings_values):
     if settings_values.get('large_rotation'):
         issues += _large_rotation_issues(vctx, physics_spec, settings_values, members)
     issues += load_path_issues(vctx, physics_spec, settings_values, 'large_rotation', 'frame_probe',
-                               scaled_loads(vctx, physics_spec, _SCALED_LOADS))
+                               scaled_loads(vctx, physics_spec, _SCALED_LOADS)
+                               + _moved_supports(vctx, physics_spec))
     issues += settlement_issues(vctx, physics_spec, settings_values, tuple(_SETTLEMENTS),
                                 lambda raw: _plain(raw, vctx))
     issues += line_constant_issues(vctx, physics_spec, settings_values, _SETTLEMENTS, _SCALED_LOADS,
-                                   {LOAD_PATH_STUDY: _SCALED_LOADS})
+                                   {LOAD_PATH_STUDY: (*_SCALED_LOADS, *_SETTLEMENTS)})
     return issues + validate_thermal(vctx, physics_spec, settings_values)
 
 
@@ -591,6 +773,8 @@ def _plane_issues(vctx, physics_spec):
                                                     'frame: set it to 0 (use a 3D model for a space frame)'))
         if feature.type == 'roller' and raw.get('normal') == 'z':
             issues.append(Issue('error', fpath, "roller normal 'z' holds nothing in a 2D plane frame: use x or y"))
+        if feature.type == 'guided' and raw.get('axis') == 'z':
+            issues.append(Issue('error', fpath, "guided axis 'z' leaves no motion in a 2D plane frame: use x or y"))
     return issues
 
 
@@ -710,8 +894,9 @@ FRAME = PhysicsType(
                 'local y and z axes (I_y, I_z, shear areas A_y, A_z), local axes from a reference vector; truss bars '
                 '(E A only). Members meeting at ends are one node, a point or member end inside a member splits it; '
                 'joints rigid or pinned (end moment releases by static condensation). Supports fixed / pinned / '
-                'roller (with prescribed displacements in static states) and springs at any point of the '
-                'frame (interior supports), nodal loads, uniform member loads and self-weight '
+                'roller (with prescribed displacements in static states), guided and springs at any point of the '
+                'frame (interior supports), with large_rotation stops after a gap and springs of a force-travel table '
+                'to ground or between two nodes, nodal loads, uniform member loads and self-weight '
                 '(time-dependent factors), temperature changes with gradients over the section '
                 '(thermal_load, or heat through heat_beam_thermal_strain). E, nu, rho, alpha from the material of the '
                 'cell at each element midpoint. large_rotation: equilibrium of the deformed frame with rotations of '
