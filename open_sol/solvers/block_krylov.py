@@ -492,7 +492,7 @@ class BlockKrylovSchur(_HostKrylovSchur):
             onto = (vectors / scale[:, None] / root).T   # Q = onto rows, and its inverse: whatever `sizes` lost
             back = root[:, None] * np.conj(vectors.T) * scale
             if sizes[0] > _INDEPENDENT:   # nearly orthonormal: changed as little as possible. Eigenvectors of a matrix
-                onto, back = np.conj(vectors) @ onto, vectors @ back   # close to 1 would mix a converged row into others
+                onto, back = np.conj(vectors) @ onto, vectors @ back   # near 1 would mix a converged row into others
             rows = onto @ rows
             turn = back @ turn
             if weighted is not None and self.mass_product is not None:
@@ -619,7 +619,8 @@ class BlockKrylovSchur(_HostKrylovSchur):
             self._spread = 2.0 * spread   # its next vectors differ a little
             if not np.all(estimates <= self._limits(self._values, values, estimates)):
                 return None
-        quotients = values + np.sum((self.basis[self.size:self.size + self.block] @ weighted) * tails, axis=0) / products
+        shares = self.basis[self.size:self.size + self.block] @ weighted
+        quotients = values + np.sum(shares * tails, axis=0) / products
         return quotients, self._purify(vectors, values, tails)
 
     def _vectors(self, coefficients):
