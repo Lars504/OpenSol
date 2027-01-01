@@ -35,6 +35,8 @@ SUPERCONDUCTOR_SCALAR_KEYS = ('loss', 'energy', 'cycle_loss')
 J_RATIO_LIMIT = 1e6          # |J| / J_c shown at most (also where J_c = 0: the normal state)
 _SHARE_ITERATIONS = 100      # Newton of the current sharing (monotone from above; ~5 - 10 needed)
 _ANGLE_PERIOD = 180.0
+_SETTLE_ITERATIONS = 100     # of SuperconductorTerms.settle (bisection alone needs ~50)
+_SETTLE_TOLERANCE = 1e-10    # net current of a piece / int |J| dA
 
 
 def power_law_current(field_strength, critical_current, power_index, critical_field):
@@ -272,6 +274,7 @@ class SuperconductorRegion:
     positions: np.ndarray = None     # positions among the solver's FEM elements
     shares: tuple = None             # of a homogenised winding, per element: (its conductor share, that x the factor
                                      # of the turn's J_c); None: the drawn elements are the conductor
+    joined: bool = False             # A formulation: its separate pieces share one net current 0 (joined at their ends)
     loss: float = 0.0                # int J . E dV of the latest step [W] (x depth)
     energy: float = 0.0              # cumulative loss [J] (x depth)
     times: list = field(default_factory=list)      # accepted step times and the cumulative energy then
@@ -393,6 +396,12 @@ class SuperconductorTerms:
         self.shunt = None                          # (s,) 1 / rho_n [S/m] of the step (set_step), None: no normal state
         self.rate_history = None                   # (s, 3) history / dt of the step's local dofs (set_step)
         self.scale = None
+        self.piece = np.full(positions.size, -1)   # (s,) piece of net current 0 (isolate), -1: E = -dA/dt alone
+        self.n_pieces = 0
+
+    def isolate(self, piece, n_pieces) -> None:
+        """Each piece 0 .. n_pieces - 1 of (s,) takes its own E = -dA/dt + v (planar; v: evaluate)."""
+        self.piece, self.n_pieces = piece, n_pieces
 
     def set_step(self, scale, history_rate, last_mean_flux, time) -> None:
         """The step's c0 / dt, history / dt (n_dofs) and the law at the step-start element-mean B (w, 2) and t."""
@@ -405,10 +414,13 @@ class SuperconductorTerms:
     def clear_step(self) -> None:
         self.scale = self.rate_history = self.critical_current = None
 
-    def evaluate(self, values):
-        """(E (s, q), J (s, q), local force -int phi J dV (s, 3), dJ/dE (s, q)) at nodal A for the step context."""
+    def evaluate(self, values, drive=None):
+        """(E (s, q), J (s, q), local force -int phi J dV (s, 3), dJ/dE (s, q)) at nodal A and the pieces' v [V/m]
+        (n_pieces,) (None: 0) for the step context."""
         rate = (self.scale * values[self.local_dofs] - self.rate_history) @ self.basis.T     # (s, q) dA/dt
         strength = -rate
+        if drive is not None and self.n_pieces:
+            strength += np.append(drive, 0.0)[self.piece][:, None]
         current, slope = power_law_current(strength, self.critical_current[:, None], self.power_index[:, None],
                                            self.critical_field[:, None])
         if self.shunt is not None:
@@ -419,6 +431,57 @@ class SuperconductorTerms:
     def tangent_blocks(self, slope) -> np.ndarray:
         """(s, 3, 3) c0 / dt int dJ/dE phi_i phi_j dV."""
         return self.scale * np.einsum('sq,sq,qi,qj->sij', self.weights, slope, self.basis, self.basis)
+
+    def piece_currents(self, current) -> np.ndarray:
+        """Net power-law current int J dA per piece [A]."""
+        totals = np.einsum('sq,sq->s', self.weights, current)
+        return np.bincount(self.piece + 1, totals, minlength=self.n_pieces + 1)[1:]
+
+    def settle(self, values, start, conductance, load) -> np.ndarray:
+        """The pieces' v at which the net current int J(v - dA/dt) dA + conductance v - load of each is 0 at nodal A
+        (load, conductance (n_pieces,): their metal): increasing in v, Newton from `start` inside a shrinking
+        bracket."""
+        rows = np.flatnonzero(self.piece >= 0)
+        piece, weights = self.piece[rows], self.weights[rows]
+        rate = (self.scale * values[self.local_dofs[rows]] - self.rate_history[rows]) @ self.basis.T
+        critical, index, field = self.critical_current[rows], self.power_index[rows], self.critical_field[rows]
+        shunt = None if self.shunt is None else self.shunt[rows, None]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            metal = np.where(conductance > 0.0, load / conductance, np.nan)   # v of the metal alone
+        low, high = np.full(self.n_pieces, np.inf), np.full(self.n_pieces, -np.inf)
+        np.minimum.at(low, piece, rate.min(axis=1))    # every E <= 0 there, >= 0 at high
+        np.maximum.at(high, piece, rate.max(axis=1))
+        low, high = np.fmin(low, metal), np.fmax(high, metal)
+        resolution = 4.0 * np.finfo(np.float64).eps * np.maximum(np.abs(low), np.abs(high))   # of E in the piece
+        drive = np.clip(start, low, high)
+        last = np.full(self.n_pieces, np.inf)
+        for _ in range(_SETTLE_ITERATIONS):
+            strength = drive[piece][:, None] - rate
+            current, slope = power_law_current(strength, critical[:, None], index[:, None], field[:, None])
+            if shunt is not None:
+                current, slope = current + shunt * strength, slope + shunt
+            current, slope = weights * current, weights * slope
+            net = np.bincount(piece, current.sum(axis=1), minlength=self.n_pieces) + conductance * drive - load
+            size = np.bincount(piece, np.abs(current).sum(axis=1), minlength=self.n_pieces)
+            size += np.abs(conductance * drive) + np.abs(load)
+            low, high = np.where(net <= 0.0, drive, low), np.where(net >= 0.0, drive, high)
+            if ((np.abs(net) <= _SETTLE_TOLERANCE * size) | (high - low <= resolution)).all():
+                break
+            step = drive - net / (np.bincount(piece, slope.sum(axis=1), minlength=self.n_pieces) + conductance)
+            newton = (step > low) & (step < high) & (np.abs(net) <= 0.5 * last)
+            last = np.abs(net)
+            drive = np.where(newton, step, 0.5 * (low + high))
+        return drive
+
+    def piece_tangent(self, slope, n_dofs) -> tuple:
+        """(CSR (n_dofs, n_pieces) of int dJ/dE phi_i dA, (n_pieces,) int dJ/dE dA)."""
+        from scipy.sparse import csr_matrix
+        rows = np.flatnonzero(self.piece >= 0)
+        weighted = self.weights[rows] * slope[rows]
+        coupling = csr_matrix(((weighted @ self.basis).ravel(), (self.local_dofs[rows].ravel(),
+                                                                 np.repeat(self.piece[rows], 3))),
+                              shape=(n_dofs, self.n_pieces))
+        return coupling, np.bincount(self.piece[rows], weighted.sum(axis=1), minlength=self.n_pieces)
 
     def element_values(self, strength, current):
         """(mean J (s,) [A/m^2], mean J . E (s,) [W/m^3], total int J . E dV per region (list) [W per depth])."""

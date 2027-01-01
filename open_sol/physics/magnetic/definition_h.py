@@ -1013,7 +1013,9 @@ _SC_DESCRIPTION = (
     'sigma_dc = 0 (a stabiliser drawn beside it is its own domain; join both in one conductor feature to share the '
     'transport current; one spread over the cross-section is normal_resistivity); not over another superconductor. A '
     'transport current comes from a conductor feature over it, otherwise it carries magnetisation (screening) currents '
-    'only. Scalars <feature>_loss [W] (latest step), _energy [J], _cycle_loss [J] (the last whole common drive period, '
+    'only. Planar, several pieces without conductor features (superconducting or metal) act as joined at their ends: '
+    'only the sum of their net currents is 0; for isolated pieces put a conductor of current 0 over each. Scalars '
+    '<feature>_loss [W] (latest step), _energy [J], _cycle_loss [J] (the last whole common drive period, '
     '0 before one; x 2 per mirror plane it reaches, x the copies of a periodic condition whose cut it reaches), '
     '_magnetization_x / _y [A/m] (axisymmetric: 0 and the axial M_z); field J_ratio = |J| / J_c (1e6 at most: '
     'where J_c is 0). Large n: small steps where the front moves (a failed Newton step is retaken shorter).')

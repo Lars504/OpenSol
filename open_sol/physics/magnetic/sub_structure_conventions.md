@@ -789,7 +789,12 @@ Model, mirror planes and network: module header.
 - J_c <= 0 is the normal state and needs a normal_resistivity (else an error, also for nan). `current_ratio` is capped.
 - A type: J(E) at the BDF rate replaces sigma E. The term exists only inside a step (`set_step` in `_attempt`, cleared
   by `_accept` / `_release_step`): `_constitutive` outside a step has none. The all-natural pin of `_bind_held` is
-  skipped beside them. Off the reference point of a planar external_field they carry a net current (a warning).
+  skipped beside them. Planar, every connected piece holding one (touching plain sigma_dc metal included) has an
+  unknown v and a bordered row of net current 0 (`_bind_pieces`, `_border_size`: rows after `_bordered`'s), except
+  where its image or Ampere's law on all-natural faces already sets the current. Whoever evaluates a state passes the
+  border (`_constitutive(values, border=...)`), or E lacks v.
+- Plain sigma_dc metal off the reference point of a planar external_field carries a net current: a warning names
+  solid_conductor with current 0.
 - Transport currents and 3D superconductors: the H types.
 
 ## H formulation, shared by all H types (h_common.py, h_saturation.py, h_hysteresis.py, definition_h.py)

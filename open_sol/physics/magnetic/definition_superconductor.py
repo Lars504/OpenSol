@@ -12,6 +12,7 @@ from .superconductor import (REGULARISATION, SUPERCONDUCTOR_FEATURE, SUPERCONDUC
                              CriticalCurrentTable, ElementNames, ElementValue, EllipticKim, table_problem)
 
 KIM, ELLIPTIC_KIM, TABLE = 'kim', 'elliptic_kim', 'table'   # field_dependence
+ISOLATED, JOINED = 'isolated', 'joined'                      # piece_connection
 OWN_FIELDS = ('B_x', 'B_y', 'B_z', 'B_abs')   # own state fields the law may read: the element-mean B of the step start
 TEMPERATURE_RISE_WARNING = 1.0                # [K] TemperatureWatch: a rise J_c no longer may ignore unsaid
 _LAW_VALUES = ('critical_current_density', 'power_index', 'normal_resistivity')
@@ -32,8 +33,12 @@ LAW_DESCRIPTION = (
     'physics.')
 _SUPERCONDUCTOR_DESCRIPTION = (
     'E-J power-law superconductor over the selected domains: J = J_c sign(E) (|E| / E_c)^(1/n) replaces sigma E there '
-    '(A formulation: E = -dA/dt, the field and current along z; like an eddy region it carries no imposed net current, '
-    'so a symmetric drive leaves it at 0). Below E_0 = '
+    '(A formulation: the field and current along z). Planar, each separate piece is an isolated conductor: E = '
+    '-dA/dt + v with an unknown v that holds its net current at 0, plain sigma_dc material touching it included '
+    '(piece_connection joins the pieces of one feature at their ends instead); a piece reaching an A = 0 face '
+    '(magnetic insulation, odd plane) has its return current in the image there and gets no v. Transport '
+    'currents: the H types. Axisymmetric, a '
+    'piece is a closed ring and carries what is induced. Below E_0 = '
     f'{REGULARISATION:g} E_c a C1 cubic keeps dJ/dE finite (Newton). Its materials need sigma_dc = 0 '
     "(else refused; with the solver setting model_check 'warning' sigma_dc conducts in parallel); not in a "
     'coil, solid conductor, moving band or another superconductor. J(E) is integrated at a degree-4 rule. The loss int '
@@ -111,6 +116,13 @@ _PARAMS = (
           help='The temperature the table is read at: a number, or an expression as of critical_current_density, e.g. '
                'heat_T. Needed for a table of several temperatures.',
           tip='Temperature for the table, for example heat_T of a heat physics.'))
+_PIECES = (
+    Param('piece_connection', 'choice', ISOLATED, label='Separate pieces', choices=(ISOLATED, JOINED),
+          choice_labels=((ISOLATED, 'Isolated from each other'), (JOINED, 'Joined at their ends')),
+          help='Planar models: isolated holds the net current of every separate piece of the feature at 0 (single '
+               'tapes, filaments without coupling); joined only their sum, one common voltage per length (filaments '
+               'coupled at their ends, the two bars of a closed loop). One feature per group that is joined.',
+          tip='Whether current may go out through one piece and back through another, joined at the ends far away.'),)
 _FACE_2D = (
     Param('tape_angle', 'float', 0.0, label='Tape face angle', unit='deg', field_dependent=True, visible_if=_FACE,
           help='Direction of the wide face of the tape in the drawing plane, counted from +x (axisymmetric: from +r) '
@@ -235,6 +247,7 @@ def _apply_superconductor(ctx, solver, feature_spec, values, selection):
     region = solver.add_superconductor(
         feature_spec.name, mask,
         **law_arguments(ctx, solver, feature_spec, values, np.flatnonzero(mask & solver.window)))
+    region.joined = values.get('piece_connection') == JOINED
     follow_states(ctx, solver, region)
     return region
 
@@ -308,7 +321,7 @@ def superconductor_feature(grids, description=None) -> FeatureType:
     """The 'superconductor' FeatureType (solver.add_superconductor(name, mask, **law_arguments)); description None: the
     A-formulation text (magnetic_fields_transient)."""
     return FeatureType(SUPERCONDUCTOR_FEATURE, 'Superconductor (E-J power law)', 'domain_condition', 'domain',
-                       params=_PARAMS + _face_params(grids),
+                       params=_PARAMS + _face_params(grids) + (_PIECES if description is None else ()),
                        summary='Makes the selected domains superconducting with the E-J power law and reports their AC '
                                'loss per cycle. The critical current may depend on the field, its angle to a tape and '
                                'the temperature.',
