@@ -67,6 +67,7 @@ from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, RECYCLE_MAX_ITERATIONS, expected_back_end, scipy_available
 from .fdfd_monitors import harmonic_far_field_result, harmonic_flux_result, harmonic_probe_result
 from .fdfd_ports import harmonic_mode_monitor_result, harmonic_mode_source_result
+from .launched_power import launched_power_result
 from .index_reference import OFF_DIAGONAL_ARRAY, OFF_DIAGONAL_SLOT
 from .definition_effective_index import effective_index_feature
 from .definition_phase_change import phase_change_medium_feature
@@ -385,6 +386,11 @@ _MODE_MONITOR_FIELDS = {
 _MODE_SOURCE_RESULT_TEXT = ("Result 'table' of the latest port solve (frequency_domain: its last wavelength), "
                             f'{MODE_TABLE_ROWS}; extras wavelength (m), power (W/m), direction, mode_number and phase '
                             '(deg).')
+_LAUNCHED_POWER_TEXT = ("Result 'table' of the last solved wavelength: launched_power [W/m] that the source sends to "
+                        'each side into the medium of its line, without what the structure sends back (across the '
+                        'whole window amplitude^2 n L / (2 eta0); a shorter line or a beam: the flux of its diffracted '
+                        'wave), on the cells of the mesh, as the flux monitors read it, so divide by it for '
+                        'transmission; nan with a warning where the line crosses different media.')
 _MODE_MONITOR_RESULT_TEXT = ("Result 'xy' versus vacuum wavelength (m, ascending): power_positive / power_negative = "
                              '|a|^2 in W/m (modes normalised to 1 W/m); with exactly one enabled mode_source in the '
                              'physics also fraction_positive / fraction_negative = |a / (sqrt(P) e^{j phase})|^2 '
@@ -939,13 +945,15 @@ def _fdfd_physics_type(polarization):
                     summary=summaries['point_source'], apply=apply_point_source,
                     validate=_per_mesh_kind(validate_point_source, triangle_point_validate), grids=BOTH_GRIDS),
         FeatureType('line_source', 'Line source', 'source', 'line', params=_line_source_params(polarization),
-                    object_kinds=('line',), max_entities=1, acts_on_hi_face=hi_face,
-                    description=descriptions['line_source'], summary=summaries['line_source'],
-                    apply=apply_line_source, validate=validate_line),
+                    object_kinds=('line',), max_entities=1, acts_on_hi_face=hi_face, result_kind='table',
+                    description=f"{descriptions['line_source']} {_LAUNCHED_POWER_TEXT}",
+                    summary=summaries['line_source'], apply=apply_line_source, validate=validate_line,
+                    result=object_result(launched_power_result, with_solver=True)),
         FeatureType('gaussian_beam', 'Gaussian beam', 'source', 'line', params=_gaussian_beam_params(polarization),
-                    object_kinds=('line',), max_entities=1, acts_on_hi_face=hi_face,
-                    description=descriptions['gaussian_beam'], summary=summaries['gaussian_beam'],
-                    apply=apply_gaussian_beam, validate=validate_line),
+                    object_kinds=('line',), max_entities=1, acts_on_hi_face=hi_face, result_kind='table',
+                    description=f"{descriptions['gaussian_beam']} {_LAUNCHED_POWER_TEXT}",
+                    summary=summaries['gaussian_beam'], apply=apply_gaussian_beam, validate=validate_line,
+                    result=object_result(launched_power_result, with_solver=True)),
         FeatureType('plane_wave_tfsf', 'Plane wave box (+x)', 'source', 'domain', params=_TFSF_PARAMS[polarization],
                     object_kinds=('rectangle',), max_entities=1,
                     description=descriptions['plane_wave_tfsf'], summary=summaries['plane_wave_tfsf'],

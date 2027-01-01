@@ -66,6 +66,7 @@ from ...solvers.reduced_basis import ResidualReducedBasis
 from ...solvers.sparse_direct import SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver
 from ..em.boundaries import _grading_values, cpml_sigma_max
 from ..em.eigenfrequency import solve_resonances
+from ..em.layer_resolution import element_index, layer_elements, layer_warning, resolved_stretch
 from ..em.solvers.kept_factor import KeptFactor
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR
 from .fem_driven3d import DrivenSource3D, prepare_driven_3d, solve_driven_3d, solve_driven_channel_3d
@@ -103,6 +104,10 @@ class FEMMaterial3D:
         return complex(self.mu_r) - 1j * self.sigma_m / (omega * MU0)
 
 
+SHELL_REMEDY = ('raise pml_cells (a thicker layer), or make the mesh finer there (a smaller maximum element size, or a '
+                'size on the object that runs into the layer)')
+
+
 @dataclass(frozen=True, eq=False)
 class PMLShell3D:
     """Complex coordinate stretch of the mesh's PML shell: thickness and peak conductivity per outer face (0 without a
@@ -110,9 +115,10 @@ class PMLShell3D:
     window: tuple                 # (x0, y0, z0, x1, y1, z1) [m]
     widths: dict                  # face -> shell thickness [m]
     sigma_max: dict               # face -> peak conductivity [S/m]
-    kappa_max: float
+    kappa_max: dict               # face -> peak stretch: pml_kappa_max, or what the elements resolve of it (shell_at)
     alpha_max: float              # [S/m]
     grading_order: int
+    elements: dict                # face with a shell -> layer_resolution.LayerElements
 
     @property
     def active(self) -> bool:
@@ -132,7 +138,7 @@ class PMLShell3D:
                 if width <= 0.0 or not inside.any():
                     continue
                 sigma, kappa, alpha = _grading_values(np.clip(depth[inside] / width, 0.0, 1.0), self.sigma_max[face],
-                                                      self.kappa_max, self.alpha_max, self.grading_order)
+                                                      self.kappa_max[face], self.alpha_max, self.grading_order)
                 stretch[inside] = kappa + sigma / (alpha + 1j * float(omega) * EPS0)
             result.append(stretch)
         return tuple(result)
@@ -149,7 +155,9 @@ def pml_shell_3d(mesh, boundary_config) -> PMLShell3D:
     bounds = mesh.bounds
     window = tuple(float(value) for value in mesh.window)
     slack = 1e-9 * max(bounds[3] - bounds[0], bounds[4] - bounds[1], bounds[5] - bounds[2])
-    widths, sigma_max = {}, {}
+    widths, sigma_max, elements = {}, {}, {}
+    centroids = mesh.points[mesh.tets].mean(axis=1)
+    volumes = None
     for axis, name in enumerate('xyz'):
         extents = ((f'{name}_lo', window[axis] - bounds[axis]), (f'{name}_hi', bounds[3 + axis] - window[3 + axis]))
         for face, width in extents:
@@ -160,9 +168,15 @@ def pml_shell_3d(mesh, boundary_config) -> PMLShell3D:
                                  'disagree')
             widths[face] = width
             sigma_max[face] = cpml_sigma_max(boundary_config, width / int(boundary_config.cpml_npml)) if width else 0.0
+            if width:
+                volumes = np.abs(mesh.volumes()) if volumes is None else volumes
+                beyond = (centroids[:, axis] < window[axis] if face.endswith('lo')
+                          else centroids[:, axis] > window[3 + axis])
+                elements[face] = layer_elements(mesh.points, mesh.tets, beyond, axis, volumes)
     return PMLShell3D(window=window, widths=widths, sigma_max=sigma_max,
-                      kappa_max=float(boundary_config.cpml_kappa_max), alpha_max=float(boundary_config.cpml_alpha_max),
-                      grading_order=int(boundary_config.cpml_order))
+                      kappa_max=dict.fromkeys(widths, float(boundary_config.cpml_kappa_max)),
+                      alpha_max=float(boundary_config.cpml_alpha_max), grading_order=int(boundary_config.cpml_order),
+                      elements=elements)
 
 
 @dataclass(frozen=True, eq=False)
@@ -266,7 +280,9 @@ class FEMPhysics3D:
         self._owns_linear_solver = linear_solver is None
         self.linear_solver = SparseDirectSolver('scipy_splu', backend='cpu') if linear_solver is None else linear_solver
         self.dofs = nedelec_dofs_3d(mesh, self.element_order)
-        self.pml = pml_shell_3d(mesh, boundary_config)
+        self.pml = pml_shell_3d(mesh, boundary_config)   # with the stretch of the settings; the solves take shell_at
+        self._shell = None             # (omega, PMLShell3D) of the last shell_at
+        self.shell_issue = None        # layer_resolution.layer_warning of the first solve ('' once judged and fine)
         self.bloch = bloch_identification(self.dofs, boundary_config)   # None without periodic faces
         self._bloch_k = tuple(float(k) if boundary_config.periodic(name) else 0.0
                               for name, k in zip('xyz', boundary_config.bloch_k))   # of self.bloch (set_bloch_k)
@@ -338,6 +354,24 @@ class FEMPhysics3D:
             return np.array(rows)[region]
         return tensor_materials(values('eps_off_diagonal'), values('gyration'),
                                 np.array([material.pec for material in table])[region])
+
+    def shell_at(self, omega) -> PMLShell3D:
+        """The PML shell of a solve at omega [rad/s]: its stretch lowered to what the elements resolve
+        (layer_resolution.resolved_stretch); kept until invalidate() or another omega."""
+        omega = float(omega)
+        if not self.pml.active:
+            return self.pml
+        if self._shell is None or self._shell[0] != omega:
+            eps, inverse_mu, pec = self.element_materials(omega)
+            pec = np.asarray(pec, dtype=bool)
+            mu = np.ones(len(pec), dtype=np.complex128)
+            mu[~pec] = 1.0 / np.asarray(inverse_mu)[~pec]
+            index = element_index(np.moveaxis(np.asarray(eps), 1, 0), mu, pec)
+            shell = resolved_stretch(self.pml, index, omega, self.element_order)
+            if self.shell_issue is None:
+                self.shell_issue = layer_warning(shell, index, omega, self.element_order, SHELL_REMEDY) or ''
+            self._shell = (omega, shell)
+        return self._shell[1]
 
     def pec_elements(self) -> np.ndarray:
         """Bool per element: perfect conductor (frequency independent)."""
@@ -419,6 +453,7 @@ class FEMPhysics3D:
     # ---- assembly ----
     def invalidate(self):
         """Materials changed: the next solve re-assembles (the shown field stays until then)."""
+        self._shell = None
         self.system = None
         self._driven_system = None
 
@@ -506,14 +541,16 @@ class FEMPhysics3D:
             return curl, mass, energy
         parts = [(window, window_blocks)]
         if in_pml.any():
+            shell = self.shell_at(omega)
+
             def stretched_nu(points, elements):
-                return inverse_mu[elements][:, None, None] / self.pml.tensor(points, omega)
+                return inverse_mu[elements][:, None, None] / shell.tensor(points, omega)
 
             def stretched_eps(points, elements):
-                return eps[elements][:, None, :] * self.pml.tensor(points, omega)
+                return eps[elements][:, None, :] * shell.tensor(points, omega)
 
             def stretches(points):
-                return np.stack(self.pml.stretches(points, omega), axis=-1)
+                return np.stack(shell.stretches(points, omega), axis=-1)
 
             def pml_blocks(chunk):
                 _, curl, mass = nedelec_blocks_3d(dofs, stretched_nu, stretched_eps, elements=chunk,

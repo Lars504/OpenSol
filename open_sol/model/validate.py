@@ -103,8 +103,9 @@ def validate(spec, registry=None, mesh_estimate=None, mesh_error=None, memory_bu
 
 
 class KeptBuildChecks:
-    """What the physics' validate says at the later values of a reused sweep build, which is validated at its first
-    value only: cells per wavelength, skin depths and the like at the wavelengths that the live parameters reach."""
+    """What the checks of the physics, their features and material data say at the later values of a reused sweep build,
+    which is validated at its first value only: cells per wavelength, skin depths, library data that hold at another
+    wavelength and the like at the wavelengths that the live parameters reach."""
 
     def __init__(self, spec, registry, live):
         """spec: the model at the first value, live: sweep_reuse.live_parameter_names. Nothing is estimated unless the
@@ -119,28 +120,41 @@ class KeptBuildChecks:
                        for param in physics_type.settings if param.follows_parameters)
                 or any(not value_names(feature.params.get('wavelength')).isdisjoint(live)   # a harmonic_channel
                        for feature in physics.features if feature.enabled))]
-        self._seen = set()
+        self._seen = {}        # level, _issue_key -> (whether a later value than the first had it first, texts)
+        self._later = False
         if self._entries:
             self._validator = _Validator(spec, registry, estimate_model(spec, registry), None, None)
+            self._validator.check_materials()   # finds the painted_materials; the build has logged what it says
             self.warnings(self._validator.vctx.parameters)
 
     def warnings(self, parameters) -> list:
-        """Texts of the warnings at these parameters that no earlier value had; ValueError with the first error."""
-        texts = []
+        """[(text, whether the first value had none like it)] of the warnings at these parameters that differ from those
+        of the values before, if only in their numbers; ValueError with the first error."""
+        texts, reported = [], {}
         for physics, physics_type in self._entries:
             context = replace(self._validator.vctx, parameters=parameters)
             settings = resolve_values(physics_type.settings, physics.settings, parameters)
             with context.on_mesh(self._validator._physics_mesh(physics, physics_type)):
                 issues = list(physics_type.validate(context, physics, settings) or ())
+                issues += unset_value_issues(context, physics, physics_type, settings,
+                                             self._validator.painted_materials, reported)
+                for feature in physics.features:
+                    feature_type = physics_type.feature_type(feature.type)
+                    if feature.enabled and feature_type.validate is not None:
+                        values = resolve_values(feature_type.params, feature.params, parameters)
+                        issues += feature_type.validate(context, physics, feature, values) or ()
             for issue in issues:
-                key = _issue_key(issue)
-                if issue.level == 'info' or key in self._seen:
+                key = issue.level, *_issue_key(issue)
+                if issue.level == 'info':
                     continue
                 text = f'{node_label(issue.path)}: {issue.message}'
-                if issue.level == 'error':
-                    raise ValueError(text)
-                self._seen.add(key)
-                texts.append(text)
+                if issue.level == 'error' and self._later and key not in self._seen:
+                    raise ValueError(text)   # one at the first value is of the estimated mesh: the build took it
+                later, told = self._seen.setdefault(key, (self._later, set()))
+                if text not in told and issue.level == 'warning':
+                    told.add(text)
+                    texts.append((text, later))
+        self._later = True
         return texts
 
 
@@ -1480,25 +1494,25 @@ class _Validator:
                            'all or set the same value)')
             for coupling, _ in writers:
                 self.error(('coupling', coupling.name), message)
-        self._check_shared_index(slot_writers)
+        self._note_unchanged_waves(slot_writers)
 
-    def _check_shared_index(self, slot_writers):
-        """Error where index couplings write one permittivity for two physics on one mesh: they share its arrays, so the
-        second would take the shifted index as its n0 and shift it again."""
-        shared = {}   # (mesh, slot) -> [(target, coupling name)]
+    def _note_unchanged_waves(self, slot_writers):
+        """Info where an index coupling reaches one wave physics of a mesh and not its neighbour: the neighbour keeps
+        the permittivity of its materials (own_permittivity.own_permittivity_arrays)."""
+        from ..coupling.index_terms import index_slots
+        from .own_permittivity import wave_neighbours
+        changed = {}   # target -> names of the couplings that change its permittivity
         for (target, slot), writers in slot_writers.items():
-            mesh = self._physics_mesh(self.physics_by_name[target], self._registered_type(self.physics_by_name[target]))
-            shared.setdefault((mesh, slot), []).extend(
-                (target, coupling.name) for coupling, contribution in writers if contribution == 'index')
-        for (mesh, slot), writers in shared.items():
-            targets = sorted({target for target, _ in writers})
-            if mesh is None or len(targets) < 2:   # None: reported at the physics
-                continue
-            for _, name in writers:
-                self.error(('coupling', name),
-                           f"{_name_list(targets)} share the material values of mesh '{mesh}', so the index change "
-                           f"written to '{slot}' of each would be counted twice: give each wave physics its own mesh "
-                           '(physics mesh)')
+            if slot in index_slots(self._registered_type(self.physics_by_name[target])):
+                changed.setdefault(target, {}).update((coupling.name, None) for coupling, _ in writers)
+        for target, names in changed.items():
+            unchanged = [name for name in wave_neighbours(self.vctx, self.physics_by_name[target])
+                         if name not in changed]
+            if unchanged:
+                self.info(('coupling', next(iter(names))),
+                          f"the index change reaches '{target}' only; the other wave physics on its mesh keep the "
+                          f'permittivity of their materials: {_name_list(unchanged)} (give them such a coupling too '
+                          'where they should see the change)')
 
     def _physics_choices(self, role, coupling_type):
         """'valid <role> physics [of type ...]: names' over the model's physics the coupling type accepts in role."""

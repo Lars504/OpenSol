@@ -417,7 +417,8 @@ Masks and paint order:
 - Every step runs under `_issue_at(path)`, so an exception becomes an Issue at that node, and under
   `ledger.track(owner)` (nesting raises): a new step gets both. Untracked bytes land in 'other (untracked)'.
 - Per-mesh contexts: the first mesh's context holds the others, the shared dict only weak references, so that a closed
-  Session frees them without gc. A new holder of contexts keeps that direction.
+  Session frees them without gc. A new holder of contexts keeps that direction. `for_physics` is the context of a
+  physics (its own one where it keeps its own permittivity, `own_materials`), `context_of_mesh` that of the mesh.
 - A mesh's material arrays are those of `meshing.mesh_material_types`, for the build and the estimate alike.
 - A value of state names or t becomes a DynamicMaterialUpdate, ahead of the time updates and user couplings. CPU code
   that asks "is this property dynamic" calls `definition_helpers.dynamic_material_values` / `material_follows_state`.
@@ -691,8 +692,9 @@ Masks and paint order:
   (mechanics: `follow_load`, `follow_held_values`). Followers keep host data only.
 - `follow_parameters` returns whether the value really follows this sweep.
 - Validation: a physics with a following setting that the sweep reaches has its `validate` called at every value
-  (`_followed_setting_problem`), and the run logs its warnings per value (`validate.KeptBuildChecks`): a validate must
-  be right for other parameters than the built ones. Feature values are not checked against
+  (`_followed_setting_problem`); the run does so too, with the validates of its features and the library data check,
+  and folds what they repeat with other numbers into one line (`validate.KeptBuildChecks`, `repeated_warnings`): a
+  validate must be right for other parameters than the built ones. Feature values are not checked against
   their range per value (materials are): flag only unbounded params, or check the bounds in the setter, whose
   ValueError fails that value.
 - `check` only suggests reuse_build (`reuse_suggestion`); a run never switches it on.

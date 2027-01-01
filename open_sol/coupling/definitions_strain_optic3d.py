@@ -10,6 +10,7 @@ import numpy as np
 
 from ..core.backend import to_host
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH
+from ..core.domain import mesh_domain
 from ..core.mirror import mirror_faces
 from ..core.model_check import model_check_of
 from ..model.definition_helpers import evaluates_to, mesh_kind_of, selected_material_data
@@ -74,10 +75,10 @@ def _photoelastic_cells(ctx, coupling_spec, check) -> tuple:
     material the solid's mesh does not hold (overridden: its cells are left out)."""
     source_ctx = ctx.for_physics(coupling_spec.source)
     target_labels = _material_labels(ctx)
-    source_labels = target_labels if source_ctx is ctx else _material_labels(source_ctx)
+    source_labels = target_labels if source_ctx.mesh_name == ctx.mesh_name else _material_labels(source_ctx)
     labels, crystals = _photoelastic_labels(ctx)
     cells = np.flatnonzero(np.isin(target_labels, labels))
-    source = map_cells(source_ctx.domain, source_labels, ctx.domain, target_labels, cells)
+    source = map_cells(mesh_domain(source_ctx.domain), source_labels, mesh_domain(ctx.domain), target_labels, cells)
     missing = source < 0
     if missing.any():
         names = [ctx.material_regions[label - 1].name for label in np.unique(target_labels[cells[missing]])]
