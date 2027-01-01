@@ -86,6 +86,8 @@ from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_b
 from .piezoresistive import OPTIONAL_PIEZORESISTIVE_SCHEMA, RESISTIVITY_CHANGE_SLOT
 from .photovoltaic import IMPRESSED_CURRENT_FEATURE, LIGHT_INTENSITY_FEATURE, OPTIONAL_LIGHT_SCHEMA
 from .pyroelectric import OPTIONAL_PYROELECTRIC_SCHEMA, TEMPERATURE_CHANGE_FEATURE
+from .definition_space_charge import hand_material_parts, space_charge_features
+from .renderer import SPACE_CHARGE_FIELD_INFOS
 from .solver import CURRENTS_POCKELS_SCHEMA, OPTIONAL_SEEBECK_SCHEMA, SEEBECK_ARRAY, SEEBECK_COUPLING, SEEBECK_SLOT
 
 CURRENTS_TRANSIENT_TYPE_NAME = 'electric_currents_transient'   # = selftests_transient.CURRENTS_TRANSIENT_TYPE_NAME
@@ -551,6 +553,7 @@ def _create(ctx, physics_spec, values):
     apply_periodic_conditions(ctx, physics_spec, solver)
     apply_contact_layers(ctx, physics_spec, solver, 'transient')
     apply_pole_tables(ctx, solver)
+    hand_material_parts(ctx, physics_spec, solver)
     if fit is not None and any(fitted_pole_count(fit, region.properties, ctx.parameters) != (0, 0)
                                for region in ctx.material_regions):
         for message, consequence in fit_refusals(fit, _sources(ctx.spec, physics_spec), duration):   # as the validation
@@ -1194,6 +1197,7 @@ _FEATURES = (
     TRANSIENT_FORCE_FEATURE,   # force_calculation per step (forces.py)
     TRANSIENT_BREAKDOWN_FEATURE,   # breakdown_integral per step, the worst kept (breakdown_time.py)
     symmetry_feature(_SETTINGS, MIRRORED_SOURCES),   # mirror planes (MirrorHost)
+    *space_charge_features('transient'),   # free charge: table, curve along a boundary (definition_space_charge)
 )
 
 ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
@@ -1222,7 +1226,8 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
                               **OPTIONAL_LIGHT_SCHEMA, **CURRENTS_POCKELS_SCHEMA},
     source_slots=_SOURCE_SLOTS,
     state_fields=tuple(CURRENTS_TRANSIENT_FIELD_INFOS.values()),
-    output_fields=tuple({**CURRENTS_TRANSIENT_FIELD_INFOS, **CURRENTS_TRANSIENT_3D_FIELD_INFOS}.values()),
+    output_fields=tuple({**CURRENTS_TRANSIENT_FIELD_INFOS, **CURRENTS_TRANSIENT_3D_FIELD_INFOS,
+                         **SPACE_CHARGE_FIELD_INFOS}.values()),
     supported_studies=(TIME_DEPENDENT_STUDY,),
     default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 1e-4}},
     uses_dispersion=False,   # the builder's em pole tables (family 'em'); the material tables: apply_pole_tables

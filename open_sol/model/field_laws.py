@@ -15,8 +15,9 @@ from .schema import FREE_MESH_KINDS, known_physics, state_field_names
 FIELD_MAGNITUDE = 'E_abs'         # state field |E| of the potential types, and the law expression's name of it
 _PLANE_COMPONENTS = ('E_x', 'E_y')
 TRANSIENT_TYPE, HARMONIC_TYPE = 'electric_currents_transient', 'electric_currents_ac'
+STATIC_TYPE = 'electric_currents'
 # physics type -> its isotropic properties that can be field laws (HARMONIC_TYPE eps_dc: always with a reason)
-LAW_PROPERTIES = {'electric_currents': ('sigma_dc',), 'electrostatics': ('eps_dc',),
+LAW_PROPERTIES = {STATIC_TYPE: ('sigma_dc',), 'electrostatics': ('eps_dc',),
                   TRANSIENT_TYPE: ('sigma_dc', 'eps_dc'), HARMONIC_TYPE: ('sigma_dc', 'eps_dc')}
 _PROPERTY_NAMES = tuple(dict.fromkeys(name for names in LAW_PROPERTIES.values() for name in names))
 # time-dependent types: values that turn the law's coefficient (or a part of it) into a relaxation term
@@ -100,6 +101,7 @@ def _law_of(spec, registry, material, property_name, physics_spec, own, read) ->
 
 def _loop_reason(spec, registry, material, property_name, physics_spec) -> str:
     """Why the physics cannot solve an |E| law of property_name itself ('' = it can)."""
+    from ..physics.potential.definition_space_charge import reads_permittivity
     from ..physics.potential.hall import AMR_FEATURE, HALL_FEATURE
     from ..physics.potential.mhd import EMF_COUPLING
     from ..physics.potential.piezoresistive import PIEZORESISTIVE_COUPLING
@@ -115,7 +117,8 @@ def _loop_reason(spec, registry, material, property_name, physics_spec) -> str:
         return f'the material also sets {", ".join(components)} (an anisotropic law)'
     readers = [other.name for other, physics_type in known_physics(spec, registry)
                if other.name != physics_spec.name
-               and any(param.name == property_name for param in physics_type.material_properties)]
+               and any(param.name == property_name for param in physics_type.material_properties)
+               and (property_name != 'eps_dc' or reads_permittivity(other, STATIC_TYPE))]
     if readers:
         return f'{", ".join(readers)} reads {property_name} too'
     if has_infinite_elements(physics_spec):
