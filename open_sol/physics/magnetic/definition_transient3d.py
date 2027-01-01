@@ -65,7 +65,7 @@ from .definition_transient_surfaces import (IMPEDANCE_FEATURE, IMPEDANCE_FIT_PAR
                                             surface_scalar_names, surface_warnings)
 from .surface_impedance_fit import DEFAULT_POLES
 from .definition_unset import TRANSIENT_UNSET_VALUES
-from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
+from .definition_waveforms import feature_harmonics, waveform_from_values, waveform_issues, waveform_params
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
 from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_3D, has_infinite_elements
@@ -519,7 +519,7 @@ def _enabled(physics_spec, feature_type):
     return [feature for feature in physics_spec.features if feature.enabled and feature.type == feature_type]
 
 
-def _highest_frequency(params):
+def _highest_frequency(params, parameters):
     """Highest frequency [Hz] of a literal periodic waveform (sine: frequency; sum_of_sines: frequency x the largest
     order with a nonzero amplitude), None otherwise."""
     kind = params.get('waveform', 'sine')
@@ -529,13 +529,13 @@ def _highest_frequency(params):
     if kind == 'sine':
         return float(frequency)
     try:
-        orders = [order for order, amplitude, _ in parse_harmonics(params.get('harmonics', '1 1 0')) if amplitude]
+        orders = [order for order, amplitude, _ in feature_harmonics(params, parameters) if amplitude]
     except ValueError:   # reported by waveform_issues
         return None
     return float(frequency) * max(orders) if orders else None
 
 
-def _drive_issues(physics_spec, settings_values, path, steps):
+def _drive_issues(physics_spec, settings_values, path, steps, parameters):
     """More than one harmonic_analysis (error); with `steps` (a study that steps in time) a periodic drive with fewer
     than MIN_STEPS_PER_PERIOD steps per period of its highest order (warning)."""
     issues = []
@@ -548,7 +548,7 @@ def _drive_issues(physics_spec, settings_values, path, steps):
             params = feature.params if isinstance(feature.params, dict) else {}
             if not feature.enabled or feature.type not in _DRIVE_FEATURES or params.get('drive') == 'circuit':
                 continue
-            frequency = _highest_frequency(params)
+            frequency = _highest_frequency(params, parameters)
             if frequency is not None and time_step * frequency > 1.0 / MIN_STEPS_PER_PERIOD:
                 issues.append(Issue('warning', path, f"feature '{feature.name}': {1.0 / (time_step * frequency):.3g} "
                                                      f'steps per period of its {frequency:g} Hz (highest) component '
@@ -618,7 +618,7 @@ def _validate_transient_3d(vctx, physics_spec, settings_values):
     issues.extend(curie_issues(vctx, physics_spec))
     issues.extend(face_conflicts(vctx, physics_spec, _FACE_FEATURES, path))
     periodic_study = is_periodic_study(vctx.spec)
-    issues.extend(_drive_issues(physics_spec, settings_values, path, not periodic_study))
+    issues.extend(_drive_issues(physics_spec, settings_values, path, not periodic_study, vctx.parameters))
     if periodic_study:
         issues.extend(periodic_issues_3d(vctx, physics_spec, settings_values, _drive_waveforms(vctx, physics_spec),
                                          reports_model_checks(vctx, physics_spec, MAGNETIC_TRANSIENT_3D_TYPE_NAME)))
@@ -1569,7 +1569,8 @@ def _time_estimate(settings_values, mesh, context):
                                    'corner or switching',), dt_limit=time_step)))
         return estimate
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
-                                              context.count('duration'), context.count('step_duration'))
+                                              context.count('duration'), context.count('step_duration'),
+                                              context.parameters)
     return te.combine((estimate, te.TimeEstimate((() if substeps is None else (substeps,)), not_estimated=unpriced,
                                                  dt_limit=time_step)))
 

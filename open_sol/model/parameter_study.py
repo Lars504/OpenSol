@@ -376,7 +376,7 @@ class _Resolver:
 
     def _corner_row(self, index, corner, names, marginals, taken):
         """Values of one named corner (parameters it does not name: nominal), None after recording an error."""
-        if not isinstance(corner, CornerSpec) or not isinstance(corner.values, dict) or not corner.values:
+        if not isinstance(corner, CornerSpec) or not isinstance(corner.values, dict):
             self.errors.append(f'corner {index + 1} must be an object with a name and values {{parameter: value}}')
             return None
         where = f'corner {corner.name!r}'

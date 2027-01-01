@@ -14,6 +14,7 @@ from ...core.circuit import FieldCircuit
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.model_check import reported_elsewhere
+from ...model.braced_text import with_numbers
 from ...model.definition_helpers import build_refusal_issues, enabled_feature_entities, study_duration
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, FeatureType, Issue, Param, feature_path
 from ..circuit_feature import ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE
@@ -57,7 +58,8 @@ def rotor_motion_params(visible_if, iterations_help) -> tuple:
         Param('damping', 'float', 0.0, label='Viscous damping', unit='N m s', min=0.0, visible_if=visible_if,
               help='b of the friction torque b omega (per radian per second), whole machine.',
               tip='Friction torque per unit speed; 0 for none.'),
-        Param('load_torque', 'str', '0', label='Load torque', unit='N m', visible_if=visible_if,
+        Param('load_torque', 'str', '0', parameter_text='expression', label='Load torque', unit='N m',
+              visible_if=visible_if,
               help='Expression of the parameters, t [s], omega [rad/s] and theta [rad]; > 0 opposes positive rotation '
                    'about +axis (a brake or driven load), e.g. 0.5 + 1e-3 * omega (fan: c * omega * abs(omega)); whole '
                    'machine.',
@@ -89,7 +91,8 @@ def mover_motion_params(visible_if) -> tuple:
         Param('linear_damping', 'float', 0.0, label='Viscous damping (translation)', unit='N s/m', min=0.0,
               visible_if=visible_if, help="motion 'translation': b of the friction force b v, whole machine.",
               tip='Friction force per unit speed of a sliding conductor; 0 for none.'),
-        Param('load_force', 'str', '0', label='Load force (translation)', unit='N', visible_if=visible_if,
+        Param('load_force', 'str', '0', parameter_text='expression', label='Load force (translation)', unit='N',
+              visible_if=visible_if,
               help="motion 'translation': expression of the parameters, t [s], v [m/s] and x [m] (the way travelled); "
                    '> 0 opposes motion along +direction, e.g. 5 + 2 * v or a spring 1e3 * x; whole machine.',
               tip='Force the load takes from a sliding conductor; may depend on time t, speed v and the way travelled '
@@ -320,7 +323,8 @@ def circuit_issues(vctx, path, physics_spec, settings, dynamic, speed, time_step
                                            f'{reason}; switch it off and choose time_step for the circuit'))
     params = circuit.params if isinstance(circuit.params, dict) else {}
     try:   # (without a netlist: the default one, no corners; one that does not parse is its own feature's error)
-        coupled = FieldCircuit(params['netlist'], f"external_circuit '{circuit.name}'", reported_elsewhere())
+        coupled = FieldCircuit(with_numbers(params['netlist'], 'netlist', vctx.parameters),
+                               f"external_circuit '{circuit.name}'", reported_elsewhere())
     except (KeyError, ValueError):
         return issues
     controlled = [element.name for element in coupled.netlist.elements

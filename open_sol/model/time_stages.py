@@ -40,17 +40,18 @@ def _totals(rows) -> dict:
 STAGES_PARAM = Param(
     STAGES, 'table', None, label='Stages', optional=True, min=0.0, derives=_totals,
     columns=(('duration', 's'), ('output_interval', 's'), ('time_step', 's')),
-    help='Rows [duration, output_interval, time_step], run one after the other as one run (one clock, one state): e.g. '
-         '[[345600, 3600, 3600], [120, 30, 30], [7200, 3600, 3600]] = 96 h in 1 h steps, 2 min in 30 s steps, 2 h in '
-         '1 h steps. Replaces duration, output_interval and n_snapshots (the duration is the sum). time_step: the '
-         'largest step of the stage, 0 = as set in the physics; with several physics the time_step of each scales by '
-         'the same factor, the shortest becoming this value; physics with adaptive steps take it as their longest '
-         'step. Every stage is divided into whole steps (and whole windows of `every` ticks), so it ends exactly; '
-         'corners of waveforms inside a step are met as in any run. output_interval counts from the start of the '
-         'stage; 0 = only its end. The start and the end of every stage are always stored. A matrix factored per '
-         'step length is kept within a stage. Checks that judge the time_step of a physics judge its setting, not the '
-         'stages. Types with a fixed step (em_fdtd_*, elastic_waves, lattice-Boltzmann and compressible flow, '
-         'superfluid films) and 3D sliding interfaces take stages with time_step 0 only.',
+    help='Time steps of different length. Rows [duration, output_interval, time_step], run one after the other as '
+         'one run (one clock, one state): e.g. [[345600, 3600, 3600], [120, 30, 30], [7200, 3600, 3600]] = 96 h in 1'
+         ' h steps, 2 min in 30 s steps, 2 h in 1 h steps. Replaces duration, output_interval and n_snapshots (the '
+         'duration is the sum). time_step: the largest step of the stage, 0 = as set in the physics; with several '
+         'physics the time_step of each scales by the same factor, the shortest becoming this value; physics with '
+         'adaptive steps take it as their longest step. Every stage is divided into whole steps (and whole windows '
+         'of `every` ticks), so it ends exactly; corners of waveforms inside a step are met as in any run. '
+         'output_interval counts from the start of the stage; 0 = only its end. The start and the end of every stage'
+         ' are always stored. A matrix factored per step length is kept within a stage. Checks that judge the '
+         'time_step of a physics judge its setting, not the stages. Types with a fixed step (em_fdtd_*, '
+         'elastic_waves, lattice-Boltzmann and compressible flow, superfluid films) and 3D sliding interfaces take '
+         'stages with time_step 0 only.',
     tip='Parts of the run with their own time steps, one line each: duration, time between stored snapshots, time '
         'step.\n\nExample: 345600, 3600, 3600 for 96 hours in steps of an hour, then 120, 30, 30 for two minutes in '
         'steps of 30 s.\n\n'

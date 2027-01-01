@@ -50,7 +50,10 @@ PURPOSES = {phrase: 'spec.ParameterStudySpec' for phrase in (
     'uncertainty quantification', 'statistics', 'statistical analysis', 'error bars', 'variability',
     'manufacturing tolerance', 'fabrication variation', 'manufacturing variation', 'process variation',
     'monte carlo', 'monte carlo analysis', 'yield', 'yield analysis', 'process corners', 'corner analysis',
-    'worst case', 'random samples', 'sampling')}
+    'worst case', 'random samples', 'sampling', 'sweep two parameters', 'sweep several parameters',
+    'parameter grid')}
+PURPOSES |= dict.fromkeys(('report page', 'result page', 'web page of results', 'html report'),
+                          'results.command_line.run')   # run MODEL.json --html
 # Weight of an entry with Entry.subjects in a search that names none of them, and its highest score over the best other
 # hit: with the bonus of _search for a sentence (up to 1.5) it stays behind that one.
 _OFF_SUBJECT, _OFF_SUBJECT_TOP = 0.3, 0.6
@@ -217,7 +220,8 @@ def _add_part(found, render, section, key, name, topic, kind, label, text, data,
 def chapter_notes(topic, section):
     """{heading: lines} of the notes of a chapter."""
     if topic == 'expressions':
-        return {'Syntax': section['syntax'], 'Names': section['availability']}
+        return {'Syntax': section['syntax'], 'Names': section['availability'],
+                'Parameters in waveforms': section['text_parameters']}
     notes = section['notes']
     return notes if isinstance(notes, dict) else {f'{topic.capitalize()} notes': notes}
 
@@ -512,7 +516,8 @@ def _look_up_model(query, registry, brief=False, index=None, search=False):
     hits = _search(index, stems)
     purpose = None if is_name else _purpose_entry(index, asked)
     if purpose is not None:
-        hits = [(purpose, first_sentence(purpose.text)), *(hit for hit in hits if hit[0] is not purpose)]
+        told = dict(hits).get(purpose) or first_sentence(purpose.text)
+        hits = [(purpose, told), *(hit for hit in hits if hit[0] is not purpose)]
         notes, is_guess = [note for note in notes if not is_guess], False   # none of its words is mistyped
     if is_name or is_guess or not hits:
         return _refuse(index, query, query, stems, hits, notes, registry)
@@ -1037,6 +1042,13 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('tolerance analysis', 'search', 'spec.ParameterStudySpec'), ('yield', 'search', 'spec.ParameterStudySpec'),
     ('fabrication errors', 'search', 'spec.ParameterStudySpec'), ('statistics', 'search', 'spec.ParameterStudySpec'),
     ('uncertainty', 'search', 'spec.ParameterStudySpec'), ('corners', 'names', 'spec.ParameterStudySpec.corners'),
+    ('named cases', 'search', 'spec.ParameterStudySpec'),
+    ('compare designs', 'search', 'spec.ParameterStudySpec.corners'),
+    ('several parameters at once', 'search', 'spec.ParameterStudySpec'),
+    ('pass or fail limit', 'search', 'spec.ParameterStudySpec.limits'),
+    ('steps of different length', 'search', 'time_dependent.stages'),
+    ('report page', 'search', 'results.command_line.run'),
+    ('parameters in a waveform', 'search', 'expressions.parameters_in_waveforms'),
     ('materials.lorentz', 'entry', 'materials.lorentz'), ('nk_fit', 'entry', 'materials.nk_fit'),
     ('heat.convection no_such_name', 'topics', 'heat.convection'),
     ('second harmonic ring', 'search', 'goals.nonlinear_optics.shg_ring'),
@@ -1061,7 +1073,8 @@ def lookup_problems(registry) -> list:
     """What selftest api_reference_current finds wrong here: a look-up of _CHECKED_LOOKUPS that misses its topic, a
     SYNONYMS word the reference has by now, an equivalent it lacks, a word of SENSES it lacks (example models left out
     of all three), a sentence cut at a dot inside it, a Python tool not found."""
-    from .describe_tools import tool_problems   # it builds on this module
+    from .describe_brief import WISHES          # they build on this module
+    from .describe_tools import tool_problems
     entries = _entries(reference_text._checked_reference(registry, _SECTIONS))
     index = _Index([entry for entry in entries if entry.kind != 'example'])
     problems = [f'SYNONYMS: the texts have {word!r} now, delete it' for word in SYNONYMS
@@ -1073,6 +1086,9 @@ def lookup_problems(registry) -> list:
                  if _stem(word) not in index.by_stem]
     if (shown := first_sentence(f'{_CHECKED_SENTENCE} More text.')) != _CHECKED_SENTENCE:
         problems.append(f'first sentence cut: {shown!r}')
+    topics = {entry.topic for entry in entries}
+    problems += [f'the list of describe names {topic}, which is no topic' for _, _, topic in WISHES
+                 if topic not in topics]
     for query, answer, topic in _CHECKED_LOOKUPS:
         try:
             record, _ = look_up(query, registry, index=index)

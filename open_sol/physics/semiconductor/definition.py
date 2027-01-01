@@ -1229,7 +1229,8 @@ def _ramp_steps(settings_values, context):
     """Continuation steps of a cold solve: the largest |voltage| of the enabled contacts / gates over max_bias_step
     (generation alone ramps in one step); None when a voltage does not resolve to a number. With an external circuit
     its largest DC source voltage stands for the driven ones (a guess)."""
-    largest = largest_source_voltage(context.physics_spec) if driven_terminals(context.physics_spec) else 0.0
+    largest = (largest_source_voltage(context.physics_spec, context.parameters)
+               if driven_terminals(context.physics_spec) else 0.0)
     for feature in context.physics_spec.features:
         if not (feature.enabled and feature.type in _HELD_FEATURES):
             continue
@@ -1443,7 +1444,8 @@ def _time_estimate(settings_values, mesh, context):
     estimate = te.combine(parts)
     if ports and transient:   # the steps the corners of the circuit's sources add
         substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
-                                                  context.count('duration'), context.count('step_duration'))
+                                                  context.count('duration'), context.count('step_duration'),
+                                                  context.parameters)
         estimate = te.combine((estimate, te.TimeEstimate(() if substeps is None else (substeps,),
                                                          not_estimated=unpriced),
                                transient_dt_limit(settings_values)))

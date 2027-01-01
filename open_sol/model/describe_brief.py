@@ -37,6 +37,31 @@ def _size(n_chars):
     return f'{max(1, round(n_chars / 1000))} kB'
 
 
+# What to begin with, then wishes that one would otherwise write a script for -> the part of the model file (or the
+# command) that does it, with the words for describe
+BEGIN = (
+    '1. describe examples WORDS: a model near yours; copy the file and change the copy.',
+    '2. python -m open_sol check MODEL.json: errors, sizes and time, before anything runs.',
+    '3. python -m open_sol run MODEL.json --html: results, and a web page of them.',
+    '4. python -m open_sol show MODEL_out: the results again; show MODEL.json: the outline of a model.')
+WISHES = (
+    ('one parameter over a range, or the peak of a curve over it', 'study.sweep', 'spec.SweepSpec'),
+    ('several parameters at once, or named cases to compare; tolerances', 'study.parameter_study',
+     'spec.ParameterStudySpec'),
+    ('pass or fail limits', 'study.parameter_study.limits', 'spec.ResultLimitSpec'),
+    ('time steps of different length', 'study.settings.stages', 'time_dependent.stages'),
+    ('a switching time or a level of a waveform as a parameter', '"PWL(0 0 {t_on} 1)"',
+     'expressions.parameters_in_waveforms'),
+    ('a number out of the fields, its peak over the whole run', 'derived_values, over_time', 'spec.DerivedValueSpec'),
+    ('a check against a formula or measured values', 'reference, tolerance; analytic_curves',
+     'spec.AnalyticCurveSpec'),
+    ('a curve computed from results', 'derived_curves', 'spec.DerivedCurveSpec'),
+    ('the best design', 'study type optimization', 'optimization'),
+    ('parameters fitted to measured values', 'study.estimation', 'spec.EstimationSpec'),
+    ('an interactive page with menus and sliders', 'app, then python -m open_sol app MODEL.json --html',
+     'spec.AppSpec'))
+
+
 def _overview_blocks(registry):
     reference = reference_text._checked_reference(registry, {'shared_features', 'physics_types', 'coupling_types',
                                                              'study_types'})
@@ -49,6 +74,9 @@ def _overview_blocks(registry):
     blocks = [['# open_sol topics'],
               ['One line per topic; describe <topic> gives its text (a long one: its parts, --full: all), describe '
                '<physics>.<feature>[.<parameter>] one part, describe WORDS searches all of it.'],
+              ['## Begin'], list(BEGIN),
+              ['## I want ... / use ... (describe ...)'],
+              [f'- {wish}: {means} ({topic})' for wish, means, topic in WISHES],
               ['## Chapters'], [f'- `{topic}` - {text}' for topic, text in chapters.items()]]
     for section, title in (('physics_types', 'Physics types'), ('coupling_types', 'Coupling types'),
                            ('study_types', 'Study types'), ('shared_features', 'Features of every physics type')):
