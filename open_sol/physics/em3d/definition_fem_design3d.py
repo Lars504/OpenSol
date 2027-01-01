@@ -13,7 +13,7 @@ from ...model.definition_helpers import element_order
 from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path,
                              resolve_values)
 from ..em.definition_common import object_result, single_object
-from ..em.definition_design import _PARAMS as _PLANAR_DESIGN_PARAMS
+from ..em.definition_design import _PARAMS as _PLANAR_DESIGN_PARAMS, painted_loss_issues
 from .fem_adjoint3d import (INTENSITY_COMPONENTS, OBJECTIVE_QUANTITIES_3D, FieldIntensityObjective3D,
                             PortPowerObjective3D, objective_result_3d)
 
@@ -173,7 +173,7 @@ def _validate_design_region(vctx, physics_spec, feature_spec, values):
     if values.get('eps_min') == values.get('eps_max'):
         issues.append(Issue('warning', path, f"eps_min equals eps_max ({values.get('eps_min')!r}): the density does "
                                              'not change the permittivity, so there is nothing to optimise'))
-    return issues
+    return issues + painted_loss_issues(vctx, physics_spec, feature_spec, values, follows=False)
 
 
 def _apply_design_region(ctx, solver, feature_spec, values, selection):

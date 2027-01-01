@@ -2,7 +2,7 @@
 term of the objective J whose gradient the output field eps_sensitivity shows (adjoint.py)."""
 from dataclasses import replace
 
-from ...core.design_density import DESIGN_FEATURE_TYPES
+from ...core.design_density import DESIGN_FEATURE_TYPES, POLING_FEATURE
 from ...model.schema import OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path
 from .adjoint import OBJECTIVE_QUANTITIES, objective_result
 from .definition_common import MODE_NUMBER_TIP_START, SPAN_CELLS, mode_line, mode_number_param, object_result
@@ -38,8 +38,9 @@ _DESCRIPTION = (
     'integral of eps_sensitivity d eps over R. em_fdfd_hz: the sum of the eps_xx and eps_yy terms (eps_xy fixed), plus '
     'eps_xy_sensitivity = dJ/d eps_xy per unit area (0 where the solve drops eps_xy: PEC cells, the outer two rows of '
     'a wall or mirror face). Line source calibrations and port / monitor modes are held fixed, so the gradient is '
-    'exact only off every line source, port and mode monitor line and the cells past their hi faces; sigma_e, poles '
-    'and mu_r are not differentiated. An optimization study maximises J, summed over every physics, over the '
+    'exact only off every line source, port and mode monitor line and the cells past their hi faces. sigma_e counts '
+    'in a design_region with sigma_e_min / sigma_e_max; poles and mu_r are not differentiated. An '
+    'optimization study maximises J, summed over every physics, over the '
     "design_region densities and shape_region parameters. Result 'xy' versus vacuum wavelength: series value (the "
     'quantity, W/m) and weighted (weight * value); extras frequency, wavelength, quantity, weight. Keep the line off '
     f'a TFSF outline and a mode_source interface face. The line covers {SPAN_CELLS}.')
@@ -48,12 +49,12 @@ _SUMMARY = ('Marks a power measurement on a line as a goal, so the solver also m
 
 
 def _undesigned_objective_issues(vctx, physics_spec, feature_spec):
-    """Optimization study: warning when no enabled design / shape region of an em_fdfd type of this physics'
-    polarisation exists, since no design then writes the permittivity it reads (ez eps_r, hz eps_xx / eps_yy): a
-    constant J term."""
+    """Optimization study: warning when no enabled design region (density, shape, poling) of an em_fdfd type of this
+    physics' polarisation exists, since no design then writes the permittivity it reads (ez eps_r, hz eps_xx / eps_yy):
+    a constant J term."""
     if vctx.study_type != OPTIMIZATION_STUDY:
         return []
-    if any(feature.enabled and feature.type in DESIGN_FEATURE_TYPES
+    if any(feature.enabled and feature.type in (*DESIGN_FEATURE_TYPES, POLING_FEATURE)
            for physics in vctx.spec.physics if physics.type == physics_spec.type for feature in physics.features):
         return []
     return [Issue('warning', feature_path(physics_spec, feature_spec),
@@ -90,4 +91,5 @@ def adjoint_objective_feature(polarization):
                        object_kinds=('line',), max_entities=1, result_kind='xy', description=_DESCRIPTION,
                        summary=_SUMMARY, apply=_apply_objective, result=object_result(objective_result),
                        validate=_make_validate(polarization),
-                       memory_estimate=adjoint_objective_memory_estimate(polarization))
+                       memory_estimate=adjoint_objective_memory_estimate(polarization),
+                       memory_estimate_context=True)

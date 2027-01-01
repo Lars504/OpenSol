@@ -33,7 +33,7 @@ from ..model.schema import Issue, get_registry, node_label, solver_backend, with
 from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
                            RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, cells_text,
                            checked_timing_runs, distinct_errors, field_meshes, not_solved_text, release_session,
-                           run_study, tell_result_warnings)
+                           run_convergence, run_study, tell_result_warnings)
 from .common import (_apply_backend, _as_spec, _dft_intensity_stack, _dft_max_intensity, _error_text,
                      _host_field_record, _issue_record, _log_line, _model_file, apply_parameters)
 from .field_pictures import beside_texts, picture_record, run_pictures, shown_cuts
@@ -525,21 +525,16 @@ def _sweep_failure_text(sweep):
 
 
 def _unconverged_text(study_summary):
-    """'fixed point did not converge ...' note of a finished study (sweep: the unconverged values) and the message of
-    unconverged mesh refinement levels (S7.7 'convergence'), else ''."""
+    """'... did not converge ...' note of a finished study (study.run_convergence; sweep: the unconverged values) and
+    the message of unconverged mesh refinement levels (S7.7 'convergence'), else ''."""
     sweep = study_summary.get('sweep')
     if sweep is not None:
         unconverged = [value for value, converged in zip(sweep['values'], sweep['converged']) if converged is False]
         if not unconverged:
             return ''
-        return (f"fixed point did not converge for {len(unconverged)}/{len(sweep['values'])} sweep values "
+        return (f"the iteration did not converge for {len(unconverged)}/{len(sweep['values'])} sweep values "
                 f"({sweep['parameter']} = {', '.join(f'{float(value):g}' for value in unconverged)}; sweep.converged)")
-    notes = []
-    fixed_point = study_summary.get('fixed_point')
-    if fixed_point is not None and not fixed_point['converged']:
-        notes.append(f"fixed point did not converge in {fixed_point['iterations']} iterations (relative change "
-                     f"{fixed_point['relative_change']:.2e} > tolerance {fixed_point['tolerance']:.2e}); results not "
-                     'converged')
+    notes = [f'{text}; results not converged' for text in run_convergence(study_summary)[1]]
     convergence = study_summary.get('convergence')
     if isinstance(convergence, dict) and not convergence.get('converged'):
         notes.append(f"mesh refinement: {convergence.get('message')}")

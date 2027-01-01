@@ -916,9 +916,9 @@ _SAMPLING_BYTES_PER_PIXEL, _SAMPLING_BYTES_PER_ELEMENT = 250, 500
 
 def shown_field_items(context, mesh, order, n_states) -> list:
     """Host (label, bytes) items of the fields of one physics on a triangle mesh that a run keeps for its report and
-    snapshots: per output field (all, or its StudySpec.stored_fields) the float32 raster and node values, once for the
-    report and per stored state (n_states; the study keeps SNAPSHOT_BYTE_LIMIT + the last one), and the sampling of one
-    raster. context: a MemoryContext; order: of the nodal fields."""
+    snapshots: per output field (all, or its StudySpec.stored_fields) the float32 raster, node and element values, once
+    for the report and per stored state (n_states; the study keeps SNAPSHOT_BYTE_LIMIT + the last one), and the
+    sampling of one raster. context: a MemoryContext; order: of the nodal fields."""
     study, name = context.spec.study, context.physics_spec.name
     stored = sum(str(key).partition('.')[0] == name for key in study.stored_fields)
     if not study.stored_fields:
@@ -927,11 +927,11 @@ def shown_field_items(context, mesh, order, n_states) -> list:
     low, high = TRIANGLE_FIELD_PIXELS
     elements, nodes = int(mesh.n_elements), int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     raster = min(high, max(low, 4 * elements))
-    report = stored * 4 * (raster + nodes)   # float32
-    state = report if elements <= SNAPSHOT_PIXELS else stored * 4 * (2 * SNAPSHOT_PIXELS + nodes)
-    return [('fields of the stored states (float32 rasters and node values)',
+    report = stored * 4 * (raster + nodes + elements)   # float32
+    state = report if elements <= SNAPSHOT_PIXELS else stored * 4 * (2 * SNAPSHOT_PIXELS + nodes + elements)
+    return [('fields of the stored states (float32 rasters, node and element values)',
              min(n_states * state, SNAPSHOT_BYTE_LIMIT + 2 * state)),
-            ('fields of the report (float32 rasters and node values) and the raster sampling',
+            ('fields of the report (float32 rasters, node and element values) and the raster sampling',
              report + (_SAMPLING_BYTES_PER_PIXEL * raster + _SAMPLING_BYTES_PER_ELEMENT * elements if stored else 0))]
 
 

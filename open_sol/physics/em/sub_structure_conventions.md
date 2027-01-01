@@ -450,6 +450,11 @@ Maps, filters, widenings and polish: its header.
   step of `definition_bloch_bands.band_sweep_steps` (selftest `solve_flow_teaching`).
 
 ### Adjoint, design regions (`adjoint`, `core/design_density`)
+- A design_region with sigma_e_min / sigma_e_max varies sigma_e with eps (`DesignRegion.loss`): the region sets
+  `materials.loss_designed`, the 2D FDFD adjoints then add `cell_gradients['sigma_e']`, and
+  `DesignRegion.gather_gradient` chains both (never sum `cell_gradients` by hand). Other
+  solvers keep the painted loss in every design cell: their design features warn or refuse (`painted_loss_issues`).
+  Poles are never designed.
 - `eps_sensitivity()` is cached until the next `_solve` starts and is zero while a resonance is shown. `solve_adjoint`
   refuses a system reassembled since the last driven solve.
 - Cell gradients stay float64: L-BFGS-B takes differences of them.

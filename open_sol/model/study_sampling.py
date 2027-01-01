@@ -12,7 +12,8 @@ from .schema import refusal_issue, resolve_values
 from .study import (LogEvent, Progress, StudyFailed, _append_derived_row, _build_and_run, _build_takes_every_value,
                     _clamped_fraction, _collect_baseline, _drop_live_results, _emit_study_failed, _fail_sweep_setup,
                     _parity_sectors_requested, _record_failure, _reusable_parameters, _seed_warm_start,
-                    _shortage_record, _warm_start_state, lost_run_text, parameter_set_spec, run_clock, summed_runs)
+                    _shortage_record, _warm_start_state, lost_run_text, parameter_set_spec, run_clock, run_convergence,
+                    summed_runs)
 
 _STAGE = 'Parameter study'
 _TIME_CHECKED_RUNS = 20   # runs whose time check enters the summary (one merged item per run and phase)
@@ -142,10 +143,8 @@ class _ParameterStudy:
 
     # ---- table ----
     def _computed(self, index, summary):
-        fixed_point = summary.get('fixed_point')
-        converged = fixed_point is None or bool(fixed_point['converged'])
-        message = '' if converged else (f"fixed point not converged after {fixed_point['iterations']} iterations "
-                                        f"(relative change {fixed_point['relative_change']:.2e})")
+        unconverged = run_convergence(summary)[1]
+        converged, message = not unconverged, '; '.join(unconverged)
         if message:
             self.emit(LogEvent('warning', f'parameter study, run {index + 1}: {message}; its values are listed but '
                                           'used in no statistic'))

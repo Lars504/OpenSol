@@ -360,8 +360,9 @@ Masks and paint order:
   `tetrahedron_sizing` serve both; `raster_density` pairs with `mesher_size_field`, every gmsh size field
   with `tetrahedron_element_density`, the curved walls gmsh sizes by itself with `gmsh3d.wall_pieces` (from the
   outlines, never the voxels: pins are often thinner than one). Change both.
-- Every size is floored at h_min (default h_max / 100): a finer refinement needs an explicit h_min. The warning sees
-  the base parameter values only, so a model whose sweep shrinks a refinement sets h_min below its smallest value.
+- Every size is floored at h_min (`meshing._smallest_size`): unset it is h_max / 100, or the smallest typed size
+  (refinement, size point, face size) below that; set above a typed size it is an error. Automatic sizes (auto mode, a
+  physics' edge sizes, the curvature rule) lower nothing: below it they stay at the floor, a refinement with a warning.
 - Boundary layers: the estimate adds `boundary_layer_triangles` and the thinnest layer as smallest size. A change of the
   row rule in `triangle_meshing._layered` changes both; `mesh_refinement` scales `first` like every size.
 
@@ -505,7 +506,9 @@ Masks and paint order:
   them; without, the mask is None (not known).
 - `Session.values_at(physics, field, points)` is the public point read on the physics' own mesh.
 - `Session.close()` frees the GPU data without gc and leaves only snapshots, spec, registry and parameters. The
-  Simulation it clears is dead.
+  Simulation it clears is dead: `core.solver_base.drop_attributes` empties its solvers, domains and meshes, because
+  reference cycles would keep their arrays until gc runs. A helper object that holds its solver and belongs to one
+  session alone declares `one_session = True`; objects without it are left whole (results may share them).
 - Session lifetime: the leak warning of `release_session` compares counters of the whole process, so a Session that
   still lives reads as a leak (api `Results.close` skips the check then).
 - 3D field access: every read takes its planes from `TensorAccess._plane_source` (the renderer's `device_plane`, else

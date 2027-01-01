@@ -289,9 +289,9 @@ class MeshConfig:
         return np.array(cells, dtype=DTYPE)
 
     def cell_spacings(self, npml_sides=None, pml_dx=None, ghost_faces=()):
-        """Full float32 (dx_arr, dy_arr): refined physical cells plus per-side PML padding graded at max_ratio from the
-        window edge cell toward pml_dx (default dx_base); the padding of ghost_faces (mirror ghosts) copies the edge
-        cell's width."""
+        """Full float32 (dx_arr, dy_arr): refined physical cells plus per-side PML padding growing at max_ratio from
+        the window edge cell up to pml_dx (default dx_base; a coarser edge cell: all at its width); the padding of
+        ghost_faces (mirror ghosts) copies the edge cell's width."""
         sides = {side: 0 for side in FACES} if npml_sides is None else npml_sides
         for side in FACES:
             if int(sides[side]) < 0:
@@ -469,12 +469,11 @@ def _rescale_segment(cells, length, snapped_lo, snapped_hi):
 
 
 def _pml_widths_outward(n_cells, edge_cell, pml_cell, max_ratio):
-    """PML cell widths ordered outward from the window: geometric steps of max_ratio from edge_cell, stopping at
-    pml_cell (a ramp longer than the layer leaves its outer cells finer than pml_cell)."""
+    """PML cell widths ordered outward from the window: geometric steps of max_ratio from edge_cell up to pml_cell (a
+    ramp longer than the layer leaves its outer cells finer), never below edge_cell: a coarser window edge (outer
+    grading, custom edges) keeps its width, else the layer would be thinner than n_cells of it."""
     growth = max_ratio ** np.arange(1, n_cells + 1, dtype=np.float64)
-    if pml_cell >= edge_cell:
-        return np.minimum(edge_cell * growth, pml_cell)
-    return np.maximum(edge_cell / growth, pml_cell)
+    return np.minimum(edge_cell * growth, max(pml_cell, edge_cell))
 
 
 def _pad_with_pml(phys_cells, n_lo, n_hi, pml_cell, max_ratio, ghost_lo=False, ghost_hi=False):

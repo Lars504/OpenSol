@@ -14,14 +14,14 @@ from ...core.domain import containing_cell
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      MemoryEstimate)
 from ...core.shape_map import shape_region_result
-from ...model.definition_helpers import optimization_evaluations, plain_number, selected_material_data
+from ...model.definition_helpers import optimization_evaluations, plain_number
 from ...model.definition_shape import (SHAPE_DESCRIPTION, SHAPE_PARAMS, SHAPE_REGION, SHAPE_SUMMARY, model_reach,
                                        shape_outline, validate_shape)
 from ...model.geometry import expand_entities
 from ...model.schema import (OPTIMIZATION_STUDY, PORT_SWEEP_STUDY, FeatureType, Issue, Param, feature_path,
                              subpixel_smoothing_physics)
 from ..em.definition_common import _monitor_wavelengths, _q_accum_referenced, object_result
-from ..em.definition_design import _PARAMS as _PLANAR_DESIGN_PARAMS
+from ..em.definition_design import _PARAMS as _PLANAR_DESIGN_PARAMS, design_object_materials
 from ..em.definition_sparameters import _feature_values
 from ..em.monitors import box_dft_batch_bytes
 from ..em.materials import loss_is_stepped
@@ -232,22 +232,6 @@ def _placement_issues(vctx, physics_spec, feature_spec, path, names) -> list:
                                                    'held fixed by the gradient, so keep the design at least one cell '
                                                    f'away along {AXES[axis]}'))
     return issues
-
-
-def design_object_materials(vctx, names):
-    """(name, material, its properties, its dispersion) of the last material drawn on each named object (those without
-    one left out)."""
-    for name in names:
-        owner = None
-        for material, properties, dispersion in selected_material_data(vctx.spec):
-            try:
-                entities = expand_entities(vctx.spec, material.selection)
-            except (ValueError, KeyError, TypeError):   # reported at the material
-                continue
-            if name in entities or 'all' in entities:
-                owner = material, properties, dispersion
-        if owner is not None:
-            yield name, *owner
 
 
 def _material_issues(vctx, path, names) -> list:

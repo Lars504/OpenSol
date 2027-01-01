@@ -1592,9 +1592,9 @@ class _Validator:
                             f'side / {PHYSICS_OBJECT_DIVISOR:g} (set wavelength_min for the wavelength rule)')
 
     def _check_element_floor(self, path, mesh_spec, mesh):
-        """Warning when an object's element size (its refinements, automatic ones included in auto mode) is below
-        h_min: the triangle mesher, gmsh and the swept in-plane mesher floor sizes at h_min silently (builtin
-        tetrahedra do not use h_min)."""
+        """Warning when an automatic element size of an object is below h_min (a typed one lowers an unset h_min, and is
+        an error below a set one: meshing._smallest_size): the triangle mesher, gmsh and the swept in-plane
+        mesher floor sizes at h_min silently (builtin tetrahedra do not use h_min)."""
         if mesh.kind not in FREE_MESH_KINDS:
             return
         sizing = mesh.sizing
@@ -1610,8 +1610,7 @@ class _Validator:
         rule = ('set' if mesh_spec.h_min is not None
                 else f'unset: the maximum element size ({base}, {sizing.h_max:.4g} m) / 100')
         self.warning(path, f"element size of {', '.join(repr(name) for name in sorted(below))} "
-                           f"({min(below.values()):.4g} m, from {'its' if len(below) == 1 else 'their'} refinements"
-                           f"{', automatic ones included' if sizing.auto_rule else ''}) is below the minimum element "
+                           f'({min(below.values()):.4g} m, automatic) is below the minimum element '
                            f'size h_min = {sizing.h_min:.4g} m ({rule}): the elements there stay at h_min and an '
                            f'object smaller than it may get no element at all; set h_min to at most '
                            f'{min(below.values()):.4g} m')
