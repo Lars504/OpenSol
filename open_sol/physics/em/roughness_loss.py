@@ -131,11 +131,12 @@ def _runs(flags):
     return list(zip(edges[::2], edges[1::2]))
 
 
-def wall_faces(mask, edges, centres, widths, window, periodic, walls='vertical', pec=None) -> list:
+def wall_faces(mask, edges, centres, widths, window, periodic, walls='vertical', pec=None,
+               owner='roughness_loss') -> list:
     """WallFaces of the host bool (nx, ny) cell mask inside the physical window (both cells of a face in it) on the
     normals of `walls` (WALL_SETS); full grid edges / centres / widths per axis [m] (Domain coordinates), periodic =
     (x, y). A run touching both ends of a periodic tangential axis wraps (one wall); covering it whole, it spans the
-    period. ValueError for a face next to a pec cell (scattering into metal is not modelled)."""
+    period. ValueError (naming the feature `owner`) for a face next to a pec cell (a wall of metal is not modelled)."""
     if walls not in WALL_SETS:
         raise ValueError(f"walls must be one of {', '.join(WALL_SETS)}, got {walls!r}")
     mask = np.asarray(mask, dtype=bool)
@@ -159,8 +160,8 @@ def wall_faces(mask, edges, centres, widths, window, periodic, walls='vertical',
             if not np.any(differs):
                 continue
             if blocked is not None and np.any(differs & (blocked[low_cell] | blocked[high_cell])):
-                raise ValueError('roughness_loss: a wall of the selected domains borders a pec_domain cell; '
-                                 'scattering into metal is not modelled (select only dielectric interfaces)')
+                raise ValueError(f'{owner}: a wall of the selected domains borders a pec_domain cell; '
+                                 'a wall of metal is not modelled (select only dielectric interfaces)')
             for inner_lo in (True, False):
                 flags = differs & (inside[low_cell] if inner_lo else inside[high_cell])
                 runs = _runs(flags)
@@ -188,10 +189,26 @@ def wall_faces(mask, edges, centres, widths, window, periodic, walls='vertical',
     return result
 
 
-def wall_dipoles(wall, mode, point_materials, periodic, wrap_factors=(1.0, 1.0)):
-    """(dipoles (n, 3) complex [C/m per m of wall displacement]: eps0 l (delta eps_t E_t, delta eps_n / (eps_in eps_out)
-    D_n) in x, y, z, outer eps (n, 3) complex (xx, yy, zz)) of a WallFaces on a CrossSectionMode with its solve's
-    ModePointMaterials (module header)."""
+def _at_wall(values, wall, widths, eps, periodic) -> np.ndarray:
+    """(n,) a field continuous at the wall with a kink there, from its (n_normal, n_tangential) centre values: the
+    linear extrapolation from either side (its next cell of the same eps; else the near value), averaged."""
+    total = np.zeros(wall.cells.size, dtype=np.complex128)
+    for near, step in ((wall.lo, -1), (wall.hi, 1)):
+        beyond = near + step
+        value = values[near, wall.cells]
+        if periodic or 0 <= beyond < len(widths):
+            beyond %= len(widths)
+            slope = (value - values[beyond, wall.cells]) * widths[near] / (widths[near] + widths[beyond])
+            value = value + np.where(eps[near, wall.cells] == eps[beyond, wall.cells], slope, 0.0)
+        total += 0.5 * value
+    return total
+
+
+def wall_fields(wall, mode, point_materials, periodic, wrap_factors=(1.0, 1.0), extrapolated=False) -> tuple:
+    """Complex fields of a CrossSectionMode on the faces of a WallFaces: normal D / eps0 (n,), E along the wall in the
+    cross-section (n,), E_z (n,), and the (n, 3) eps (xx, yy, zz) of the inner and of the outer cells. The last two
+    fields: the mean of the cells on both sides, first order where the field has a kink (E_z, p modes); extrapolated:
+    to the wall from each side (needs Bloch k = 0)."""
     axis = wall.normal_axis
     cells = wall.cells
 
@@ -204,24 +221,32 @@ def wall_dipoles(wall, mode, point_materials, periodic, wrap_factors=(1.0, 1.0))
     normal_d = along(face_eps)[wall.lo, cells] * normal_field
     tangential_centres = to_centres(getattr(mode, tangential_name), 1 - axis, bool(periodic[1 - axis]),
                                     wrap_factors[1 - axis])
-    tangential = 0.5 * (along(tangential_centres)[wall.lo, cells] + along(tangential_centres)[wall.hi, cells])
-    along_z = 0.5 * (along(mode.ez)[wall.lo, cells] + along(mode.ez)[wall.hi, cells])
-    cell_eps = {'xx': point_materials.cell_eps_xx, 'yy': point_materials.cell_eps_yy, 'zz': point_materials.cell_eps_zz}
+    if extrapolated:
+        widths = point_materials.dx_cells if axis == 0 else point_materials.dy_cells
+        tangential, along_z = (_at_wall(along(values), wall, widths, along(point_materials.cell_eps_zz),
+                                        bool(periodic[axis])) for values in (tangential_centres, mode.ez))
+    else:
+        tangential, along_z = (0.5 * (along(values)[wall.lo, cells] + along(values)[wall.hi, cells])
+                               for values in (tangential_centres, mode.ez))
+    cell_eps = (point_materials.cell_eps_xx, point_materials.cell_eps_yy, point_materials.cell_eps_zz)
     inner, outer = (wall.lo, wall.hi) if wall.inner_lo else (wall.hi, wall.lo)
-    eps_in = {key: along(values)[inner, cells] for key, values in cell_eps.items()}
-    eps_out = {key: along(values)[outer, cells] for key, values in cell_eps.items()}
-    normal_key, tangential_key = ('xx', 'yy') if axis == 0 else ('yy', 'xx')
-    scale = EPS0 * wall.lengths
-    dipole_normal = scale * (eps_in[normal_key] - eps_out[normal_key]) / (eps_in[normal_key] * eps_out[normal_key]) \
-        * normal_d
-    dipole_tangential = scale * (eps_in[tangential_key] - eps_out[tangential_key]) * tangential
-    dipole_z = scale * (eps_in['zz'] - eps_out['zz']) * along_z
-    dipoles = np.empty((cells.size, 3), dtype=np.complex128)
-    dipoles[:, axis] = dipole_normal
-    dipoles[:, 1 - axis] = dipole_tangential
-    dipoles[:, 2] = dipole_z
-    outer_eps = np.stack((eps_out['xx'], eps_out['yy'], eps_out['zz']), axis=1)
-    return dipoles, outer_eps
+    eps_in, eps_out = (np.stack([along(values)[side, cells] for values in cell_eps], axis=1)
+                       for side in (inner, outer))
+    return normal_d, tangential, along_z, eps_in, eps_out
+
+
+def wall_dipoles(wall, mode, point_materials, periodic, wrap_factors=(1.0, 1.0)):
+    """(dipoles (n, 3) complex [C/m per m of wall displacement]: eps0 l (delta eps_t E_t, delta eps_n / (eps_in eps_out)
+    D_n) in x, y, z, outer eps (n, 3) complex (xx, yy, zz)) of a WallFaces on a CrossSectionMode with its solve's
+    ModePointMaterials (module header)."""
+    axis = wall.normal_axis
+    normal_d, tangential, along_z, eps_in, eps_out = wall_fields(wall, mode, point_materials, periodic, wrap_factors)
+    step, scale = eps_in - eps_out, EPS0 * wall.lengths
+    dipoles = np.empty((wall.cells.size, 3), dtype=np.complex128)
+    dipoles[:, axis] = scale * step[:, axis] / (eps_in[:, axis] * eps_out[:, axis]) * normal_d
+    dipoles[:, 1 - axis] = scale * step[:, 1 - axis] * tangential
+    dipoles[:, 2] = scale * step[:, 2] * along_z
+    return dipoles, eps_out
 
 
 def wall_radiated_power(wall, dipoles, omega, beta, cladding_index, sigma, correlation_length, autocorrelation):

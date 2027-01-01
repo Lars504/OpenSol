@@ -27,6 +27,7 @@ from ..spherical_multipoles import (COMPONENT_UNITS, DIPOLE_ORIENTATIONS, FAMILY
                                     absorbed_power_density, assemble_sphere, centre_fields, homogeneous_dipole_power,
                                     mie_cross_sections, outgoing_coefficient, plane_wave_amplitude, plane_wave_rhs,
                                     report_exterior_loss, solve_term_resonances, sphere_grid)
+from ..wavelength_rerun import PerSolveRecords, WavelengthRerun
 from .fdtd_2d_base import add_pec_cells, record_dispersive_region
 
 SPHERE_POLARIZATION = 'sphere'        # no in-plane polarisation (sheet placement helpers refuse it)
@@ -45,9 +46,10 @@ LOSSY_BEAD_FRACTION = 1e-6        # plane-wave C_abs / C_ext above which a levit
 KNUDSEN_PRESSURE_RADIUS = 1e-3    # Pa m: pressure x bead radius above which Epstein's free molecular flow is doubtful
 
 
-class SpherePlaneWave:
+class SpherePlaneWave(PerSolveRecords):
     """Incident x-polarised plane wave along +z of amplitude E0 [V/m]; per solve the Mie coefficient -c / alpha of every
     solved term and its cross sections."""
+    record_names = ('_records', '_pending')
 
     def __init__(self, amplitude):
         amplitude = float(amplitude)
@@ -77,8 +79,9 @@ class SpherePlaneWave:
         return self._records[float(omega)]
 
 
-class SphereDipoleSource:
+class SphereDipoleSource(PerSolveRecords):
     """A SphereDipole and its emitted power per solve and term."""
+    record_names = ('_records', '_pending')
 
     def __init__(self, dipole):
         self.dipole = dipole
@@ -106,9 +109,10 @@ class SphereDipoleSource:
         return _ascending_wavelength(self._records, f'the dipole source at r = {self.dipole.radius:.6g} m')
 
 
-class SphereFieldProbe:
+class SphereFieldProbe(PerSolveRecords):
     """Sphere-RMS amplitude of one component in the radial cell ix per driven solve, and its phase when the solve had
     exactly one term and source class (NaN otherwise)."""
+    record_names = ('_values',)
 
     def __init__(self, ix, field_component):
         if field_component not in SPHERE_FIELD_COMPONENTS:
@@ -132,9 +136,10 @@ class SphereFieldProbe:
         return omegas, np.array(values, dtype=np.float64).reshape(-1, 2)
 
 
-class SphereOpticalTrap:
+class SphereOpticalTrap(PerSolveRecords):
     """Optical trap of the solved sphere (optical_trap module) in a beam focused through an interface: per driven solve
     a TrapRecord per focus depth from the plane wave's Mie coefficients (every order 1..L of both families)."""
+    record_names = ('_records',)
 
     def __init__(self, numerical_aperture, fill_factor, immersion_index, power, focus_depths, lateral_range, name=''):
         depths = tuple(float(depth) for depth in focus_depths)
@@ -219,13 +224,14 @@ class SphereOpticalTrap:
         return entry[2]
 
 
-class LevitatedBead:
+class LevitatedBead(PerSolveRecords):
     """Levitated bead in the optical trap `trap` (a SphereOpticalTrap feature name; '' = the only one) of the same
     physics: per driven solve an optical_trap.LevitatedRecord at the trap's stable height for its focus depth number
     focus_index (1-based): trap frequencies from the stiffness and the mass (mean density x the bead's volume), recoil
     heating and detection efficiencies from the information radiation pattern, Epstein gas damping. Records after every
     optical trap of the solve. gas_molecular_mass in kg; feedback_dampings [Hz] are read by the result (the quantum
     seam)."""
+    record_names = ('_records',)
 
     def __init__(self, trap='', focus_index=1, density=2200.0, gas_pressure=1e-6, gas_temperature=300.0,
                  gas_molecular_mass=4.81e-26, accommodation='diffuse', detection_direction='backward',
@@ -353,7 +359,7 @@ class SphereEigenSolve:
                 f"{info['candidates_dropped']} candidates dropped)")
 
 
-class SpherePhysics(PhysicsSolver):
+class SpherePhysics(WavelengthRerun, PhysicsSolver):
     """Frequency-domain EM of a spherically symmetric structure (eps(r), mu(r)): per multipole term (family 'er' / 'hr',
     order l) a radial solve on the host, driven (plane wave, dipoles) or for resonances; shown fields = the sphere-RMS
     sum over every solved term and source class."""
@@ -490,6 +496,9 @@ class SpherePhysics(PhysicsSolver):
         if not scipy_available():
             raise ValueError('em_fdfd_sphere needs scipy (host sparse direct and eigen solvers), which is not '
                              'installed: pip install scipy')
+
+    def _forget_solves(self):
+        self._solution_dirty = True
 
     def materials_changed(self, names) -> None:
         if not SYSTEM_MATERIALS.isdisjoint(names):

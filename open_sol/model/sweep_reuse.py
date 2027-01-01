@@ -11,7 +11,9 @@ from .schema import (OPTIMIZATION_STUDY, PORT_SWEEP_STUDY, TIME_DEPENDENT_STUDY,
                      state_field_names)
 from .solver_hooks import RerunSolver
 
-_KEPT = 'kept'   # _value_uses: a value that would follow, but a coupling keeps the first one
+# _value_uses: a value that would follow, but ...
+_KEPT = 'kept'               # a coupling keeps the first one
+_SIZES_MESH = 'sizes mesh'   # the auto mesh takes its size from it
 # their run state is no rerun of a kept build
 REUSE_REFUSED_STUDIES = (TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY, PORT_SWEEP_STUDY)
 # Param kinds whose values are numbers / expressions (the others hold names or choices)
@@ -110,6 +112,12 @@ def reuse_issues(spec, registry) -> list:
                             'switch reuse_build off',
                 f'every {word} run is built, as without reuse_build: the results are right, only the reuse is lost'))
             continue
+        if following == _SIZES_MESH:
+            issues.append(Issue('error', path, f'{what} uses {uses}, which {over} changes, and the auto mesh takes its '
+                                'cell size from it: a reused build (reuse_build) keeps one mesh, so give that mesh '
+                                'wavelength_min, the shortest wavelength of the sweep (then every value is solved on '
+                                'the mesh of that one), or switch reuse_build off'))
+            continue
         if following and names.isdisjoint(COORDINATE_NAMES):
             continue
         if following:
@@ -185,7 +193,7 @@ def _value_uses(spec, registry):
         properties = material.properties if isinstance(material.properties, dict) else {}
         for name, raw in properties.items():
             names = value_names(raw)
-            following = _material_follows(spec, registry, name, names, state_names)
+            following = _material_follows(spec, registry, material, name, names, state_names)
             if following and names and names.isdisjoint(COORDINATE_NAMES) and _kept_by_coupling(
                     spec, registry, material, name):
                 following = _KEPT
@@ -198,14 +206,17 @@ def _value_uses(spec, registry):
                 yield ('mesh', mesh_spec.name), f'mesh {mesh_spec.name!r} {key}', value_names(raw), False, None
     auto_sized = []   # physics whose auto mesh their solved wavelengths size (frequency_domain: the study's list)
     for physics_spec, physics_type in known_physics(spec, registry):
-        following = set()
-        if _auto_wavelength_mesh(spec, physics_spec, physics_type):
+        sizes_mesh = _auto_wavelength_mesh(spec, physics_spec, physics_type)
+        if sizes_mesh:
             auto_sized.append(physics_spec.name)
-        else:
-            following = {param.name for param in physics_type.settings if param.follows_parameters}
+
+        # an auto mesh sized by the physics: no setting follows, a wavelength is refused by name
+        sized = {'wavelength': _SIZES_MESH} if sizes_mesh else {}
+        following = {param.name: sized.get(param.name, not sizes_mesh) for param in physics_type.settings
+                     if param.follows_parameters}
         for name, names in _param_uses(physics_type.settings, physics_spec.settings):
             yield ('physics', physics_spec.name), f'physics {physics_spec.name!r} setting {name}', names, \
-                name in following, (id(physics_spec.settings), name)
+                following.get(name, False), (id(physics_spec.settings), name)
         for feature_spec in physics_spec.features:
             if not feature_spec.enabled:
                 continue
@@ -213,11 +224,11 @@ def _value_uses(spec, registry):
                 params = physics_type.feature_type(feature_spec.type).params
             except KeyError:
                 continue
-            following = {param.name for param in params if param.follows_parameters}
+            following = {param.name: sized.get(param.name, True) for param in params if param.follows_parameters}
             path = ('feature', physics_spec.name, feature_spec.name)
             for name, names in _param_uses(params, feature_spec.params):
-                yield path, f'feature {physics_spec.name}/{feature_spec.name} {name}', names, name in following, \
-                    (id(feature_spec.params), name)
+                yield path, f'feature {physics_spec.name}/{feature_spec.name} {name}', names, \
+                    following.get(name, False), (id(feature_spec.params), name)
     for coupling_spec in spec.couplings:
         if not coupling_spec.enabled:
             continue
@@ -269,20 +280,41 @@ def _kept_by_coupling(spec, registry, material, name) -> bool:
                               for param in physics_type.material_properties)
 
 
-def _material_follows(spec, registry, name, names, state_names) -> bool:
-    """True when a reused build repaints material property `name` (builder._follow_material; x / y / z / t in it are
-    reported by reuse_issues): no state field in it, no 3D tensor mesh, and every type reading it declares it
-    state_dependent (materials_changed re-reads the array) and is no EM type (index references, dispersive
-    backgrounds and subpixel averages are taken from the build's permittivity)."""
+def _material_follows(spec, registry, material, name, names, state_names) -> bool:
+    """True when a reused build repaints property `name` of the material (builder._follow_material; x / y / z / t in it
+    are reported by reuse_issues): no state field in it, no 3D tensor mesh, and every type reading it declares it
+    state_dependent (materials_changed re-reads the array) and, for an EM type, _optics_repaintable."""
     if not names.isdisjoint(state_names):
         return False   # a DynamicMaterialUpdate writes it
     if spec.is_3d and any(mesh_spec.kind != TETRAHEDRON_MESH for mesh_spec in spec.meshes):
         return False   # 3D tensor materials are painted per z-slab run: no region mask is kept
-    for _, physics_type in known_physics(spec, registry):
+    for physics_spec, physics_type in known_physics(spec, registry):
         for param in physics_type.material_properties:
-            if param.name == name and (physics_type.family == 'em' or not param.state_dependent):
+            if param.name == name and not (param.state_dependent and (
+                    physics_type.family != 'em' or _optics_repaintable(spec, material, physics_spec, physics_type))):
                 return False
     return True
+
+
+def _optics_repaintable(spec, material, physics_spec, physics_type) -> bool:
+    """Whether a repaint of the material leaves an EM physics as a new build has it: a type that reads its permittivity
+    at every solve (PhysicsType.rereads_materials), no poles in the material (their background is written at the build),
+    no feature that writes the permittivity over the material's, no coupling that acts on the physics (it keeps the
+    index of the build as its reference)."""
+    if not physics_type.rereads_materials or any(coupling.enabled and coupling.target == physics_spec.name
+                                                 for coupling in spec.couplings):
+        return False
+    for feature_spec in physics_spec.features:
+        try:
+            if feature_spec.enabled and physics_type.feature_type(feature_spec.type).writes_materials:
+                return False
+        except KeyError:   # reported by validate
+            continue
+    from ..materials import effective_material_data   # lazy: materials imports physics.em
+    try:
+        return not effective_material_data(material.library, material.properties, material.dispersion)[1]
+    except (TypeError, ValueError):   # reported by validate at the material
+        return False
 
 
 def _auto_wavelength_mesh(spec, physics_spec, physics_type) -> bool:
@@ -330,6 +362,31 @@ def unfollowed_values(session, registry, live) -> list:
 def non_rerun_physics(session) -> list:
     """Names of the session's physics whose solver cannot rerun a kept build (no RerunSolver hook)."""
     return [name for name, solver in session.runner.physics.items() if not isinstance(solver, RerunSolver)]
+
+
+def refused_reruns(session) -> list:
+    """Texts of the physics whose rerun would start from what the last value left in the materials, so the sweep builds
+    every value instead: a solver's own rerun_refusal(), and one with rerun_refuses_loops that feeds its own materials
+    through couplings (light heats, heat shifts the index: a bistable loop could stay on the last value's branch)."""
+    from .study import _coupling_sources, _coupling_targets
+    physics, couplings = session.runner.physics, session.runner.couplings
+    texts = []
+    for name, solver in physics.items():
+        refusal = getattr(solver, 'rerun_refusal', None)
+        text = refusal() if refusal is not None else ''
+        if not text and getattr(solver, 'rerun_refuses_loops', False):
+            reached, grown = {name}, True
+            while grown:   # the physics its solution reaches through couplings
+                targets = [set(_coupling_targets(coupling) or physics) for coupling in couplings
+                           if not reached.isdisjoint(_coupling_sources(coupling))]
+                grown = not set().union(*targets) <= reached
+                reached.update(*targets)
+            if any(name in (_coupling_targets(coupling) or physics) and not reached.isdisjoint(
+                    _coupling_sources(coupling)) for coupling in couplings):
+                text = 'a coupling loop feeds its solution back into its materials'
+        if text:
+            texts.append(f"physics '{name}': {text}")
+    return texts
 
 
 def design_repaints(session) -> list:

@@ -11,6 +11,7 @@ from ....core.constants import C0, DTYPE
 from ..index_reference import OFF_DIAGONAL_ARRAY, OFF_DIAGONAL_SLOT
 from ..placement import PERMITTIVITY_ARRAYS, PERMITTIVITY_SLOTS
 from ..resonance_budget import mark_bound
+from ..wavelength_rerun import WavelengthRerun
 
 COMPONENT_UNITS = {'ez': 'V/m', 'hx': 'A/m', 'hy': 'A/m', 'hz': 'A/m', 'ex': 'V/m', 'ey': 'V/m'}
 # MaterialGrid arrays the assembled system and the sheet-source currents read (a change reassembles)
@@ -23,7 +24,7 @@ def harmonic_state_names(polarization) -> tuple:
     return f'{polarization}_re', f'{polarization}_im', 'q_abs'
 
 
-class HarmonicEMShell:
+class HarmonicEMShell(WavelengthRerun):
     """Mixin of the 2D FDFD contract: omega (a new value marks the system dirty), state(), inject_source (hz eps_xy
     change kept apart), materials_changed, take_absorbed_power, step / solve_harmonic, eps_xy(); the class gives
     _solve() and _mark_system_dirty(ports=True, omega_only=False)."""
@@ -157,6 +158,12 @@ class HarmonicEMShell:
         if self._coupled_eps_xy is not None:
             total += self._coupled_eps_xy
         return total
+
+    def _forget_solves(self):
+        """WavelengthRerun: the budgets and the power balance of the earlier run; the next solve is due."""
+        self.loss_budgets = self._power_balance = None
+        self.n_power_balances = 0
+        self._solution_dirty = True
 
     # --- loss budget and power balance (resonance_budget, fdfd_power_balance) ---
 

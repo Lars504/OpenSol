@@ -39,6 +39,7 @@ from ..em.materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
 from ..em.memory_estimates import ASSEMBLY_PHASE, designs_loss, fdfd_memory_estimate
 from ..em.placement import PERMITTIVITY_SLOTS
 from .adjoint import ADJOINT_MAX_PRODUCTS
+from .channel_rerun import follow_channel_wavelengths
 from .continuation import SWEEP_BUFFERS
 from .definition_continuation import POWER_SWEEP, sweep_values, sweep_work
 from .definition_design import (DESIGN_RESPONSE_PARAMS, POLING_DESIGN, design_response, follows_design,
@@ -717,9 +718,10 @@ HARMONIC_CHANNEL_PARAMS = (
           tip='How the frequency of this channel is set: by its own wavelength (a pump or signal), or as a '
               'combination of other channels (a harmonic or mixing product).'),
     Param('wavelength', 'float', 1.55e-6, label='Wavelength', unit='m', min=0.0, min_exclusive=True,
-          visible_if=(('definition', ('wavelength',)),),
-          help='Vacuum wavelength of an input channel; sweep it for spectra (e.g. SHG versus pump wavelength). Typical '
-               '0.8e-6 to 2e-6 m.',
+          visible_if=(('definition', ('wavelength',)),), follows_parameters=True,
+          help='Vacuum wavelength of an input channel; sweep it for spectra (e.g. SHG versus pump wavelength), with '
+               'reuse_build on one build: then give the media whose values hold at the first input channel their '
+               'reference_wavelength. Typical 0.8e-6 to 2e-6 m.',
           tip='Vacuum wavelength of this input channel, in metres: 1.55e-6 for 1550 nm.'),
     Param('combination', 'str', '2 p', label='Combination', visible_if=(('definition', ('combination',)),),
           help="Integer combination of other channel names, e.g. '2 p' (SHG of p), 'p + s' (SFG), 'p - s' (DFG), "
@@ -1377,6 +1379,8 @@ def _create(ctx, physics_spec, settings_values):
         relaxation=settings_values['relaxation'], anderson_depth=settings_values['anderson_depth'],
         continuation_steps=settings_values['continuation_steps'], iteration_method=settings_values['iteration_method'])
     write_dispersive_materials(ctx, physics_spec, solver, solver.permittivity_arrays)
+    follow_channel_wavelengths(ctx, solver, physics_spec, _channel_specs(physics_spec, ctx.parameters),
+                               _CHANNEL_FEATURE, {_CHI2_FEATURE: 2, _CHI3_FEATURE: 3})
     return solver
 
 

@@ -249,6 +249,7 @@ class Session:
         #                                     sweep of eigenfrequency studies (resonance_follow)
         self.followed_resonance = None      # the record of resonance_follow in this run (None: nothing followed)
         self.sweep_point = None             # (index, value) of the parameter sweep this run belongs to
+        self.kept_checks = None             # validate.KeptBuildChecks of a reused sweep build, from its second value on
         self.run_finished = False           # the results are those of a finished run (study._run_built)
         self._renderers = {}
         self._access = None                 # this view's FieldAccess (the `access` property; display caches inside)
@@ -312,10 +313,6 @@ class Session:
         self.closed = True
 
     # ---- reused sweep builds (SweepSpec.reuse_build, model.sweep_reuse) ----
-    def set_sweep_value(self, parameter, value):
-        """set_parameter_values of the one swept parameter."""
-        self.set_parameter_values({parameter: value})
-
     def set_parameter_values(self, values):
         """Set the parameters {name: value} on this kept build: the spec and parameters change in place (the build
         contexts and mesh views share them), then every parameter follower whose values changed re-sets them."""

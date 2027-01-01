@@ -488,6 +488,7 @@ def _run_study(spec, emit, control, build, service, on_session, times):
         latest_session = session
         if session is not None:
             session.warning_log, session.followed_modes = warning_log, followed_modes
+            _share_followed_modes(session, followed_modes)
             build_seconds_total += session.build_seconds
             builds += 1
             for owner, seconds in (session.build_memory or {}).get('seconds', ()):
@@ -703,6 +704,7 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
     sweep = _SweepTable(spec, parameter, len(sweep_values), emit)
     if goes_on:
         sweep.table['continued'] = True
+    search = _SweepPeak(spec.study.sweep, sweep_values, sweep) if spec.study.sweep.peak_value else None
     unavailable_results = set()   # result keys already reported as not available (warned once per sweep)
     started, status = False, 'completed'
     session = None          # the previous value's session (on_session holds it too), closed before the next build
@@ -718,19 +720,18 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
             reuse_build, live_parameters = False, frozenset()
 
     with _collect_baseline(on_session):
-        for index, value in enumerate(sweep_values):
+        for index, value in enumerate(sweep_values if search is None else search.values()):
             if index > 0 and control.checkpoint_cancelled(service):
                 status = 'cancelled'
                 break
-            emit(SweepStep(index, len(sweep_values), parameter, value))
+            emit(SweepStep(index, sweep.count, parameter, value))
             value_spec = sweep_value_spec(spec, parameter, value)
             kept = reused_session   # a run failure drops reused_session, so this is a computed value's session
 
             def prepare(run_session, index=index):   # called within this iteration (kept, value, warm_state of it)
                 run_session.sweep_point = (index, value)
                 if kept is not None:   # the kept build takes this value: loads re-set, run records dropped
-                    run_session.set_sweep_value(parameter, value)
-                    run_session.reset_run_records()
+                    _take_values(run_session, {parameter: value}, registry, live_parameters, emit)
                 if warm_state is not None:
                     _seed_warm_start(run_session, warm_state, emit, value)
                 if carried is not None:
@@ -770,6 +771,52 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
         return sweep.finish(status, session, on_session)
 
 
+def _take_values(session, values, registry, live_parameters, emit):
+    """A kept build takes the parameters {name: value}: following values re-set, run records dropped, and what the
+    physics' checks say at them logged (the build was validated at its first values)."""
+    if session.kept_checks is None:
+        from .validate import KeptBuildChecks
+        session.kept_checks = KeptBuildChecks(session.spec, registry, live_parameters)
+    session.set_parameter_values(values)
+    for text in session.kept_checks.warnings(session.parameters):
+        emit(LogEvent('warning', f"{', '.join(f'{name} = {value:g}' for name, value in values.items())}: {text}"))
+    session.reset_run_records()
+
+
+class _SweepPeak:
+    """The peak search of a sweep (SweepSpec.peak_value): values() gives the listed values, then those a PeakSearch asks
+    for; the outcome is the table's 'peak': the record, or {'error': text} of a search that found none."""
+
+    def __init__(self, sweep_spec, values, sweep):
+        from .peak_search import PeakSearch   # peak searches only
+        self._search = PeakSearch(values, sweep_spec.peak_kind, sweep_spec.peak_shape, sweep_spec.peak_tolerance,
+                                  sweep_spec.peak_runs)
+        self._name, self._start, self._sweep = sweep_spec.peak_value, values, sweep
+
+    def values(self):
+        """The sweep's values one by one; each must have its row in the table before the next is taken."""
+        from .peak_search import PeakError, peak_text
+        sweep, table = self._sweep, self._sweep.table
+        for value in self._start:
+            yield value
+        for value, found in zip(table['values'], table['derived'][self._name]):
+            self._search.tell(value, found)
+        while True:
+            try:
+                value = self._search.ask()
+            except PeakError as exc:
+                table['peak'] = {'value_name': self._name, 'error': str(exc)}
+                sweep.emit(LogEvent('error', f'peak search of {self._name} over {sweep.parameter}: {exc}'))
+                return
+            if value is None:
+                table['peak'] = {'value_name': self._name, **self._search.record()}
+                sweep.emit(LogEvent('info', peak_text(table['peak'], self._name, sweep.parameter)))
+                return
+            sweep.count += 1
+            yield value
+            self._search.tell(value, table['derived'][self._name][-1])
+
+
 def _break_branch(sweep, spec, parameter, values, failed):
     """Rows of the values after the failed one of a continued sweep: lost, with the reason (too little memory too)."""
     from .sweep_continue import SWEEP_BROKEN
@@ -797,12 +844,17 @@ def _reusable_parameters(spec, registry, emit) -> frozenset:
 def _build_takes_every_value(built, spec, registry, live_parameters, emit) -> bool:
     """Whether the first build of a reuse_build sweep or parameter study can take every later value; the reason goes to
     the log."""
-    from .sweep_reuse import design_repaints, non_rerun_physics, unfollowed_values, varied_study   # reused sweeps only
+    from .sweep_reuse import (design_repaints, non_rerun_physics, refused_reruns, unfollowed_values,
+                              varied_study)   # reused sweeps only
     varied, word = varied_study(spec)
     cannot_rerun = non_rerun_physics(built)
     if cannot_rerun:   # their solvers cannot rerun a kept build: one build per value, as without reuse
         emit(LogEvent('info', f"{word} reuse_build: physics {', '.join(cannot_rerun)} cannot rerun a kept "
                               f'build (no reset_records); every {word} value is built'))
+        return False
+    refused = refused_reruns(built)
+    if refused:
+        emit(LogEvent('info', f"{word} reuse_build: {'; '.join(refused)}; every {word} value is built"))
         return False
     unfollowed = unfollowed_values(built, registry, live_parameters)
     if unfollowed:   # a flagged value whose apply set no follower would keep its build value
@@ -816,8 +868,13 @@ def _build_takes_every_value(built, spec, registry, live_parameters, emit) -> bo
                                  f'by its density: every {word} value is built (the results are right, only the reuse '
                                  'is lost)'))
         return False
-    emit(LogEvent('info', f"{word} reuse_build: this build takes every value of {', '.join(varied.varied_names())} "
-                          '(the following feature values are re-set per value)'))
+    written = [_coupling_targets(coupling) for coupling in built.runner.couplings]   # empty: every solver's materials
+    for name, solver in built.runner.physics.items():
+        if hasattr(solver, 'keep_start_materials') and any(not names or name in names for names in written):
+            solver.keep_start_materials()
+    labels = list(dict.fromkeys(follower.label for follower in built.context.parameter_followers))
+    emit(LogEvent('info', f"{word} reuse_build: this build takes every value of {', '.join(varied.varied_names())}"
+                          + (f" (re-set per value: {', '.join(labels)})" if labels else '')))
     return True
 
 
@@ -1000,7 +1057,8 @@ def sweep_values_of(spec):
 def sweep_table_copy(table):
     """Copy of a sweep table whose lists (and the lists of its dict columns) later values no longer extend; the result
     dicts, xy dicts and Snapshots inside are shared (never modified afterwards)."""
-    return {key: ({name: list(column) for name, column in value.items()} if isinstance(value, dict)
+    return {key: (value if key == 'peak' else   # set once, at the end
+                  {name: list(column) for name, column in value.items()} if isinstance(value, dict)
                   else list(value) if isinstance(value, list) else value)
             for key, value in table.items()}
 
@@ -2197,6 +2255,15 @@ def _frequency_domain_text(wavelengths, harmonic, background):
             else f'{min(nanometres):.4g}-{max(nanometres):.4g} nm')
     return (f"Frequency-domain study: {len(wavelengths)} wavelength(s), {span}; harmonic physics "
             f"{', '.join(harmonic)}; background physics {', '.join(background) or 'none'}")
+
+
+def _share_followed_modes(session, followed_modes):
+    """Give the solvers that follow a mode by its field (optional hook follow_modes_in(store, key, value_of)) the
+    study's store: every build of a sweep goes on from the fields found before."""
+    for name, solver in session.runner.physics.items():
+        attach = getattr(solver, 'follow_modes_in', None)
+        if attach is not None:
+            attach(followed_modes, name, lambda: None if session.sweep_point is None else session.sweep_point[1])
 
 
 def _run_mode_analysis(session, values, emit, control, service):

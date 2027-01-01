@@ -242,7 +242,7 @@ def _apply_shape_region(ctx, solver, feature_spec, values, selection):
 def shape_region_feature():
     """FeatureType 'shape_region' of em_fdfd_ez / em_fdfd_hz."""
     return FeatureType(SHAPE_REGION, 'Shape region', 'domain_condition', 'domain', params=SHAPE_PARAMS,
-                       result_kind='xy', description=SHAPE_DESCRIPTION, summary=SHAPE_SUMMARY,
+                       result_kind='xy', writes_materials=True, description=SHAPE_DESCRIPTION, summary=SHAPE_SUMMARY,
                        apply=_apply_shape_region, result=object_result(shape_region_result),
                        validate=_validate_shape_region, memory_estimate=design_region_memory_estimate)
 
@@ -252,6 +252,7 @@ def design_region_feature(loss=True):
     solver's add_design_region takes it)."""
     return FeatureType('design_region', 'Design region', 'domain_condition', 'domain',
                        params=_PARAMS + (_LOSS_PARAMS if loss else ()),
-                       result_kind='xy', description=_DESCRIPTION, summary=_SUMMARY, apply=_apply_design_region,
+                       result_kind='xy', writes_materials=True, description=_DESCRIPTION, summary=_SUMMARY,
+                       apply=_apply_design_region,
                        result=object_result(design_region_result), validate=_validate_design_region,
                        memory_estimate=design_region_memory_estimate)

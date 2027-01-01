@@ -27,11 +27,12 @@ from ..em.definition_common import (CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY,
 from ..em.materials import EM_MATERIAL_SCHEMAS
 from ..em.memory_estimates import cross_section_row_entries, host_factor_items
 from ..em.mode_methods import study_wavelengths
+from ..em.wavelength_rerun import follow_wavelength_setting
 from ..em3d.boundaries3d import BoundaryConfig3D
 from .definition import (COMPLEX_EPS_HELP, OBJECTIVE_FEATURE, PORTS_FEATURE, SCALAR_OUTPUTS_HELP,
                          SECTION_TABLE_DESCRIPTION, SPARAMETERS_FEATURE, SIGMA_M_HELP, TRUNCATED_BASIS_HELP,
                          adjoint_time_estimate, apply_ports, apply_section_table, bend_feature,
-                         design_slices, follow_wavelength_setting, length_sweep_feature, length_sweep_host_items,
+                         design_slices, length_sweep_feature, length_sweep_host_items,
                          lossy_materials, optimization_repeats, other_em_issues, periodic_feature, physics_counter,
                          port_params, scalar_outputs, shared_time_estimate, validate_ports)
 from .definition_design3d import EME_DESIGN_FEATURES_3D, gradient_memory, gradient_time, optimization_issues

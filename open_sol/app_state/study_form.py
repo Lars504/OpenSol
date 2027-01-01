@@ -46,9 +46,45 @@ SWEEP_REUSE_BUILD_LABEL = 'Keep the build between values'
 SWEEP_REUSE_BUILD_TIP = ('Build the model once and only change the loads for each value, which saves the build and the '
                          'meshing of every later value.\n\n'
                          'Works when the swept parameter changes only loads, prescribed displacements, results, '
-                         'study settings or the Bloch wave vector of a solid or membrane on a triangle or '
-                         'tetrahedron mesh; any other use is reported as an error. A nonlinear solid starts '
+                         'study settings, the wavelength of a frequency-domain optics physics or the Bloch wave '
+                         'vector of a solid or membrane on a triangle or tetrahedron mesh; any other use is reported '
+                         'as an error. A nonlinear solid starts '
                          'each value from the previous solution.')
+_PEAK_ON = (('peak_on', (True,)),)
+SWEEP_PEAK_ON = Param('peak_on', 'bool', False, label='Search the peak between the values',
+                      help='After the sweep values, run more values by itself until the extremum of a derived value is '
+                           'known',
+                      tip='After the values above the sweep goes on by itself: each further run is placed where it '
+                          'tells most about the largest (or smallest) value of a derived value, until its position, '
+                          'height and width are known.\n\n'
+                          'The Log and the run report give the peak. Switch on Keep the build between values where '
+                          'the swept parameter allows it: each run then costs a solve.')
+SWEEP_PEAK_KIND = Param('peak_kind', 'choice', 'max', label='Look for', choices=('max', 'min'),
+                        choice_labels=(('max', 'Largest value'), ('min', 'Smallest value')), visible_if=_PEAK_ON,
+                        help='The maximum or the minimum of the derived value',
+                        tip='The smallest value is for dips: the transmission of a ring at resonance, a reflection '
+                            'minimum.')
+SWEEP_PEAK_SHAPE = Param('peak_shape', 'choice', 'line', label='Shape', choices=('line', 'smooth'),
+                         choice_labels=(('line', 'Resonance line'), ('smooth', 'Any smooth hump')),
+                         visible_if=_PEAK_ON,
+                         help='line: Lorentzian or Fano line on a straight background; smooth: parabolas around the '
+                              'extremum',
+                         tip='Resonance line: one line of Lorentz or Fano shape on a slowly changing background. Its '
+                             'centre, width and Q come from a fit, which also finds a line much narrower than the '
+                             'distance of the sweep values. At least 5 sweep values.\n\n'
+                             'Any smooth hump: an optimum over a length or an angle, or an efficiency with another '
+                             'shape. The width is taken at half the height. At least 3 sweep values, one of them on '
+                             'the hump.')
+SWEEP_PEAK_TOLERANCE = Param('peak_tolerance', 'float', 0.01, label='Tolerance (share of the width)',
+                             visible_if=_PEAK_ON, help='Largest change of position and width between two fits, as a '
+                                                       'share of the width',
+                             tip='The search ends when position, centre and width change by less than this share of '
+                                 'the width from one run to the next; 0.01 is 1 % of the width.')
+SWEEP_PEAK_RUNS = Param('peak_runs', 'int', 20, label='Further runs at most', min=1, visible_if=_PEAK_ON,
+                        help='Runs after the sweep values; without a settled peak by then the search is reported as '
+                             'failed',
+                        tip='A resonance line usually needs 3 to 8. When the peak is not settled by then, the run is '
+                            'reported as partial and tells what the values show.')
 STUDY_TYPE_TIP = 'Settings that the new study type does not use are dropped'
 STORED_FIELDS_HINT = ('Fields saved at each output time. With none checked, every field is saved; check some to save '
                       'memory.')
@@ -131,6 +167,26 @@ def study_adaptation(spec):
 def sweep_form_values(sweep) -> dict:
     """Values of the sweep range form (bounds, points, spacing, custom values) of a SweepSpec."""
     return {param.name: getattr(sweep, param.name) for param in SWEEP_FORM_PARAMS}
+
+
+def sweep_peak_params(spec) -> tuple:
+    """Params of the peak search rows of a sweep: the switch, the derived value (its choices are the model's) and the
+    search settings (shown while it is on)."""
+    names = tuple(derived.name for derived in spec.derived_values)
+    chosen = spec.study.sweep.peak_value
+    choices = names + ((chosen,) if chosen not in names + ('',) else ()) or ('',)
+    value = Param('peak_value', 'choice', choices[0], label='Derived value', choices=choices, visible_if=_PEAK_ON,
+                  help='Derived value whose extremum is searched',
+                  tip='The derived value (Results) whose largest or smallest value over the swept parameter is wanted, '
+                      'such as the power at a monitor, a port transmission or a conversion efficiency.')
+    return SWEEP_PEAK_ON, value, SWEEP_PEAK_KIND, SWEEP_PEAK_SHAPE, SWEEP_PEAK_TOLERANCE, SWEEP_PEAK_RUNS
+
+
+def sweep_peak_values(sweep) -> dict:
+    """Values of the sweep_peak_params rows."""
+    return {'peak_on': bool(sweep.peak_value), **{name: getattr(sweep, name) for name in
+                                                  ('peak_value', 'peak_kind', 'peak_shape', 'peak_tolerance',
+                                                   'peak_runs')}}
 
 
 def sweep_row_enabled(sweep, name) -> bool:
@@ -261,7 +317,8 @@ def sweep_toggle(checked):
 
 def sweep_attribute_edit(attribute, value):
     """apply of 'Set sweep <attribute>': switching to custom values starts from the range's points, back to a range
-    takes a custom list's ends and length (KeyError without a sweep)."""
+    takes a custom list's ends and length; 'peak_on' takes the first derived value or clears it (KeyError without a
+    sweep, ValueError without a derived value)."""
     def apply(spec):
         sweep = spec.study.sweep
         if sweep is None:
@@ -271,6 +328,11 @@ def sweep_attribute_edit(attribute, value):
         elif attribute == 'spacing' and value != 'list' and (sweep.lower is None or sweep.upper is None) \
                 and sweep.values:   # a custom list's ends and length become the range
             sweep.lower, sweep.upper, sweep.count = sweep.values[0], sweep.values[-1], len(sweep.values)
+        elif attribute == 'peak_on':
+            if value and not spec.derived_values:
+                raise ValueError('add a derived value first (Results): the search looks for its largest value')
+            sweep.peak_value = (sweep.peak_value or spec.derived_values[0].name) if value else ''
+            return
         setattr(sweep, attribute, value)
     return apply
 

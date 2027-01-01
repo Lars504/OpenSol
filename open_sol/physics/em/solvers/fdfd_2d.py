@@ -797,9 +797,20 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
         """Re-solve the port modes at omega unless they are current (finalize already solved them)."""
         if self._port_modes_current:
             return
-        for port in self._mode_ports():
-            port.solve(self, self.omega)
+        self._start_ports()
+        ports = self._mode_ports()
+        self._solve_ports_at(ports, self.omega)
         self._port_modes_current = True
+        self._tell_port_warnings(ports)
+
+    def _port_items(self):
+        return self._mode_ports()
+
+    def _forget_solves(self):
+        super()._forget_solves()
+        self._port_modes_current = False   # the monitors forgot their modes
+        if self.port_sweep is not None:
+            self.port_sweep.clear()
 
     def record_monitors(self):
         """Record the last solve in every monitor (after _solve(record_monitors=False), e.g. a converged NLFD channel)."""

@@ -50,8 +50,8 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, EIGENFREQ
                      THERMAL_NOISE_STUDY, Issue, ValidationContext, check_value, conformal_boundaries_physics,
                      coupling_role_text, coupling_type_accepts, coupling_writes, default_precision_ignored,
                      effective_coupling_every, with_default_precision, with_node_precision, feature_precision_misfit,
-                     fill_defaults, get_registry, memory_check_level, model_check_level, node_label, output_field_names,
-                     param_visible, physics_scalar_outputs, reference_names, refusal_issue,
+                     fill_defaults, get_registry, known_physics, memory_check_level, model_check_level, node_label,
+                     output_field_names, param_visible, physics_scalar_outputs, reference_names, refusal_issue,
                      resolve_values, restricted_feature_precisions, short_repr,
                      soft_range_problem, solver_backend, solver_grid, solver_misfit, state_field_names,
                      subpixel_smoothing_physics, valid_every)
@@ -100,6 +100,48 @@ def validate(spec, registry=None, mesh_estimate=None, mesh_error=None, memory_bu
     elif mesh_estimate is not None or mesh_error is not None:
         raise TypeError('validate: pass mesh_estimate / mesh_error inside estimates, not beside them')
     return _Validator(spec, registry, estimates, memory_budget, host_budget).run()
+
+
+class KeptBuildChecks:
+    """What the physics' validate says at the later values of a reused sweep build, which is validated at its first
+    value only: cells per wavelength, skin depths and the like at the wavelengths that the live parameters reach."""
+
+    def __init__(self, spec, registry, live):
+        """spec: the model at the first value, live: sweep_reuse.live_parameter_names. Nothing is estimated unless the
+        live parameters reach a following setting of a physics or the study settings it solves by."""
+        from .sweep_reuse import value_names
+        study_reached = not value_names(spec.study.settings).isdisjoint(live)
+        self._entries = [
+            (physics, physics_type) for physics, physics_type in known_physics(spec, registry)
+            if physics_type.validate is not None and (
+                study_reached
+                or any(not value_names(physics.settings.get(param.name)).isdisjoint(live)
+                       for param in physics_type.settings if param.follows_parameters)
+                or any(not value_names(feature.params.get('wavelength')).isdisjoint(live)   # a harmonic_channel
+                       for feature in physics.features if feature.enabled))]
+        self._seen = set()
+        if self._entries:
+            self._validator = _Validator(spec, registry, estimate_model(spec, registry), None, None)
+            self.warnings(self._validator.vctx.parameters)
+
+    def warnings(self, parameters) -> list:
+        """Texts of the warnings at these parameters that no earlier value had; ValueError with the first error."""
+        texts = []
+        for physics, physics_type in self._entries:
+            context = replace(self._validator.vctx, parameters=parameters)
+            settings = resolve_values(physics_type.settings, physics.settings, parameters)
+            with context.on_mesh(self._validator._physics_mesh(physics, physics_type)):
+                issues = list(physics_type.validate(context, physics, settings) or ())
+            for issue in issues:
+                key = _issue_key(issue)
+                if issue.level == 'info' or key in self._seen:
+                    continue
+                text = f'{node_label(issue.path)}: {issue.message}'
+                if issue.level == 'error':
+                    raise ValueError(text)
+                self._seen.add(key)
+                texts.append(text)
+        return texts
 
 
 @dataclass(frozen=True)
@@ -2575,6 +2617,7 @@ class _Validator:
         if not sweep_points:
             self.error(path, 'the sweep needs at least one value')
             return
+        self._check_sweep_peak(path, sweep, sweep_points)
         base_ok = sweep.parameter in parameter_names and self._sweep_base_ok()
         for index, raw in enumerate(sweep_points):
             value, message = self._scalar(raw)
@@ -2587,6 +2630,31 @@ class _Validator:
                     text, level, shortage = problem
                     self.append(Issue(level, tuple(path), f'sweep value {index + 1} ({sweep.parameter} = {value:g}): '
                                                           f'{text}', memory=shortage))
+
+    def _check_sweep_peak(self, path, sweep, sweep_points):
+        """The peak search of a sweep (SweepSpec.peak_value): its settings, its derived value and its start values."""
+        from .peak_search import PEAK_START_VALUES, peak_settings_problem
+        if not isinstance(sweep.peak_value, str):
+            self.error(path, f'sweep peak_value must be the name of a derived value, got {short_repr(sweep.peak_value)}')
+            return
+        problem = peak_settings_problem(sweep.peak_kind, sweep.peak_shape, sweep.peak_tolerance, sweep.peak_runs)
+        if problem is not None:
+            self.error(path, f'sweep: {problem}')
+        if not sweep.peak_value:
+            return
+        names = [derived.name for derived in self.spec.derived_values]
+        if sweep.peak_value not in names:
+            self.error(path, f'sweep peak_value {sweep.peak_value!r} is not a derived value; valid: {_name_list(names)}')
+        if sweep.continue_previous is True:
+            self.error(path, 'a peak search (sweep peak_value) picks its values in no order: it cannot run with '
+                             'continue_previous')
+        if isinstance(self.spec.study.settings, dict) and self.spec.study.settings.get('parity_sectors'):
+            self.error(path, 'a peak search (sweep peak_value) is not available with parity_sectors: run one sector')
+        numbers_found = {value for value, message in map(self._scalar, sweep_points) if message is None}
+        needed = PEAK_START_VALUES.get(sweep.peak_shape, 1)
+        if len(numbers_found) < needed and None not in numbers_found:
+            self.error(path, f'a peak search with the shape {sweep.peak_shape!r} needs at least {needed} different sweep '
+                             f'values to start from, got {len(numbers_found)}')
 
     def _sweep_range_ok(self, path, sweep):
         """Report a bad linear / log sweep range (count, lower / upper, a log range through or at zero); True when ok."""

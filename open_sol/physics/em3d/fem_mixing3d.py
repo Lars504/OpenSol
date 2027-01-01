@@ -45,6 +45,7 @@ import numpy as np
 
 from ...core.constants import C0, EPS0, MU0
 from ...core.model_check import model_check_of
+from ..em.wavelength_rerun import PerSolveRecords
 from ..nlfd.iteration import PumpDepletedSettings, solve_newton_krylov, solve_pump_depleted
 from ..nlfd.mixing import (ChannelSpec, MediumTensor, build_mixing_table, describe_mixing, resolve_channels,
                            solve_order, source_text)
@@ -326,13 +327,14 @@ class MixingChannel3D:
         return None
 
 
-class NonlinearMixing3D:
+class NonlinearMixing3D(PerSolveRecords):
     """One nonlinear_mixing feature (module header): process (MIXING_PROCESSES), pump = the pump solve's excitation
     column (None: the first excitation), pump_power [W] or power_sweep (pump powers in solve order: natural
     continuation), second_pump (an excitation label of the twin terms) at second_wavelength [m] with second_power [W]
     (SFG / DFG required, Kerr optional = XPM probe, SHG / THG refused), method 'picard' | 'newton', tolerance,
     max_iterations, anderson_depth, relaxation, show (a channel name or None). records: pump omega [rad/s] -> {'powers',
     'points' (one per power), 'channels', 'terms'}; twins: channel name -> its boundary terms (non-pump channels)."""
+    record_names = ('records',)
 
     def __init__(self, label, process, pump=None, pump_power=1.0, second_pump=None, second_wavelength=None,
                  second_power=1.0, power_sweep=(), method='picard', tolerance=1e-8, max_iterations=50,
@@ -378,6 +380,10 @@ class NonlinearMixing3D:
         self.records = {}
         self.last_info = None
         self.counters = {'sweeps': 0, 'channel_solves': 0, 'jacobian_products': 0, 'factorizations': 0}
+
+    def clear(self):
+        super().clear()
+        self.twins = {}   # new ones: their wave ports rank their modes again
 
     @property
     def channel_names(self) -> tuple:

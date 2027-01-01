@@ -83,6 +83,7 @@ from .renderer import FDFDRendererEz, FDFDRendererHz
 from .solve_methods_fdfd import FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM, RECYCLED_ITERATIONS_ITEM
 from .solvers.fdfd_2d import FDFDPhysics
 from .solvers.fdfd_2d_fem import FEMFDFDPhysics
+from .wavelength_rerun import WAVELENGTH_RERUN_HELP, follow_wavelength_setting
 
 _Q_ABS_INFO = FieldInfo('q_abs', 'Absorbed power density', unit='W/m^3', cmap='magma')
 
@@ -101,13 +102,15 @@ _BC_HELP = ' '.join((
 _SHIFTED_CELL_FEATURES = ('pec_domain', 'field_probe', 'resonance_table', 'loss_budget')   # local: read no period
 _SETTINGS = boundary_settings_params(_BC_HELP) + (
     Param('wavelength', 'float', DEFAULT_WAVELENGTH, label='Wavelength', unit='m', min=0.0, min_exclusive=True,
+          follows_parameters=True,
           help='Vacuum wavelength lambda0 of a stationary solve (omega = 2 pi C0 / lambda0). The mesh needs >= 10 '
                '(better 20) cells per lambda0 / |n| and, in a lossy material or metal, >= 2 (better 4) per skin depth '
                'lambda0 / (2 pi |Im n|); validation checks both with the complex eps(omega) at every solved '
                'wavelength. A frequency_domain study ignores it (info when not the default) and solves its own '
                'list; eigenfrequency (and the optical solve of optomechanics) takes it as the target. A parameter '
                'sweep over it repeats a coupled stationary solve (e.g. with heat) per value, cold. Typical 0.4e-6 to '
-               '2e-6 m.',
+               '2e-6 m.'
+               + WAVELENGTH_RERUN_HELP,
           tip='Vacuum wavelength at which the field is solved, in metres: 1.55e-6 for 1550 nm.\n\n'
               "A 'Frequency domain' study ignores it and solves its own list of wavelengths; an 'Eigenfrequency' study "
               'looks for the resonances closest to it. The mesh needs at least 10 cells per wavelength inside every '
@@ -611,6 +614,7 @@ def _make_create(polarization, background_targets):
                                  wavelength=first_solved_wavelength(ctx, settings_values),
                                  linear_solver=solvers['linear'], eigen_solver=solvers.get('eigen'))
         write_dispersive_materials(ctx, physics_spec, solver, background_targets)
+        follow_wavelength_setting(ctx, physics_spec, settings_values, solver)
         request_partner_mode_fields(ctx, physics_spec, solver)   # nonlinear_mode_coupling of another physics
         return solver
     return create
@@ -1051,6 +1055,7 @@ def _fdfd_physics_type(polarization):
                       'eigen': eigen_role((EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES), mixed_factorization=True)},
         coordinate_grids=('cartesian', 'polar'),   # polar: definition_polar's rules; spherical has no planar form
         subpixel_smoothing=True,
+        rereads_materials=True,
         conformal_boundaries=True,   # pec_domain cut cells (conformal_pec FDFD weights; 2D Cartesian)
         backends=('gpu', 'cpu'),   # cpu: numpy / scipy assembly, SuperLU and the adjoint
         grids=BOTH_GRIDS,         # triangles: solvers/fdfd_2d_fem (point sources, probes, pec_domain, resonances)

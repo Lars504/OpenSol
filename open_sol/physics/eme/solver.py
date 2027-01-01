@@ -168,8 +168,14 @@ class EMEBase(PhysicsSolver):
         self.omega = positive_wavelength_omega(wavelength, type(self).__name__)
 
     def reset_records(self):
-        """RerunSolver (reused sweep build): nothing to drop (every monitor keeps only the last solve); the next step
-        solves when the wavelength or another input changed."""
+        """RerunSolver (reused sweep build): the values kept per wavelength are dropped, except those of a solve that
+        still holds (the next step solves only when the wavelength or another input changed)."""
+        held = None if self._dirty or self.solved_omega is None else float(self.solved_omega)
+        for monitor in self.monitors:
+            for name in ('history', 'values'):   # EMEPortsMonitor, EMEObjective
+                kept = getattr(monitor, name, None)
+                if kept is not None:
+                    setattr(monitor, name, {omega: value for omega, value in kept.items() if omega == held})
 
     # --- snapshot solutions (solver_hooks.SolutionStateSolver) ---
 

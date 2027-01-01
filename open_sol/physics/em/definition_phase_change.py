@@ -215,6 +215,7 @@ def phase_change_medium_feature(polarization):
     four types, so describe prints it once)."""
     return FeatureType(
         FEATURE_NAME, 'Phase-change medium', 'domain_condition', 'domain', params=_params(), result_kind='timeseries',
+        writes_materials=True,
         summary='Makes the selected domains a phase-change alloy such as GST: it crystallises when heated, melts and '
                 'turns amorphous when very hot, and its refractive index and absorption follow. The temperature comes '
                 'from a heat physics through the phase-change coupling.',

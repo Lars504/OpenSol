@@ -24,6 +24,7 @@ from ..renderer_conical import ConicalRenderer
 from ..resonance_mode_shape import conical_grid_shape
 from ..resonance_shifts import MultiShiftResonances
 from ..subpixel_smoothing import SubpixelSmoothing
+from ..wavelength_rerun import PerSolveRecords
 from ..yee_grid import cpml_grading_cell_size, grid_cell_widths
 from ....solvers.host_direct import is_host_direct_factor
 from .host_fdfd import SYSTEM_MATERIALS, HostFDFDBase, direct_text
@@ -159,6 +160,10 @@ class ConicalPhysics(MultiShiftResonances, HostFDFDBase, PhysicsSolver):
         return {} if self.last_source_power is None else {'source_power': self.last_source_power}
 
     # --- solve ---
+
+    def _forget_solves(self):
+        super()._forget_solves()
+        self.yee_fields = self.last_source_power = None
 
     def _mark_assembly_dirty(self, omega_only=False):
         """Materials, omega or k_z changed: re-read the materials into a new system at the next solve."""
@@ -343,9 +348,10 @@ class ConicalLineCurrent(ConicalCurrent):
         self.axis, self.position, self.span = axis, int(position), (int(span[0]), int(span[1]))
 
 
-class ConicalFluxMonitor:
+class ConicalFluxMonitor(PerSolveRecords):
     """Power per unit z length [W/m] through the hi face of a line of cells per driven solve, > 0 toward +normal
     (conical.line_flux); mirror_factor 2 per mirror face the line reaches (unfolded total)."""
+    record_names = ('_power',)
 
     def __init__(self, normal, line_cell, span_cells, mirror_factor):
         self.normal = normal

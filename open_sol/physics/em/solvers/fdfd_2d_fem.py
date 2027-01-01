@@ -26,6 +26,7 @@ from ..renderer import FDFDRendererEz, FDFDRendererHz
 from ..resonance_budget import port_budget, port_power
 from ..resonance_mode_shape import scalar_triangle_shape
 from ..resonance_shifts import MultiShiftResonances
+from ..wavelength_rerun import PerSolveRecords
 from .fem_em_base import TriangleEMPhysics
 from .harmonic_shell import COMPONENT_UNITS, HarmonicEMShell, harmonic_state_names
 from .kept_factor import KeptFactor
@@ -62,9 +63,10 @@ class _PointExcitation:
                            (self._phasor * math.cos(angle), self._phasor * math.sin(angle)))
 
 
-class FEMHarmonicProbe:
+class FEMHarmonicProbe(PerSolveRecords):
     """Complex phasor of one component at a point per solve (fem_fdfd.point_fields; the out-of-plane field exact, the
     in-plane one from the gradient in the containing element); fdfd_monitors.harmonic_probe_result reads it."""
+    record_names = ('_values',)
 
     def __init__(self, x, y, field_component, unit):
         self.x, self.y = float(x), float(y)
@@ -171,13 +173,20 @@ class FEMFDFDPhysics(MultiShiftResonances, HarmonicEMShell, TriangleEMPhysics):
     def finalize(self) -> None:
         """TriangleEMPhysics.finalize, then the port modes at omega: their warnings join finalize_warnings."""
         super().finalize()
-        ports = [item for item in (*self.sources, *self.monitors) if isinstance(item, (FEMModeSource, FEMModeMonitor))]
+        ports = self._port_items()
+        self._solve_ports_at(ports, self._omega)
         for port in ports:
-            port.check(self, self._omega)
             self.finalize_warnings.extend(port.warnings)
         for port in ports:
             if isinstance(port, FEMModeMonitor):
                 port_overlap(port, self.sources)
+
+    def _port_items(self):
+        return [item for item in (*self.sources, *self.monitors) if isinstance(item, (FEMModeSource, FEMModeMonitor))]
+
+    def _solve_ports_at(self, ports, omega):
+        for port in ports:
+            port.check(self, omega)
 
     def port_layout(self):
         """fem_fdfd layout a port integrates on (the current PEC elements)."""
@@ -313,6 +322,7 @@ class FEMFDFDPhysics(MultiShiftResonances, HarmonicEMShell, TriangleEMPhysics):
                 system.operator, symmetric=system.layout.symmetric, row_scale=system.equilibration, previous=previous)
             self.last_factor_seconds = self.linear_solver.last_factor_seconds
             self.host_factor_bytes = self._factorization.host_bytes
+        self._start_ports()
         rhs = np.zeros(system.layout.n_unknowns, dtype=np.complex128)
         for source in self.sources:
             rhs += source.load(self, system)

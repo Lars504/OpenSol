@@ -13,6 +13,7 @@ from ..fem_modes import (FEMModeMaterials, element_means, face_stack, fem_group_
                          mode_error_indicator, nodal_fields, prepare_fem_modes, reshifted_fem_problem,
                          resolved_ring_layout, solve_fem_modes)
 from ..harmonic import shown_phasor_fields
+from ..index_sensitivity import triangle_wall_traces
 from ..mode_dispersion import dispersion_lost_text, dispersion_steps
 from ..mode_fields import TriangleModePoints
 from ..renderer import ModeRenderer
@@ -91,7 +92,8 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
                 f'{self.last_solve_seconds:.3g} s{self._stencil_text()} ({factor}; '
                 f'eigs {info["eigen_seconds"]:.3g} s, {info["operator_applications"]} operator applications, '
                 f'{info["eigenvalues_converged"]} of {info["eigenvalues_requested"]} eigenvalues to full accuracy, '
-                f'{shift_text(info)}{info["pml_modes_dropped"]} PML modes dropped{self._ring_text()})')
+                f'{shift_text(info)}{info["pml_modes_dropped"]} PML modes dropped{self._ring_text()})'
+                f'{self._follow_text()}')
 
     def _ring_text(self) -> str:
         """', layer stretch 3.7 of pml_kappa_max 15 (...)' when resolved_ring_layout lowered it, else ''."""
@@ -158,6 +160,10 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
 
         solve = solve_fem_modes(layout, materials, omega, n_modes, eigen_solver=self.eigen_solver, problem=problem)
         return layout, self._completed(solve, n_modes, omega, n_eff_guess, search_at, boundary_config)
+
+    def wall_traces(self, mask):
+        """mode -> index_sensitivity.WallTrace on the walls of a host bool per-element mask."""
+        return triangle_wall_traces(self, mask)
 
     def _new_mode_points(self, omega):
         return TriangleModePoints(self._solve_layout, self._materials)
