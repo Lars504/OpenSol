@@ -8,7 +8,8 @@ import numpy as np
 from ...core.constants import C0, EPS0, HBAR, MU0
 from ...model.schema import MODE_ANALYSIS_STUDY, SelfTestCase
 from ...model.selftest_helpers import max_relative_error, relative_error
-from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                           SolverDefaultsSpec, StudySpec)
 
 _TYPE = 'em_modes'      # = definition_modes.EM_MODES.name (definition_modes imports this module)
 _PHYSICS = 'modes'
@@ -127,7 +128,8 @@ def _model_spec():
             FeatureSpec('shg_cross', 'shg_overlap', ['all'], {**common, 'harmonic_mode': 2, 'd21': _D21}),
             FeatureSpec('shg_orthogonal', 'shg_overlap', ['all'], {**common, 'harmonic_mode': 2, 'd11': _D11})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type=MODE_ANALYSIS_STUDY))
+        study=StudySpec(type=MODE_ANALYSIS_STUDY),
+        solver_defaults=SolverDefaultsSpec(backend='cpu'))   # the mode solve is host code
 
 
 def _check_model(results_by_name):
@@ -199,7 +201,8 @@ def _slab_spec(mesh):
                    MaterialSpec('core', properties={'eps_r': _SLAB_EPS}, selection=['core'])],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[
             FeatureSpec('shg', 'shg_overlap', ['core'], {'n_harmonic_modes': 3, 'd11': _SLAB_D11})])],
-        mesh=mesh, study=StudySpec(type=MODE_ANALYSIS_STUDY))
+        mesh=mesh, study=StudySpec(type=MODE_ANALYSIS_STUDY),
+        solver_defaults=SolverDefaultsSpec(backend='cpu'))   # the mode solve is host code
 
 
 def _slab_specs():
