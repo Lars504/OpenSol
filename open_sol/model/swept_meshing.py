@@ -551,7 +551,8 @@ def swept_estimate(spec, parameters, shapes, sizing) -> tuple:
     counts; elements spread over (pixel, layer). A polar sizing: polar_estimate (exact)."""
     if sizing.polar_segments:
         return polar_estimate(spec, parameters, sizing)
-    from .meshing import boundary_layer_triangles, narrow_density, raster_density, triangle_counts, triangle_raster
+    from .meshing import boundary_layer_triangles, narrow_density, triangle_counts, triangle_raster
+    from .size_density import raster_density
     size_x, size_y = (float(length) for length in domain_size(spec, parameters))
     footprint = footprint_shapes(shapes)
     triangle_sizing = footprint_sizing(sizing)
@@ -589,7 +590,7 @@ def _with_edge_sizes(size, sizing, footprint, centres, pixel_sides) -> np.ndarra
         return size
     from scipy.ndimage import binary_erosion
 
-    from .meshing import SizedUnions
+    from .size_density import SizedUnions
     from .triangle_meshing import _primitives
     x_centres, y_centres = (np.asarray(axis_centres, dtype=np.float64) for axis_centres in centres)
     slope = sizing.growth - 1.0

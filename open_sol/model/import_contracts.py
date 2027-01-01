@@ -159,13 +159,13 @@ CONTRACTS = (
              never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_below_runtime', 'model.definition_helpers / definition_resonance / '
              'definition_diffusion_design / definition_quantum / definition_periodic / definition_infinite / '
-             'definition_bem_exterior / definition_force / definition_gas_film (imported by physics definitions) and '
-             'definition_sensor / definition_switch (the features of every physics type) never '
+             'definition_bem_exterior / definition_force / definition_gas_film / size_density (imported by physics '
+             'definitions) and definition_sensor / definition_switch (the features of every physics type) never '
              'import the model runtime, and open_sol.materials only inside functions',
              importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_diffusion_design',
                         'model.definition_quantum', 'model.definition_periodic', 'model.definition_infinite',
                         'model.definition_bem_exterior', 'model.definition_force', 'model.definition_gas_film',
-                        'model.definition_sensor', 'model.definition_switch'),
+                        'model.definition_sensor', 'model.definition_switch', 'model.size_density'),
              never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_lazy_materials', 'model.definition_helpers / definition_resonance / '
              'definition_periodic / definition_infinite / definition_bem_exterior / definition_force import '

@@ -86,10 +86,10 @@ def _distance_checks(add):
 def _geo_twin_checks(add):
     """The face's Max of two MathEval fields (evaluated in Python: arithmetic and Sqrt; the Max alone in the Min list,
     no field reference, every string within GEO_STRING_MAX, also for 17-digit coordinates) = SizedFace.sizes; the
-    point's Ball (radius 0, linear ramp over Thickness) = meshing.size_point_function, at 64 points of the cube."""
+    point's Ball (radius 0, linear ramp over Thickness) = size_density.size_point_function, at 64 points of the cube."""
     import re
 
-    from ..model.meshing import size_point_function
+    from ..model.size_density import size_point_function
     from .gmsh3d import GEO_STRING_MAX, SizedFace, geo_text
 
     bounds = (0.0, 0.0, 0.0, _SIDE, _SIDE, _SIDE)
@@ -135,9 +135,9 @@ def _geo_twin_checks(add):
 
 
 def _density_checks(add):
-    """meshing.tetrahedron_element_density on a 1 / 60 um voxel raster: h = the face size in the band, h_max beyond
+    """size_density.tetrahedron_element_density on a 1 / 60 um voxel raster: h = the face size in the band, h_max beyond
     every ramp, finer near the size point; more elements with the sources than without."""
-    from ..model.meshing import tetrahedron_element_density
+    from ..model.size_density import tetrahedron_element_density
 
     count = 60
     centres = [(np.arange(count) + 0.5) * (_SIDE / count)] * 3

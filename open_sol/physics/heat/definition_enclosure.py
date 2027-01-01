@@ -10,6 +10,7 @@ from ...core.time_estimate import TimeItem
 from ...model.geometry import (domain_object_rasterizer, domain_size_z, expand_entities, perimeter_weights,
                                resolve_geometry)
 from ...model.schema import resolve_values
+from ...model.size_density import raster_density, tetrahedron_element_density
 from .nonlinear import KRYLOV_STEPS
 from .surface_radiation import MAX_PATCHES, enclosure_build_ops, enclosure_memory
 
@@ -72,7 +73,6 @@ def radiating_patches(mesh, context, shapes=None) -> int:
     between the radiating bodies and the medium on the cells of a tensor mesh or of builtin tetrahedra (two triangles
     each), as surface_radiation finds them; on other element meshes the size of these surfaces over
     that of an element there (2D without the steps of the raster)."""
-    from ...model.meshing import raster_density, tetrahedron_element_density   # meshing imports the registry's users
     features = _features(context.physics_spec)
     spec, dimensions = context.spec, 3 if context.spec.is_3d else 2
     if shapes is None:

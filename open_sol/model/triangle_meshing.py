@@ -378,8 +378,8 @@ def _union_pieces(name, shapes) -> list:
 
 
 def mesher_size_field(sizing, shapes) -> SizeField:
-    """fem SizeField of a meshing.TriangleSizing, the mesher's form of meshing.triangle_size_field (the raster of the
-    estimate): object sizes inside / along / at their objects, local curvature sizes (ellipses per point,
+    """fem SizeField of a meshing.TriangleSizing, the mesher's form of size_density.triangle_size_field (the raster of
+    the estimate): object sizes inside / along / at their objects, local curvature sizes (ellipses per point,
     rounded-rectangle corners along their arcs only), size points, floored at h_min."""
     size_field = SizeField(sizing.h_max, sizing.growth, sizing.h_min)
     for name, size in sizing.object_sizes.items():

@@ -11,8 +11,6 @@ from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
-from .air_convection import CYLINDER, VERTICAL_PLATE, natural_coefficient
-from .current_heating import ResistivityLaw, SectionConductivity
 from .selftests_contact_layers import _heat
 
 HEAT_TYPE_NAME = 'heat'      # = definition.PHYSICS_TYPE_NAME (definition imports this module)
@@ -31,9 +29,10 @@ AIR = 293.15                 # K
 TOLERANCE = 1e-4             # of the rise: isothermal solids, float32 temperatures
 TEXTBOOK_TOLERANCE = 0.01    # Nusselt numbers of three digits, other air data
 # F. P. Incropera et al., Fundamentals of Heat and Mass Transfer, 6th ed., ch. 9: a glass door 0.71 m high at 232 C
-# (Nu = 147, k = 0.0338 W/(m K)) and a steam pipe of 0.1 m at 165 C (Nu = 23.3, k = 0.0313), both in air of 23 C
-TEXTBOOK = {VERTICAL_PLATE: (505.15, 296.15, 0.71, 147.0 * 0.0338 / 0.71),
-            CYLINDER: (438.15, 296.15, 0.1, 23.3 * 0.0313 / 0.1)}
+# (Nu = 147, k = 0.0338 W/(m K)) and a steam pipe of 0.1 m at 165 C (Nu = 23.3, k = 0.0313), both in air of 23 C;
+# by shape (air_convection.SHAPES)
+TEXTBOOK = {'air_vertical_plate': (505.15, 296.15, 0.71, 147.0 * 0.0338 / 0.71),
+            'air_horizontal_cylinder': (438.15, 296.15, 0.1, 23.3 * 0.0313 / 0.1)}
 
 
 def _gap_spec(kind, step=None):
@@ -103,6 +102,7 @@ def _bar_rise(slope=0.0) -> float:
 def _runaway_step(factor):
     """A steady step of a cooled bar at `factor` times the current above which the heat outgrows the cooling."""
     from ...core.fv_diffusion import BCSide
+    from .current_heating import ResistivityLaw, SectionConductivity
     heat = _heat([np.full(4, CELL), np.full(2, CELL)], (CONDUCTIVITY, CONDUCTIVITY))
     for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi'):
         heat.set_face_bc(face, BCSide('robin', h=COOLING, external=AIR))
@@ -125,6 +125,7 @@ def _specs():
 
 
 def _check(results_by_name):
+    from .air_convection import natural_coefficient
     checks = SubChecks()
     derived = {name: results.summary()['derived'] for name, results in results_by_name.items()}
     for name in ('gap_tensor', 'gap_triangles', 'gap_long_step'):

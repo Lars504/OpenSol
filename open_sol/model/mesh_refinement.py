@@ -223,7 +223,8 @@ def adaptive_triangle_spec(spec, frozen, mesh, eta_squared, element_order, growt
     of the marked elements as MeshSpec.size_points (where finer than the mesh's size field) and the mesh is rebuilt
     from them; None when no element has a positive indicator."""
     from ..fem.indicators import element_sizes
-    from .meshing import quantised_size_points, size_point_function, triangle_sizing
+    from .meshing import triangle_sizing
+    from .size_density import quantised_size_points, size_point_function
     from .triangle_meshing import mesher_size_field
 
     eta_squared = np.nan_to_num(np.asarray(eta_squared, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
