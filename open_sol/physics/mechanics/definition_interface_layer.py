@@ -12,11 +12,12 @@ from ...core.constants import TETRAHEDRON_MESH
 from ...fem.object_surfaces import selected_facets
 from ...model.definition_helpers import merged_materials
 from ...model.expressions import ExpressionError, compile_expression
-from ...model.geometry import expand_entities
+from ...model.geometry import CAD_KIND, expand_entities, material_selections, point_z
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
                              Param, feature_path)
 from .cohesive import MIXED_LAWS, ZONE_ELEMENTS, CohesiveLaw
-from .definition_common import _solid_settings, background_context, harmonic_support_result, plain_value
+from .definition_common import (_solid_settings, background_context, harmonic_support_result, plain_value,
+                                stiff_material_names)
 from .definition_object_surfaces import CUT_TEXT
 
 SPRING_FEATURE = 'spring_support'
@@ -99,6 +100,103 @@ def with_interface_layers(create, facets_of=None):
             solver.split_interfaces(np.unique(np.concatenate([facets(ctx, solver, feature) for feature in features])))
         return solver
     return created
+
+
+# ---- points on a split, told from the drawing ----
+_AROUND = 1e-6        # radius of the circle (3D: sphere) looked at around a point / smallest side of the domain
+_ANGLES, _HEIGHTS = 720, 36   # directions around a point (an even number: half a step off the axes); 3D: latitudes
+SPLIT_POINT_TEXT = 'lies on an interface or crack of the solid, which has two displacements there, one on each side'
+
+
+def _directions(three_d) -> tuple:
+    """(unit vectors (n, d), pairs (m, 2) of neighbours) that cover the circle or the sphere, none along an axis."""
+    count = _ANGLES // 10 if three_d else _ANGLES
+    angles = (np.arange(count) + 0.5) * 2.0 * np.pi / count
+    ring = np.column_stack([np.cos(angles), np.sin(angles)])
+    index = np.arange(count)
+    if not three_d:
+        return ring, np.column_stack([index, np.roll(index, -1)])
+    heights = (np.arange(_HEIGHTS) + 0.5) * np.pi / _HEIGHTS
+    vectors = np.concatenate([np.column_stack([np.sin(theta) * ring, np.full(count, np.cos(theta))])
+                              for theta in heights])
+    grid = np.arange(_HEIGHTS * count).reshape(_HEIGHTS, count)
+    return vectors, np.concatenate([np.stack([grid, np.roll(grid, -1, axis=1)], axis=-1).reshape(-1, 2),
+                                    np.stack([grid[:-1], grid[1:]], axis=-1).reshape(-1, 2)])
+
+
+def _line_cuts(values, point, radius, vectors, pairs) -> np.ndarray:
+    """Bool per pair of directions: a drawn line leaves the point between them (2D)."""
+    cut = np.zeros(len(pairs), dtype=bool)
+    ends = np.array([[values['x0'], values['y0']], [values['x1'], values['y1']]], dtype=np.float64) - point
+    chord = ends[1] - ends[0]
+    share = np.clip(-(ends[0] @ chord) / max(float(chord @ chord), 1e-300), 0.0, 1.0)
+    if np.linalg.norm(ends[0] + share * chord) > 1e-3 * radius:
+        return cut
+    for end in ends[np.linalg.norm(ends, axis=1) > radius]:
+        side = vectors[:, 0] * end[1] - vectors[:, 1] * end[0]
+        cut |= (side[pairs[:, 0]] * side[pairs[:, 1]] < 0.0) & (vectors[pairs[:, 0]] @ end > 0.0)
+    return cut
+
+
+def points_on_split(vctx, physics_spec, names) -> list:
+    """The point objects of `names` at which the enabled interface and crack features of this solid give it more than
+    one displacement, told from the drawing as the mesh splits it (fem.interface_layers): around the point the solid
+    falls into several parts once the interfaces are cut. A point where an interface ends inside the solid keeps one."""
+    from ...model.boundary_locator import GeometryLocator
+    from .definition_fracture import CRACK_FEATURE
+    features = [feature for feature in physics_spec.features
+                if feature.enabled and feature.type in (*INTERFACE_FEATURES, CRACK_FEATURE)]
+    points = {name: vctx.shapes[name].values for name in names
+              if name in vctx.shapes and vctx.shapes[name].kind == 'point'}
+    if (not features or not points or vctx.domain_size is None
+            or any(shape.kind == CAD_KIND for shape in vctx.shapes.values())):   # no test of points: left to the build
+        return []
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    sides = np.array([side for side in (*vctx.domain_size, vctx.size_z) if side is not None], dtype=np.float64)
+    locator = GeometryLocator(vctx.shapes, material_selections(vctx.spec, failed=()), dimensions=sides.size)
+    stiff = set(stiff_material_names(vctx.spec, _solid_settings(vctx, physics_spec)))
+    stiff = np.array([False, *(material.name in stiff for material in vctx.spec.materials)])
+    vectors, pairs = _directions(sides.size == 3)
+    radius, found = _AROUND * float(sides.min()), []
+    for name, values in points.items():
+        point = np.array([values['x'], values['y'], *([point_z(values, vctx.size_z)] if sides.size == 3 else [])],
+                         dtype=np.float64)
+        around = point + radius * vectors
+        solid = ((around >= 0.0) & (around <= sides)).all(axis=1) & stiff[locator.material_index(*around.T)]
+        joined = solid[pairs].all(axis=1)
+        cut = np.zeros(len(pairs), dtype=bool)
+        for feature in features:
+            objects = vctx.objects(feature.selection)
+            if feature.type == CRACK_FEATURE:
+                for line in objects:
+                    if line in vctx.shapes and vctx.shapes[line].kind == 'line':
+                        cut |= _line_cuts(vctx.shapes[line].values, point, radius, vectors, pairs)
+                continue
+            against = vctx.objects((feature.params or {}).get('against') or ())
+            beside = locator.inside(against)(*around.T) if against else np.ones(len(around), dtype=bool)
+            for name_inside in objects:
+                inside = locator.inside([name_inside])(*around.T)[pairs]
+                other = np.where(inside[:, 0], pairs[:, 1], pairs[:, 0])
+                cut |= (inside[:, 0] != inside[:, 1]) & beside[other]
+        cut &= joined
+        if not cut.any():
+            continue
+        links = pairs[joined & ~cut]
+        _, labels = connected_components(coo_matrix((np.ones(len(links)), links.T), shape=(len(around),) * 2),
+                                         directed=False)
+        if np.unique(labels[solid]).size > 1:
+            found.append(name)
+    return found
+
+
+def split_probe_issues(vctx, physics_spec, feature_spec) -> list:
+    """Warning for a probe at a point where the solid has two displacements."""
+    return [Issue('warning', feature_path(physics_spec, feature_spec),
+                  f"{feature_spec.type}: point '{name}' {SPLIT_POINT_TEXT}; the probe reads one of them, and which one "
+                  'depends on the mesh. Move the point a little into the body you mean, or read opening and slip from '
+                  "the result table of the interface (report 'points')")
+            for name in points_on_split(vctx, physics_spec, vctx.objects(feature_spec.selection))]
 
 
 # ---- params ----

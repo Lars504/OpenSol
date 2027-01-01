@@ -623,6 +623,23 @@ def facet_trace_dofs(dofs, facets, elements) -> np.ndarray:
     return edge_local_dofs(dofs, dofs.element_dofs, facets, positions)
 
 
+def solid_side_dofs(dofs, edges, entities, local) -> np.ndarray:
+    """(k, n) triangle Lagrange dofs of `entities` (k, n), each on its mesh edge of `edges`, as the map element beside
+    the edge uses them: of a split entity the side of the body the edge belongs to. local (k, n): what the map without
+    copies gives, kept there and for an edge beside no map element."""
+    if dofs.copy_origin is None:
+        return local
+    edges = np.asarray(edges, dtype=np.int64)
+    pairs = dofs.mesh.edge_elements[edges]
+    positions = dofs.element_position[np.maximum(member_side(pairs, dofs.element_position >= 0), 0)]
+    beside = np.flatnonzero(positions >= 0)
+    element_dofs = dofs.element_dofs[positions[beside]]
+    slots = np.argmax(dofs.entity_ids()[element_dofs][:, None, :] == entities[beside][:, :, None], axis=2)
+    found = local.copy()
+    found[beside] = np.take_along_axis(element_dofs, slots, axis=1)
+    return found
+
+
 def split_side_elements(split, mesh, facets) -> np.ndarray:
     """(k,) int64 element beside each facet (2D edges, 3D faces) whose trace a one-sided term or reading on it takes
     (facet_trace_dofs): member_side in the split set, on facets of no interface layer."""

@@ -15,7 +15,7 @@ from ...fem.object_surfaces import selected_facets
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM,
                                          cudss_external, element_order, geometry_param, is_axisymmetric,
                                          merged_materials, own_mirror_face_conflicts, selected_material_data,
-                                         uses_time, validate_points_inside, held_face_issues)
+                                         uses_time, held_face_issues)
 from ...model.expressions import Expression, evaluate_scalar
 from ...model.schema import (LOAD_PATH_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              PhysicsType, SolverRole, feature_path)
@@ -26,7 +26,7 @@ from .definition_common import (CIJ_ONLY, DENSITY_PARAM, POINT_CONSTRAINT_FEATUR
                                 STIFFNESS_TENSOR_PROPERTIES, SYMMETRY_FEATURE,
                                 background_context, material_issues, model_mirror_issues, plain_value,
                                 solid_part, solid_scalar_dofs, solid_share, solid_study,
-                                support_result, symmetry_issues, union_masks)
+                                support_result, symmetry_issues, union_masks, validate_solid_probe)
 from .definition_contact import CONTACT_FEATURES, PAIR_FEATURES
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
                                    linear_factor_items)
@@ -391,7 +391,7 @@ _FEATURES = with_load_path((
                 summary='Records a displacement, velocity, stress or strain at a point.',
                 description='Samples one output at the point node after the stationary solve (t = 0) or every time '
                             'step (t = end of the step).',
-                apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=(TRIANGLE_MESH,)),
+                apply=_apply_probe, result=_probe_result, validate=validate_solid_probe, grids=(TRIANGLE_MESH,)),
     safety_factor_feature((TRIANGLE_MESH,)),
     spring_support_feature(TRIANGLE_MESH, ('x', 'y')),
     elastic_layer_feature(TRIANGLE_MESH),

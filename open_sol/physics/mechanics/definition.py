@@ -27,7 +27,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          linear_solver_mixed, linear_solver_precision, merged_materials,
                                          moves_with_a_film, on_triangles, own_mirror_face_conflicts, point_cells,
                                          reduced_sweep_memory_items, reduced_sweep_time_items, reused_sweep,
-                                         shown_field_items, static_state_kept, superlu_sized, validate_points_inside)
+                                         shown_field_items, static_state_kept, superlu_sized)
 from ...model.definition_periodic import periodic_shift_of
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
@@ -64,7 +64,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHA
                                 SYMMETRY_FEATURE, SYMMETRY_HELP,
                                 TED_MATERIAL_PROPERTIES, VISCOELASTIC_PROPERTIES, apply_body_force,
                                 apply_temperature_change, background_context, displacement_param,
-                                duffing_features, duffing_static_solves, eigen_search_issues,
+                                duffing_features, duffing_static_solves, eigen_search_issues, validate_solid_probe,
                                 follow_bloch_k, follow_held_values, follow_load, following, free_body_allowed,
                                 frequency_probe_feature, initial_stress_materials, material_issues, materials_setting,
                                 mixed_formulation, modal_kept_count, modal_resonance_count, modal_study_issues,
@@ -2800,7 +2800,7 @@ _FEATURES = (
                             'flush (t = 0 in a stationary study): the containing cell on a tensor mesh, the node there '
                             'on triangles (strain / stress node-averaged; on a material outline the side of larger '
                             'magnitude, with a warning).',
-                apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_BOTH_GRIDS),
+                apply=_apply_probe, result=_probe_result, validate=validate_solid_probe, grids=_BOTH_GRIDS),
     _FREQUENCY_PROBE_2D,
     replace(resonance_table_feature('nearest target_frequency first'), grids=_BOTH_GRIDS),
     LINE_SQUEEZE_FILM_FEATURE,

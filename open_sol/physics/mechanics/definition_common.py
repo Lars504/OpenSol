@@ -1676,10 +1676,12 @@ def _frequency_probe_result(session, solver, record, feature_spec, options):
     return harmonic_probe_result(record)
 
 
-def _validate_frequency_probe(vctx, physics_spec, feature_spec, values):
-    """The point inside the domain."""
+def validate_solid_probe(vctx, physics_spec, feature_spec, values):
+    """The point inside the domain and not where an interface or crack gives the solid two displacements."""
     from ...model.definition_helpers import validate_points_inside
-    return validate_points_inside(vctx, physics_spec, feature_spec, values)
+    from .definition_interface_layer import split_probe_issues   # lazy: it imports this module
+    return (validate_points_inside(vctx, physics_spec, feature_spec, values)
+            + split_probe_issues(vctx, physics_spec, feature_spec))
 
 
 def frequency_probe_feature(apply, components, grids):
@@ -1693,7 +1695,7 @@ def frequency_probe_feature(apply, components, grids):
                      'at the point per solved frequency (triangles: a node is put there; 0 off the solid). Result '
                      f"'xy' versus frequency [Hz]: {series} (m; phase rad in (-pi, pi]); derived value two_wave_fit "
                      'pairs a _re series with its _im. Restarts with each frequency_response run.'),
-        apply=apply, result=_frequency_probe_result, validate=_validate_frequency_probe, grids=grids,
+        apply=apply, result=_frequency_probe_result, validate=validate_solid_probe, grids=grids,
         result_studies=(FREQUENCY_RESPONSE_STUDY,))
 
 
