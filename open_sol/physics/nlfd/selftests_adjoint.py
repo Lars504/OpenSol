@@ -1,7 +1,6 @@
 """Self-tests of the em_fdfd_nonlinear adjoint: eps_sensitivity against a central
 difference of the objective (undepleted hz and mixed-polarisation SHG; pump-depleted SHG; nonlinear sheets and free
-carriers), the specs and check of the short SHG optimization run of nlfd_cpu_gpu and the shg_metasurface_optimization
-template; no physics imports."""
+carriers), and the specs and check of the short SHG optimization run of nlfd_cpu_gpu; no physics imports."""
 import math
 
 from ...model.schema import NONLINEAR_STUDY, OPTIMIZATION_STUDY, SelfTestCase
@@ -271,80 +270,6 @@ def _extension_specs():
 
 def _check_extension_gradient(results_by_name):
     return _check_weighted_gradients(results_by_name, {case: entry[3] for case, entry in _EXTENSION_CASES.items()})
-
-
-# shg_metasurface_optimization template: y-periodic 0.5 um cell (below the SH wavelength in silica: zeroth order only),
-# CPML along x, uniform 20 nm mesh (window cell k spans [20 k, 20 (k + 1)] nm: layers on cell faces, lines at cell
-# centres). Air x < 2.3 um with the pump line source at 0.51 um, a 0.8 um design layer x 1.5..2.3 um (air to silicon
-# nitride), a 0.3 um z-cut LN film x 2.3..2.6 um (d33 25 pm/V, E_z along c), silica x > 2.6 um, the SH objective line at
-# x = 4.01 um. Non-dispersive (the film is far thinner than a coherence length); coefficients illustrative.
-SHG_METASURFACE_LABEL = 'Inverse-designed second-harmonic metasurface'
-SHG_METASURFACE_DESCRIPTION = (
-    'em_fdfd_nonlinear (E_z channels p at 1.55 um and sh = 2 p, undepleted cascade), optimization study: a y-periodic '
-    '0.5 um cell with a 0.3 um z-cut lithium niobate film (d33 25 pm/V, eps 4.58) on silica, pumped at normal '
-    'incidence by a 1e7 V/m line source in air. A 0.8 um design layer on the film (density from air to silicon nitride, '
-    'eps 1 .. 4, filter radius 60 nm, tanh projection reaching beta 8 over 3 continuation stages, at most 30 L-BFGS-B '
-    'iterations each) is shaped to maximise the second-harmonic flux transmitted into the silica (adjoint_objective of '
-    'channel sh): the layer focuses and phase-matches the pump in the film. The design_density field is stored per '
-    'iteration; the design_region result shows J and the grayness versus iteration. 2D: powers per unit length in z. '
-    'sigma_e of the film and the silica: the absorption measured in bulk at 1.55 um (at most 0.053 and 4.6e-5 1/m, '
-    'arXiv:1707.02028 and arXiv:2111.00105), used for both channels.')
-SHG_METASURFACE_SUMMARY = ('Lets the optimiser shape a patterned layer on a thin lithium niobate film so that it '
-                           'converts as much 1550 nm light as possible into its second harmonic at 775 nm.')
-_META_CELL = 20e-9                   # m
-_META_PERIOD = 0.5e-6                # m
-_META_SIZE_X = 5.0e-6                # m
-_META_DESIGN = (1.5e-6, 2.3e-6)      # m, x range of the design layer
-_META_FILM = (2.3e-6, 2.6e-6)        # m, x range of the LN film
-_META_SOURCE_X, _META_OBJECTIVE_X = 0.51e-6, 4.01e-6   # m
-_META_EPS = {'air': 1.0, 'nitride': 4.0, 'ln': 4.58, 'silica': 2.1}
-# S/m, eps0 c0 n alpha at 1.55 um: lithium niobate at most 0.053 1/m (arXiv:1707.02028), silica at most 4.6e-5 1/m
-# (arXiv:2111.00105)
-_META_SIGMA_E = {'ln': 3.01e-4, 'silica': 1.77e-7}
-
-
-def shg_metasurface_optimization_spec():
-    """Template 'shg_metasurface_optimization': inverse-designed SHG layer on a thin chi2 film (cascade adjoint)."""
-    def layer(name, x0, x1):
-        return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': 0.0, 'x1': x1, 'y1': _META_PERIOD})
-
-    def line(name, x):
-        return GeometrySpec(name, 'line', {'x0': x, 'y0': 0.0, 'x1': x, 'y1': _META_PERIOD})
-
-    features = [
-        FeatureSpec('p', 'harmonic_channel', [], {'definition': 'wavelength', 'wavelength': _WAVELENGTH,
-                                                  'polarization': 'ez'}),
-        FeatureSpec('sh', 'harmonic_channel', [], {'definition': 'combination', 'combination': '2 p',
-                                                   'polarization': 'ez'}),
-        FeatureSpec('ln_chi2', 'chi2_medium', ['film'], {'crystal_class': '3m', 'd33': 25e-12, 'orientation': 'z_cut'}),
-        FeatureSpec('pump', 'line_source', ['source_line'], {'channel': 'p', 'amplitude': _AMPLITUDE, 'phase': 0.0}),
-        FeatureSpec('sh_flux', 'adjoint_objective', ['objective_line'], {'channel': 'sh', 'quantity': 'flux',
-                                                                         'weight': 1.0}),
-        FeatureSpec('design', 'design_region', ['design'], {
-            'eps_min': _META_EPS['air'], 'eps_max': _META_EPS['nitride'], 'initial_density': 0.5,
-            'filter_radius': 60e-9, 'projection_beta': 8.0, 'projection_eta': 0.5})]
-    return ModelSpec(
-        title='Inverse-designed SHG metasurface (E_z, 1.55 um -> 775 nm)',
-        domain=DomainSpec(size_x=_META_SIZE_X, size_y=_META_PERIOD),
-        geometry=[layer('design', *_META_DESIGN), layer('film', *_META_FILM), layer('substrate', _META_FILM[1],
-                                                                                    _META_SIZE_X),
-                  line('source_line', _META_SOURCE_X), line('objective_line', _META_OBJECTIVE_X)],
-        materials=[MaterialSpec('air', properties={'eps_r': _META_EPS['air']}, selection=['all']),
-                   MaterialSpec('lithium_niobate_e', properties={'eps_r': _META_EPS['ln'],
-                                                                 'sigma_e': _META_SIGMA_E['ln']}, selection=['film']),
-                   MaterialSpec('silica', properties={'eps_r': _META_EPS['silica'],
-                                                      'sigma_e': _META_SIGMA_E['silica']}, selection=['substrate'])],
-        physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings=dict(PERIODIC_Y),
-                             features=features)],
-        mesh=MeshSpec(mode='uniform', dx=_META_CELL),
-        study=StudySpec(type=OPTIMIZATION_STUDY, settings={'max_iterations': 30, 'tolerance': 1e-6,
-                                                           'continuation_stages': 3, 'beta_growth': 2.0}))
-
-
-ADJOINT_TEMPLATES = (   # (key, label, description, factory, summary) for registry.register_template
-    ('shg_metasurface_optimization', SHG_METASURFACE_LABEL, SHG_METASURFACE_DESCRIPTION,
-     shg_metasurface_optimization_spec, SHG_METASURFACE_SUMMARY),
-)
 
 
 CASCADE_ADJOINT_SELFTESTS = (

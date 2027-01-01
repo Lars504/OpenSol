@@ -1,7 +1,7 @@
 """C5 model features of the FDTD types em_fdtd_ez / _hz: 'nonlinear_medium' (chi2 with poling, Kerr, two-photon
 absorption and TPA free carriers; solvers/fdtd_nonlinear) and 'gain_medium' (four-level gain; solvers/fdtd_gain) on the
 selected domains, their
-validation (time_dependent only, Bloch k = 0), memory estimates, template and self-tests. The FD types (em_fdfd_*,
+validation (time_dependent only, Bloch k = 0), memory estimates and self-tests. The FD types (em_fdfd_*,
 em_modes) have no such features: they stay linear."""
 import math
 
@@ -11,7 +11,6 @@ from ...model.schema import FeatureType, Issue, Param, feature_path, refusal_iss
 from .definition_bloch import bloch_active_axes
 from .definition_common import FREQUENCY_DOMAIN_STUDY, _source_values, raw_settings
 from .library_nonlinear import MATERIAL_CHOICE, check_library_data, library_issues, with_library_kerr
-from .selftests_nonlinear import TEMPLATE_DESCRIPTION, TEMPLATE_LABEL, nonlinear_silicon_slab_spec
 from .solvers.fdtd_gain import gain_coupling
 
 FEATURE_NAME = 'nonlinear_medium'
@@ -371,9 +370,5 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Register the 'nonlinear_silicon_slab' template and the nonlinear / gain selftest loader."""
-    registry.register_template(
-        'nonlinear_silicon_slab', TEMPLATE_LABEL, TEMPLATE_DESCRIPTION, nonlinear_silicon_slab_spec,
-        summary='An intense light pulse crosses a silicon slab: the Kerr effect shifts its phase, two-photon '
-                'absorption and the free carriers it creates take away power.')
+    """Register the nonlinear / gain selftest loader."""
     registry.register_selftests(_selftest_cases)

@@ -1,6 +1,6 @@
 """Self-tests of the body-of-revolution FDFD (symmetry 2.3): CPU checks of body_of_revolution / bor_ports (cavities vs
-Bessel zeros, dipole field, flux and far field, coax ports, order polynomial and factor recycling) and the
-'microdisk_bor_eigenmodes' template; physics imports inside the checks only."""
+Bessel zeros, dipole field, flux and far field, coax ports, order polynomial and factor recycling);
+physics imports inside the checks only."""
 import math
 
 import numpy as np
@@ -8,8 +8,6 @@ import numpy as np
 from ...core.constants import C0, ETA0
 from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, skip_without_cudss
-from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           ParameterSpec, PhysicsSpec, StudySpec)
 _TYPE = 'em_fdfd_bor'
 _PHYSICS = 'em'
 _TABLE = 'resonances'
@@ -98,42 +96,6 @@ _COAX_WAVELENGTH = 2.0e-6
 _COAX_TEM_TOLERANCE = 1e-7            # exact discrete (ARPACK precision)
 _COAX_TE11_TOLERANCE = 2e-3           # second order in r and z
 _COAX_SAME_LINE_TOLERANCE = 1e-9      # annular vs axis line n_eff
-
-# ---- template: silicon microdisk (r 1.5 um, 240 nm thick = 2 x 6 cells of 20 nm) in air, equatorial pmc mirror
-# (quasi-TE), m = 15 (m ~ 2 pi R n_eff / lambda with the mode ~0.15 um inside the rim, n_eff ~ 2.9)
-MICRODISK_LABEL = 'Microdisk whispering-gallery modes (axisymmetric)'
-MICRODISK_DESCRIPTION = (
-    'EM body-of-revolution FDFD, eigenfrequency study: the whispering-gallery resonances of azimuthal order m = 15 '
-    'of a silicon microdisk (eps_r 12.11, radius r_disk = 1.5 um, 240 nm thick) in air nearest 1.55 um, solved on '
-    'the (r, z) half plane above its equatorial plane (pmc mirror on z_lo: quasi-TE modes, E in the disk plane), '
-    'cpml on r_hi and z_hi, 20 nm mesh. Wavelength, Q (radiation into the PML) and field per resonance; derived '
-    'lambda_1 and Q_1. A full 3D answer at 2D cost; list several orders in azimuthal_orders (e.g. 14, 15, 16) for '
-    'the free spectral range.')
-MICRODISK_SUMMARY = ('Finds the whispering-gallery resonances (light circling just inside the rim) of a thin silicon '
-                     'disk near 1550 nm from a cut through its axis: wavelength, quality factor and field shape, at '
-                     'the cost of a 2D model.')
-_DISK_RADIUS = 1.5e-6
-_DISK_THICKNESS = 0.24e-6
-_DISK_DOMAIN = (3.0e-6, 1.2e-6)
-
-
-def microdisk_bor_eigenmodes_spec():
-    """Template 'microdisk_bor_eigenmodes': silicon disk on the axis, mirror on z = 0, em_fdfd_bor m = 15
-    eigenfrequency study near 1.55 um with a resonance table and lambda_1 / Q_1."""
-    return ModelSpec(
-        title=MICRODISK_LABEL,
-        parameters=[ParameterSpec('r_disk', _DISK_RADIUS, 'disk radius [m]'),
-                    ParameterSpec('t_disk', _DISK_THICKNESS, 'disk thickness [m]')],
-        domain=DomainSpec(size_x=_DISK_DOMAIN[0], size_y=_DISK_DOMAIN[1]),
-        geometry=[GeometrySpec('disk', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': 'r_disk', 'y1': 't_disk / 2'})],
-        materials=[MaterialSpec('silicon_disk', properties={'eps_r': 12.11, 'sigma_e': 0.0}, selection=['disk'])],
-        physics=[PhysicsSpec(_PHYSICS, _TYPE, settings={'wavelength': 1.55e-6, 'azimuthal_order': 15,
-                                                        'bc_x_hi': 'cpml', 'bc_y_lo': 'pmc', 'bc_y_hi': 'cpml'},
-                             features=[FeatureSpec(_TABLE, 'resonance_table')])],
-        mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': 4}),
-        derived_values=[DerivedValueSpec('lambda_1', 'wavelength', operation='at', source=f'{_PHYSICS}.{_TABLE}', at=0),
-                        DerivedValueSpec('Q_1', 'q_factor', operation='at', source=f'{_PHYSICS}.{_TABLE}', at=0)])
 
 
 def _analytic_cavity(order, radius, length, eps_transverse=1.0, eps_axial=1.0):

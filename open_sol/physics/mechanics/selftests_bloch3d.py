@@ -1,10 +1,8 @@
-"""Bloch / Floquet unit cells of solid_mechanics_3d on tetrahedra: the reduced pencil
-identities on a two-material slab cell (CPU, no model), bulk bands of all-periodic cells against the Christoffel
-equation (isotropic, rotated LN, a k = 0 cell with its rigid modes dropped), the piezoelectrically stiffened LN bands,
-gmsh periodic surfaces (skipped without gmsh), the 'solid_bloch_band_diagram_3d' template and the mode_shapes result of
-its cell. definition3d registers them."""
+"""Bloch / Floquet unit cells of solid_mechanics_3d on tetrahedra: the reduced pencil identities on a two-material slab
+cell (CPU, no model), bulk bands of all-periodic cells against the Christoffel equation (isotropic, rotated LN, a k = 0
+cell with its rigid modes dropped), the piezoelectrically stiffened LN bands, gmsh periodic surfaces (skipped without
+gmsh) and the mode_shapes result of a phononic nanobeam cell. definition3d registers them."""
 import math
-from dataclasses import replace
 
 import numpy as np
 
@@ -12,10 +10,9 @@ from ...core.constants import EPS0, TETRAHEDRON_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float32_value, lithium_niobate_entry, scaled_worst_result, worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
-                           PhysicsSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
+                           PhysicsSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import _elastic, _lame
 
-# definition3d imports this module for its template: the sibling 3D selftests modules load inside the checks only
 UM = 1e-6
 _SOLID = 'solid'
 _TABLE = 'bands'
@@ -340,59 +337,16 @@ def _check_gmsh_periodic(_):
     return worst_result(errors, _GMSH_TOLERANCE, **details)
 
 
-# ---- template 'solid_bloch_band_diagram_3d': a corrugated silicon nanobeam cell, bands over k_x ----
-BAND_DIAGRAM_3D_LABEL = 'Phononic nanobeam band diagram (3D)'
-BAND_DIAGRAM_3D_DESCRIPTION = (
-    'Solid mechanics 3D on builtin tetrahedra: one unit cell (a = 0.5 um) of a free-standing silicon nanobeam (0.25 x '
-    '0.25 um core) with a 0.75 um wide wing over the middle half of the period, periodic along x with bloch_kx = '
-    'k_fraction 2 pi / a swept over 0-0.5 (Gamma-X); an eigenfrequency study per k lists the 8 bands nearest 4 GHz '
-    '(resonance_table; target > 0 drops the rigid modes at Gamma). The bands per k form the band diagram; gaps between '
-    'them are the phononic band gaps of the corrugation. mode_shapes keeps every mode on the beam surface per k '
-    '(View in browser on the canvas showing a solid field, or show <run dir> --html: animated modes beside the '
-    'band diagram).')
-_TEMPLATE_PERIOD = 0.5e-6
-_TEMPLATE_WIDTH = 0.75e-6        # wing width (domain y)
-_TEMPLATE_CORE = 0.25e-6         # core width and the film thickness
-_TEMPLATE_K_FRACTIONS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5)
-_TEMPLATE_TARGET = 4e9           # Hz
-_TEMPLATE_BANDS = 8
-_SHAPES = 'shapes'               # the template's mode_shapes feature
-_TEMPLATE_YOUNGS, _TEMPLATE_POISSON, _TEMPLATE_DENSITY = 169e9, 0.28, 2329.0   # silicon, isotropic (Pa, 1, kg/m^3)
-
-
-def solid_bloch_band_diagram_3d_spec():
-    """Template 'solid_bloch_band_diagram_3d': corrugated nanobeam cell, k sweep along x, eigenfrequency study."""
-    core_low = 0.5 * (_TEMPLATE_WIDTH - _TEMPLATE_CORE)
-    geometry = [GeometrySpec('core', 'box', {'x0': 0.0, 'y0': core_low, 'z0': 0.0, 'x1': _TEMPLATE_PERIOD,
-                                             'y1': core_low + _TEMPLATE_CORE, 'z1': _TEMPLATE_CORE}),
-                GeometrySpec('wing', 'box', {'x0': 0.25 * _TEMPLATE_PERIOD, 'y0': 0.0, 'z0': 0.0,
-                                             'x1': 0.75 * _TEMPLATE_PERIOD, 'y1': _TEMPLATE_WIDTH,
-                                             'z1': _TEMPLATE_CORE})]
-    settings = {'discretization': 'quadratic', 'periodic_x': True, 'bloch_kx': 'k_fraction * 2 * pi / a',
-                'target_frequency': _TEMPLATE_TARGET}
-    return ModelSpec(
-        title=BAND_DIAGRAM_3D_LABEL,
-        parameters=[ParameterSpec('a', _TEMPLATE_PERIOD, 'lattice constant [m]'),
-                    ParameterSpec('k_fraction', _TEMPLATE_K_FRACTIONS[-1],
-                                  'Bloch kx in units of 2 pi / a (Gamma-X: 0-0.5)')],
-        domain=DomainSpec(size_x=_TEMPLATE_PERIOD, size_y=_TEMPLATE_WIDTH, size_z=_TEMPLATE_CORE),
-        geometry=geometry,
-        materials=[MaterialSpec('silicon', properties={
-            **_elastic(_TEMPLATE_YOUNGS, _TEMPLATE_POISSON, rho=_TEMPLATE_DENSITY), 'mechanical_loss_factor': 0.0},
-                                selection=['core', 'wing'])],
-        physics=[PhysicsSpec(_SOLID, 'solid_mechanics_3d', settings=settings,
-                             features=[FeatureSpec(_TABLE, 'resonance_table'),
-                                       FeatureSpec(_SHAPES, 'mode_shapes')])],
-        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=62.5e-9, mesher='builtin')],
-        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _TEMPLATE_BANDS},
-                        sweep=SweepSpec('k_fraction', list(_TEMPLATE_K_FRACTIONS), reuse_build=True)))
-
-
-# ---- solid_fem3d_bloch_mode_shapes: the mode_shapes result of the template cell at one k ----
-# The template without its sweep at k_fraction 0.25 (k a = pi / 2, a complex Bloch pencil), cpu, plus a mode_shapes
-# feature: its frequencies / numbers are the resonance_table rows; on every x_lo / x_hi surface node pair u_hi = u_lo
-# exp(-j k a) (phase_convention); the triangles close the solid outward (divergence theorem: sum a . (b x c) / 6 = the
-# drawn core + wing volume, exact on the conforming Kuhn mesh); keys, dtypes and shapes as RESULT_KIND_DOCS.
+# ---- solid_fem3d_bloch_mode_shapes: the mode_shapes result of a corrugated silicon nanobeam cell ----
+# One k_fraction, 0.25 (k a = pi / 2, a complex Bloch pencil), cpu: the frequencies / numbers of mode_shapes are the
+# resonance_table rows; on every x_lo / x_hi surface node pair u_hi = u_lo exp(-j k a) (phase_convention); the triangles
+# close the solid outward (divergence theorem: sum a . (b x c) / 6 = the drawn core + wing volume, exact on the
+# conforming Kuhn mesh); keys, dtypes and shapes as RESULT_KIND_DOCS.
+_NANOBEAM_PERIOD = 0.5e-6
+_NANOBEAM_WIDTH = 0.75e-6        # wing width (domain y)
+_NANOBEAM_CORE = 0.25e-6         # core width and the film thickness
+_NANOBEAM_YOUNGS, _NANOBEAM_POISSON, _NANOBEAM_DENSITY = 169e9, 0.28, 2329.0   # silicon, isotropic (Pa, 1, kg/m^3)
+_SHAPES = 'shapes'               # the mode_shapes feature
 _SHAPES_K_FRACTION = 0.25
 _SHAPES_CELL = 0.125 * UM         # on every core / wing face; each check is exact on any conforming mesh
 _SHAPES_BLOCH_TOLERANCE = 1e-6    # of the peak |u| (1 m): float32 storage of the displacement
@@ -407,18 +361,31 @@ _SHAPES_HOOKE_TOLERANCE = 1e-5    # of the peak |stress|: sigma = lambda tr(eps)
 
 
 def _mode_shapes_spec():
-    """The band-diagram template (which holds the mode_shapes feature _SHAPES) at k_fraction _SHAPES_K_FRACTION, no
-    sweep, cpu backend, cells of _SHAPES_CELL."""
-    spec = solid_bloch_band_diagram_3d_spec()
-    parameters = [replace(parameter, expression=_SHAPES_K_FRACTION) if parameter.name == 'k_fraction' else parameter
-                  for parameter in spec.parameters]
-    physics = [replace(entry, features=[replace(feature, params={**feature.params, 'fields': 'stress_strain'})
-                                        if feature.name == _SHAPES else feature for feature in entry.features])
-               for entry in spec.physics]
-    return replace(spec, title='Self-test: mode shapes of the phononic nanobeam cell', parameters=parameters,
-                   physics=physics, meshes=[replace(spec.meshes[0], dx=_SHAPES_CELL)],
-                   study=replace(spec.study, sweep=None),
-                   solver_defaults=SolverDefaultsSpec(backend='cpu'))
+    """The nanobeam cell at k_fraction _SHAPES_K_FRACTION: eigenfrequency study, resonance table and mode shapes with
+    stress and strain, cpu backend, cells of _SHAPES_CELL."""
+    core_low = 0.5 * (_NANOBEAM_WIDTH - _NANOBEAM_CORE)
+    geometry = [GeometrySpec('core', 'box', {'x0': 0.0, 'y0': core_low, 'z0': 0.0, 'x1': _NANOBEAM_PERIOD,
+                                             'y1': core_low + _NANOBEAM_CORE, 'z1': _NANOBEAM_CORE}),
+                GeometrySpec('wing', 'box', {'x0': 0.25 * _NANOBEAM_PERIOD, 'y0': 0.0, 'z0': 0.0,
+                                             'x1': 0.75 * _NANOBEAM_PERIOD, 'y1': _NANOBEAM_WIDTH,
+                                             'z1': _NANOBEAM_CORE})]
+    settings = {'discretization': 'quadratic', 'periodic_x': True, 'bloch_kx': 'k_fraction * 2 * pi / a',
+                'target_frequency': 4e9}
+    return ModelSpec(
+        title='Self-test: mode shapes of the phononic nanobeam cell',
+        parameters=[ParameterSpec('a', _NANOBEAM_PERIOD, 'lattice constant [m]'),
+                    ParameterSpec('k_fraction', _SHAPES_K_FRACTION, 'Bloch kx in units of 2 pi / a')],
+        domain=DomainSpec(size_x=_NANOBEAM_PERIOD, size_y=_NANOBEAM_WIDTH, size_z=_NANOBEAM_CORE),
+        geometry=geometry,
+        materials=[MaterialSpec('silicon', properties={
+            **_elastic(_NANOBEAM_YOUNGS, _NANOBEAM_POISSON, rho=_NANOBEAM_DENSITY), 'mechanical_loss_factor': 0.0},
+                                selection=['core', 'wing'])],
+        physics=[PhysicsSpec(_SOLID, 'solid_mechanics_3d', settings=settings,
+                             features=[FeatureSpec(_TABLE, 'resonance_table'),
+                                       FeatureSpec(_SHAPES, 'mode_shapes', params={'fields': 'stress_strain'})])],
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_SHAPES_CELL, mesher='builtin')],
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 8}),
+        solver_defaults=SolverDefaultsSpec(backend='cpu'))
 
 
 def _contract_problems(shapes):
@@ -464,34 +431,34 @@ def _check_mode_shapes(results_by_name):
     errors['frequencies'] = (_band_error(shapes['frequency'], table) if numbers_match else math.inf)
     nodes, triangles = shapes['nodes'], shapes['triangles']
     displacement = shapes['displacement_re'].astype(np.float64) + 1j * shapes['displacement_im']
-    low = np.flatnonzero(np.isclose(nodes[:, 0], nodes[:, 0].min(), rtol=0.0, atol=1e-6 * _TEMPLATE_PERIOD))
-    high = np.flatnonzero(np.isclose(nodes[:, 0], nodes[:, 0].max(), rtol=0.0, atol=1e-6 * _TEMPLATE_PERIOD))
+    low = np.flatnonzero(np.isclose(nodes[:, 0], nodes[:, 0].min(), rtol=0.0, atol=1e-6 * _NANOBEAM_PERIOD))
+    high = np.flatnonzero(np.isclose(nodes[:, 0], nodes[:, 0].max(), rtol=0.0, atol=1e-6 * _NANOBEAM_PERIOD))
     distance, partner = cKDTree(nodes[low][:, 1:]).query(nodes[high][:, 1:])
-    wavenumber = _SHAPES_K_FRACTION * 2.0 * math.pi / _TEMPLATE_PERIOD
-    paired = len(low) == len(high) > 0 and float(distance.max()) <= 1e-9 * _TEMPLATE_PERIOD
-    mismatch = displacement[:, high] - displacement[:, low[partner]] * np.exp(-1j * wavenumber * _TEMPLATE_PERIOD)
+    wavenumber = _SHAPES_K_FRACTION * 2.0 * math.pi / _NANOBEAM_PERIOD
+    paired = len(low) == len(high) > 0 and float(distance.max()) <= 1e-9 * _NANOBEAM_PERIOD
+    mismatch = displacement[:, high] - displacement[:, low[partner]] * np.exp(-1j * wavenumber * _NANOBEAM_PERIOD)
     peak = float(np.abs(displacement).max())
     errors['bloch_relation'] = float(np.abs(mismatch).max()) / peak if paired and peak > 0.0 else math.inf
     corner = nodes[triangles]
     volume = float(np.einsum('ij,ij->i', corner[:, 0], np.cross(corner[:, 1], corner[:, 2])).sum()) / 6.0
-    expected_volume = _TEMPLATE_CORE * (_TEMPLATE_PERIOD * _TEMPLATE_CORE
-                                        + 0.5 * _TEMPLATE_PERIOD * (_TEMPLATE_WIDTH - _TEMPLATE_CORE))
+    expected_volume = _NANOBEAM_CORE * (_NANOBEAM_PERIOD * _NANOBEAM_CORE
+                                        + 0.5 * _NANOBEAM_PERIOD * (_NANOBEAM_WIDTH - _NANOBEAM_CORE))
     errors['outward_surface_volume'] = abs(volume / expected_volume - 1.0)
-    cell_size = [_TEMPLATE_PERIOD, _TEMPLATE_WIDTH, _TEMPLATE_CORE]
+    cell_size = [_NANOBEAM_PERIOD, _NANOBEAM_WIDTH, _NANOBEAM_CORE]
     cell = np.concatenate([shapes['bloch_k'] / np.array([wavenumber, 1.0, 1.0]) - [1.0, 0.0, 0.0],
                            shapes['period'] / cell_size - 1.0,
                            (shapes['window'][3:] - shapes['window'][:3]) / cell_size - 1.0])   # no PML: the window
     errors['cell'] = (float(np.abs(cell).max()) if np.array_equal(shapes['periodic'], [1, 0, 0]) else math.inf)
     # one isotropic material: the nodal averages of stress and strain keep Hooke's law exactly (columns xx, yy, zz,
     # xy, xz, yz, tensor shear strain), complex parts each
-    lame_lambda, mu = _lame(_TEMPLATE_YOUNGS, _TEMPLATE_POISSON)
+    lame_lambda, mu = _lame(_NANOBEAM_YOUNGS, _NANOBEAM_POISSON)
     stress = shapes['stress_re'].astype(np.float64) + 1j * shapes['stress_im']
     strain = shapes['strain_re'].astype(np.float64) + 1j * shapes['strain_im']
     hooke = 2.0 * mu * strain
     hooke[..., :3] += lame_lambda * strain[..., :3].sum(axis=-1, keepdims=True)
     stress_peak = float(np.abs(stress).max())
     errors['hooke'] = float(np.abs(stress - hooke).max()) / stress_peak if stress_peak > 0.0 else math.inf
-    errors['density'] = float(np.abs(shapes['density'] / _TEMPLATE_DENSITY - 1.0).max())
+    errors['density'] = float(np.abs(shapes['density'] / _NANOBEAM_DENSITY - 1.0).max())
     tolerances.update({'frequencies': _SHAPES_EXACT_TOLERANCE, 'bloch_relation': _SHAPES_BLOCH_TOLERANCE,
                        'outward_surface_volume': _SHAPES_EXACT_TOLERANCE, 'cell': _SHAPES_EXACT_TOLERANCE,
                        'hooke': _SHAPES_HOOKE_TOLERANCE, 'density': _SHAPES_EXACT_TOLERANCE})
@@ -635,8 +602,8 @@ BLOCH_FEM_3D_CASES = (
         specs=dict, check=_check_gmsh_periodic),
     SelfTestCase(
         name='solid_fem3d_bloch_mode_shapes', label='Solid mechanics 3D on tetrahedra: Bloch mode shapes result',
-        description=('The solid_bloch_band_diagram_3d template without its sweep at k_fraction '
-                     f'{_SHAPES_K_FRACTION:g} (bloch_kx a = pi / 2: complex modes), 125 nm cells, cpu backend, plus a '
+        description=('A corrugated silicon nanobeam cell, periodic along x, at k_fraction '
+                     f'{_SHAPES_K_FRACTION:g} (bloch_kx a = pi / 2: complex modes), 125 nm cells, cpu backend, with a '
                      'mode_shapes feature: resonance_number and frequency equal the resonance_table rows (relative '
                      f'{_SHAPES_EXACT_TOLERANCE:g}); on every x_lo / x_hi surface node pair u_hi = u_lo exp(-j k a) '
                      f'(the phase_convention) within {_SHAPES_BLOCH_TOLERANCE:g} of the peak |u| (float32 storage); '
@@ -644,7 +611,7 @@ BLOCH_FEM_3D_CASES = (
                      f'volume within {_SHAPES_EXACT_TOLERANCE:g} (conforming builtin mesh); bloch_k, periodic, '
                      'period of the cell; fields stress_strain: the stored stress and strain keep Hooke\'s law of the '
                      f'one isotropic material within {_SHAPES_HOOKE_TOLERANCE:g} of the peak stress (float32), density '
-                     f'= {_TEMPLATE_DENSITY:g} kg/m^3 at every node; the key / dtype / shape contract of '
+                     f'= {_NANOBEAM_DENSITY:g} kg/m^3 at every node; the key / dtype / shape contract of '
                      'RESULT_KIND_DOCS. measured = error = the worst deviation in tolerance units, tolerance 1.'),
         specs=lambda: {'cell': _mode_shapes_spec()}, check=_check_mode_shapes),
 )

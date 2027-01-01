@@ -1,9 +1,9 @@
-"""Specs and checks of the magnetic_fields_ac 1D models (skin-depth slab driven by a held potential; current-driven solid
-strip; run by selftests_backend magnet_ac_cpu_gpu and selftests_coupled), the lossy-dielectric slab of
+"""Specs and checks of the magnetic_fields_ac 1D models (skin-depth slab driven by a held potential; current-driven
+solid strip; run by selftests_backend magnet_ac_cpu_gpu and selftests_coupled), the lossy-dielectric slab of
 displacement_current on the tensor grid (magnet_ac_displacement_slab; its ferrite is shared with the triangle and
-transient cases), the axisymmetric psi-form half-cell case (magnet_ac_axisymmetric_graded) and the
-'busbar_proximity' / 'flux_concentrator_needle_ac' templates; specs built fresh. Expectations are the exact
-finite-volume solutions on the run's cells (1D complex systems solved densely here, float64)."""
+transient cases) and the axisymmetric psi-form half-cell case (magnet_ac_axisymmetric_graded); specs built fresh.
+Expectations are the exact finite-volume solutions on the run's cells (1D complex systems solved densely here,
+float64)."""
 import math
 
 import numpy as np
@@ -11,11 +11,10 @@ import numpy as np
 from ...core.constants import EPS0, MU0
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float32_value, max_relative_error, relative_error
-from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           ParameterSpec, PhysicsSpec, RefinementSpec, StudySpec, SweepSpec)
-from .selftests import (_BAND, _CELL, _GAP_PARAMETER, _LENGTH, _MAGNETIC, _RUN, _TOLERANCE, _WIDTH, _Y_MIRROR_FACTOR,
+from ...model.spec import DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
+from .selftests import (_BAND, _CELL, _LENGTH, _MAGNETIC, _RUN, _TOLERANCE, _WIDTH, _Y_MIRROR_FACTOR,
                         AXISYMMETRIC_PSI_TEXT, _band_rectangle, _derived_value, _in_range, _mirror_y, _report,
-                        _scalar_value, _window_field, axisymmetric_psi_specs, check_axisymmetric_psi, needle_model)
+                        _scalar_value, _window_field, axisymmetric_psi_specs, check_axisymmetric_psi)
 
 MAGNETIC_AC_TYPE_NAME = 'magnetic_fields_ac'   # = the definition's type name (the definition imports this module)
 
@@ -293,73 +292,3 @@ AC_SELFTEST_CASES = (
                      'storage).'),
         specs=_dielectric_specs, check=_check_dielectric),
 )
-
-
-# ---- template ----
-# busbar_proximity: two copper bars 10 x 2 mm, wide faces 2 mm apart, go (+I) and return (-I), in a 40 x 30 mm box of
-# magnetic insulation (>= 13 mm from the bars: the loop field decays as a dipole). Mesh: base 1 mm, the bars at
-# 0.1 mm (delta at 20 kHz ~ 0.47 mm).
-BUSBAR_LABEL = 'Busbar pair, proximity effect'
-BUSBAR_DESCRIPTION = (
-    'Magnetic fields AC, planar, stationary sweep over the frequency f = 50 Hz .. 20 kHz: two copper bars 10 x 2 mm '
-    '(wide faces 2 mm apart) carry +I and -I (solid conductors, prescribed current 100 A): the current crowds onto '
-    'the facing surfaces. Derived R_loop, L_loop (per m of length) and the loss P per m.')
-_BAR_SIZE = (10e-3, 2e-3)          # m
-_BAR_GAP = 2e-3                    # m
-_BUS_DOMAIN = (40e-3, 30e-3)       # m
-_BUS_FREQUENCIES = [50.0, 500.0, 2000.0, 5000.0, 20000.0]   # Hz
-
-
-def busbar_proximity_spec():
-    """Template 'busbar_proximity' (planar magnetic_fields_ac, stationary sweep over f)."""
-    size_x, size_y = _BUS_DOMAIN
-    x0 = 0.5 * (size_x - _BAR_SIZE[0])
-    y_go = 0.5 * (size_y - _BAR_GAP) - _BAR_SIZE[1]
-    y_back = 0.5 * (size_y + _BAR_GAP)
-
-    def bar(name, y0):
-        return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': y0, 'x1': x0 + _BAR_SIZE[0], 'y1': y0 + _BAR_SIZE[1]})
-
-    def solid(name, current):
-        return FeatureSpec(name, 'coil', [name], {'conductor': 'solid', 'drive': 'current', 'current': current})
-
-    return ModelSpec(
-        title=BUSBAR_LABEL, description=BUSBAR_DESCRIPTION,
-        parameters=[ParameterSpec('f', 1000.0, 'frequency [Hz]'), ParameterSpec('I', 100.0, 'bar current [A]')],
-        domain=DomainSpec(size_x=size_x, size_y=size_y),
-        geometry=[bar('go', y_go), bar('back', y_back)],
-        materials=[MaterialSpec('copper', properties={'sigma_dc': _COPPER}, selection=['go', 'back'])],
-        physics=[PhysicsSpec(_MAGNETIC, MAGNETIC_AC_TYPE_NAME, settings={'frequency': 'f'},
-                             features=[solid('go', 'I'), solid('back', '-I')])],
-        mesh=MeshSpec(mode='nonuniform', dx=1e-3,
-                      refinements=[RefinementSpec('go', 0.1e-3, 1e-3), RefinementSpec('back', 0.1e-3, 1e-3)]),
-        study=StudySpec(type=STATIONARY_STUDY, sweep=SweepSpec('f', list(_BUS_FREQUENCIES))),
-        derived_values=[DerivedValueSpec('R_loop', f'{_MAGNETIC}_go_resistance + {_MAGNETIC}_back_resistance', [],
-                                         'max'),
-                        DerivedValueSpec('L_loop', f'{_MAGNETIC}_go_inductance + {_MAGNETIC}_back_inductance', [],
-                                         'max'),
-                        DerivedValueSpec('P', f'{_MAGNETIC}_eddy_loss', [], 'max')])
-
-
-# flux_concentrator_needle_ac: the DC needle model (selftests.needle_model) as magnetic_fields_ac with the needle's
-# conductivity and magnetic loss, gap fixed, swept over f. Metglas 2714A-like: resistivity ~1.4 uOhm m (7e5 S/m), skin
-# depth sqrt(2 / (omega mu0 mu sigma)) at mu 1e5: 60 um at 1 kHz (~ the 31 um radius: the shielding knee), 11 um at
-# 30 kHz (~2 of the 5 um cells: the top of the resolved range).
-NEEDLE_AC_LABEL = 'Flux-concentrator needle, AC'
-NEEDLE_AC_DESCRIPTION = (
-    'Magnetic fields AC, axisymmetric, stationary sweep over the frequency f = 10 Hz .. 30 kHz: the flux_concentrator_'
-    'needle model (Metglas needle r = 31 um, l = 15 mm, mu_dc 1e5, applied axial field amplitude B_ext = 1e-4 T) with '
-    'the needle conductivity sigma_needle = 7e5 S/m and magnetic loss mu_dc_loss = loss_tangent mu_dc: eddy currents '
-    'screen the needle once the skin depth falls below its radius (~1 kHz), so the gain = B_sensor / B_ext (mean |B| '
-    'over a 31 um disc a gap = 100 um below the tip; EF = 20 log10(gain) dB) drops with frequency.')
-_NEEDLE_FREQUENCIES = [10.0, 100.0, 1000.0, 3000.0, 10000.0, 30000.0]   # Hz
-
-
-def flux_concentrator_needle_ac_spec():
-    """Template 'flux_concentrator_needle_ac' (axisymmetric magnetic_fields_ac, stationary sweep over f)."""
-    return needle_model(
-        NEEDLE_AC_LABEL, NEEDLE_AC_DESCRIPTION, MAGNETIC_AC_TYPE_NAME, {'frequency': 'f'},
-        [_GAP_PARAMETER, ('f', 1000.0, 'frequency [Hz]'), ('sigma_needle', 7e5, 'needle conductivity [S/m]'),
-         ('loss_tangent', 0.01, 'magnetic loss tangent mu_dc_loss / mu_dc of the needle')],
-        {'sigma_dc': 'sigma_needle', 'mu_dc_loss': 'loss_tangent * mu_needle'},
-        SweepSpec('f', list(_NEEDLE_FREQUENCIES)))

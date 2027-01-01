@@ -1,8 +1,7 @@
 """Self-tests of the em_fdtd_3d Bloch phase (symmetry 2.8): the empty-lattice bands of a fully periodic vacuum cell at a
 Bloch k against the exact discrete Yee dispersion, the monitor path of the imaginary field set with the k sign (a
-phased dipole array radiating through CPML z faces at +-k_x), the port modes at the Bloch k (CPU), the batched DFT
-layer (DFTPlane3D sample ring vs its per-sample kernels, phased wraps included), and the
-'photonic_crystal_slab_bands_3d' template."""
+phased dipole array radiating through CPML z faces at +-k_x), the port modes at the Bloch k (CPU) and the batched
+DFT layer (DFTPlane3D sample ring vs its per-sample kernels, phased wraps included)."""
 import math
 
 import numpy as np
@@ -10,8 +9,7 @@ import numpy as np
 from ...core.constants import C0
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import worst_result
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
-                           PhysicsSpec, StudySpec, SweepSpec)
+from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 
 _PHYSICS_NAME = 'em'
 _PHYSICS_TYPE = 'em_fdtd_3d'          # literal (selftests never import the definition)
@@ -211,67 +209,6 @@ def _check_port_modes(_results_by_name):
     return worst_result(errors, _PORT_TOLERANCE,
                         n_eff_k0=[[mode.n_eff.real, mode.n_eff.imag] for mode in straight.modes],
                         n_eff_bloch=[[mode.n_eff.real, mode.n_eff.imag] for mode in bloch.modes])
-
-
-# 'photonic_crystal_slab_bands_3d' template: square lattice (a = 0.5 um) of air holes (r = 0.3 a) in an eps 12 slab
-# 0.275 um thick (11 cells of 25 nm, the mid-plane z = 1.1375 um on a cell centre), 1 um of vacuum and CPML above and
-# below; one unit cell x / y periodic with bloch_kx = k_fraction 2 pi / a swept over Gamma-X. An x dipole on the
-# mid-plane drives only the TE-like (mid-plane even) bands; the resonance finder lists them per k (guided below the
-# light line lambda = a / k_fraction, leaky with finite Q above it).
-SLAB_BANDS_TEMPLATE_KEY = 'photonic_crystal_slab_bands_3d'
-SLAB_BANDS_LABEL = 'Photonic crystal slab band diagram (3D)'
-SLAB_BANDS_DESCRIPTION = ('em_fdtd_3d: one unit cell of a square lattice of air holes (a = 0.5 um, r = 0.3 a) in a '
-                          '0.275 um eps 12 slab with vacuum and CPML above and below, x / y periodic with bloch_kx = '
-                          'k_fraction 2 pi / a swept over 0-0.5 (Gamma-X); an in-plane dipole on the mid-plane and a '
-                          'resonance finder per k give the TE-like band frequencies and Q (guided below the light '
-                          'line, leaky above it).')
-_SLAB_LATTICE = 0.5e-6
-_SLAB_HOLE_RADIUS = 0.3 * _SLAB_LATTICE
-_SLAB_EPS = 12.0
-_SLAB_Z = (1.0e-6, 1.275e-6)          # m: 11 cells, mid-plane 1.1375 um = a cell centre
-_SLAB_HEIGHT = 2.275e-6               # m window height (91 cells)
-_SLAB_CELL = 25e-9
-_SLAB_K_FRACTIONS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5)
-
-
-def photonic_crystal_slab_bands_spec():
-    """Template 'photonic_crystal_slab_bands_3d': hole-slab unit cell, k sweep along Gamma-X, resonance finder."""
-    mid_plane = 0.5 * (_SLAB_Z[0] + _SLAB_Z[1])
-    centre = 0.5 * _SLAB_LATTICE
-    periodic = {f'bc_{axis}_{side}': 'periodic' for axis in 'xy' for side in ('lo', 'hi')}
-    return ModelSpec(
-        title=SLAB_BANDS_LABEL,
-        description=SLAB_BANDS_DESCRIPTION,
-        parameters=[ParameterSpec('a', _SLAB_LATTICE, 'lattice constant [m]'),
-                    ParameterSpec('k_fraction', _SLAB_K_FRACTIONS[-1],
-                                  'Bloch kx in units of 2 pi / a (Gamma-X: 0-0.5)')],
-        domain=DomainSpec(size_x=_SLAB_LATTICE, size_y=_SLAB_LATTICE, size_z=_SLAB_HEIGHT),
-        geometry=[GeometrySpec('slab', 'box', {'x0': 0.0, 'y0': 0.0, 'z0': _SLAB_Z[0], 'x1': _SLAB_LATTICE,
-                                               'y1': _SLAB_LATTICE, 'z1': _SLAB_Z[1]}),
-                  GeometrySpec('hole', 'circle', {'cx': centre, 'cy': centre, 'r': _SLAB_HOLE_RADIUS,
-                                                  'z0': _SLAB_Z[0], 'z1': _SLAB_Z[1]}),
-                  GeometrySpec('source_point', 'point', {'x': 0.11e-6, 'y': 0.06e-6, 'z': mid_plane}),
-                  GeometrySpec('monitor_point', 'point', {'x': 0.38e-6, 'y': 0.09e-6, 'z': mid_plane})],
-        materials=[MaterialSpec('slab', properties={'eps_r': _SLAB_EPS, 'sigma_e': 0.0}, selection=['slab']),
-                   MaterialSpec('air_hole', properties={'eps_r': 1.0}, selection=['hole'])],   # later wins
-        physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPE,
-                             settings={**periodic, 'pml_cells': 12, 'bloch_kx': 'k_fraction * 2 * pi / a'},
-                             features=[
-            FeatureSpec('dipole', 'dipole_source', ['source_point'],
-                        {'dipole_axis': 'x', 'waveform': 'gaussian', 'wavelength': 1.8e-6, 'bandwidth': 0.8,
-                         'current_moment': 1e-12}),
-            FeatureSpec('bands', 'resonance_monitor', ['monitor_point'],
-                        {'component': 'ex', 'wavelength_min': 1.1e-6, 'wavelength_max': 3.0e-6})])],
-        mesh=MeshSpec(mode='uniform', dx=_SLAB_CELL),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 1e-12},
-                        sweep=SweepSpec('k_fraction', list(_SLAB_K_FRACTIONS))))
-
-
-SLAB_BANDS_TEMPLATE = (SLAB_BANDS_TEMPLATE_KEY, SLAB_BANDS_LABEL, SLAB_BANDS_DESCRIPTION,
-                       photonic_crystal_slab_bands_spec,
-                       'Band diagram of a photonic crystal slab with air holes: one unit cell, the phase step between '
-                       'neighbouring cells swept from zero to half a cycle, and a resonance finder listing the band '
-                       'frequencies and their quality factors at each step.')
 
 
 def _dft_batch_3d_cases(xp):

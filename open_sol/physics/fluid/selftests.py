@@ -1,13 +1,13 @@
 """Analytic self-tests of laminar_flow (force- and pressure-driven Poiseuille channels, plug flow carrying heat through
-fluid_heat_convection) and the 'heated_microchannel' template; specs built fresh."""
+fluid_heat_convection); specs built fresh."""
 import math
 
 import numpy as np
 
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import solver_role, with_exact_cg
-from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
-                           MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, SolverSpec, StudySpec)
+from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                           SolverSpec, StudySpec)
 
 FLUID_TYPE_NAME = 'laminar_flow'      # = definition.FLUID_TYPE_NAME (selftests never import the definition)
 CONVECTION_TYPE_NAME = 'fluid_heat_convection'
@@ -239,55 +239,6 @@ def _check_plug(results_by_name):
             'details': {'errors': errors, 'peclet': _PECLET, 'velocity_m_per_s': _PLUG_VELOCITY,
                         'T_without_flow_K': _T_IN + rise * float(x_centres[middle]) / _PLUG_LENGTH,
                         'n_cells': list(temperature.shape)}}
-
-
-# ---- template ----
-# heated_microchannel: a 300 x 100 um silica chip (uniform 2 um cells, 150 x 50) with a 20 um water channel along x
-# (y = 40..60 um, 10 cells), parabolic inflow of mean U_in = 2 mm/s on x_lo, pressure 0 on x_hi; a 60 x 6 um heater
-# 10 um above the channel (Q_heater 2e13 W/m^3 = 7.2 W/m), the substrate face y_lo held at 293.15 K and the inflow
-# face x_lo too. Water nu = 1e-6: dt_lbm = 6.7e-7 s, lattice Mach ~2e-3; rho cp U H / k ~ 0.3 across the channel, so the
-# convection loop converges in ~10-20 stationary iterations. Validation: no errors.
-HEATED_MICROCHANNEL_LABEL = 'Heated microchannel'
-HEATED_MICROCHANNEL_DESCRIPTION = (
-    'Laminar flow + heat, stationary: water flows (parabolic inflow, mean U_in = 2 mm/s) through a 20 um channel in a '
-    'silica chip past a 60 x 6 um heater (Q_heater, ~7 W/m) 10 um above it; fluid_heat_convection carries the heat '
-    'downstream; derived T_max, T_outlet (mean water temperature at the outlet) and U_max.')
-_CHIP = (300e-6, 100e-6)
-_CHANNEL_Y = (40e-6, 60e-6)
-_HEATER = (120e-6, 70e-6, 180e-6, 76e-6)
-
-
-def heated_microchannel_spec():
-    """Template 'heated_microchannel' (laminar_flow + heat + fluid_heat_convection, stationary)."""
-    size_x, size_y = _CHIP
-    channel_y0, channel_y1 = _CHANNEL_Y
-
-    def rectangle(name, x0, y0, x1, y1):
-        return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})
-
-    return ModelSpec(
-        title=HEATED_MICROCHANNEL_LABEL,
-        parameters=[ParameterSpec('U_in', 2e-3, 'mean inflow velocity [m/s]'),
-                    ParameterSpec('Q_heater', 2e13, 'heater power density [W/m^3]')],
-        domain=DomainSpec(size_x=size_x, size_y=size_y),
-        geometry=[rectangle('channel', 0.0, channel_y0, size_x, channel_y1),
-                  rectangle('heater', *_HEATER),
-                  rectangle('outlet_band', size_x - 10e-6, channel_y0, size_x, channel_y1)],
-        materials=[MaterialSpec('chip', library='silica', selection=['all']),
-                   MaterialSpec('water', library='water', selection=['channel'])],
-        physics=[PhysicsSpec(_FLUID, FLUID_TYPE_NAME, features=[
-                     FeatureSpec('inlet', 'inlet_velocity', ['x_lo'], {'velocity': 'U_in', 'profile': 'parabolic'}),
-                     FeatureSpec('outlet', 'pressure', ['x_hi'], {'pressure': 0.0})]),
-                 PhysicsSpec(_HEAT, 'heat', features=[
-                     FeatureSpec('substrate', 'temperature', ['y_lo'], {'temperature': 293.15}),
-                     FeatureSpec('inflow', 'temperature', ['x_lo'], {'temperature': 293.15}),
-                     FeatureSpec('heater', 'heat_source', ['heater'], {'Q': 'Q_heater'})])],
-        couplings=[CouplingSpec('convection', CONVECTION_TYPE_NAME, _FLUID, _HEAT)],
-        mesh=MeshSpec(mode='uniform', dx=2e-6),
-        study=StudySpec(type=STATIONARY_STUDY),
-        derived_values=[DerivedValueSpec('T_max', 'T', [], 'max'),
-                        DerivedValueSpec('T_outlet', 'T', ['outlet_band'], 'mean'),
-                        DerivedValueSpec('U_max', 'u_abs', [], 'max')])
 
 
 # ---- cases ----

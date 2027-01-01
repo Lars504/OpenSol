@@ -1,8 +1,7 @@
 """general_form_pde / weak_form_pde self-tests: the derivative rules of model.expression_derivatives against central
-differences and the refusals of malformed forms (no runs), weak-form Poisson / Helmholtz, one nonlinear problem
-written in coefficient, general and weak form (all three exact and equal), weak-form heat (BDF2) and utt eigenvalues,
-weak constraints with Lagrange multipliers, and the general form on tetrahedra. Also the 'pde_weak_poisson_square'
-template. Registered by definition_forms.register."""
+differences and the refusals of malformed forms (no runs), weak-form Poisson / Helmholtz, one nonlinear problem written
+in coefficient, general and weak form (all three exact and equal), weak-form heat (BDF2) and utt eigenvalues, weak
+constraints with Lagrange multipliers, and the general form on tetrahedra. Registered by definition_forms.register."""
 import math
 
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -308,21 +307,6 @@ def _check_cube(results):
     expected = sum(value * value for value in CUBE_POINT)
     error = abs(last_value(results['cube'], 'pde', 'probe') - expected)
     return scaled_worst_result({'probe': error}, {'probe': CUBE_TOLERANCE}, expected=expected)
-
-
-# ---- template ----
-WEAK_TEMPLATE_LABEL = 'Weak form PDE: Poisson on a square'
-WEAK_TEMPLATE_DESCRIPTION = (
-    'A unit square with -div(grad u) = f written as a weak form: -dot(grad(u), grad(test(u))) + f*test(u) with f = '
-    '2 pi^2 sin(pi x) sin(pi y), u = 0 on the edges; the exact solution is sin(pi x) sin(pi y), 1 at the centre '
-    'probe. Edit the weak expression to write your own equation.')
-
-
-def weak_template_spec() -> ModelSpec:
-    features = [_weak(f'{LAPLACE} + 2*pi**2*{SIN_SIN}*test(u)'), _walls('0'), *_probes()]
-    spec = _square_spec('Weak form PDE: Poisson on a square', WEAK_TYPE, features)
-    spec.solver_defaults = ModelSpec().solver_defaults
-    return spec
 
 
 SELFTEST_CASES = (

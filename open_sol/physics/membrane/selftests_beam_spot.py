@@ -11,7 +11,7 @@ from ...model.spec import DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, Model
 _PHYSICS = 'membrane'
 _MEMBRANE_TYPE = 'membrane'    # = definition.MEMBRANE_TYPE_NAME (selftests never import the definition)
 _FEATURE = 'spot'
-_RECTANGLE = (1.0e-3, 0.7e-3)  # m, the template rectangle (selftests._RECTANGLE)
+_RECTANGLE = (1.0e-3, 0.7e-3)  # m, = selftests._RECTANGLE
 _CELL = _RECTANGLE[0] / 80.0   # m, P2 triangles
 _TENSION = float32_value(50.0)              # N/m
 _AREAL_DENSITY = float32_value(1.55e-4)     # kg/m^2

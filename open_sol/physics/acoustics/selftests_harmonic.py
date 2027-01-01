@@ -1,10 +1,9 @@
-"""Self-tests of pressure_acoustics (frequency domain) and its 'rigid_disk_scattering' template: plane waves in a duct on
-triangles and tetrahedra (impedance, PML, sound-soft and vibrating ends) against the closed forms, the scattered-field
-background in an empty axisymmetric domain and its total-field twin against 2 p0 cos(k z), and the thin rigid disk
-<Delta p> / p0 -> (8 / 3 pi) k a, and the duct as a half model on a symmetry / antisymmetry face (unfolded surface
-totals). CPU backend, the PML ducts repeated on the gpu (variant 'gpu': back_end auto = cuDSS mixed, B1c).
-pressure_acoustics_host_direct: the PML duct on the MUMPS / PARDISO back ends against SuperLU (skipped without
-python-mumps / pydiso)."""
+"""Self-tests of pressure_acoustics (frequency domain): plane waves in a duct on triangles and tetrahedra (impedance,
+PML, sound-soft and vibrating ends) against the closed forms, the scattered-field background in an empty axisymmetric
+domain and its total-field twin against 2 p0 cos(k z), and the duct as a half model on a symmetry / antisymmetry face
+(unfolded surface totals); the thin rigid disk is the example acoustics/rigid_disk_scattering. CPU backend, the PML
+ducts repeated on the gpu (variant 'gpu': back_end auto = cuDSS mixed, B1c). pressure_acoustics_host_direct: the PML
+duct on the MUMPS / PARDISO back ends against SuperLU (skipped without python-mumps / pydiso)."""
 import math
 
 import numpy as np
@@ -14,7 +13,7 @@ from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVari
 from ...model.selftest_helpers import (available_host_direct, max_relative_error, normalized_result,
                                        skip_without_host_direct, solver_role, with_direct_node)
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           RefinementSpec, SolverDefaultsSpec, StudySpec)
+                           SolverDefaultsSpec, StudySpec)
 
 TYPE_NAME = 'pressure_acoustics'   # = definition_harmonic.TYPE_NAME (selftests never import definitions)
 PHYSICS = 'pressure_acoustics'
@@ -376,95 +375,6 @@ _MIRROR_DESCRIPTION = (
     'gives area W / 2). measured = error = the worst item in tolerance units, tolerance 1.')
 
 
-# ---- 4. thin rigid disk in a plane wave (axisymmetric) ----
-# Disk r < a, thickness t << a at mid-height, a plane wave p0 exp(-j k z) travelling -z, PMLs on x_hi, y_lo, y_hi
-# (free space, no floor). Low ka: the incompressible near field of a broadside disk, Delta p(r) = (4 / pi) j k p0
-# sqrt(a^2 - r^2), so <Delta p> / p0 = (8 / 3 pi) k a (Basiri E2 check ii) up to O((k a)^2) and the thickness
-# correction ~(t / a) ln(a / t) of the square rim (+ the incident gradient across t, (3 pi / 8) t / a): t / a = 0.01
-# (the template) measured +3.1 % / +3.3 % at k a 0.05 / 0.1, so the self-test disk is 10x thinner (~0.4 % expected).
-_DISK_RADIUS = 1e-3          # m
-_DISK_THICKNESS = 1e-5       # m (template)
-_DISK_TEST_THICKNESS = 1e-6  # m (self-test)
-_DISK_DOMAIN = (0.02, 0.04)  # m: (r_max, z_max), 20 a / 40 a
-_DISK_ELEMENT = 4e-3         # m: h_max (lambda / 15.7 at the highest frequency); along the disk: t, h_min t / 2
-_DISK_KA = (0.05, 0.1)
-_DISK_PML_CELLS = 6
-_DISK_PML_REFLECTION = 1e-3
-_DISK_TOLERANCE = 0.015      # relative <Delta p> / p0 against (8 / 3 pi) k a
-_DISK_AMPLITUDE = 1.0        # Pa
-
-
-def _disk_frequencies(products=_DISK_KA):
-    return [ka * _AIR_SPEED / (2.0 * math.pi * _DISK_RADIUS) for ka in products]
-
-
-def _disk_model(title, study, stored, thickness=_DISK_THICKNESS):
-    """The axisymmetric thin-disk scattering model (selftest case and template), refined to `thickness` on the disk."""
-    centre = 0.5 * _DISK_DOMAIN[1]
-    disk = GeometrySpec('disk', 'rectangle', {'x0': 0.0, 'y0': centre - 0.5 * thickness, 'x1': _DISK_RADIUS,
-                                              'y1': centre + 0.5 * thickness})
-    features = [
-        FeatureSpec('incident', 'background_pressure_field', [], {
-            'wave': 'plane_wave', 'amplitude': _DISK_AMPLITUDE, 'direction': '-y',
-            'background_density': _AIR_DENSITY, 'background_sound_speed': _AIR_SPEED}),
-        FeatureSpec('rigid', 'rigid_obstacle', ['disk']),
-        FeatureSpec('top', 'surface_pressure', ['disk'], {'side': '+y'}),
-        FeatureSpec('bottom', 'surface_pressure', ['disk'], {'side': '-y'})]
-    settings = {'geometry': 'axisymmetric', 'discretization': 'quadratic', 'pml_x_hi': True, 'pml_y_lo': True,
-                'pml_y_hi': True, 'pml_cells': _DISK_PML_CELLS, 'pml_reflection': _DISK_PML_REFLECTION}
-    mesh = MeshSpec(name='fluid', kind=TRIANGLE_MESH, mode='nonuniform', dx=_DISK_ELEMENT, h_min=0.5 * thickness,
-                    refinements=[RefinementSpec('disk', thickness)])
-    return _model(title, DomainSpec(size_x=_DISK_DOMAIN[0], size_y=_DISK_DOMAIN[1]), [disk], features, mesh, settings,
-                  study, stored)
-
-
-def _disk_specs():
-    return {'run': _disk_model('Self-test: thin rigid disk in a plane wave (pressure_acoustics)',
-                               {'frequencies': _disk_frequencies()}, ('p_abs',), _DISK_TEST_THICKNESS)}
-
-
-def _check_disk(results_by_name):
-    results = results_by_name['run']
-    top, bottom = (results.result(PHYSICS, name)['series'] for name in ('top', 'bottom'))
-    errors, tolerances, details = {}, {}, {}
-    for index, ka in enumerate(_DISK_KA):
-        difference = (complex(top['p_mean_re'][index], top['p_mean_im'][index])
-                      - complex(bottom['p_mean_re'][index], bottom['p_mean_im'][index]))
-        measured = abs(difference) / _DISK_AMPLITUDE
-        expected = 8.0 / (3.0 * math.pi) * ka
-        errors[f'ka {ka:g}'] = abs(measured / expected - 1.0)
-        tolerances[f'ka {ka:g}'] = _DISK_TOLERANCE
-        details[f'ka {ka:g}'] = {'measured': measured, 'expected': expected}
-    return _graded(errors, tolerances, details)
-
-
-_DISK_DESCRIPTION = (
-    f'Axisymmetric thin rigid disk (radius {_DISK_RADIUS:g} m, thickness {_DISK_TEST_THICKNESS:g} m, a '
-    f'rigid_obstacle) at mid-height of a {_DISK_DOMAIN[0]:g} x {_DISK_DOMAIN[1]:g} m air domain with PMLs on x_hi, y_lo, y_hi (free '
-    'space), background plane wave p0 exp(-j k z) travelling -z (scattered field: the obstacle source plus the PMLs); '
-    'surface_pressure on the disk top (side +y) and bottom (-y): |<p_top> - <p_bottom>| / p0 against the low-frequency '
-    f"broadside disk (8 / 3 pi) k a at k a = {', '.join(f'{ka:g}' for ka in _DISK_KA)} within {_DISK_TOLERANCE:g} "
-    '(relative; O((k a)^2) and the ~(t / a) ln(a / t) thickness correction below 1 %: +3 % at t / a = 0.01; Basiri E2 '
-    f'check ii). Mesh refined to the thickness along the disk, h_max {_DISK_ELEMENT:g} m. measured = error = the worst '
-    'item in tolerance units, tolerance 1.')
-
-# ---- template ----
-RIGID_DISK_LABEL = 'Rigid disk scattering (pressure acoustics)'
-RIGID_DISK_DESCRIPTION = (
-    'Axisymmetric pressure_acoustics: a thin rigid disk in a plane wave (scattered-field background, PMLs), the mean '
-    'pressure on its top and bottom faces from k a = 0.05 to 0.3 (log sweep); the low-frequency pressure difference is '
-    '(8 / 3 pi) k a p0.')
-RIGID_DISK_SUMMARY = ('A thin rigid disk hit by a sound wave: the pressure on its two faces and the sound it scatters, '
-                      'over a range of frequencies.')
-
-
-def rigid_disk_spec():
-    """Template 'rigid_disk_scattering': the selftest disk on a 6-point log sweep of k a from 0.05 to 0.3."""
-    low, high = _disk_frequencies((0.05, 0.3))
-    return _disk_model('Rigid disk scattering', {'frequency_start': low, 'frequency_stop': high, 'n_frequencies': 6,
-                                                 'log_spacing': True}, ('p_abs', 'p_s_abs', 'p_re'))
-
-
 HARMONIC_SELFTEST_CASES = (
     SelfTestCase(
         name='pressure_acoustics_duct',
@@ -501,8 +411,4 @@ HARMONIC_SELFTEST_CASES = (
         name='pressure_acoustics_duct_mirror',
         label='Pressure acoustics: half-width duct on a symmetry and an antisymmetry face',
         description=_MIRROR_DESCRIPTION, specs=_mirror_specs, check=_check_mirror),
-    SelfTestCase(
-        name='pressure_acoustics_rigid_disk',
-        label='Pressure acoustics: pressure difference across a thin rigid disk in a plane wave',
-        description=_DISK_DESCRIPTION, specs=_disk_specs, check=_check_disk),
 )

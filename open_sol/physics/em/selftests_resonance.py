@@ -1,6 +1,6 @@
 """Self-tests of the FDTD resonance_monitor (A6): core.resonance harmonic inversion of a synthetic damped-sinusoid
-signal (CPU) and the ring-down of a lossy PEC cavity against its exact discrete Yee resonances, single-point, joint
-and on a nodal line (GPU), plus the 'disk_resonator' template."""
+signal (CPU) and the ring-down of a lossy PEC cavity against its exact discrete Yee resonances, single-point, joint and
+on a nodal line (GPU)."""
 import math
 
 import numpy as np
@@ -55,14 +55,6 @@ _NODAL_POINT_CELL = (12, 5)            # on the TM21 nodal line, on the TM11 cre
 _NODAL_MISS_TOLERANCE = 1e-2           # a 'single' row within this relative frequency of TM21 counts as found
 _NODAL_RATIO_TOLERANCE = 1e-3          # TM21 amplitude at the nodal point / at the other point
 
-# 'disk_resonator' template: silicon disk (n ~3.48) of radius 1 um in air, whispering-gallery modes near 1550 nm
-DISK_RESONATOR_LABEL = 'Disk resonator ring-down'
-DISK_RESONATOR_DESCRIPTION = (
-    'EM (E_z): a 1.55 um gaussian pulse (bandwidth 0.2) from a line current inside a silicon disk (eps_r 12.11, radius '
-    '1 um) in air excites its whispering-gallery modes; a resonance_monitor near the rim lists their wavelengths, Q '
-    'and amplitudes over 1.45-1.65 um from the 2 ps ring-down.')
-
-
 def _cavity_spec(title, cells, points, monitors):
     """Lossy dielectric filling a pec box of cells, point source pulse, resonance_monitors {feature: [points]} over
     the probe points {name: cell}."""
@@ -95,24 +87,6 @@ def _nodal_specs():
                                 {'nodal_point': _NODAL_POINT_CELL, 'probe_point': _CAVITY_PROBE_CELL},
                                 {'single': ['nodal_point'], 'joint': ['nodal_point', 'probe_point'],
                                  _RESONANCE_FEATURE: ['probe_point']})}
-
-
-def disk_resonator_spec():
-    """Template 'disk_resonator': silicon disk in a 4 x 4 um CPML box, pulse inside near the rim, resonance finder."""
-    return ModelSpec(
-        title='Disk resonator ring-down',
-        domain=DomainSpec(size_x=4e-6, size_y=4e-6),
-        geometry=[GeometrySpec('disk', 'circle', {'cx': 2e-6, 'cy': 2e-6, 'r': 1e-6}),
-                  GeometrySpec('source_point', 'point', {'x': 2.81e-6, 'y': 2.01e-6}),
-                  GeometrySpec('probe_point', 'point', {'x': 1.45e-6, 'y': 2.57e-6})],
-        materials=[MaterialSpec('silicon_disk', library='silicon', properties={'eps_r': 12.11}, selection=['disk'])],
-        physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPE, features=[
-            FeatureSpec('source', 'point_source', ['source_point'],
-                        {'waveform': 'gaussian', 'wavelength': 1.55e-6, 'bandwidth': 0.2, 'current': 1e-3}),
-            FeatureSpec(_RESONANCE_FEATURE, 'resonance_monitor', ['probe_point'],
-                        {'component': 'ez', 'wavelength_min': 1.45e-6, 'wavelength_max': 1.65e-6})])],
-        mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 2e-12}))
 
 
 # ---- checks ----

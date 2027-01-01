@@ -1,6 +1,6 @@
-"""Self-tests of the superfluid film on faces of 3D solids: waves around a sphere (curved ball mesh without gmsh, and the
-model path with it), a flat square against the closed form and the planar type, a held side, and which faces carry film;
-plus the 3D template."""
+"""Self-tests of the superfluid film on faces of 3D solids: waves around a sphere (curved ball mesh without gmsh, and
+the model path with it), a flat square against the closed form and the planar type, a held side, and which faces carry
+film."""
 # Closed forms as in the selftests header: omega^2 = r d k^2 (f + sigma k^2 / rho). Sphere: k^2 = l (l + 1) / R^2, 2 l + 1
 # waves each; with the curvature energy of the liquid (the law of the solver, not of the ball case, whose law is flat) the
 # surface tension term has (l - 1) (l + 2) / R^2 in place of k^2 (selftests._sphere_omega). Square of side a with free edges:
@@ -12,8 +12,7 @@ import numpy as np
 from ...core.constants import TETRAHEDRON_MESH
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, no_runs
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           RefinementSpec, SolverDefaultsSpec, StudySpec)
+from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, RefinementSpec, StudySpec
 from .selftests import (_ALPHA, _FLAT, _FRACTION, _PHYSICS, _RHO, _SIGMA, _TABLE, _THICKNESS, _add_equipartition, _column,
                         _film, _mass, _modes_study, _omega, _sphere_omega, _spec, _triangles)
 
@@ -294,40 +293,4 @@ SURFACE_FILM_CASES = (
         'faces covered by an uncoated solid; only faces that point up; points read on the film and refused beside it; a gap '
         'of 40 nm filled by two films of 24 nm is refused, and so is a plate that the mesh makes thicker than drawn.',
         no_runs, _check_faces),
-)
-
-
-# ---- template ----
-_LABEL = 'Third sound on a coated silica disk (3D)'
-_DESCRIPTION = (
-    'A silica disk (20 um radius, 2 um thick) on a silicon post in 3D, coated all around with 10 nm of superfluid helium at '
-    '0.5 K: the eight waves nearest 0 Hz, which run over the top, the rim and the underside, with their effective masses. '
-    'The mesh has triangles on the faces of the solids alone (film_only: switch it off to add light or heat). The '
-    'surface feature writes a VTK file. The axisymmetric film gives the same waves one azimuthal order at a time: use '
-    '3D for shapes without that symmetry. wall_curvature is off: the film would thin within 55 nm of the sharp edges, '
-    'far less than these elements.')
-
-
-def coated_disk_3d_spec(backend='auto'):
-    """Template 'superfluid_disk_3d'."""
-    radius, side = 20e-6, 48e-6
-    centre, base, top = 0.5 * side, 6e-6, 8e-6
-    return ModelSpec(
-        title='Superfluid film: coated silica disk (3D)', description=_DESCRIPTION,
-        domain=DomainSpec(size_x=side, size_y=side, size_z=12e-6),
-        geometry=[GeometrySpec('disk', 'cylinder_z', {'cx': centre, 'cy': centre, 'r': radius, 'z0': base, 'z1': top}),
-                  GeometrySpec('post', 'cylinder_z', {'cx': centre, 'cy': centre, 'r': 5e-6, 'z0': 0.0, 'z1': base})],
-        materials=[MaterialSpec('silicon', library='silicon', selection=['post']),
-                   MaterialSpec('silica', library='silica', selection=['disk'])],
-        physics=[PhysicsSpec(_PHYSICS, _SURFACE, settings={'wall_curvature': False}, features=[
-            FeatureSpec('coating', 'film', ['disk']), FeatureSpec(_TABLE, 'resonance_table'),
-            FeatureSpec('film_at_rest', 'film_table'), FeatureSpec('surface', 'film_surface')])],
-        meshes=[MeshSpec(name='faces', kind=TETRAHEDRON_MESH, mode='uniform', dx=2.5e-6, mesher='builtin',
-                         film_only=True)],
-        solver_defaults=SolverDefaultsSpec(backend=backend), study=_modes_study(8))
-
-
-SURFACE_TEMPLATES = (
-    ('superfluid_disk_3d', _LABEL, _DESCRIPTION, coated_disk_3d_spec,
-     'Superfluid helium on the whole surface of a silica disk on a post in 3D: its lowest third-sound waves.'),
 )

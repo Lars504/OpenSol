@@ -1,8 +1,8 @@
 """Model-layer definitions of 'general_form_pde' (e_a u_tt + d_a u_t + div(Gamma) = F with user flux and source
-expressions) and 'weak_form_pde' (weak expressions with test(), grad(), dot(), weak boundary terms and weak
-constraints by Lagrange multipliers): settings (those of coefficient_form_pde without the nonlinear method),
-features, validation through the same compile functions as the solver (physics/pde/forms.py), the template and the
-selftests. Registered by definition.register (this module imports definition)."""
+expressions) and 'weak_form_pde' (weak expressions with test(), grad(), dot(), weak boundary terms and weak constraints
+by Lagrange multipliers): settings (those of coefficient_form_pde without the nonlinear method), features, validation
+through the same compile functions as the solver (physics/pde/forms.py), and the selftests. Registered by
+definition.register (this module imports definition)."""
 import math
 from dataclasses import replace
 
@@ -20,7 +20,6 @@ from .forms import (BOUNDARY_NAMES_TEXT, DOMAIN_NAMES_TEXT, GENERAL_TEXTS, TEST_
                     boundary_names, check_names, compile_constraint, compile_general, compile_weak, domain_names,
                     reserved_names, second_rate_names)
 from .renderer import ALL_FIELD_INFOS
-from .selftests_forms import WEAK_TEMPLATE_DESCRIPTION, WEAK_TEMPLATE_LABEL, weak_template_spec
 
 GENERAL_TYPE_NAME = 'general_form_pde'
 WEAK_TYPE_NAME = 'weak_form_pde'
@@ -477,12 +476,7 @@ def _selftest_cases():
 
 
 def register(registry):
-    """The general_form_pde and weak_form_pde types, the 'pde_weak_poisson_square' template and the selftest
-    loader."""
+    """The general_form_pde and weak_form_pde types and the selftest loader."""
     registry.register_physics(GENERAL_FORM_PDE)
     registry.register_physics(WEAK_FORM_PDE)
-    registry.register_template(
-        'pde_weak_poisson_square', WEAK_TEMPLATE_LABEL, WEAK_TEMPLATE_DESCRIPTION, weak_template_spec,
-        summary='A Poisson equation written in weak form with test functions on a unit square with u = 0 on the '
-                'edges: the starting point for weak-form models.')
     registry.register_selftests(_selftest_cases)

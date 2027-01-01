@@ -1,7 +1,7 @@
-"""Self-tests and templates of the NLFD-chi nonlinear sheets: the CPU site
-check (tensors, sampling / deposit adjoint, power identity, smoothed disk, sheet transpose and absorption), the GPU
-surface dipole layers (normal incidence exact, grazing on two meshes), the smoothed disk SHG vs the continuum integral,
-the 2D-material sheet SHG / THG against exact lattice references, and the gold_ridge / graphene templates."""
+"""Self-tests of the NLFD-chi nonlinear sheets: the CPU site check (tensors, sampling / deposit adjoint, power identity,
+smoothed disk, sheet transpose and absorption), the GPU surface dipole layers (normal incidence exact, grazing on two
+meshes), the smoothed disk SHG vs the continuum integral and the 2D-material sheet SHG / THG against exact lattice
+references."""
 import cmath
 import math
 
@@ -11,7 +11,7 @@ from ...core.constants import C0, EPS0, ETA0, MU0
 from ...model.schema import NONLINEAR_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, max_relative_error, probe_phasor, relative_error, vertical_line
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           ParameterSpec, PhysicsSpec, StudySpec, SweepSpec)
+                           PhysicsSpec, StudySpec)
 from .selftests import (_BACKWARD_CELL, _FORWARD_GAP, _PHYSICS, _PUMP_AMPLITUDE, _PUMP_OMEGA, _PUMP_WAVELENGTH,
                         _SOURCE_CELL, _STRIP_CELL, _STRIP_ROWS, _cell_wavenumber, _channel_probe, _channel_strip_spec,
                         _normalized_result, _pair, _random_complex, _result, _strip_centre, _strip_point)
@@ -650,138 +650,3 @@ SHEET_LINES_TEXT = (   # runs and check of the sheet group of nlfd_cpu_gpu
     f'undepleted), and tmd_hz (D3h in cell {_SHEET_CELL}, armchair 90 deg: E_y pump, E_z SH): every harmonic is the '
     "single-site lattice Green's function of the source -(n w)^2 mu0 P_s / h from the probed pump, forward (cell 300) "
     f'and backward (cell 50) phasors within {_LATTICE_TOLERANCE:g}')
-
-
-# ---- templates ----
-# gold_ridge_surface_shg: a gold ridge (library Drude gold) in vacuum lit by an in-plane polarised (H_z) TFSF plane
-# wave at 1550 nm along x, uniform 5 nm mesh (~5 cells per skin depth; every swept edge on a cell edge, so the
-# staircase sites are exact), surface_chi2 on the ridge with the normal field inside the metal; the H_z SH = 2 p
-# radiates from the corners and the y-normal faces (E_n = E_y there); sweep of the ridge width, generated SH power and
-# the SH far field. Coefficients illustrative.
-GOLD_RIDGE_LABEL = 'Gold ridge: second harmonic from the surface'
-GOLD_RIDGE_DESCRIPTION = ('Nonlinear FDFD (undepleted, surface chi2): an in-plane polarised 1550 nm plane wave on a '
-                          'gold ridge generates second harmonic at the metal surface; sweep of the ridge width, SH '
-                          'power and far field.')
-_GOLD_SIZE = 2.4e-6
-_GOLD_WIDTHS = (100e-9, 150e-9, 200e-9, 250e-9, 300e-9, 400e-9)
-
-
-def gold_ridge_surface_shg_spec():
-    """Template 'gold_ridge_surface_shg': H_z-pumped gold ridge, surface chi2, ridge width sweep, SH far field."""
-    centre = 0.5 * _GOLD_SIZE
-    return ModelSpec(
-        title=GOLD_RIDGE_LABEL,
-        description=('Surface second-harmonic generation of a gold ridge (2D, in vacuum): an in-plane polarised (H_z) '
-                     'plane wave at 1550 nm drives the isotropic surface susceptibility of the gold boundary '
-                     '(surface_chi2: chi_s_nnn, chi_s_ntt, chi_s_tnt, normal field taken inside the metal, sites on '
-                     'the cell faces, exact for this axis-aligned ridge whose swept edges lie on cell edges). At '
-                     'normal incidence a flat surface radiates no SH, so the harmonic comes from the '
-                     'corners and the faces normal to the incident field; P_sh (power_exchange_sh, W/m) follows the '
-                     'ridge width w_ridge (swept). Gold is the library Drude entry (fit 0.6-2 um); the surface '
-                     'coefficients are illustrative orders of magnitude, not fitted values.'),
-        parameters=[ParameterSpec('lambda_p', '1550*nm', 'pump vacuum wavelength'),
-                    ParameterSpec('E0', 1e8, 'incident in-plane field [V/m]'),
-                    ParameterSpec('w_ridge', '200*nm', 'ridge width (swept)'),
-                    ParameterSpec('h_ridge', '100*nm', 'ridge height'),
-                    ParameterSpec('chi_nnn', 1e-18, 'chi_s_nnn [m^2/V]'),
-                    ParameterSpec('chi_ntt', 1e-19, 'chi_s_ntt [m^2/V]'),
-                    ParameterSpec('chi_tnt', 5e-20, 'chi_s_tnt [m^2/V]')],
-        domain=DomainSpec(size_x=_GOLD_SIZE, size_y=_GOLD_SIZE),
-        geometry=[GeometrySpec('ridge', 'rectangle', {'x0': f'{centre!r} - w_ridge/2', 'y0': f'{centre!r} - h_ridge/2',
-                                                      'x1': f'{centre!r} + w_ridge/2',
-                                                      'y1': f'{centre!r} + h_ridge/2'}),
-                  GeometrySpec('tfsf_box', 'rectangle', {'x0': 0.6e-6, 'y0': 0.6e-6, 'x1': 1.8e-6, 'y1': 1.8e-6}),
-                  GeometrySpec('far_field_box', 'rectangle', {'x0': 0.4e-6, 'y0': 0.4e-6, 'x1': 2.0e-6,
-                                                              'y1': 2.0e-6})],
-        materials=[MaterialSpec('gold', library='gold', selection=['ridge'])],
-        physics=[PhysicsSpec('nl', 'em_fdfd_nonlinear', features=[
-            FeatureSpec('p', 'harmonic_channel', [], {'definition': 'wavelength', 'wavelength': 'lambda_p',
-                                                      'polarization': 'hz'}),
-            FeatureSpec('sh', 'harmonic_channel', [], {'definition': 'combination', 'combination': '2 p',
-                                                       'polarization': 'hz'}),
-            FeatureSpec('gold_surface', 'surface_chi2', ['ridge'], {
-                'chi_s_nnn': 'chi_nnn', 'chi_s_ntt': 'chi_ntt', 'chi_s_tnt': 'chi_tnt', 'selvedge': 'inside',
-                'interface': 'staircase'}),
-            FeatureSpec('pump', 'plane_wave_tfsf', ['tfsf_box'], {'channel': 'p', 'amplitude': 'E0', 'phase': 0.0}),
-            FeatureSpec('sh_far_field', 'far_field', ['far_field_box'], {'channel': 'sh', 'n_angles': 360})])],
-        mesh=MeshSpec(mode='uniform', dx=5e-9),
-        study=StudySpec(type=NONLINEAR_STUDY, sweep=SweepSpec('w_ridge', list(_GOLD_WIDTHS))),
-        derived_values=[DerivedValueSpec('P_sh', 'nl_power_exchange_sh', [], 'mean')])
-
-
-# graphene_thg_grating: x-periodic cell (period 0.9 um) of a 200 nm silicon nitride slab on silica with a nitride grating
-# (half the period, 150 nm high) on top, graphene across the period just above the teeth (conducting_sheet Kubo E_F
-# 0.4 eV for the linear response + sheet_nonlinearity sigma3 THG), an E_z line-source pump from the air side, uniform
-# 10 nm mesh; sweep of the pump wavelength across the guided-mode resonance of the slab, TH flux up / down.
-GRAPHENE_LABEL = 'Graphene on a nitride grating: third harmonic'
-GRAPHENE_DESCRIPTION = ('Nonlinear FDFD (undepleted, sigma3 sheet): third harmonic of graphene on a silicon nitride '
-                        'grating; pump wavelength sweep across the guided-mode resonance, TH power up and down.')
-_GRAPHENE_PERIOD = 0.9e-6
-_GRAPHENE_HEIGHT = 3e-6
-_GRAPHENE_WAVELENGTHS = tuple(1.40e-6 + 0.025e-6 * index for index in range(13))   # 1.40-1.70 um
-
-
-def graphene_thg_grating_spec():
-    """Template 'graphene_thg_grating': graphene sigma3 THG on a nitride grating, pump wavelength sweep."""
-    substrate_top, slab_top, teeth_top = 1.2e-6, 1.4e-6, 1.55e-6
-    sheet_y = teeth_top + 5e-9
-    return ModelSpec(
-        title=GRAPHENE_LABEL,
-        description=('Third-harmonic generation of a graphene sheet on a silicon nitride grating (2D, E_z, '
-                     'x-periodic): the grating couples the pump into the guided mode of the nitride slab, so the field '
-                     'at the graphene and its third harmonic (sheet_nonlinearity sigma3, K = sigma3 E^3 / 4) peak at '
-                     'the guided-mode resonance. conducting_sheet (graphene Kubo, E_F 0.4 eV) adds the linear sheet '
-                     'response on the same line. The study sweeps the pump wavelength; P_th_up / P_th_down are the TH '
-                     'fluxes above and below (W/m per unit length in z, per period), T_pump the pump transmission. '
-                     'sigma3 is an illustrative magnitude (graphene THG values depend strongly on E_F and the photon '
-                     'energy).'),
-        parameters=[ParameterSpec('lambda_p', '1550*nm', 'pump vacuum wavelength (swept)'),
-                    ParameterSpec('E0', 1e8, 'pump amplitude [V/m]'),
-                    ParameterSpec('sigma3_thg', 1e-21, 'graphene THG sigma3 [S m^2/V^2]'),
-                    ParameterSpec('P_inc', f'E0**2 / (2 * {float(ETA0)!r}) * {_GRAPHENE_PERIOD!r}',
-                                  'incident pump power per period [W/m]')],
-        domain=DomainSpec(size_x=_GRAPHENE_PERIOD, size_y=_GRAPHENE_HEIGHT),
-        geometry=[GeometrySpec('substrate', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _GRAPHENE_PERIOD,
-                                                          'y1': substrate_top}),
-                  GeometrySpec('slab', 'rectangle', {'x0': 0.0, 'y0': substrate_top, 'x1': _GRAPHENE_PERIOD,
-                                                     'y1': slab_top}),
-                  GeometrySpec('tooth', 'rectangle', {'x0': 0.0, 'y0': slab_top, 'x1': 0.5 * _GRAPHENE_PERIOD,
-                                                      'y1': teeth_top}),
-                  GeometrySpec('graphene_line', 'line', {'x0': 0.0, 'y0': sheet_y, 'x1': _GRAPHENE_PERIOD,
-                                                         'y1': sheet_y}),
-                  GeometrySpec('source_line', 'line', {'x0': 0.0, 'y0': 2.6e-6, 'x1': _GRAPHENE_PERIOD,
-                                                       'y1': 2.6e-6}),
-                  GeometrySpec('up_line', 'line', {'x0': 0.0, 'y0': 2.2e-6, 'x1': _GRAPHENE_PERIOD, 'y1': 2.2e-6}),
-                  GeometrySpec('down_line', 'line', {'x0': 0.0, 'y0': 0.6e-6, 'x1': _GRAPHENE_PERIOD,
-                                                     'y1': 0.6e-6})],
-        materials=[MaterialSpec('silica', properties={'eps_r': 2.085, 'sigma_e': 0.0}, selection=['substrate']),
-                   MaterialSpec('nitride', properties={'eps_r': 3.98, 'sigma_e': 0.0}, selection=['slab', 'tooth'])],
-        physics=[PhysicsSpec('nl', 'em_fdfd_nonlinear', settings={'bc_x_lo': 'periodic', 'bc_x_hi': 'periodic'},
-                             features=[
-            FeatureSpec('p', 'harmonic_channel', [], {'definition': 'wavelength', 'wavelength': 'lambda_p',
-                                                      'polarization': 'ez'}),
-            FeatureSpec('th', 'harmonic_channel', [], {'definition': 'combination', 'combination': '3 p',
-                                                       'polarization': 'ez'}),
-            FeatureSpec('graphene', 'conducting_sheet', ['graphene_line'], {
-                'model': 'graphene_kubo', 'fermi_energy': 0.4, 'scattering_time': 1e-13, 'temperature': 300.0}),
-            FeatureSpec('graphene_nl', 'sheet_nonlinearity', ['graphene_line'], {
-                'sheet_model': 'sigma3', 'thg_sigma3_real': 'sigma3_thg'}),
-            FeatureSpec('pump', 'line_source', ['source_line'], {'channel': 'p', 'amplitude': 'E0', 'phase': 0.0}),
-            FeatureSpec('th_up', 'flux_monitor', ['up_line'], {'channel': 'th'}),
-            FeatureSpec('th_down', 'flux_monitor', ['down_line'], {'channel': 'th'}),
-            FeatureSpec('p_down', 'flux_monitor', ['down_line'], {'channel': 'p'})])],
-        mesh=MeshSpec(mode='uniform', dx=10e-9),
-        study=StudySpec(type=NONLINEAR_STUDY, sweep=SweepSpec('lambda_p', list(_GRAPHENE_WAVELENGTHS))),
-        derived_values=[DerivedValueSpec('P_th_up', 'power', [], 'mean', source='nl.th_up'),
-                        DerivedValueSpec('P_th_down', '-power', [], 'mean', source='nl.th_down'),
-                        DerivedValueSpec('T_pump', '-power/P_inc', [], 'mean', source='nl.p_down')])
-
-
-SHEET_TEMPLATES = (   # (key, label, description, factory, summary) for registry.register_template
-    ('gold_ridge_surface_shg', GOLD_RIDGE_LABEL, GOLD_RIDGE_DESCRIPTION, gold_ridge_surface_shg_spec,
-     'Second harmonic from the surface of a gold ridge lit by light polarised in the plane: harmonic power against '
-     'the ridge width, and where the harmonic goes.'),
-    ('graphene_thg_grating', GRAPHENE_LABEL, GRAPHENE_DESCRIPTION, graphene_thg_grating_spec,
-     'Third harmonic of graphene on a silicon nitride grating: the harmonic peaks where the grating couples the pump '
-     'into the waveguide below.'),
-)

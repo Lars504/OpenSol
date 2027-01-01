@@ -1,6 +1,6 @@
 """Model definition of 'em_eme' (2D eigenmode expansion along x or y: settings, 'modes' material vocabulary, port /
-section-table / length-sweep / periodic / bend features, validation, memory estimate) with its self-tests and
-templates; register also registers the 3D type em_eme_3d (definition3d imports the shared feature pieces from here)."""
+section-table / length-sweep / periodic / bend features, validation, memory estimate) with its self-tests;
+register also registers the 3D type em_eme_3d (definition3d imports the shared feature pieces from here)."""
 import math
 from dataclasses import replace
 
@@ -30,10 +30,9 @@ from .eme_solve_methods import (ADJOINT_GRADIENTS_ITEM, EME_SOLVES_ITEM, FIELD_R
                                 LENGTH_SWEEP_ITEM, LENGTH_SWEEP_LINKS_ITEM, PERIODIC_LINK_ITEM, SECTION_CASCADE_ITEM,
                                 SECTION_MODES_ITEM, eme_method)
 from .renderer import EME_FIELD_INFOS
-from .selftests import EME_TEMPLATES
 from .solver import (LENGTH_SWEEP_LIVE_BLOCKS, MODE_CACHE_BYTES, EME_PERMITTIVITY_ARRAYS, EME_PERMITTIVITY_SLOTS,
-                     EMEPhysics, length_sweep_chunk, length_sweep_result, periodic_result, ports_monitor,
-                     ports_result, ports_sparameters, section_table_result)
+                     EMEPhysics, length_sweep_chunk, length_sweep_result, periodic_result, ports_monitor, ports_result,
+                     ports_sparameters, section_table_result)
 
 TYPE_NAME = 'em_eme'
 PORTS_FEATURE = 'eme_ports'
@@ -954,12 +953,9 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Register em_eme and em_eme_3d (after the physics/em types: their material Params stay first per name), their
-    templates, then the selftest loader."""
+    """Register em_eme and em_eme_3d (after the physics/em types: their material Params stay first per name), then
+    the selftest loader."""
     from .definition3d import EM_EME_3D   # imports this module's shared feature pieces
-    from .selftests3d import EME_3D_TEMPLATES
     registry.register_physics(EM_EME)
     registry.register_physics(EM_EME_3D)
-    for template in (*EME_TEMPLATES, *EME_3D_TEMPLATES):
-        registry.register_template(*template)
     registry.register_selftests(_selftest_cases)

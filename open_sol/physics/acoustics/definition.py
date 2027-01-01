@@ -1,5 +1,5 @@
 """Model-layer definition of the 'elastic_waves' physics type (settings, features, material vocabulary, factory,
-validation, memory estimate) plus its template and selftests. Loaded lazily by the registry (physics/acoustics/__init__
+validation, memory estimate) plus its selftests. Loaded lazily by the registry (physics/acoustics/__init__
 must not import it)."""
 import math
 from dataclasses import replace
@@ -29,11 +29,9 @@ from ..mechanics.material_params import (PHOTOELASTIC_P11_PARAM, PHOTOELASTIC_P1
 from .axisymmetric import KERNEL_ROWS, radial_stability_factor
 from ...solvers.explicit_kernels import stepper_precision
 from .renderer import AcousticRenderer
-from .selftests import PHOTOACOUSTIC_DESCRIPTION, PHOTOACOUSTIC_SUMMARY, photoacoustic_disc_spec
 from .solver import (ACOUSTIC_PROPERTY_ARRAYS, ACOUSTIC_SCHEMA, BOUNDARY_TYPES, COEFFICIENT_INPUTS,
-                     ELECTRIC_FIELD_SLOTS, HEATING_SLOT, MAX_POISSON_RATIO, MONOCLINIC_ARRAYS,
-                     OPTIONAL_ACOUSTIC_SCHEMA, PARKABLE_ARRAYS,
-                     PHOTOELASTIC_TENSOR_ARRAYS, PIEZO_ARRAYS, STEP_GRAPHS, AcousticPhysics)
+                     ELECTRIC_FIELD_SLOTS, HEATING_SLOT, MAX_POISSON_RATIO, MONOCLINIC_ARRAYS, OPTIONAL_ACOUSTIC_SCHEMA,
+                     PARKABLE_ARRAYS, PHOTOELASTIC_TENSOR_ARRAYS, PIEZO_ARRAYS, STEP_GRAPHS, AcousticPhysics)
 from .sources import PROBE_COMPONENTS, VELOCITY_COMPONENTS, HeatingPulse, make_waveform
 
 PHYSICS_TYPE_NAME = 'elastic_waves'
@@ -1563,14 +1561,11 @@ def _selftest_cases():
 
 
 def register(registry):
-    """The elastic_waves type, then its 'photoacoustic_disc' template, then its analytic and cpu-vs-gpu selftest
-    loader, then pressure_acoustics (definition_harmonic.register) and pressure_acoustics_transient
-    (definition_transient.register), then pressure_acoustics_bem (definition_bem.register), pressure_acoustics_bem_3d
-    (definition_bem3d.register), ray_acoustics (definition_rays.register) and ray_acoustics_3d
-    (definition_rays3d.register)."""
+    """The elastic_waves type, then its analytic and cpu-vs-gpu selftest loader, then pressure_acoustics
+    (definition_harmonic.register) and pressure_acoustics_transient (definition_transient.register), then
+    pressure_acoustics_bem (definition_bem.register), pressure_acoustics_bem_3d (definition_bem3d.register),
+    ray_acoustics (definition_rays.register) and ray_acoustics_3d (definition_rays3d.register)."""
     registry.register_physics(ELASTIC_WAVES)
-    registry.register_template('photoacoustic_disc', 'Photoacoustic disc', PHOTOACOUSTIC_DESCRIPTION,
-                               photoacoustic_disc_spec, summary=PHOTOACOUSTIC_SUMMARY)
     registry.register_selftests(_selftest_cases)
     from .definition_harmonic import register as register_pressure_acoustics   # after elastic_waves: shares its Params
     register_pressure_acoustics(registry)

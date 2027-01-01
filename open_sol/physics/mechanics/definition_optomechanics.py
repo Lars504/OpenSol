@@ -1,6 +1,6 @@
 """Model-layer definition of the solid_mechanics feature optomechanical_coupling (the vacuum g0 table of the
-optomechanics study): params, validation, apply, result, templates and self-tests; registered by definition.py (the
-templates by coupling/definitions_mechanics.py, per registered EM type). No cupy at module level."""
+optomechanics study): params, validation, apply, result and self-tests; registered by definition.py. No cupy at module
+level."""
 import numpy as np
 
 from ...core import time_estimate as te
@@ -17,10 +17,6 @@ from .definition_common import (OPTOMECHANICAL_STUDIES, TED_FEATURE, _solid_sett
 from .optomechanics import (NORMALISATIONS, OPTOMECHANICS_TABLE_COLUMNS, SCATTERING, OptomechanicalCoupling,
                             optomechanical_table_result)
 from .optomechanics_open import OPTICAL_NORMALISATIONS
-from .selftests_optomechanics import (SILICON_DISK_COOLING_DESCRIPTION, SILICON_DISK_COOLING_LABEL,
-                                      SILICON_DISK_G0_DESCRIPTION, SILICON_DISK_G0_LABEL, SILICON_RING_G0_DESCRIPTION,
-                                      SILICON_RING_G0_LABEL, silicon_disk_sideband_cooling_spec,
-                                      silicon_disk_wgm_g0_spec, silicon_ring_breathing_g0_spec)
 
 OPTICAL_TYPES = ('em_modes', 'em_fdfd_ez', 'em_fdfd_hz', 'em_fdfd_bor', 'em_fdfd_3d')
 _FEATURE = 'optomechanical_coupling'
@@ -857,27 +853,6 @@ OPTOMECHANICAL_COUPLING_FEATURE = FeatureType(
     grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH),   # element solids: em_fdfd_bor / em_fdfd_3d optics
     located_refs=(('optical_physics', (_FDFD_3D_TYPE,)),),   # optomechanics_3d locates the solid at the optical samples
     result_studies=OPTOMECHANICAL_STUDIES)
-
-
-def register_optomechanics_templates(registry, em_types):
-    """Templates silicon_ring_breathing_g0 (with em_modes), silicon_disk_wgm_g0 and silicon_disk_sideband_cooling (with
-    em_fdfd_hz)."""
-    if _MODES_TYPE in em_types:
-        registry.register_template(
-            'silicon_ring_breathing_g0', SILICON_RING_G0_LABEL, SILICON_RING_G0_DESCRIPTION,
-            silicon_ring_breathing_g0_spec,
-            summary='How strongly the vibrations of a suspended silicon waveguide (as in a ring resonator) shift the '
-                    'frequency of its light: the vacuum optomechanical coupling rate of every vibration mode.')
-    if _FDFD_HZ_TYPE in em_types:
-        registry.register_template(
-            'silicon_disk_wgm_g0', SILICON_DISK_G0_LABEL, SILICON_DISK_G0_DESCRIPTION, silicon_disk_wgm_g0_spec,
-            summary='How strongly the vibrations of a small silicon disk shift the frequency of its whispering-gallery '
-                    'light resonance: the vacuum optomechanical coupling rate of every vibration mode.')
-        registry.register_template(
-            'silicon_disk_sideband_cooling', SILICON_DISK_COOLING_LABEL, SILICON_DISK_COOLING_DESCRIPTION,
-            silicon_disk_sideband_cooling_spec,
-            summary='Laser cooling of a vibration of a small silicon disk: light tuned just below the optical '
-                    'resonance takes energy out of the motion. Phonon number left at each laser frequency.')
 
 
 def optomechanics_cases(em_types):

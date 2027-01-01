@@ -6,7 +6,7 @@ from .expressions import (
 )
 from .schema import (
     Param, FeatureType, DomainRequirements, PhysicsType, CouplingType, StudyType, Issue,
-    TemplateEntry, SelfTestCase, SelfTestVariant, RESULT_KIND_DOCS, node_label,
+    SelfTestCase, SelfTestVariant, RESULT_KIND_DOCS, node_label,
     ValidationContext, Registry, get_registry, state_field_names, output_field_names,
     resolve_values, check_value, param_visible,
 )
@@ -25,7 +25,7 @@ __all__ = [
     'ExpressionError', 'Expression', 'compile_expression', 'evaluate_scalar', 'evaluate_parameters',
     'referenced_names', 'is_identifier', 'rename_in_expression',
     'Param', 'FeatureType', 'DomainRequirements', 'PhysicsType', 'CouplingType', 'StudyType', 'Issue',
-    'TemplateEntry', 'SelfTestCase', 'SelfTestVariant', 'RESULT_KIND_DOCS', 'node_label',
+    'SelfTestCase', 'SelfTestVariant', 'RESULT_KIND_DOCS', 'node_label',
     'ValidationContext', 'Registry', 'get_registry', 'state_field_names', 'output_field_names',
     'resolve_values', 'check_value', 'param_visible',
     'SPEC_VERSION', 'OUTER_FACES', 'OUTER_FACES_3D', 'RESERVED_ENTITY_NAMES', 'outer_faces',

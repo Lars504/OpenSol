@@ -1,15 +1,14 @@
 """Shared drift_diffusion self-test fixtures (silicon-like material, n-type bar doping, the abrupt pn junction and its
-exact Poisson-Boltzmann check, ring-resistor settings) and the 'silicon_pn_photodiode' and 'self_heating_diode'
-templates; specs built fresh."""
+exact Poisson-Boltzmann check, ring-resistor settings, the pin photodiode of selftests_cudss); specs built fresh."""
 import math
 
 import numpy as np
 
 from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B
-from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY
+from ...model.schema import STATIONARY_STUDY
 from ...model.selftest_helpers import worst_error
-from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
-                           MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, StudySpec)
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                           StudySpec)
 
 DRIFT_DIFFUSION_TYPE_NAME = 'drift_diffusion'   # = definition.DRIFT_DIFFUSION_TYPE_NAME (definition imports this module)
 _PHYSICS = 'semiconductor'                      # the type's default instance
@@ -156,26 +155,17 @@ def _check_pn_junction(results_by_name):
                         'n_cells': list(potential.shape)}}
 
 
-# ---- template ----
-# silicon_pn_photodiode: lateral p+ / i / n+ silicon diode, 4 um x 0.2 um of 10 nm cells (400 x 20), p+ 1e24 on x < 1
+# ---- pin photodiode (selftests_cudss) ----
+# Lateral p+ / i / n+ silicon diode, 4 um x 0.2 um, p+ 1e24 on x < 1
 # um, n+ 1e24 on x > 3 um, background donors 1e21 (depletes ~1.6 um at 1 V reverse), contacts on the outer 0.1 um,
 # uniform generation G_light in the intrinsic absorber 1..3 um: photocurrent ~ q G A = 6.4e-5 A/m.
-PN_DIODE_LABEL = 'Silicon pin photodiode'
-PN_DIODE_DESCRIPTION = (
-    'drift_diffusion, stationary: a lateral p+ / i / n+ silicon diode (4 x 0.2 um, 10 nm cells) reverse-biased by '
-    'V_reverse = 1 V, with a uniform generation G_light = 1e27 1/(m^3 s) in the 2 um intrinsic absorber (photocurrent '
-    '~ q G A = 6.4e-5 A/m, read from the contact tables); derived R_total.')
-PN_DIODE_SUMMARY = ('A reverse-biased silicon photodiode in steady state: light creates electrons and holes in the '
-                    'undoped middle, and the junction field sweeps them to the contacts.')
 
 
-def silicon_pn_photodiode_spec():
-    """Template 'silicon_pn_photodiode' (drift_diffusion, stationary)."""
+def _photodiode_spec(cell):
+    """The photodiode (drift_diffusion, stationary) on uniform cells of `cell` [m]."""
     height = 0.2e-6
     return ModelSpec(
-        title=PN_DIODE_LABEL,
-        parameters=[ParameterSpec('V_reverse', 1.0, 'reverse bias of the cathode [V]'),
-                    ParameterSpec('G_light', 1e27, 'pair generation rate in the absorber [1/(m^3 s)]')],
+        title='Self-test: silicon pin photodiode (drift-diffusion)',
         domain=DomainSpec(size_x=4e-6, size_y=height),
         geometry=[_rectangle('p_region', 0.0, 1e-6, height), _rectangle('n_region', 3e-6, 4e-6, height),
                   _rectangle('absorber', 1e-6, 3e-6, height), _rectangle('anode', 0.0, 0.1e-6, height),
@@ -186,54 +176,7 @@ def silicon_pn_photodiode_spec():
             FeatureSpec('p_plus', 'doping', ['p_region'], {'acceptors': 1e24}),
             FeatureSpec('n_plus', 'doping', ['n_region'], {'donors': 1e24}),
             FeatureSpec('anode', 'ohmic_contact', ['anode'], {'voltage': 0.0}),
-            FeatureSpec('cathode', 'ohmic_contact', ['cathode'], {'voltage': 'V_reverse'}),
-            FeatureSpec('light', 'generation', ['absorber'], {'rate': 'G_light'})])],
-        mesh=MeshSpec(mode='uniform', dx=1e-8),
-        study=StudySpec(type=STATIONARY_STUDY),
-        derived_values=[DerivedValueSpec('R_total', 'recombination', [], 'integral'),
-                        DerivedValueSpec('N_absorber', 'N', ['absorber'], 'mean')])
-
-
-SELF_HEATING_LABEL = 'Self-heating silicon diode on oxide'
-SELF_HEATING_DESCRIPTION = (
-    'heat + drift_diffusion, stationary: a forward-biased lateral p+ / n / n+ silicon diode (4 x 0.2 um, V_forward = 1 '
-    'V) on 0.5 um of oxide over a 300 K substrate. semiconductor_heat_dissipation sends Joule, recombination and '
-    'Peltier heat to heat, heat_semiconductor_temperature returns T (temperature_laws: Varshni gap, n_i(T), mobility ~ '
-    'T^-alpha; coefficients of library silicon). Derived: current, highest temperature, heat = terminal power. Disable '
-    'both couplings for the isothermal current.')
-SELF_HEATING_SUMMARY = ('A silicon diode on an insulating oxide layer warms up by its own forward current, and the '
-                        'temperature changes the current in turn.')
-
-
-def self_heating_diode_spec():
-    """Template 'self_heating_diode' (heat + drift_diffusion with the self-heating coupling pair, stationary)."""
-    oxide, top = 0.5e-6, 0.7e-6
-
-    def layer(name, x0, x1, y0=oxide, y1=top):
-        return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})
-    return ModelSpec(
-        title=SELF_HEATING_LABEL,
-        parameters=[ParameterSpec('V_forward', 1.0, 'forward bias of the anode [V]')],
-        domain=DomainSpec(size_x=4e-6, size_y=top),
-        geometry=[layer('oxide', 0.0, 4e-6, 0.0, oxide), layer('silicon_film', 0.0, 4e-6),
-                  layer('p_region', 0.0, 1.5e-6), layer('n_region', 2.5e-6, 4e-6),
-                  layer('anode', 0.0, 0.1e-6), layer('cathode', 3.9e-6, 4e-6)],
-        materials=[MaterialSpec('silicon', library='silicon', properties={'lifetime': 1e-7},
-                                selection=['silicon_film']),
-                   MaterialSpec('silica', library='silica', selection=['oxide'])],
-        physics=[PhysicsSpec(_PHYSICS, DRIFT_DIFFUSION_TYPE_NAME,
-                             settings={'temperature': _TEMPERATURE, 'temperature_laws': True}, features=[
-                                 FeatureSpec('background', 'doping', ['silicon_film'], {'donors': 1e22}),
-                                 FeatureSpec('p_plus', 'doping', ['p_region'], {'acceptors': 1e24}),
-                                 FeatureSpec('n_plus', 'doping', ['n_region'], {'donors': 1e24}),
-                                 FeatureSpec('anode', 'ohmic_contact', ['anode'], {'voltage': 'V_forward'}),
-                                 FeatureSpec('cathode', 'ohmic_contact', ['cathode'], {'voltage': 0.0})]),
-                 PhysicsSpec('heat', 'heat', settings={'T0': _TEMPERATURE}, features=[
-                     FeatureSpec('substrate', 'temperature', ['y_lo'], {'temperature': _TEMPERATURE})])],
-        couplings=[CouplingSpec('dissipation', 'semiconductor_heat_dissipation', _PHYSICS, 'heat'),
-                   CouplingSpec('temperature', 'heat_semiconductor_temperature', 'heat', _PHYSICS)],
-        mesh=MeshSpec(mode='uniform', dx=2.5e-8),
-        study=StudySpec(type=STATIONARY_STUDY),
-        derived_values=[DerivedValueSpec(name, f'{_PHYSICS}_{scalar}', [], GLOBAL_DERIVED_OPERATION)
-                        for name, scalar in (('I_anode', 'current_anode'), ('T_max', 'lattice_temperature_max'),
-                                             ('P_heat', 'dissipated_power'), ('P_electric', 'terminal_power'))])
+            FeatureSpec('cathode', 'ohmic_contact', ['cathode'], {'voltage': 1.0}),
+            FeatureSpec('light', 'generation', ['absorber'], {'rate': 1e27})])],
+        mesh=MeshSpec(mode='uniform', dx=cell),
+        study=StudySpec(type=STATIONARY_STUDY))

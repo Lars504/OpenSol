@@ -1,5 +1,5 @@
 """Model-layer definition of the physics type 'drift_diffusion' (settings, doping / contact / gate / generation
-features, material vocabulary, validation, memory estimate) plus its template and selftests. Loaded lazily by the
+features, material vocabulary, validation, memory estimate) plus its selftests. Loaded lazily by the
 registry (physics/semiconductor/__init__.py must not import it); its EM couplings live in
 coupling/definitions_semiconductor.py."""
 import math
@@ -74,8 +74,6 @@ from .definition_transient import (CURRENT_FEATURE, NEWTON_TRANSIENT, PROBE_FEAT
 from .drift_diffusion import COMPONENTS
 from .renderer import (BULK_TRAP_FIELD_INFOS, QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS,
                        SEMICONDUCTOR_FIELD_INFOS, TRIGGER_FIELD_INFOS)
-from .selftests import (PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, SELF_HEATING_DESCRIPTION,
-                        SELF_HEATING_LABEL, SELF_HEATING_SUMMARY, self_heating_diode_spec, silicon_pn_photodiode_spec)
 from .solver import (CONTACT_CURRENT_PREFIX, GATE_CHARGE_PREFIX, GENERATION_SLOT, LATTICE_TEMPERATURE_SLOT,
                      OPTIONAL_SEMICONDUCTOR_SCHEMA, SEMICONDUCTOR_PROPERTY_ARRAYS, SEMICONDUCTOR_SCHEMA,
                      THERMAL_SCALARS, DriftDiffusionPhysics, linear_size_issue)
@@ -1926,10 +1924,6 @@ def _selftest_cases():
 
 
 def register(registry):
-    """The drift_diffusion type, then its templates and the selftest loader."""
+    """The drift_diffusion type, then the selftest loader."""
     registry.register_physics(DRIFT_DIFFUSION)
-    registry.register_template('silicon_pn_photodiode', PN_DIODE_LABEL, PN_DIODE_DESCRIPTION,
-                               silicon_pn_photodiode_spec, summary=PN_DIODE_SUMMARY)
-    registry.register_template('self_heating_diode', SELF_HEATING_LABEL, SELF_HEATING_DESCRIPTION,
-                               self_heating_diode_spec, summary=SELF_HEATING_SUMMARY)   # needs the heat type
     registry.register_selftests(_selftest_cases)

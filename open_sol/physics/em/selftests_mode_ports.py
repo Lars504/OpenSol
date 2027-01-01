@@ -1,6 +1,5 @@
 """Model-run self-tests of the mode source and mode monitor (Fresnel plane-wave ports, silicon slab, directional
-coupler FDTD vs FDFD) and the 'directional_coupler' template (em_fdtd_hz); no physics imports, every spec is built
-fresh on each call."""
+coupler FDTD vs FDFD); no physics imports, every spec is built fresh on each call."""
 import math
 
 import numpy as np
@@ -65,20 +64,17 @@ _SLAB_FORWARD_TOLERANCE = 0.02            # absolute power fraction
 _SLAB_LEAK_TOLERANCE = 2e-3               # power fraction of a direction that should carry nothing
 _SLAB_INDEX_TOLERANCE = 0.01              # relative n_eff
 
-# directional_coupler template (em_fdtd_hz): uniform 20 nm mesh, window cell k spanning [20 k, 20 (k + 1)] nm; strip
-# edges lie on cell faces (the S-bend polygons aside) and lines at cell centres. Strip A (input / through) fills y in
+# em_hz_directional_coupler_fdtd_vs_fdfd: uniform 20 nm mesh, window cell k spanning [20 k, 20 (k + 1)] nm; strip edges
+# lie on cell faces (the S-bend polygons aside) and lines at cell centres. Strip A (input / through) fills y in
 # [0.6, 0.9) um over the whole length; strip B fills y in [1.1, 1.4) um (0.2 um gap) for x in [4.5, 8.5) um and bends
 # away through cosine S-bends (3 um long, 0.8 um offset) to y in [1.9, 2.2) um at both ends. The strip-A lines
 # (reflection x = 0.41 um, source x = 0.81 um, through x = 12.51 um) span y from 0 (cpml window edge: the solve
 # continues through the PML) to 1.39 um (rows up to 69: a metal end at 1.40 um, 0.5 um from strip A and from the
 # separated strip B, where the TM0 tail is ~4e-3 of its peak, below the 1e-2 truncation warning); the cross line
-# (x = 12.51 um) spans 1.41 um (row 70, metal end at 1.40 um) to 2.8 um (cpml window edge, 0.6 um above strip B). Run
-# budget: 680 x 170 cells, ~6400 steps, 3 monitors x 21 wavelengths.
-DIRECTIONAL_COUPLER_LABEL = 'Directional coupler (in-plane electric field)'
-DIRECTIONAL_COUPLER_DESCRIPTION = ('EM (H_z polarisation): two 0.3 um silicon strips in silica with a 4 um long, '
-                                   '0.2 um gap coupling section and cosine S-bends (uniform 20 nm mesh); a 1.55 um '
-                                   'gaussian mode source in strip A and mode monitors give the through, cross and '
-                                   'reflected power fractions (|S|^2) and phases, 1.45-1.65 um.')
+# (x = 12.51 um) spans 1.41 um (row 70, metal end at 1.40 um) to 2.8 um (cpml window edge, 0.6 um above strip B). The
+# same geometry and source in em_fdtd_hz, with its monitors at the FDFD wavelengths, and in em_fdfd_hz (frequency_domain
+# study at 1.5 and 1.6 um, off the 1.55 um launch where the FDTD mode source is exact; 680 x 170 unknowns); port
+# fractions compared there.
 _COUPLER_SIZE = (13e-6, 2.8e-6)           # m
 _COUPLER_STRIP_A = (0.6e-6, 0.9e-6)       # m, y range
 _COUPLER_STRIP_B_NEAR = (1.1e-6, 1.4e-6)  # m, y range along the coupling section
@@ -89,11 +85,6 @@ _COUPLER_LINES = (('reflection', 0.41e-6, 0.0, 1.39e-6), (_SOURCE, 0.81e-6, 0.0,
                   ('through', 12.51e-6, 0.0, 1.39e-6), ('cross', 12.51e-6, 1.41e-6, 2.8e-6))   # (feature, x, y0, y1)
 _COUPLER_SOURCE = {'mode_number': 1, 'direction': 'positive', 'waveform': 'gaussian', 'wavelength': 1.55e-6,
                    'bandwidth': 0.3, 'power': 1.0}
-_COUPLER_SPECTRAL = {'wavelength_start': 1.45e-6, 'wavelength_stop': 1.65e-6, 'n_wavelengths': 21}
-_COUPLER_DURATION = 300e-15               # s: pulse ~50 fs plus the group delay over ~12 um of strip
-# em_hz_directional_coupler_fdtd_vs_fdfd: the template geometry and source in em_fdtd_hz with its monitors at the FDFD
-# wavelengths and a shorter run, and the same geometry in em_fdfd_hz (frequency_domain study at 1.5 and 1.6 um, off the
-# 1.55 um launch where the FDTD mode source is exact; FDFD unknowns 680 x 170); port fractions compared there.
 _COUPLER_FDFD_SOURCE = {'mode_number': 1, 'direction': 'positive', 'power': 1.0, 'phase': 0.0}
 _COUPLER_FDFD_STUDY = {'wavelength_start': 1.5e-6, 'wavelength_stop': 1.6e-6, 'n_wavelengths': 2}
 # s: pulse 2 t0 ~ 49 fs plus the group delay ~170 fs over ~12 um of strip, plus tail; validation limit 2 t0 + diagonal
@@ -196,10 +187,9 @@ def _s_bend_points(x_start, x_end, start_range, end_range, n_segments):
     return upper + lower[::-1]
 
 
-def directional_coupler_spec(physics_type='em_fdtd_hz', source_params=_COUPLER_SOURCE, spectral=_COUPLER_SPECTRAL,
-                             study=None):
-    """Template 'directional_coupler' (defaults: em_fdtd_hz, time_dependent): a mode source in strip A of a two-strip
-    silicon coupler in silica; mode monitors on the reflected (upstream), through and cross ports."""
+def _coupler_spec(physics_type, source_params, spectral, study):
+    """A mode source in strip A of a two-strip silicon coupler in silica; mode monitors on the reflected (upstream),
+    through and cross ports."""
     size_x, size_y = _COUPLER_SIZE
     bend_in_start, section_start, section_end, bend_out_end = _COUPLER_BREAKS
     strips = [
@@ -217,8 +207,6 @@ def directional_coupler_spec(physics_type='em_fdtd_hz', source_params=_COUPLER_S
         line_name = f'{feature_name}_line'
         lines.append(vertical_line(line_name, x, y_start, y_end))
         features.append(_port_feature(feature_name, line_name, source_params, spectral))
-    if study is None:
-        study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _COUPLER_DURATION})
     return ModelSpec(
         title='Directional coupler (H_z polarisation)',
         domain=DomainSpec(size_x=size_x, size_y=size_y),
@@ -232,12 +220,12 @@ def directional_coupler_spec(physics_type='em_fdtd_hz', source_params=_COUPLER_S
 
 
 def _coupler_specs():
-    """'fdtd': the directional_coupler template with its monitors at the FDFD wavelengths, run for
-    _COUPLER_CHECK_DURATION; 'fdfd': its geometry in em_fdfd_hz at 1.5 and 1.6 um."""
-    return {'fdtd': directional_coupler_spec(
+    """'fdtd': the coupler in em_fdtd_hz with its monitors at the FDFD wavelengths; 'fdfd': in em_fdfd_hz at 1.5 and
+    1.6 um."""
+    return {'fdtd': _coupler_spec(
                 'em_fdtd_hz', _COUPLER_SOURCE, _COUPLER_FDFD_STUDY,
                 StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _COUPLER_CHECK_DURATION})),
-            'fdfd': directional_coupler_spec(
+            'fdfd': _coupler_spec(
                 'em_fdfd_hz', _COUPLER_FDFD_SOURCE, {},
                 StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings=dict(_COUPLER_FDFD_STUDY)))}
 
@@ -423,12 +411,11 @@ def mode_port_slab_case(polarization):
 COUPLER_AGREEMENT_CASE = SelfTestCase(
     name='em_hz_directional_coupler_fdtd_vs_fdfd',
     label='EM H_z directional coupler: FDTD vs FDFD split',
-    description="The 'directional_coupler' template geometry (em_fdtd_hz, gaussian mode source at 1.55 um; its "
-                'monitors set to the FDFD wavelengths 1.5 and 1.6 um and the run to '
-                f'{_COUPLER_CHECK_DURATION * 1e15:g} fs instead of the template\'s 1.45-1.65 um and '
-                f'{_COUPLER_DURATION * 1e15:g} fs) against the same geometry in em_fdfd_hz (frequency_domain study at '
-                '1.5 and 1.6 um, mode_source phase 0, 1 W/m), so the split ratio of the template is not an '
-                'estimate but agrees between the two engines on the same grid. At the FDFD wavelengths the through '
+    description='Two silicon strips in silica with a 4 um long coupling section (em_fdtd_hz, gaussian mode source at '
+                '1.55 um, mode monitors at 1.5 and 1.6 um, '
+                f'{_COUPLER_CHECK_DURATION * 1e15:g} fs) against the same geometry in em_fdfd_hz (frequency_domain '
+                'study at 1.5 and 1.6 um, mode_source phase 0, 1 W/m): the split ratio agrees between the two engines '
+                'on the same grid. At the FDFD wavelengths the through '
                 'and cross fraction_positive and the reflection fraction_negative must agree within 0.02 '
                 '(absolute). Budget: the FDTD launch is exact at 1.55 um only (off-centre profile / impedance '
                 'mismatch of the 1.55 um mode < 2e-3 at 1.5 / 1.6 um), the FDTD temporal dispersion shifts the '

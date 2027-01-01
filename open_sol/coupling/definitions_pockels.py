@@ -1,5 +1,5 @@
-"""Coupling type electrostatics_em_pockels (applied static field -> EM index, an E13 'index' contributor), its
-self-test and the 'ln_phase_modulator' template; discovered and registered by definitions.register.
+"""Coupling type electrostatics_em_pockels (applied static field -> EM index, an E13 'index' contributor), and its
+self-test; discovered and registered by definitions.register.
 
 The source is any physics of a static field (SOURCE_TYPES: electrostatics, or the electric currents, whose field
 charges up in time). It may have a mesh of its own (_pockels_field_view): each optical cell takes the mean field of the
@@ -22,8 +22,6 @@ from .definitions_acoustics import crystal_off_diagonal_issues
 from .index_terms import (has_off_diagonal_slot, index_contributor, index_slots, target_type,
                           writes_index_and_off_diagonal_slots)
 from .material_field import MaterialFieldTerm, MaterialFieldView
-from .selftests_pockels import (LN_PHASE_MODULATOR_DESCRIPTION, LN_PHASE_MODULATOR_LABEL, LN_PHASE_MODULATOR_SUMMARY,
-                                ln_phase_modulator_spec)
 
 POCKELS_TYPE_NAME = 'electrostatics_em_pockels'   # = selftests_pockels.POCKELS_TYPE_NAME (not imported)
 ELECTROSTATICS_TYPE_NAME = 'electrostatics'   # = physics.potential.definition.ELECTROSTATICS_TYPE_NAME
@@ -305,12 +303,10 @@ def _selftest_cases():
 
 
 def register(registry, physics):
-    """The coupling type, its selftest loader (+ the thermo-optic index sum) and the 'ln_phase_modulator' template,
-    when an EM type and electrostatics are registered (physics: definitions.RegisteredPhysics)."""
+    """The coupling type and its selftest loader (+ the thermo-optic index sum), when an EM type and electrostatics
+    are registered (physics: definitions.RegisteredPhysics)."""
     if not physics.em_types or ELECTROSTATICS_TYPE_NAME not in physics.names:
         return
     registry.register_coupling(pockels_coupling_type(
         physics.em_types, [name for name in SOURCE_TYPES if name in physics.names]))
-    registry.register_template('ln_phase_modulator', LN_PHASE_MODULATOR_LABEL, LN_PHASE_MODULATOR_DESCRIPTION,
-                               ln_phase_modulator_spec, summary=LN_PHASE_MODULATOR_SUMMARY)
     registry.register_selftests(_selftest_cases)

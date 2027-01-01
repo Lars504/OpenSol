@@ -1,6 +1,6 @@
 """Analytic validation of 3D heat (B3, 7-point stencil): a Robin slab along z on a graded z axis (exact discrete
 identity), z-dependent k_zz and Q, the exact product-of-sines eigenvector read through cuts / segments /
-the volume, plus the 'heated_chip_3d' template; registered by definition.register."""
+the volume; registered by definition.register."""
 import math
 
 import numpy as np
@@ -488,41 +488,3 @@ SELFTEST_CASES_3D = (
                      'gaps (z_dynamic: Kirchhoff transform) and the iteration counts are reported.'),
         specs=_z_coupling_runs, check=_check_z_couplings),
 )
-
-
-# ---- 'heated_chip_3d' template ----
-CHIP_SUBSTRATE = (1e-3, 1e-3, 5e-4)   # m, silicon block (x, y, z)
-CHIP_FOOTPRINT = (3e-4, 7e-4)         # m, x and y extent of the heated chip on top
-CHIP_THICKNESS = 5e-5                 # m, heated layer under z_hi
-CHIP_POWER_DENSITY = 1e11             # W/m^3: 0.8 W in the chip
-CHIP_POWER = (CHIP_POWER_DENSITY * (CHIP_FOOTPRINT[1] - CHIP_FOOTPRINT[0]) ** 2 * CHIP_THICKNESS)
-SILICON_CONDUCTIVITY = 130.0          # W/(m*K)
-SINK_TEMPERATURE = 300.0              # K on z_lo
-
-HEATED_CHIP_TEMPLATE_DESCRIPTION = (
-    f'Heat (stationary, 3D): a {CHIP_SUBSTRATE[0] * 1e3:g} x {CHIP_SUBSTRATE[1] * 1e3:g} x {CHIP_SUBSTRATE[2] * 1e3:g} '
-    f'mm silicon block (k = {SILICON_CONDUCTIVITY:g} W/(m*K)) on a {SINK_TEMPERATURE:g} K heat sink (z_lo) with a '
-    f'{(CHIP_FOOTPRINT[1] - CHIP_FOOTPRINT[0]) * 1e3:g} mm square chip dissipating {CHIP_POWER:g} W in its top '
-    f'{CHIP_THICKNESS * 1e6:g} um, convection on z_hi; derived value T_max.')
-HEATED_CHIP_TEMPLATE_SUMMARY = (
-    'Steady 3D heat: a silicon block on a heat sink with a heated chip on top, air cooling above; shows the hot spot '
-    'in z cuts.')
-
-
-def heated_chip_3d_spec():
-    """3D 'heated_chip_3d' template: silicon block, heated box under z_hi, z_lo held, z_hi convection."""
-    low, high = CHIP_FOOTPRINT
-    size_x, size_y, size_z = CHIP_SUBSTRATE
-    return ModelSpec(
-        title='Heated chip on a silicon block (3D)',
-        domain=DomainSpec(size_x=size_x, size_y=size_y, size_z=size_z),
-        geometry=[GeometrySpec('chip', 'box', {'x0': low, 'y0': low, 'z0': size_z - CHIP_THICKNESS,
-                                               'x1': high, 'y1': high, 'z1': size_z})],
-        materials=[MaterialSpec('silicon', properties={'k': SILICON_CONDUCTIVITY}, selection=['all'])],
-        physics=[PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME, features=[
-            FeatureSpec('sink', 'temperature', ['z_lo'], {'temperature': SINK_TEMPERATURE}),
-            FeatureSpec('air', 'convection', ['z_hi'], {'h': 10.0, 'T_ext': 293.15}),
-            FeatureSpec('chip_power', 'heat_source', ['chip'], {'Q': CHIP_POWER_DENSITY})])],
-        mesh=MeshSpec(mode='uniform', dx=2.5e-5),
-        study=StudySpec(type=STATIONARY_STUDY),
-        derived_values=[DerivedValueSpec('T_max', 'T', [], 'max')])

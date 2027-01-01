@@ -1,13 +1,14 @@
-"""Analytic self-tests of solid_mechanics_3d (uniaxial block on a graded mesh; the multigrid preconditioner on it
-and on an extruded bilayer = the 2D plane-strain limit, and on a plate in void; confined column along z with z-dependent
-feature expressions; heat -> free and confined thermal expansion; rigid-mode rank check) and the 'heated_chip_stress_3d' template; definition3d registers them."""
+"""Analytic self-tests of solid_mechanics_3d (uniaxial block on a graded mesh; the multigrid preconditioner on it and on
+an extruded bilayer = the 2D plane-strain limit, and on a plate in void; confined column along z with z-dependent
+feature expressions; heat -> free and confined thermal expansion; rigid-mode rank check); definition3d registers
+them."""
 import numpy as np
 
 from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import (EXACT_CG_NAME, EXACT_CG_TOLERANCE, cell_edges, max_relative_error,
                                        solver_role, with_exact_cg, worst_error)
-from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
-                           MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec, StudySpec)
+from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, RefinementSpec, StudySpec)
 from .selftests import (_BILAYER_INTERFACE_Y, _BILAYER_LAYERS, _BILAYER_PULL, _BILAYER_SIZE, _bilayer_closed_forms,
                         _elastic, _lame)
 
@@ -505,50 +506,6 @@ def _check_rigid_modes(results_by_name):
             outcomes[f'{backend}.{name}'] = {'passed': passed, 'message': message, 'expected_parts': message_parts}
     return {'measured': len(outcomes) - failures, 'expected': len(outcomes), 'error': float(failures),
             'tolerance': 0.0, 'details': outcomes}
-
-
-# ---- template ----
-# heated_chip_stress_3d: the heat heated_chip_3d model (1 x 1 x 0.5 mm silicon block, 0.4 mm square chip dissipating
-# 0.8 W in its top 50 um, z_lo held at 300 K, convection on z_hi; 25 um cells, 40 x 40 x 20) plus a solid fixed on z_lo
-# (bonded to the heat sink), free elsewhere, heat_solid_thermal_strain. Library silicon (alpha 2.6e-6, E 165 GPa): a
-# rise of a few K gives stresses of the order of MPa near the clamped base. No closed form; examples_validate only.
-HEATED_CHIP_STRESS_LABEL = 'Heated chip stress (3D)'
-_CHIP_BLOCK = (1e-3, 1e-3, 5e-4)
-_CHIP_FOOTPRINT = (3e-4, 7e-4)
-_CHIP_THICKNESS = 5e-5
-_CHIP_POWER_DENSITY = 1e11                           # W/m^3: 0.8 W in the chip
-_CHIP_SINK = 300.0                                   # K
-_CHIP_CELL = 2.5e-5
-HEATED_CHIP_STRESS_DESCRIPTION = (
-    f'Heat + solid mechanics 3D, stationary: a {_CHIP_BLOCK[0] * 1e3:g} x {_CHIP_BLOCK[1] * 1e3:g} x '
-    f'{_CHIP_BLOCK[2] * 1e3:g} mm silicon block on a {_CHIP_SINK:g} K heat sink (z_lo, also clamped) with a '
-    f'{(_CHIP_FOOTPRINT[1] - _CHIP_FOOTPRINT[0]) * 1e3:g} mm square chip dissipating '
-    f'{_CHIP_POWER_DENSITY * (_CHIP_FOOTPRINT[1] - _CHIP_FOOTPRINT[0]) ** 2 * _CHIP_THICKNESS:g} W in its top '
-    f'{_CHIP_THICKNESS * 1e6:g} um, convection on z_hi; {THERMAL_STRAIN_COUPLING} hands the temperature rise to the '
-    'solid; derived T_max, von_mises_max, u_z_max.')
-
-
-def heated_chip_stress_3d_spec():
-    """Template 'heated_chip_stress_3d' (heat + solid_mechanics_3d, stationary): thermal stress of a heated chip on a
-    clamped silicon block."""
-    low, high = _CHIP_FOOTPRINT
-    size_x, size_y, size_z = _CHIP_BLOCK
-    return ModelSpec(
-        title=HEATED_CHIP_STRESS_LABEL,
-        domain=DomainSpec(size_x=size_x, size_y=size_y, size_z=size_z),
-        geometry=[_box('chip', low, low, size_z - _CHIP_THICKNESS, high, high, size_z)],
-        materials=[MaterialSpec('substrate', library='silicon', selection=['all'])],
-        physics=[PhysicsSpec(_HEAT, 'heat', features=[
-                     FeatureSpec('sink', 'temperature', ['z_lo'], {'temperature': _CHIP_SINK}),
-                     FeatureSpec('air', 'convection', ['z_hi'], {'h': 10.0, 'T_ext': 293.15}),
-                     FeatureSpec('chip_power', 'heat_source', ['chip'], {'Q': _CHIP_POWER_DENSITY})]),
-                 PhysicsSpec(_SOLID, SOLID_3D_TYPE_NAME, features=[FeatureSpec('base', 'fixed', ['z_lo'])])],
-        couplings=[CouplingSpec('thermal_strain', THERMAL_STRAIN_COUPLING, _HEAT, _SOLID)],
-        mesh=MeshSpec(mode='uniform', dx=_CHIP_CELL),
-        study=StudySpec(type=STATIONARY_STUDY),
-        derived_values=[DerivedValueSpec('T_max', 'T', [], 'max'),
-                        DerivedValueSpec('von_mises_max', f'{_SOLID}_von_mises', [], 'max'),
-                        DerivedValueSpec('u_z_max', f'{_SOLID}_u_z', [], 'max')])
 
 
 # ---- cases ----

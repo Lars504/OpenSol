@@ -2,7 +2,7 @@
 (P2 exact for a quadratic, P1 on sin sin), transient heat (BDF2) and wave (Newmark) decay of the fundamental mode,
 the Dirichlet eigenvalues pi^2 (m^2 + n^2) of the square, a nonlinear c = 1 + u^2 problem by Newton and Picard, a
 coupled two-variable system (biharmonic split), Poisson on tetrahedra, and a field_transfer chain (one PDE's u as the
-source of another). Also the 'pde_poisson_square' template. Registered by definition.register."""
+source of another). Registered by definition.register."""
 import math
 
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -221,21 +221,6 @@ def _check_chain(results):
                            - math.sin(math.pi * x) * math.sin(math.pi * y))
               for x, y, feature in ((*PROBE, 'centre_u'), (*OFF_CENTRE, 'off_u'))}
     return scaled_worst_result(errors, {name: CHAIN_TOLERANCE for name in errors})
-
-
-# ---- template ----
-POISSON_TEMPLATE_LABEL = 'Coefficient form PDE: Poisson on a square'
-POISSON_TEMPLATE_DESCRIPTION = (
-    'A unit square with -div(c grad u) = f written as a coefficient form PDE (c = 1, f = 2 pi^2 sin(pi x) sin(pi y)) '
-    'and u = 0 on the edges; the exact solution is sin(pi x) sin(pi y), 1 at the centre probe. Change the '
-    'coefficients to write your own equation.')
-
-
-def poisson_template_spec() -> ModelSpec:
-    features = [_coefficients(c='1', f=f'2*pi**2*{SIN_SIN}'), _walls('0'), *_probes()]
-    spec = _square_spec('Coefficient form PDE: Poisson on a square', features)
-    spec.solver_defaults = ModelSpec().solver_defaults
-    return spec
 
 
 SELFTEST_CASES = (

@@ -1,5 +1,5 @@
 """Model definition of 'em_fdfd_bor' (body-of-revolution FDFD: (r, z) half plane, azimuthal order
-m) on definition_common, with its template and self-tests; definition.register calls register."""
+m) on definition_common, with its self-tests; definition.register calls register."""
 import math
 from dataclasses import replace
 
@@ -59,7 +59,6 @@ from .memory_estimates import (_bor_entries_per_row, bor_focused_beam_memory_est
                                pec_memory_estimate, search_single_basis)
 from .solve_methods_fdfd import BOR_ASSEMBLY_ITEM, BOR_FOCUSED_BEAM_ITEM, BOR_PORT_MODES_ITEM
 from .renderer_bor import BORRenderer
-from .selftests_bor import MICRODISK_DESCRIPTION, MICRODISK_LABEL, MICRODISK_SUMMARY, microdisk_bor_eigenmodes_spec
 from .solvers.fdfd_bor import (BOR_MATERIAL_SCHEMA_KEY, BOR_PERMITTIVITY_ARRAYS, BOR_PERMITTIVITY_SLOTS, BORPhysics,
                                bor_far_field_result, bor_flux_result, bor_optical_force_result, bor_probe_result,
                                bor_resonance_table_result)
@@ -1212,9 +1211,7 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Register em_fdfd_bor (after the FDTD / FDFD types: their material Params stay first per name), the
-    'microdisk_bor_eigenmodes' template and the BOR selftest loader."""
+    """Register em_fdfd_bor (after the FDTD / FDFD types: their material Params stay first per name) and
+    the BOR selftest loader."""
     registry.register_physics(EM_FDFD_BOR)
-    registry.register_template('microdisk_bor_eigenmodes', MICRODISK_LABEL, MICRODISK_DESCRIPTION,
-                               microdisk_bor_eigenmodes_spec, summary=MICRODISK_SUMMARY)
     registry.register_selftests(_selftest_cases)

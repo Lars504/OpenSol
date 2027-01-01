@@ -1,12 +1,12 @@
 """Pockels (electrostatics_em_pockels) self-test runs and check on the y-periodic strip of coupling/selftests.py
-(uniform applied field, em_fdfd_hz phase shift; the case is selftests_index_sum's) and the 'ln_phase_modulator'
-template; no physics imports, specs built fresh."""
+(uniform applied field, em_fdfd_hz phase shift; the case is selftests_index_sum's); no physics imports, specs built
+fresh."""
 import numpy as np
 
 from ..model.schema import STATIONARY_STUDY
 from ..model.selftest_helpers import with_exact_cg
-from ..model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
-                          MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, StudySpec, SweepSpec)
+from ..model.spec import (CouplingSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                          StudySpec)
 from .selftests import (_CELL, _CURRENTS_LINE_CELLS, _EM, _K0, _N_CELLS, _SIZE, _SLAB_X_RANGE, _discrete_wavenumber,
                         _em_physics, _full_period_rectangle, _line_geometry, _monitor_phases, _strip_outcome,
                         _summaries, _unconverged_failures, _window_field)
@@ -142,75 +142,3 @@ POCKELS_DESCRIPTION = (
     'discrete dispersion and the second order in dn) are in the details. (4) Feed-forward: each run takes 1 '
     'iteration and no warning contains \'did not converge\'; each violation is a failed check. Its error = '
     'max(err_phase / 0.01, err_field / 1e-5, err_eps / 1e-3) + the number of failed checks, tolerance 1.')
-
-
-# ---- template ----
-# ln_phase_modulator (top view, propagation along +y): uniform 50 nm mesh, 8 x 16 um window (160 x 320 cells; 190 x 350
-# = 66,500 em_fdfd_hz unknowns with the PML), every edge on a cell edge. x-cut lithium niobate slab x = 3.5..4.5 um (w
-# = 1 um, crystal z along x: E_x sees n_e = 2.138, 14 cells per wavelength in n_o = 2.211) along the whole window in
-# silica; electrodes x = 1.5..2.5 and 5.5..6.5 um, y = 3..13 um (gap g = 3 um between their inner edges, 1 um from the
-# core, where the TE0 tail is ~4e-3 of its peak; L = 10 um): terminals of the electrostatics at +V/2 / -V/2 and
-# pec_domain of the EM (ideal metal: no 23 nm gold skin depth to resolve). Mode lines y = 1.025 / 14.975 um (cells 20 /
-# 299) over the whole width (open cpml ends). Uniform-field estimate E = V / g: V_pi L = lambda g / (n_e^3 r33) = 1.55 V
-# cm, dphi = pi V L / (V_pi L) = 0.20 rad at 100 V; series estimate with the eps_dc contrast (core eps_c 28, silica 3.9)
-# E = V / (w + (g - w) 28 / 3.9) = V / 15.4 um, ~5x less (~0.04 rad at 100 V, before the mode overlap).
-LN_PHASE_MODULATOR_LABEL = 'Lithium niobate phase modulator'
-LN_PHASE_MODULATOR_DESCRIPTION = (
-    'Electrostatics + EM FDFD (H_z) with the Pockels coupling, stationary, sweep over V_bias (0, 50, 100 V): an x-cut '
-    'lithium niobate slab waveguide (1 um, along y, optic axis along x) in silica between two 10 um electrodes '
-    '(terminals at +V_bias/2 and -V_bias/2, 3 um gap; pec_domain in the EM); derived phase (mode_monitor '
-    'phase_positive) and E_x_core per value. Uniform-field estimate E = V / gap: V_pi L = lambda gap / (n_e^3 r33) = '
-    '1.5 V cm, 0.20 rad at 100 V; the silica gap (eps_dc 3.9 against 28 in the core) takes most of the voltage, so '
-    'expect ~5x less (series estimate E = V / (w + (gap - w) 28 / 3.9)).')
-LN_PHASE_MODULATOR_SUMMARY = (
-    'Electro-optic phase modulator: a voltage across two electrodes beside a lithium niobate waveguide changes its '
-    'refractive index, and the guided light picks up a phase that grows with the voltage. Steady state, swept over '
-    'three voltages.')
-_MODULATOR_CELL = 50e-9                         # m
-_MODULATOR_DOMAIN = (8e-6, 16e-6)               # m
-_MODULATOR_WAVELENGTH = 1.55e-6                 # m
-_MODULATOR_CORE_X = (3.5e-6, 4.5e-6)            # m
-_MODULATOR_ELECTRODES_X = {'electrode_plus': (1.5e-6, 2.5e-6), 'electrode_minus': (5.5e-6, 6.5e-6)}   # m
-_MODULATOR_ELECTRODE_Y = (3e-6, 13e-6)          # m
-_MODULATOR_LINE_Y = {'source_line': 1.025e-6, 'monitor_line': 14.975e-6}   # m, cell centres
-_MODULATOR_VOLTAGES = (0.0, 50.0, 100.0)        # V
-
-
-def ln_phase_modulator_spec():
-    """Template 'ln_phase_modulator' (electrostatics + em_fdfd_hz + Pockels, stationary, sweep V_bias): x-cut LN slab
-    waveguide between two electrodes, phase of the through mode per voltage."""
-    size_x, size_y = _MODULATOR_DOMAIN
-    core_x0, core_x1 = _MODULATOR_CORE_X
-    electrode_y0, electrode_y1 = _MODULATOR_ELECTRODE_Y
-
-    def rectangle(name, x0, y0, x1, y1):
-        return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})
-
-    def mode_line(name, y):
-        return GeometrySpec(name, 'line', {'x0': 0.0, 'y0': y, 'x1': size_x, 'y1': y})
-
-    electrodes = [rectangle(name, x0, electrode_y0, x1, electrode_y1)
-                  for name, (x0, x1) in _MODULATOR_ELECTRODES_X.items()]
-    return ModelSpec(
-        title=LN_PHASE_MODULATOR_LABEL,
-        parameters=[ParameterSpec('V_bias', _MODULATOR_VOLTAGES[-1], 'voltage between the electrodes [V]')],
-        domain=DomainSpec(size_x=size_x, size_y=size_y),
-        geometry=[rectangle('core', core_x0, 0.0, core_x1, size_y),
-                  rectangle('core_section', core_x0, electrode_y0, core_x1, electrode_y1),
-                  *electrodes, *(mode_line(name, y) for name, y in _MODULATOR_LINE_Y.items())],
-        materials=[MaterialSpec('cladding', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
-                   MaterialSpec('lithium_niobate', library='lithium_niobate_x_cut', properties={'sigma_e': 0.0},
-                                selection=['core'])],
-        physics=[PhysicsSpec(_EM, 'em_fdfd_hz', settings={'wavelength': _MODULATOR_WAVELENGTH}, features=[
-                     FeatureSpec('source', 'mode_source', ['source_line'],
-                                 {'mode_number': 1, 'direction': 'positive', 'power': 1.0, 'phase': 0.0}),
-                     FeatureSpec('through', 'mode_monitor', ['monitor_line'], {'mode_number': 1}),
-                     FeatureSpec('electrodes', 'pec_domain', list(_MODULATOR_ELECTRODES_X))]),
-                 PhysicsSpec(_ELECTROSTATICS, _ELECTROSTATICS, features=[
-                     FeatureSpec('electrode_plus', 'terminal', ['electrode_plus'], {'voltage': 'V_bias / 2'}),
-                     FeatureSpec('electrode_minus', 'terminal', ['electrode_minus'], {'voltage': '-V_bias / 2'})])],
-        couplings=[CouplingSpec('pockels', POCKELS_TYPE_NAME, _ELECTROSTATICS, _EM, params={'field_component': 'x'})],
-        mesh=MeshSpec(mode='uniform', dx=_MODULATOR_CELL),
-        study=StudySpec(type=STATIONARY_STUDY, sweep=SweepSpec('V_bias', list(_MODULATOR_VOLTAGES))),
-        derived_values=[DerivedValueSpec('phase', 'phase_positive', operation='last', source=f'{_EM}.through'),
-                        DerivedValueSpec('E_x_core', f'{_ELECTROSTATICS}_E_x', ['core_section'], 'mean')])

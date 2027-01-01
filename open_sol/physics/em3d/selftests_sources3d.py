@@ -603,7 +603,8 @@ SOURCE_CASES = (
     SelfTestCase(
         name='em3d_far_field_dipole',
         label='EM 3D: dipole radiated power and far-field pattern (flux box, near-to-far transform)',
-        description=('The dipole_radiation_3d model (z dipole I l = 1e-12 A m, gaussian 1 um, bandwidth 0.5, at the '
+        description=('The dipole model of em3d_dipole_radiated_power_graded (z dipole I l = 1e-12 A m, gaussian '
+                     '1 um, bandwidth 0.5, at the '
                      'centre of a 1.2 um vacuum cube, 40 nm cells, 10 CPML cells per face; '
                      f'{SELFTEST_DURATION * 1e15:g} fs) with a far-field box on the flux box outline (0.2-1.0 um; '
                      'both read one DFT box). Flux box power_per_cw at 0.9, 1.0, 1.1 um vs the Hertzian-dipole cw '

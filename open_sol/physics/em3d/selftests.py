@@ -1,4 +1,4 @@
-"""Self-test helpers and template of em_fdtd_3d: a z dipole pulse in a vacuum CPML cube, its radiated cw power through a
+"""Self-test helpers of em_fdtd_3d: a z dipole pulse in a vacuum CPML cube, its radiated cw power through a
 closed flux box against the analytic eta0 k^2 (I l)^2 / (12 pi) (graded-mesh case here; the uniform-mesh check runs
 in em3d_far_field_dipole, selftests_sources3d)."""
 import math
@@ -22,28 +22,21 @@ _PULSE = {'dipole_axis': 'z', 'waveform': 'gaussian', 'wavelength': 1.0e-6, 'ban
           'current_moment': _MOMENT}
 _BAND = (0.9e-6, 1.1e-6, 3)           # m, m, count of the flux box wavelengths
 _BOX = (0.2e-6, 1.0e-6)               # m: box faces 10 cells from the dipole, 5 from the CPML
-_DURATION = 40e-15                    # s, template: pulse 2 t0 ~19 fs plus the transit out of the box
-# s, self-test runs: 2 t0 = 19.1 fs + the validation's domain transit 6.9 fs = 26 fs; the DFT end term of the dipole's
+# s: 2 t0 = 19.1 fs + the validation's domain transit 6.9 fs = 26 fs; the DFT end term of the dipole's
 # leftover static charge does not depend on the duration
 SELFTEST_DURATION = 28e-15
 DIPOLE_TOLERANCE = 0.05
 _GRADED_CELL = 25e-9                  # m: dipole-point refinement (x, y and z bands; 8 cells over the 0.2 um band)
 _GRADED_REACH = 0.1e-6                # m: refinement margin around the point (inside the flux box)
 
-DIPOLE_TEMPLATE_KEY = 'dipole_radiation_3d'
-DIPOLE_TEMPLATE_LABEL = 'Dipole radiation (3D)'
-DIPOLE_TEMPLATE_DESCRIPTION = (
-    'em_fdtd_3d: a z-oriented electric dipole (1e-12 A m, gaussian pulse at 1 um) in a 1.2 um vacuum cube with CPML on '
-    'all six faces; a flux box around it gives the radiated cw power, analytically eta0 k^2 (I l)^2 / (12 pi).')
 
-
-def dipole_vacuum_spec():
-    """Template 'dipole_radiation_3d' (the self-tests shorten its duration: dipole_selftest_spec)."""
+def dipole_selftest_spec():
+    """A z-oriented electric dipole (gaussian pulse at 1 um) in a vacuum cube with CPML on all six faces and a flux box
+    around it."""
     centre = 0.5 * _SIZE
     lo, hi = _BOX
     return ModelSpec(
         title='Dipole radiation (3D)',
-        description=DIPOLE_TEMPLATE_DESCRIPTION,
         domain=DomainSpec(size_x=_SIZE, size_y=_SIZE, size_z=_SIZE),
         geometry=[GeometrySpec('dipole_point', 'point', {'x': centre, 'y': centre, 'z': centre}),
                   GeometrySpec('flux_surface', 'box', {'x0': lo, 'y0': lo, 'z0': lo, 'x1': hi, 'y1': hi, 'z1': hi})],
@@ -52,14 +45,7 @@ def dipole_vacuum_spec():
             FeatureSpec(_FLUX_FEATURE, 'flux_box', ['flux_surface'],
                         {'wavelength_start': _BAND[0], 'wavelength_stop': _BAND[1], 'n_wavelengths': _BAND[2]})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _DURATION}))
-
-
-def dipole_selftest_spec():
-    """The dipole template run for SELFTEST_DURATION."""
-    spec = dipole_vacuum_spec()
-    spec.study.settings['duration'] = SELFTEST_DURATION
-    return spec
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': SELFTEST_DURATION}))
 
 
 def _graded_dipole_spec():
@@ -110,7 +96,7 @@ SELFTEST_CASES = (
     SelfTestCase(
         name='em3d_dipole_radiated_power_graded',
         label='EM 3D: dipole radiated power on a graded mesh (graded z)',
-        description=(f'The dipole_radiation_3d model ({SELFTEST_DURATION * 1e15:g} fs) with mesh nonuniform: the '
+        description=(f'The dipole model ({SELFTEST_DURATION * 1e15:g} fs) with mesh nonuniform: the '
                      f'dipole point refined to {_GRADED_CELL * 1e9:g} nm (margin {_GRADED_REACH * 1e6:g} um) on x, y '
                      f'and z, {_CELL * 1e9:g} nm at the flux box and the CPML: unequal cell widths along z at the '
                      'dipole face (J = I l / V), the graded z ramp and graded-z dt. power_per_cw of the flux box '
@@ -121,5 +107,3 @@ SELFTEST_CASES = (
         specs=lambda: {'run': _graded_dipole_spec()},
         check=_check_graded_dipole_power),
 )
-DIPOLE_TEMPLATE = (DIPOLE_TEMPLATE_KEY, DIPOLE_TEMPLATE_LABEL, DIPOLE_TEMPLATE_DESCRIPTION, dipole_vacuum_spec,
-                   'A tiny antenna in empty space and the power it radiates.')

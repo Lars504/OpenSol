@@ -1,4 +1,4 @@
-"""Self-describing parameter / feature / physics / coupling / study types, templates, selftest cases and the
+"""Self-describing parameter / feature / physics / coupling / study types, selftest cases and the
 discovered type registry."""
 import copy
 import importlib
@@ -973,24 +973,6 @@ def _require_text(owner, **texts):
 
 
 @dataclass(frozen=True)
-class TemplateEntry:
-    """A ready-made example model; factory() returns a fresh ModelSpec (builtin: listed in model/templates.py)."""
-    key: str
-    label: str
-    description: str          # one-line purpose for agents (describe('templates'))
-    factory: Callable         # factory() -> fresh ModelSpec
-    builtin: bool = False
-    summary: str = ''         # GUI template menu tooltip; '' -> description
-
-    def __post_init__(self):
-        if not is_identifier(self.key):
-            raise ValueError(f'template key {self.key!r} is not an identifier')
-        _require_text(f"template '{self.key}'", label=self.label, description=self.description, summary=self.summary)
-        if not callable(self.factory):
-            raise TypeError(f"template '{self.key}': factory must be callable, got {type(self.factory).__name__}")
-
-
-@dataclass(frozen=True)
 class GoalStep:
     """One model of a Goal: the physics types it holds, the study types that fit, and which of their features and
     coupling types to use."""
@@ -1247,8 +1229,8 @@ class ValidationContext:
 
 
 class Registry:
-    """Name -> type tables of physics, coupling, study and solver types, plus the templates, goal tables and (lazily
-    loaded) selftest cases that definition modules register; duplicate names raise."""
+    """Name -> type tables of physics, coupling, study and solver types, plus the goal tables and (lazily loaded)
+    selftest cases that definition modules register; duplicate names raise."""
 
     def __init__(self):
         self._physics = {}
@@ -1256,7 +1238,6 @@ class Registry:
         self._studies = {}
         self._solver_types = {}
         self._shared_features = []
-        self._templates = {}
         self._goal_tables = {}
         self._selftests = {}
         self._selftest_loaders = []
@@ -1355,18 +1336,6 @@ class Registry:
 
     def study_types(self):
         return list(self._studies.values())
-
-    def register_template(self, key, label, description, factory, summary=''):
-        """Add an example model (factory() -> fresh ModelSpec); model.templates.template_entries lists it after the
-        built-in ones."""
-        entry = TemplateEntry(key, label, description, factory, summary=summary)
-        if key in self._templates:
-            raise ValueError(f"duplicate template key '{key}'")
-        self._templates[key] = entry
-
-    def registered_templates(self):
-        """Registered TemplateEntry list in registration order (built-ins excluded)."""
-        return list(self._templates.values())
 
     def register_goals(self, goal_table):
         """Add a GoalTable; its names may be those of types registered later (describe checks them)."""

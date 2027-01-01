@@ -5,8 +5,6 @@ definitions.register."""
 from ..model.definition_helpers import is_axisymmetric
 from ..model.schema import CouplingType, Issue
 from ..physics.magnetic.couplings import FORCE_SLOTS, HEAT_SLOT, InductionHeatSource, make_lorentz_force_transforms
-from ..physics.magnetic.selftests_coupled import (INDUCTION_BILLET_DESCRIPTION, INDUCTION_BILLET_LABEL,
-                                                  induction_billet_spec)
 from .coupling_term import CouplingGroup, CouplingTerm
 from .definitions import HEAT_SOURCE_SUM_TEXT, HEAT_TYPE_NAME, writes_heat_source
 from .index_terms import after_source_step, physics_and_type
@@ -109,16 +107,12 @@ def _lorentz_selftest_cases():
 
 
 def register(registry, physics):
-    """magnetic_heat_induction (+ its selftest loader and the induction_billet template) when magnetic_fields_ac and
-    heat are registered; magnetic_solid_lorentz_force (+ its selftest loader) when a magnetic type and solid_mechanics
-    are (physics: definitions.RegisteredPhysics)."""
+    """magnetic_heat_induction (+ its selftest loader) when magnetic_fields_ac and heat are registered;
+    magnetic_solid_lorentz_force (+ its selftest loader) when a magnetic type and solid_mechanics are (physics:
+    definitions.RegisteredPhysics)."""
     physics_type_names = physics.names
     if {MAGNETIC_AC_TYPE_NAME, HEAT_TYPE_NAME} <= physics_type_names:
         registry.register_coupling(MAGNETIC_HEAT_INDUCTION)
-        registry.register_template(
-            'induction_billet', INDUCTION_BILLET_LABEL, INDUCTION_BILLET_DESCRIPTION, induction_billet_spec,
-            summary='A coil heats an aluminium billet by induced eddy currents: the alternating field, the loss in the '
-                    'billet skin and the temperature rise over 20 seconds. Rotationally symmetric.')
         registry.register_selftests(_induction_selftest_cases)
     if SOLID_TYPE_NAME in physics_type_names and (
             {MAGNETOSTATICS_TYPE_NAME, MAGNETIC_AC_TYPE_NAME} & physics_type_names):

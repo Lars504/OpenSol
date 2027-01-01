@@ -29,7 +29,7 @@ def _automatic(spec):
 
 
 def _backend_runs():
-    """The heated slab template on the cpu (Automatic linear solver), the exact-CG point source on both backends and
+    """The heated slab on the cpu (Automatic linear solver), the exact-CG point source on both backends and
     the terminal divider (cpu: Automatic SuperLU, gpu: its exact pcg node)."""
     point_source = heat_selftests._point_source_convection_runs
     divider = potential_selftests._terminal_divider_specs
@@ -293,7 +293,7 @@ BACKEND_SELFTEST_CASES = (
         name='diffusion_cpu_gpu',
         label='Heat and electric currents: CPU backend vs GPU',
         description=('The DiffusionSystem physics on solver_defaults.backend cpu (numpy arrays, scipy CSR): the '
-                     'heated_slab template with the Automatic cpu linear solver (host SuperLU) against the peak rise '
+                     'uniformly heated slab with the Automatic cpu linear solver (host SuperLU) against the peak rise '
                      'Q L^2 / (8 k); the point heat source under convection (exact pcg node on numpy) and the '
                      'electric_currents terminal divider (cpu: Automatic SuperLU, gpu: exact pcg) against the same '
                      f'models on the gpu backend (max field difference, terminal current). Tolerance {_TOLERANCE:g}: '

@@ -1,6 +1,6 @@
 """Self-tests of em_eme_3d: CPU checks of the cross-section mode sets, interfaces and cascade with
-exact references (identity, reduction to the 2D slab EME with walls, PEC cells or a bend), model runs of the anisotropic
-thin-film stack and of PEC cells on cuDSS, and the 'thermo_optic_phase_shifter_eme_3d' template."""
+exact references (identity, reduction to the 2D slab EME with walls, PEC cells or a bend), and model runs of the
+anisotropic thin-film stack and of PEC cells on cuDSS."""
 import cmath
 import functools
 
@@ -9,8 +9,8 @@ import numpy as np
 from ...core.constants import EPS0
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list
-from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
-                           MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, SolverSpec, StudySpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, SolverSpec, StudySpec)
 from .selftests import (_LOSSY_LAYER, _LOSSY_SIGMA, _OMEGA, _PHYSICS, _WAVELENGTH, _mode_set, _slab_line,
                         lossy_film_details)
 
@@ -475,59 +475,4 @@ EME_3D_SELFTEST_CASES = (
         specs=_cudss_pec_specs,
         check=_check_cudss_pec_model_3d,
         backends=('gpu',)),
-)
-
-
-# ---- template: thermo-optic phase shifter (heat + em_eme_3d) ----
-SHIFTER_3D_LABEL = 'Thermo-optic phase shifter (EME 3D)'
-SHIFTER_3D_DESCRIPTION = (
-    'Heat + em_eme_3d, stationary: a 0.5 x 0.2 um silicon strip in silica running 20 um along z, a 1.5 x 0.2 um heater '
-    'region 1 um above it from z = 5 to 15 um dissipating P_heater (parameter, 1 mW), the substrate face y_lo at '
-    '293.15 K; steady heat, heat_em_thermo_optic, then the EME of the heated guide (pec transverse walls of the 4 x 3 '
-    'um box, 50 nm cells, 10 modes, section_tolerance 1e-4: heated layers within about 1 K of a section\'s first '
-    'layer merge into it, a staircase of a few percent of the phase shift). The '
-    'transmission row of the eme_ports table gives the phase of S21 (sweep P_heater to get the phase shift, about 0.1 '
-    'rad per mW here); derived T1 and the mean core temperature.')
-_SHIFTER_BOX = (4e-6, 3e-6, 20e-6)
-_SHIFTER_CORE = (1.75e-6, 1.0e-6, 2.25e-6, 1.2e-6)        # x0, y0, x1, y1
-_SHIFTER_HEATER = (1.25e-6, 2.2e-6, 5e-6, 2.75e-6, 2.4e-6, 15e-6)   # x0, y0, z0, x1, y1, z1
-_SHIFTER_POWER = 1e-3   # W
-
-
-def thermo_optic_phase_shifter_eme_3d_spec():
-    """Template 'thermo_optic_phase_shifter_eme_3d' (heat + em_eme_3d, stationary): S21 of a heated silicon strip."""
-    size_x, size_y, size_z = _SHIFTER_BOX
-    x0, y0, x1, y1 = _SHIFTER_CORE
-    hx0, hy0, hz0, hx1, hy1, hz1 = _SHIFTER_HEATER
-    heater_volume = (hx1 - hx0) * (hy1 - hy0) * (hz1 - hz0)
-    return ModelSpec(
-        title=SHIFTER_3D_LABEL,
-        parameters=[ParameterSpec('P_heater', _SHIFTER_POWER, 'heater power [W]')],
-        domain=DomainSpec(size_x=size_x, size_y=size_y, size_z=size_z),
-        geometry=[GeometrySpec('core', 'box', {'x0': x0, 'y0': y0, 'z0': 0.0, 'x1': x1, 'y1': y1, 'z1': size_z}),
-                  GeometrySpec('heater', 'box', {'x0': hx0, 'y0': hy0, 'z0': hz0, 'x1': hx1, 'y1': hy1, 'z1': hz1})],
-        materials=[MaterialSpec('cladding', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
-                   MaterialSpec('silicon', library='silicon', properties={'sigma_e': 0.0}, selection=['core'])],
-        # 1.92 M voxels: a Jacobi pcg node on both backends (Automatic would be multigrid pcg)
-        solvers=[SolverSpec('heat_cg', 'pcg', {})],
-        physics=[PhysicsSpec('heat', 'heat', solvers={'linear': 'heat_cg'}, features=[
-                     FeatureSpec('substrate', 'temperature', ['y_lo'], {'temperature': 293.15}),
-                     FeatureSpec('heater_power', 'heat_source', ['heater'], {'Q': f'P_heater / {heater_volume!r}'})]),
-                 PhysicsSpec(_PHYSICS, _TYPE_3D, settings={
-                     'wavelength': _WAVELENGTH, 'n_modes': 10, 'section_tolerance': 1e-4, 'bc_x_lo': 'pec',
-                     'bc_x_hi': 'pec', 'bc_y_lo': 'pec', 'bc_y_hi': 'pec'},
-                     features=[FeatureSpec('ports', 'eme_ports', params={'n_port_modes': 2}),
-                               FeatureSpec('sections', 'eme_section_table')])],
-        couplings=[CouplingSpec('thermo_optic', 'heat_em_thermo_optic', 'heat', _PHYSICS)],
-        mesh=MeshSpec(mode='uniform', dx=50e-9),
-        study=StudySpec(type=STATIONARY_STUDY),
-        derived_values=[DerivedValueSpec('T1', f'{_PHYSICS}_transmission_1'),
-                        DerivedValueSpec('T_core', 'T', ['core'], 'mean')])
-
-
-EME_3D_TEMPLATES = (
-    ('thermo_optic_phase_shifter_eme_3d', SHIFTER_3D_LABEL, SHIFTER_3D_DESCRIPTION,
-     thermo_optic_phase_shifter_eme_3d_spec,
-     'A heater above a silicon waveguide shifts the phase of the light passing it; the 3D device is computed by '
-     'eigenmode expansion along the waveguide.'),
 )
