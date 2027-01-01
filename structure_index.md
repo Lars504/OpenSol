@@ -34,22 +34,22 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/membrane/: lines 1708-1744
 - open_sol/physics/migration/: lines 1746-1754
 - open_sol/physics/moisture/: lines 1756-1764
-- open_sol/physics/nlfd/: lines 1766-1799
-- open_sol/physics/particles/: lines 1801-1809
-- open_sol/physics/pde/: lines 1811-1823
-- open_sol/physics/potential/: lines 1825-1918
-- open_sol/physics/semiconductor/: lines 1920-1992
-- open_sol/physics/species/: lines 1994-2003
-- open_sol/physics/superfluid/: lines 2005-2135
-- open_sol/plane_wave/: lines 2137-2143
-- open_sol/quantum/: lines 2145-2162
-- open_sol/quantum_well/: lines 2164-2171
-- open_sol/rcwa/: lines 2173-2182
-- open_sol/solvers/: lines 2184-2214
-- open_sol/thin_film/: lines 2216-2222
-- open_sol/times_report/: lines 2224-2232
-- open_sol/viz/: lines 2234-2253
-- open_sol/web/: lines 2255-2294
+- open_sol/physics/nlfd/: lines 1766-1800
+- open_sol/physics/particles/: lines 1802-1810
+- open_sol/physics/pde/: lines 1812-1824
+- open_sol/physics/potential/: lines 1826-1919
+- open_sol/physics/semiconductor/: lines 1921-1993
+- open_sol/physics/species/: lines 1995-2004
+- open_sol/physics/superfluid/: lines 2006-2136
+- open_sol/plane_wave/: lines 2138-2144
+- open_sol/quantum/: lines 2146-2163
+- open_sol/quantum_well/: lines 2165-2172
+- open_sol/rcwa/: lines 2174-2183
+- open_sol/solvers/: lines 2185-2215
+- open_sol/thin_film/: lines 2217-2223
+- open_sol/times_report/: lines 2225-2233
+- open_sol/viz/: lines 2235-2254
+- open_sol/web/: lines 2256-2295
 
 ## open_sol/
 
@@ -1773,6 +1773,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition.py`: Model definition of the NLFD-chi physics type 'em_fdfd_nonlinear' (registry-discovered): harmonic channels, chi(2) / chi(3) media, the em_fdfd_ez / _hz sources and monitors re-registered per channel, validation, memory estimate, register.
 - `definition_continuation.py`: Model feature power_sweep of the NLFD-chi physics: the sources of one channel swept through a list of powers or along the solution curve (continuation.py); its params, validation, result and the estimate factors (imported by definition.py).
 - `definition_design.py`: Model side of the design variables of the nonlinear media (design.py): the design_response params of chi2_medium / chi3_medium with their checks and estimates, the design_region checks of nonlinear sheets on design cells, and the feature ...
+- `definition_goals.py`: What to combine for nonlinear optics: the goal table of second-harmonic generation and of the heating of a ring by its own light (describe goals).
 - `definition_raman.py`: Raman response of the chi3_medium feature of em_fdfd_nonlinear: its params, the split of the given chi(3) into an instantaneous and a delayed part, and its validation (imported by definition.py; the physics is in raman.py).
 - `definition_sheets.py`: Model features of the NLFD-chi nonlinear sheets: surface_chi2 (isotropic-surface chi_s(2) on the interface of a domain selection) and sheet_nonlinearity (2D-material chi_s(2) / sigma(3) on an axis-aligned line), their validation, memory ...
 - `design.py`: Design variables of the nonlinear media (optimization study): chi(2) / chi(3) media whose strength follows the density of the design regions on their cells, and poling regions whose density is the domain sign of chi(2) media.
