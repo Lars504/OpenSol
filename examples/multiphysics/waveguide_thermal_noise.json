@@ -1,0 +1,93 @@
+{
+  "title": "Silicon strip waveguide: light scattered back by thermal noise (modes, heat, thermal noise study)",
+  "description": "Random temperature ripples in a silicon strip throw a little light back into the guided mode: the spectrum of that noise from one cross-section.\n\n### Model\n- Cross-section of a silicon strip, `w_strip` x `h_strip`, in silica. Only the right half is drawn: `x_lo` is a mirror plane (antisymmetric: the mode whose electric field points across the strip, quasi-TE). Absorbing layers close the other faces for the light.\n- `modes` finds the mode at the wavelength `lambda0`. The `mode_pair` weighting of `backscatter` then tells how strongly an index change at each place turns the forward mode into the backward one; the noise counts over the length `L_int`.\n- To turn light around, the fluctuation must itself repeat along the strip with half the wavelength of the light in it, 320 nm (wave number q0 = 2 beta). Each such ripple of temperature decays by heat conduction, which sets how fast the noise can change.\n- `substrate` holds the bottom at `T_bath`; rectangular cells, 20 nm in and near the strip, up to 80 nm far away.\n\n### What to look at\n- Curves & tables tab, plot `noise`: power scattered back per incoming power and per hertz. It is flat up to about 1 GHz and falls as 1 / f^2 above: a ripple of 320 nm in silicon lives only some 30 ps.\n- `ripple_only` is a hand estimate, S = 4 V G / (G^2 + (2 pi f)^2) with the total noise V and the decay rate G = D q0^2 of heat that flows only along the strip (D the diffusivity of silicon). The model lies 20 % lower at low and 40 % higher at high frequency, because heat also flows across the strip and into the silica, which makes the decay faster.\n- `heat.backscatter` splits the noise: nearly all comes from the silicon; the index of silica depends 18 times less on temperature and less light is there.\n\n### Derived values tab\nThere is no closed form for this cross-section.\n\n| Value | Meaning | Result |\n|---|---|---|\n| `n_eff` | effective index of the mode | 2.42 |\n| `S_low` | noise at 1 MHz [1/Hz] | 3.3e-19 |\n| `V_total` | noise summed over all frequencies: mean power scattered back per incoming power | 3.1e-9 (-85 dB) over 1 mm |\n\n### Notes\n- Run time about 4 s on the cpu. Cells of 10 nm change `S_low` by 0.2 % and `n_eff` by 0.3 %.\n- The heat equation is used down to lengths at which the carriers of heat in silicon (phonons) begin to fly freely; the real corner frequency is therefore lower than this one.\n- For the phase noise of the light that goes on, set `collected_direction` to forward; then use the gaussian axial profile, because slow fluctuations are longer than the piece.",
+  "version": 2,
+  "parameters": [
+    {"name": "w_strip", "expression": "480*nm",
+     "description": "width of the silicon strip [m]; its right half is drawn"},
+    {"name": "h_strip", "expression": "220*nm", "description": "height of the strip [m]"},
+    {"name": "d_below", "expression": "2*um", "description": "silica between the strip and the substrate [m]"},
+    {"name": "lambda0", "expression": "1550*nm", "description": "vacuum wavelength of the light [m]"},
+    {"name": "L_int", "expression": "1*mm",
+     "description": "length of waveguide whose noise counts [m]; the noise grows in proportion"},
+    {"name": "T_bath", "expression": 293.15, "description": "temperature of the chip [K]"},
+    {"name": "D_si", "expression": "130/(2329*700)",
+     "description": "heat diffusivity of library silicon k / (rho cp) [m^2/s]; only for the hand estimate"}
+  ],
+  "domain": {"size_x": "2*um", "size_y": "2*d_below", "size_z": null, "coordinates": "cartesian", "radius_min": 0.0,
+    "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [
+    {"name": "strip", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": "d_below", "x1": "0.5*w_strip", "y1": "d_below + h_strip"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silica", "library": "silica", "properties": {"sigma_e": 0.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "silicon", "library": "silicon", "properties": {"sigma_e": 0.0}, "dispersion": null,
+     "selection": ["strip"]}
+  ],
+  "physics": [
+    {"name": "modes", "type": "em_modes",
+     "settings": {"bc_x_lo": "antisymmetric", "bc_x_hi": "cpml", "bc_y_lo": "cpml", "bc_y_hi": "cpml",
+       "wavelength": "lambda0", "n_modes": 1},
+     "features": [], "every": 1, "solvers": {}, "mesh": ""},
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"T0": "T_bath"},
+      "features": [
+        {"name": "substrate", "type": "temperature", "selection": ["y_lo"], "params": {"temperature": "T_bath"},
+         "enabled": true},
+        {"name": "backscatter", "type": "thermorefractive_noise", "selection": ["all"],
+         "params": {"weighting": "mode_pair", "mode_physics": "modes", "incident_selection": "collected",
+           "incident_direction": "forward", "collected_selection": "te", "collected_direction": "backward",
+           "axial_profile": "uniform", "interaction_length": "L_int"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "mesh", "kind": "tensor", "mode": "nonuniform", "dx": "80*nm", "max_ratio": null, "wavelength_min": null,
+     "points_per_wavelength": null,
+     "refinements": [
+       {"object": "strip", "dx": "20*nm", "margin": "60*nm", "dx_x": null, "dx_y": null, "dx_z": null,
+        "automatic": false, "where": "inside"}
+     ],
+     "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null, "curvature_factor": 0.3, "mesher": "builtin",
+     "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1, "pml_layers": null, "mirror_x": false,
+     "mirror_y": false, "size_points": [], "face_sizes": [], "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "thermal_noise",
+    "settings": {"frequency_start": "1*MHz", "frequency_stop": "100*GHz", "n_frequencies": 21},
+    "stored_fields": ["modes.e_abs", "modes.ex"], "sweep": null, "stored_cuts": [], "adaptation": null,
+    "estimation": null, "solved_physics": [], "parameter_study": null},
+  "derived_values": [
+    {"name": "n_eff", "expression": "modes_n_eff_1", "selection": [], "operation": "expression", "source": null,
+     "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "S_low", "expression": "psd", "selection": [], "operation": "at", "source": "heat.backscatter",
+     "at": "1*MHz", "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "V_total", "expression": "variance", "selection": [], "operation": "last", "source": "heat.backscatter",
+     "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [
+    {"name": "model", "expression": "S", "inputs": {"S": "heat.backscatter:psd"}, "plot": "noise", "label": "model",
+     "unit": "1/Hz", "log_x": true, "log_y": true, "reference": null, "tolerance": null},
+    {"name": "ripple_only", "expression": "4*V*D_si*q0**2/((D_si*q0**2)**2 + (2*pi*x)**2)",
+     "inputs": {"S": "heat.backscatter:psd", "V": "heat.backscatter:variance",
+       "q0": "heat.backscatter:axial_wavenumber"},
+     "plot": "noise", "label": "heat flow along the strip only", "unit": "1/Hz", "log_x": false, "log_y": false,
+     "reference": null, "tolerance": null}
+  ],
+  "app": null
+}
