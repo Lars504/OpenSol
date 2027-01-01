@@ -46,6 +46,9 @@ rules".
   Villari writer work only at relaxation 1 without Anderson.
 - The convergence monitor of that loop compares the primary output field of each physics only: with the free-carrier
   feedback it sees V and e_abs, not N.
+- Another step length during a run is `runner.change_step`, never a solver's `set_time_step` alone: it scales every
+  physics alike, so the strides stay, and only at a multiple of `common_ticks`, where no window of an averaging coupling
+  is half full. What a coupling caches per dt must follow `dt_sync`.
 - Threshold switches (`threshold_switch.py`): with `runner.switching` set, that object runs the ticks. It takes steps
   back by the solver hooks `repeat_refusal` / `step_state` / `restore_step`; one physics that steps in time without
   them, or with every > 1, makes every switch act at the end of a common step, with a warning. In located mode the

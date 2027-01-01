@@ -38,11 +38,11 @@ INTERFACE_SIDES = ('inside', 'outside')   # SelectionSpec.side of an 'interface'
 # per-sample variables of a derived value over an interface selection: the outward unit normal of the object and the
 # tangent (normal turned +90 deg); they shadow parameters
 INTERFACE_VARIABLES = ('normal_x', 'normal_y', 'tangent_x', 'tangent_y')
-INTERFACE_OPERATIONS = ('mean', 'max', 'min', 'integral')   # field operations over an interface selection
+INTERFACE_OPERATIONS = ('mean', 'max', 'min', 'integral', 'exceeded_level')   # over an interface selection
 INTERFACE_PROJECTIONS = ('normal', 'tangential')   # AnalyticCurveSpec.projection of an interface line curve
 RESULT_KINDS = ('timeseries', 'flux_spectrum', 'dft_fields', 'far_field', 'xy', 'table', 'mode_shapes', 'film_view')
 ISSUE_LEVELS = ('error', 'warning', 'info')
-FIELD_DERIVED_OPERATIONS = ('mean', 'max', 'min', 'integral', 'mode_volume', 'at')   # source None (fields)
+FIELD_DERIVED_OPERATIONS = ('mean', 'max', 'min', 'integral', 'mode_volume', 'at', 'exceeded_level')   # source None
 SOURCE_DERIVED_OPERATIONS = ('mean', 'max', 'min', 'integral', 'last', 'at', 'argmax', 'fwhm', 'polyfit', 'exp_fit',
                              'lorentz_fit', 'fano_fit', 'two_exp_fit', 'two_wave_fit', 'richardson', 'multi_lorentz_fit',
                              'pole_fit', 'at_max', 'at_min')   # a DerivedValueSpec.source (1D result or derived curve)
@@ -50,7 +50,8 @@ SOURCE_DERIVED_OPERATIONS = ('mean', 'max', 'min', 'integral', 'last', 'at', 'ar
 # evaluation of other results, e.g. sqrt(N_int / rho_int))
 GLOBAL_DERIVED_OPERATION = 'expression'
 SOURCE_FREE_DERIVED_OPERATIONS = FIELD_DERIVED_OPERATIONS + (GLOBAL_DERIVED_OPERATION,)   # source None
-DERIVED_OPERATIONS = SOURCE_DERIVED_OPERATIONS + ('mode_volume', GLOBAL_DERIVED_OPERATION)
+DERIVED_OPERATIONS = SOURCE_DERIVED_OPERATIONS + ('mode_volume', GLOBAL_DERIVED_OPERATION, 'exceeded_level')
+OVER_TIME = ('max', 'min')   # DerivedValueSpec.over_time besides '' (the value of the state evaluated)
 COUPLING_ROLES = ('source', 'target')
 PERMITTIVITY_PROPERTY_NAMES = ('eps_r', 'eps_xx', 'eps_yy', 'eps_zz')   # material properties writing permittivity
 # gyration vector g of a magneto-optic (gyrotropic) material, eps_ij += j e_ijk g_k: em_fdfd_hz reads gyration_z,
@@ -183,6 +184,9 @@ class Param:
     soft_min: float | None = None
     soft_max: float | None = None
     soft_consequence: str = ''
+    # kind 'table' of a study: derives(rows) -> {name: value} of other params of the same set that follow from it while
+    # it is set (resolve_values puts them in place of their own values)
+    derives: object = None
 
     @property
     def has_soft_range(self) -> bool:
@@ -421,6 +425,9 @@ class PhysicsType:
     # steps_in_time(settings_values) -> bool (finite dt_limit); a type with a finite dt_limit must set it: None counts
     # as not stepping, and a time_dependent study refuses a model none of whose physics steps
     steps_in_time: Callable | None = None
+    # why the time step of a run cannot change ('' : it can): the study's `stages` then take no time step of their own.
+    # '' needs a solver with variable_time_step (core.solver_base) and a setting time_step
+    fixed_time_step: str = ''
     # shortest_wavelength(spec, physics_spec, settings_values, parameters, registry) -> vacuum m | None (inputs that
     # do not resolve are skipped): the auto mesh's default wavelength_min; never raises for model errors
     shortest_wavelength: Callable | None = None
@@ -2323,6 +2330,9 @@ def resolve_values(params, values, parameters):
                 resolved[param.name] = _convert(param, copy.deepcopy(param.default), parameters, None)
             except ValueError:
                 resolved[param.name] = None
+    for param in params:
+        if param.derives is not None and resolved[param.name]:
+            resolved.update(param.derives(resolved[param.name]))
     return resolved
 
 

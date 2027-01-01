@@ -258,6 +258,7 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
     """Flat-facet MITC3 + CST shell on the window elements with youngs_modulus > 0 (module header)."""
 
     long_step = ONE_LONG_STEP
+    variable_time_step = True
     response_components, response_forces = COMPONENTS, {'F_x': 0, 'F_y': 1, 'F_z': 2}
     response_displacements = {'u_x': 0, 'u_y': 1, 'u_z': 2}
     # setting: the source slots are constant loads (linear_buckling, load_path: not scaled; frequency_response: static)

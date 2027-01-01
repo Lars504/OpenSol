@@ -53,6 +53,8 @@ from .solver_hooks import (AbsorptionReporter, BiasedSolver, EigenProgressSolver
                            ReducedWavelengthSolver, SolutionStateSolver, SourceReadingSolver, SteadyStateStopSolver,
                            WarmStartSolver, hook_names)
 from .switches import switches_of
+from .run_extremes import RunExtremes, followed_values
+from .time_stages import STAGES_PARAM, Stage, plan_stages, stage_issues
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
 
 __all__ = [
@@ -902,6 +904,7 @@ class _SweepTable:
                       'results': [], 'failed': [],   # failed: [{index, value, message, memory_shortage}], NaN / {}
                       'converged': [],   # per value: run_convergence, None (failed value or no iteration)
                       'derived_series': [],   # per value: the run's derived_series xy, or None
+                      'derived_extremes': [],   # per value: the run's derived_extremes, or None
                       'builds': 0,   # model builds of the sweep (1 with reuse_build; sectors: every sector build)
                       **{name: [] for name in columns}}
         self.kept_fields = _KeptSweepFields(emit) if spec.study.sweep.keep_fields else None
@@ -949,6 +952,7 @@ class _SweepTable:
         self._tell_new_pick(value, results or {})
         table['results'].append({} if results is None else results)
         table['derived_series'].append(None if summary is None else summary.get('derived_series'))
+        table['derived_extremes'].append(None if summary is None else summary.get('derived_extremes'))
         if 'resonance_window' in table:
             table['resonance_window'].append(None if summary is None else summary.get('resonance_window'))
         for name, entry in columns.items():
@@ -1271,6 +1275,7 @@ def _run_built(session, spec, registry, emit, control, service):
                'stored_fields': stored_keys, 'stored_cuts': _stored_cut_records(session),
                'meshes': session.mesh_records(), 'field_meshes': field_meshes(session, stored_keys),
                'derived': derived, 'derived_reference': references, 'derived_error': errors, 'derived_series': None,
+               'derived_extremes': {},
                'fixed_point': None,
                'study_seconds': study_seconds, 'results_seconds': results_seconds,
                'solvers': _solver_records(session),
@@ -1468,8 +1473,8 @@ def _steady_state_test(physics):
 
 
 def _run_time_dependent(session, values, emit, control, service):
-    """Advance the runner by `duration` in chunks of ~0.1 s wall time with live output and snapshots; flush the
-    couplings at the end, also when cancelled."""
+    """Advance the runner by `duration`, or through the `stages` one after the other (time_stages), in chunks of ~0.1 s
+    wall time with live output and snapshots; flush the couplings at the end, also when cancelled."""
     runner = session.runner
     dt_sync = runner.dt_sync
     if not math.isfinite(dt_sync):
@@ -1480,59 +1485,105 @@ def _run_time_dependent(session, values, emit, control, service):
         output_interval = duration / (values['n_snapshots'] - 1)
     t_start = runner.t
     t_final = t_start + duration
-    half_tick = 0.5 * dt_sync
     tick_start = runner.tick
+    plan = plan_stages(values, dt_sync, runner.common_ticks, runner.step_change_refusal())
+    staged = bool(plan)
+    if not staged:
+        plan = [Stage(duration, output_interval, dt_sync, None)]
+    total_ticks = sum(stage.steps or round(stage.duration / stage.dt) for stage in plan)
     recorder = _SnapshotRecorder(session, emit, series_axis='time')
     live = _LiveFeed(session, control, emit, values['live_update_hz'])
     solver_warnings = _SolverWarnings(runner.physics, emit)
     device = session.domain.backend   # synchronize(): the device on the gpu, nothing on the cpu
-    emit(LogEvent('info', f'Time-dependent study: {duration:.4g} s in steps of {dt_sync:.4g} s '
-                          f'(~{round(duration / dt_sync)} ticks)'))
-    next_output = t_start if output_interval > 0.0 else math.inf
+    emit(LogEvent('info', f'Time-dependent study: {duration:.4g} s in {len(plan)} stages, {total_ticks} ticks' if staged
+                  else f'Time-dependent study: {duration:.4g} s in steps of {dt_sync:.4g} s (~{total_ticks} ticks)'))
+    first_output = staged or output_interval > 0.0   # the state at the start is stored
     chunk_ticks = 1
     steady_state = _steady_state_test(runner.physics)
+    extremes = (RunExtremes(session, lambda text: emit(LogEvent('warning', text))) if followed_values(session.spec)
+                else None)
+    session.run_extremes = extremes
+
+    def after_tick() -> bool:
+        extremes.after_step()
+        return steady_state is not None and steady_state()
     status = 'completed'
     progress_emit = _StageProgress(emit, ['Time stepping']).stage_emit('Time stepping')
     stepping_text = f"Stepping {', '.join(_physics_text(session, name) for name in runner.physics)}"
-    wall_start = run_clock()
-    try:
-        control.checkpoint(service)
-        if runner.tick == 0 and runner.t < t_final - half_tick:   # the state the first snapshot shows
-            progress_emit(_time_progress(runner, t_start, t_final, tick_start, wall_start,
-                                         message='Solving the initial state'))
-            for message in runner.start(show=output_interval > 0.0):
-                emit(LogEvent('info', f'Initial state: {message}'))
-        while runner.t < t_final - half_tick:
+
+    def report(message):
+        progress_emit(_time_progress(runner, t_start, t_final, tick_start, wall_start, message,
+                                     total_ticks if staged else None))
+
+    def run_stage(stage, t_end):
+        """The stage that starts now and ends at t_end; True when a steady state ends the whole run."""
+        nonlocal chunk_ticks
+        if stage.steps is not None:
+            runner.change_step(stage.dt)
+            emit(LogEvent('info', f'From t = {runner.t:.6g} s: {stage.duration:.6g} s in {stage.steps} steps of '
+                                  f'{stage.dt:.6g} s'))
+        stage_start, dt, half_tick = runner.t, runner.dt_sync, 0.5 * runner.dt_sync
+        next_output = stage_start if first_output else math.inf
+        while runner.t < t_end - half_tick:
             control.checkpoint(service)   # before the due snapshot: a cancel here leaves only the final one
             if runner.t >= next_output - half_tick:
                 recorder.record()
-                next_output = (math.inf if recorder.full
-                               else _next_output_time(runner.t, t_start, output_interval, dt_sync))
+                next_output = (math.inf if not stage.output_interval > 0.0
+                               else _next_output_time(runner.t, stage_start, stage.output_interval, dt))
             chunk_start = time.perf_counter()
-            ticks_done = runner.advance(chunk_ticks, min(t_final, next_output), until=steady_state)
+            ticks_done = runner.advance(chunk_ticks, min(t_end, next_output),
+                                        until=steady_state if extremes is None else after_tick)
             device.synchronize()
             park_probe_rows()   # after the chunk's sync: long traces wait on the host, not on the device
             chunk_ticks = _next_chunk_ticks(chunk_ticks, ticks_done, time.perf_counter() - chunk_start)
             time.sleep(0)   # hand the GIL to the GUI thread (any positive sleep lasts >= ~1.4 ms on Windows)
-            progress_emit(_time_progress(runner, t_start, t_final, tick_start, wall_start, message=stepping_text))
+            report(stepping_text)
             live.update()
             solver_warnings.check()
             if steady_state is not None and steady_state():
                 emit(LogEvent('info', f'Periodic steady state reached: the run ends at t = {runner.t:.6g} s'))
+                return True
+        if stage.steps is not None:
+            runner.t = t_end   # the summed steps are off by their rounding
+        return False
+
+    wall_start = run_clock()
+    try:
+        control.checkpoint(service)
+        if runner.tick == 0 and runner.t < t_final - 0.5 * plan[0].dt:   # the state the first snapshot shows
+            report('Solving the initial state')
+            for message in runner.start(show=first_output or extremes is not None):
+                emit(LogEvent('info', f'Initial state: {message}'))
+        if extremes is not None:
+            extremes.after_step(at_start=True)
+            extremes.attach()
+        elapsed = 0.0
+        for stage in plan:
+            elapsed += stage.duration
+            if run_stage(stage, t_start + elapsed):
                 break
     except Cancelled:
         status = 'cancelled'
+    finally:
+        if extremes is not None:
+            extremes.detach()
     runner.flush()
+    if extremes is not None:
+        extremes.after_step()   # what flush() solved last
+        for text in extremes.texts():
+            emit(LogEvent('info', text))
+    runner.change_step()   # the steps of the build, for what runs on this session next
     _read_sources(runner.physics)
     solver_warnings.check()
     recorder.record(final=True)
     live.update(final=True)
-    progress_emit(_time_progress(runner, t_start, t_final, tick_start, wall_start, message=status.capitalize()))
+    report(status.capitalize())
     ticks = runner.tick - tick_start
     if status == 'completed' and ticks == 0:
         emit(LogEvent('warning', f'duration {duration:.4g} s is shorter than half a time step ({dt_sync:.4g} s); '
                                  f'nothing was advanced'))
-    return {'status': status, 'ticks': ticks, 't_end': runner.t, 'derived_series': recorder.derived_series()}
+    return {'status': status, 'ticks': ticks, 't_end': runner.t, 'derived_series': recorder.derived_series(),
+            'derived_extremes': {} if extremes is None else extremes.records()}
 
 
 def solve_stationary(session, physics_names, values, emit, control, service, live=None,
@@ -2746,6 +2797,7 @@ _TIME_DEPENDENT_PARAMS = (
                'output_interval or n_snapshots (selftest examples: unless an analytic curve reads a snapshot).'),
     LIVE_UPDATE_PARAM,
     _PARITY_SECTORS_PARAM,
+    STAGES_PARAM,
 )
 def _background_fixed_point_params(gui_before):
     """_fixed_point_params of a study's background fixed point over the background physics only, run before
@@ -2930,14 +2982,17 @@ def register(registry):
     selftest loader."""
     registry.register_study(StudyType(
         TIME_DEPENDENT_STUDY, 'Time dependent',
-        summary='Steps every physics forward in time and stores field snapshots along the way. Needs at least one '
-                'physics that changes in time, such as time-domain light or transient heat.',
+        summary='Steps every physics forward in time and stores field snapshots along the way, and the derived values '
+                'at every output time. Needs at least one physics that changes in time, such as time-domain light or '
+                'transient heat.',
         description='Advances every physics in ticks of dt_sync, the smallest dt_limit of the physics (EM: its '
                     'Courant step); a physics with every = n steps on every n-th tick over n * dt_sync. Couplings '
                     'apply after every tick at their own every and are flushed at the end of the run, also on '
-                    'cancel.',
+                    'cancel. Derived values: every one without a source at every output time (summary.json '
+                    'derived_series), not only at the end; over_time of a derived value gives its largest or smallest '
+                    'value over every step. stages: parts of the run with their own time step and output interval.',
         params=_TIME_DEPENDENT_PARAMS, requires_time_stepping=True, run=_run_time_dependent,
-        validate=_with_parity_sectors(), time_counts=_time_dependent_counts,
+        validate=_with_parity_sectors(stage_issues), time_counts=_time_dependent_counts,
         final_state_settings={'output_interval': 0.0, 'n_snapshots': 1}))
     registry.register_study(StudyType(
         STATIONARY_STUDY, 'Stationary',
@@ -3990,12 +4045,15 @@ def _next_output_time(t_now, t_start, output_interval, dt_sync):
     return max(t_start + k * output_interval, t_now + dt_sync)
 
 
-def _time_progress(runner, t_start, t_final, tick_start, wall_start, message=''):
-    """Progress of a time-dependent run (rate = mean ticks per wall second since the start)."""
+def _time_progress(runner, t_start, t_final, tick_start, wall_start, message='', total_ticks=None):
+    """Progress of a time-dependent run (rate = mean ticks per wall second since the start); total_ticks: the fraction
+    counts ticks (stages with steps of different length), not time."""
     wall = run_clock() - wall_start
     span = t_final - t_start
     fraction = min(max((runner.t - t_start) / span, 0.0), 1.0) if span > 0.0 else 1.0
     ticks = runner.tick - tick_start
+    if total_ticks:
+        fraction = min(ticks / total_ticks, 1.0)
     return Progress(fraction, runner.t, t_final, runner.tick, wall, ticks / wall if wall > 0.0 else 0.0, message)
 
 

@@ -1544,6 +1544,7 @@ ELASTIC_WAVES = PhysicsType(
     default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 20e-6}},
     create=_create,
     steps_in_time=lambda settings_values: True,
+    fixed_time_step='the explicit scheme steps at the limit of its cells',
     validate=_validate_physics,
     memory_estimate=_memory_estimate,
     parked_material_arrays=_parked_material_arrays,

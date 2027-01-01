@@ -65,6 +65,7 @@ class SpeciesPhysics(PhysicsSolver):
 
     name = 'species'
     long_step = SUB_STEPS
+    variable_time_step = True
 
     def __init__(self, domain, n_species=1, *, transient=False, time_step=math.inf, temperature=298.15,
                  axisymmetric=False, tolerance=1e-8, max_iterations=25, linear_solver=None):

@@ -1213,6 +1213,7 @@ LAMINAR_FLOW = PhysicsType(
     default_study={'type': STATIONARY_STUDY},
     create=_create_flow,
     steps_in_time=_steps_in_time,
+    fixed_time_step='the lattice step follows from the cells and the flow speed',
     validate=_validate_flow,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,

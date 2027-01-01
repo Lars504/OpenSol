@@ -101,6 +101,7 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
     type_name = 'coefficient_form_pde'   # physics type of messages and labels (FormPDEPhysics: per instance)
     renderer_name = RENDERER_NAME
     long_step = ONE_LONG_STEP   # BDF / Newmark steps are implicit
+    variable_time_step = True
 
     def __init__(self, domain, n_variables=1, order=2, *, time_mode='stationary', time_step=math.inf,
                  time_scheme='bdf2', nonlinear_method='newton', tolerance=1e-8, max_iterations=25, damping=1.0,
@@ -408,28 +409,31 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         for name, equation, mask, texts in self._coefficient_inputs:
             positions = np.searchsorted(space.elements, np.flatnonzero(mask & covered))
             self.coefficient_sets.append(compile_coefficients(name, equation, positions, texts, self.dimension))
-        self._warn_storage_without_diffusion()
+        self._warn_storage_without_diffusion([
+            (one.equation, one.positions, 'd_a' in one.expressions,
+             any(name == 'c' or name.startswith('c_') for name in one.expressions)) for one in self.coefficient_sets])
 
-    def _warn_storage_without_diffusion(self) -> None:
-        """Runtime warning for a transient equation with d_a whose c is 0 on a part of its domains beside one with c:
-        the consistent mass matrix asks d_a's matrix x du/dt = 0 of the nodes there, which move against their
-        neighbours."""
+    def _warn_storage_without_diffusion(self, sets) -> None:
+        """Runtime warning for a transient equation with a first time derivative and no diffusion on a part of its
+        domains beside one with diffusion: the consistent mass matrix asks int d_a phi du/dt = 0 of the nodes there,
+        which move against their neighbours. sets: [(equation, element positions, has u_t, has diffusion)]."""
         if self.time_mode != 'transient':
             return
         for equation in range(self.n_variables):
             stores, diffuses = (np.zeros(len(self.space.elements), dtype=bool) for _ in range(2))
-            for one in self.coefficient_sets:
-                if one.equation == equation:
-                    stores[one.positions] |= 'd_a' in one.expressions
-                    diffuses[one.positions] |= any(name == 'c' or name.startswith('c_') for name in one.expressions)
+            for own, positions, has_rate, has_diffusion in sets:
+                if own == equation:
+                    stores[positions] |= has_rate
+                    diffuses[positions] |= has_diffusion
             idle = stores & ~diffuses
             if idle.any() and diffuses.any():
                 self.runtime_warnings.append(
-                    f'{self.label}: equation {equation + 1} ({self.variables[equation]}) has d_a but no diffusion c on '
-                    f'{int(idle.sum())} elements beside elements with c: near their common boundary '
-                    f'{self.variables[equation]} leaves the range of its data there (up to half of the change beside '
-                    'it, with the opposite sign). Leave those domains out of the coefficients features, or give them a '
-                    'small c, d_a h^2 / (6 time_step) or more with h the element size')
+                    f'{self.label}: equation {equation + 1} ({self.variables[equation]}) has a first time derivative '
+                    f'but no diffusion on {int(idle.sum())} elements beside elements with diffusion: near their common '
+                    f'boundary {self.variables[equation]} leaves the range of its data there (up to half of the change '
+                    'beside it, with the opposite sign). Leave those domains out of the equation, or give them a small '
+                    'diffusion coefficient, d_a h^2 / (6 time_step) or more with h the element size and d_a the '
+                    'coefficient of the time derivative')
 
     def _free_unknowns(self) -> np.ndarray:
         """Bool per unknown: the unknowns of active dofs not fixed by a Dirichlet boundary (after the initial

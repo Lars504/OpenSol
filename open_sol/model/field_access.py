@@ -57,6 +57,8 @@ class FieldAccess:
     solvers, spec, context and the mesh-free namespace. Session checks the arguments and picks the view, then calls
     here; a read the kind lacks raises ValueError."""
     largest_corner = None   # (x, y) [m] of the sharp corner that holds the maximum of the last mode_volume (triangles)
+    extreme_position = None   # () -> [x, y(, z)] [m] of the sample that held the last 'max' / 'min', in the drawn part
+    level_cells = None   # mesh cells in the allowed part of the last 'exceeded_level' (exceeded_level.FEW_CELLS)
 
     def __init__(self, view):
         self.view = view
@@ -153,8 +155,10 @@ class FieldAccess:
         return None
 
     # ---- derived values ----
-    def evaluate(self, compiled, selection, operation, point, earlier) -> float:
-        """Reduce a compiled expression over the window or a selection (Session.evaluate checked the operation)."""
+    def evaluate(self, compiled, selection, operation, point, earlier, allowed=None) -> float:
+        """Reduce a compiled expression over the window or a selection (Session.evaluate checked the operation;
+        allowed: the exceeded_level.AllowedPart of operation 'exceeded_level'). 'max' / 'min' set extreme_position,
+        'exceeded_level' level_cells."""
         raise NotImplementedError
 
     def _mirror_images(self, names, touched, operation, earlier=None, frame=False) -> MirrorImages:

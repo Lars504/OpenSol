@@ -2,6 +2,7 @@
 fields, snapshots, feature / sweep / sector results, figures (one _figure_jobs), save and close. Web pages come from
 its base ResultsPages (api.pages)."""
 import copy
+import functools
 import itertools
 import math
 import shutil
@@ -139,6 +140,71 @@ def _table_records(key, result) -> TableRows:
     raise ValueError(f"{key!r} is a {kind} result, it has no rows: result({key!r}) has {', '.join(result)}")
 
 
+class _ReadMethod:
+    """A method of Results without arguments that people also try as a property: results.summary['derived'] says what to
+    write."""
+
+    def __init__(self, function):
+        self._function = function
+        functools.update_wrapper(self, function)
+
+    def __get__(self, instance, owner=None):
+        return self if instance is None else _BoundRead(self._function, instance)
+
+    def __call__(self, instance):
+        return self._function(instance)
+
+
+class _BoundRead:
+    """results.summary before its (): callable, and a clear error for anything else."""
+
+    def __init__(self, function, instance):
+        self._function, self._instance = function, instance
+        functools.update_wrapper(self, function)
+
+    def __call__(self):
+        return self._function(self._instance)
+
+    def _refuse(self, text):
+        name = self._function.__name__
+        raise TypeError(f'Results.{name} is a method: write results.{name}(){text}')
+
+    def __getitem__(self, key):
+        self._refuse(f'[{key!r}]')
+
+    def __iter__(self):
+        self._refuse('')
+
+    def __len__(self):
+        self._refuse('')
+
+    def __contains__(self, item):
+        self._refuse('')
+
+    def __bool__(self):
+        return True   # as every method
+
+
+class _PropertyList(list):
+    """A list read from a property: results.warnings() says what to write."""
+
+    def __call__(self):
+        raise TypeError('Results.warnings is a property, a list of texts: write results.warnings without ()')
+
+
+# names looked for on Results -> where they are (Results.__getattr__)
+_ELSEWHERE = {
+    'derived': "results.summary()['derived'] {name: value at the end of the run}; along the run "
+               "results.summary()['derived_series']",
+    'derived_series': "results.summary()['derived_series'] {x, series {name: [value per output time or wavelength]}}",
+    'derived_extremes': "results.summary()['derived_extremes'] {name: {value, time, position}}",
+    'errors': "results.summary()['errors']",
+    'fields': 'results.field_names() and results.field(name)',
+    'results': 'results.result_names() and results.result(key)',
+}
+_ELSEWHERE['derived_values'] = _ELSEWHERE['derived']
+
+
 class Results(ResultsPages):
     """Outcome of run() (live: holds the GPU session until close()) or Results.load (CPU only): status, summary(),
     fields, feature results, figures, web pages (export_html: ResultsPages) and save. Live calls use the GPU on the
@@ -189,6 +255,14 @@ class Results(ResultsPages):
         self.close()
         return False
 
+    def __getattr__(self, name):   # reached only by a name that Results does not have
+        where = _ELSEWHERE.get(name)
+        raise AttributeError(f"Results has no {name!r}"
+                             + ('' if where is None else f': read {where}')
+                             + ('' if name.startswith('_') else
+                                ' (every name: python -m open_sol describe results.python_api)'), name=name, obj=self)
+
+    @_ReadMethod
     def summary(self) -> dict:
         """Deep copy of the summary.json content (JSON-able after results_io.json_safe): of a curve only its min / max,
         its arrays are in result(). 'warnings' and 'errors' are lists of texts; `log` has the lines of log.txt."""
@@ -200,14 +274,16 @@ class Results(ResultsPages):
         texts = self._data.summary.get('warnings')
         if texts is None:   # the short report of a run that broke off has none: its log does
             texts = [line.split('[warning] ', 1)[1] for line in self.log if '[warning] ' in line]
-        return list(texts)
+        return _PropertyList(texts)
 
+    @_ReadMethod
     def field_names(self) -> list:
         """'physics.component' keys: every output field while live, else the saved ones."""
         if self.is_live:
             return [f'{physics}.{info.name}' for physics, info in self.session.available_fields()]
         return list(self._data.fields)
 
+    @_ReadMethod
     def result_names(self) -> list:
         """'physics.feature' keys that result() gives: while live every built result feature but those the run summary
         left out (not solved for by this study, or failed: a log line each), else the saved ones."""
@@ -386,6 +462,7 @@ class Results(ResultsPages):
             data['y'] = np.asarray(result['y_re']) + 1j * np.asarray(result['y_im'])
         return data
 
+    @_ReadMethod
     def snapshots(self) -> list:
         """[(time [s], label, ['physics.component' keys])] of the stored snapshots, live, closed or loaded alike
         (frequency_domain: one per wavelength, label 'lambda = <nm> nm'; time snapshots: label None); 3D stored cut
@@ -473,6 +550,7 @@ class Results(ResultsPages):
         sweep = self._sweep_summary()
         return sweep_richardson(sweep['parameter'], sweep['values'], sweep['derived'] or {}, name)
 
+    @_ReadMethod
     def sweep(self) -> dict:
         """Copy of the summary's sweep table: parameter, values, derived (+ reference / error), converged, failed and
         derived_series per value (+ continued: true of a sweep with continue_previous; peak: the record of a peak search,

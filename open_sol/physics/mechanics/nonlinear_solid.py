@@ -211,6 +211,7 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
     field_infos = FIELD_INFOS
     source_slot_names = SOURCE_SLOTS
     long_step = ONE_LONG_STEP
+    variable_time_step = True
 
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, geometry='planar',
                  discretization='quadratic', stepping=False, time_integration='quasi_static', time_step=1e-3,

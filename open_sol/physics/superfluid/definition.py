@@ -128,6 +128,7 @@ SUPERFLUID_FILM = PhysicsType(
     create=_create,
     validate=_validate,
     steps_in_time=lambda settings_values: True,
+    fixed_time_step='its step follows the fastest waves of the film',
     memory_estimate=memory_estimate,
     time_estimate=time_estimate,
     scalar_outputs=lambda settings_values, physics_spec: scalar_names(topic_scalars(FILM_TYPE_NAME), settings_values),

@@ -15,7 +15,7 @@ from ...core.constants import MU0
 from ...core.memory_estimate import FLOAT64_BYTES, INT64_BYTES
 from ...fem.diffusion import painted_fraction
 from ...model.definition_helpers import (build_refusal_issues, evaluates_to, numpy_calls, plain_number,
-                                         spec_merged_materials)
+                                         spec_merged_materials, study_duration)
 from ...model.schema import Issue, Param, feature_path
 from .definition_homogenization import laminated_core_feature, litz_coil_params
 from .foster_series import MAX_POLES
@@ -245,8 +245,7 @@ def homogenization_issues(vctx, physics_spec, settings_values, periodic) -> list
     if not periodic:
         time_step = plain_number((settings_values or {}).get('time_step'), parameters)
         time_step = time_step if time_step and time_step > 0.0 else None
-        study = getattr(vctx.spec, 'study', None)
-        duration = plain_number(((getattr(study, 'settings', None) or {}).get('duration')), parameters)
+        duration = study_duration(vctx)
     for feature in cores + litz:
         path = feature_path(physics_spec, feature)
         lamination = feature.type == LAMINATION_FEATURE

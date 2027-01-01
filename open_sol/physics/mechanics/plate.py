@@ -179,6 +179,7 @@ class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
     """MITC3 Reissner-Mindlin plate on the window elements with youngs_modulus > 0 (module header)."""
 
     long_step = ONE_LONG_STEP
+    variable_time_step = True
     response_components, response_forces, response_displacements = COMPONENTS, {'F_z': 0}, {'w': 0}
 
     def __init__(self, domain, thickness=1e-3, shear_correction=5.0 / 6.0, target_frequency=0.0, stepping=False,

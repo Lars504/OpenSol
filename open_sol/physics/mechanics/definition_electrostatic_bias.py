@@ -309,7 +309,7 @@ def with_transducer_time(estimate, fem_kind, dimensions):
         if study == ELECTROSTATIC_PULL_IN_STUDY:
             solves = _FIELD_ITERATIONS * (float(context.count('equilibria', 12) or 12) + _BIAS_POINTS)
         elif study == TIME_DEPENDENT_STUDY and scheme != 'quasi_static':
-            steps = float(context.count('duration', 0.0) or 0.0) / float(settings_values.get('time_step') or 1e-6)
+            steps = float(context.count('step_duration', 0.0) or 0.0) / float(settings_values.get('time_step') or 1e-6)
             solves += _STEP_ITERATIONS * steps
         nodes = float(mesh.n_nodes)
         return te.combine((base, context.solver_work(

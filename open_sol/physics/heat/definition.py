@@ -46,6 +46,7 @@ from ...model.schema import (OPTIMIZATION_STUDY, PERMITTIVITY_PROPERTY_NAMES, ST
                              feature_path, model_check_level, refusal_issue, resolve_values)
 from ...model.spec import RESERVED_ENTITY_NAMES
 from ...model.switches import model_switches
+from ...model.time_stages import step_duration
 from ...solvers.direct_estimates import mesh_superlu_bytes
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.line_block import (MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLOCK_MEMORY_FRACTION,
@@ -1726,8 +1727,7 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
                                     else _HEAT_WORDS, context.physics_spec)
     if transient:
         time_step = float(settings_values['time_step'])
-        study_settings = context.spec.study.settings if isinstance(context.spec.study.settings, dict) else {}
-        duration = plain_number(study_settings.get('duration'), context.parameters)
+        duration = step_duration(context.spec, context.registry, context.parameters)
         count = f' ({math.ceil(duration / time_step - 1e-9):,} time steps)' if duration and time_step > 0 else ''
         capacity = r'\mathbf{M}' if fem_order else r'\mathbf{C}'
         changes = []

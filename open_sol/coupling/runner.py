@@ -100,6 +100,7 @@ class MultiphysicsRunner:
         self._started = False         # start() ran for a run that has not ticked yet
         self.switching = None   # threshold_switch.ThresholdSwitching of a time run with switches: it runs the ticks
         self.prepare_warnings = []
+        self._own_steps = {}   # physics name -> its dt_limit as built, while change_step has put others in place
         self.long_step_warnings = {}   # physics name -> its part of prepare_warnings the builder reports (_long_steps)
 
     def add(self, name: str, solver, every: int = 1):
@@ -312,6 +313,50 @@ class MultiphysicsRunner:
         if self._prepared:
             return self._dt_sync
         return min((float(s.dt_limit()) for s in self.physics.values()), default=math.inf)
+
+    # --- steps of another length (the stages of a time-dependent study) ---
+    def step_change_refusal(self) -> str:
+        """Why change_step cannot run ('' : it can): the first time-stepping physics whose step is fixed."""
+        for name, solver in self.physics.items():
+            if math.isfinite(solver.dt_limit()):
+                reason = solver.time_step_refusal()
+                if reason:
+                    return f"physics '{name}' cannot change its time step during a run: {reason}"
+        return ''
+
+    @property
+    def common_ticks(self) -> int:
+        """Ticks after which every physics and coupling is due again: the ends of a stage lie on multiples of it."""
+        return math.lcm(1, *self.strides.values(), *(int(coupling.every) for coupling in self.couplings))
+
+    def change_step(self, dt_sync=None) -> None:
+        """Steps of dt_sync [s] from now on: the dt_limit of every time-stepping physics scales with it, so the strides,
+        the order and the ratio of two physics stay. Only at a multiple of common_ticks (no window is half full there)
+        and where step_change_refusal is ''. None: back to the steps the physics were built with, after flush()."""
+        if not self._prepared:
+            self.prepare()
+        own = self._own_steps or {name: float(solver.dt_limit()) for name, solver in self.physics.items()
+                                  if math.isfinite(solver.dt_limit())}
+        built = min(own.values(), default=math.inf)
+        back = dt_sync is None
+        dt_sync = built if back else float(dt_sync)
+        if not (math.isfinite(dt_sync) and dt_sync > 0.0):
+            raise ValueError(f'change_step needs a finite time step > 0, got {dt_sync}')
+        if dt_sync == self._dt_sync:
+            return
+        refusal = self.step_change_refusal()
+        if refusal:
+            raise ValueError(refusal)
+        if self.tick % self.common_ticks and not back:
+            raise RuntimeError(f'the time step changes at tick {self.tick}, inside a window of {self.common_ticks} '
+                               'ticks (every of the physics and couplings)')
+        for name, step in own.items():
+            self.physics[name].set_time_step(dt_sync * (step / built))
+        self._own_steps = {} if dt_sync == built else own
+        self._dt_sync = dt_sync
+        self._schedule = tuple((solver, stride, stride * dt_sync) for solver, stride, _ in self._schedule)
+        # a solver whose dt_limit has another bound beside its time_step must take longer steps in parts
+        self._long_steps({name: float(solver.dt_limit()) for name, solver in self.physics.items()}, dt_sync)
 
     def advance(self, n_ticks: int, t_end: float = None, until=None) -> int:
         """Run up to n_ticks whole ticks (stopping once t >= t_end - dt_sync/2, or after the first tick at which

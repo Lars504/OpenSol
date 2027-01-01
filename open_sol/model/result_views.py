@@ -161,13 +161,20 @@ def sweep_xy(sweep, quantity_kind, name, series):
 
 # ---- derived values / curves ----
 def operation_text(derived, label=str):
-    """Text of a DerivedValueSpec's operation with its at / point / fit / degree / window / wavelength; label: the
+    """Text of a DerivedValueSpec's operation with its at / point / over_time / exceeded part / fit / degree /
+    window / wavelength; label: the
     operation key's text (str: the key, as in CSV exports; the Qt table passes gui.forms.derived_operation_text)."""
     text = label(derived.operation)
     if derived.operation == 'at':   # a source abscissa, or a field's point object
         text += f' {derived.at if derived.at is not None else derived.point}'
     if derived.operation in ROW_DERIVED_OPERATIONS:
         text += f' {derived.by}'
+    if derived.exceeded_size is not None:
+        text += f' {derived.exceeded_size}'
+    if derived.exceeded_fraction is not None:
+        text += f' {derived.exceeded_fraction} of the selection'
+    if derived.over_time:
+        text += f' ({derived.over_time} over time)'
     if derived.fit:
         text += f' {derived.fit}'
     if derived.operation in DEGREE_FIT_OPERATIONS:

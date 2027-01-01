@@ -17,39 +17,39 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/materials/: lines 498-567
 - open_sol/mesh_study/: lines 569-579
 - open_sol/method_compare/: lines 581-590
-- open_sol/model/: lines 592-760
-- open_sol/photonic_circuit/: lines 762-781
-- open_sol/photonic_link/: lines 783-797
-- open_sol/physics/: lines 799-803
-- open_sol/physics/acoustics/: lines 805-858
-- open_sol/physics/ale/: lines 860-866
-- open_sol/physics/em/: lines 868-1033
-- open_sol/physics/em/solvers/: lines 1035-1059
-- open_sol/physics/em3d/: lines 1061-1160
-- open_sol/physics/eme/: lines 1162-1183
-- open_sol/physics/fluid/: lines 1185-1216
-- open_sol/physics/heat/: lines 1218-1262
-- open_sol/physics/magnetic/: lines 1264-1433
-- open_sol/physics/mechanics/: lines 1435-1729
-- open_sol/physics/membrane/: lines 1731-1767
-- open_sol/physics/migration/: lines 1769-1777
-- open_sol/physics/moisture/: lines 1779-1787
-- open_sol/physics/nlfd/: lines 1789-1825
-- open_sol/physics/particles/: lines 1827-1835
-- open_sol/physics/pde/: lines 1837-1849
-- open_sol/physics/potential/: lines 1851-1948
-- open_sol/physics/semiconductor/: lines 1950-2025
-- open_sol/physics/species/: lines 2027-2036
-- open_sol/physics/superfluid/: lines 2038-2168
-- open_sol/plane_wave/: lines 2170-2176
-- open_sol/quantum/: lines 2178-2195
-- open_sol/quantum_well/: lines 2197-2204
-- open_sol/rcwa/: lines 2206-2215
-- open_sol/solvers/: lines 2217-2247
-- open_sol/thin_film/: lines 2249-2255
-- open_sol/times_report/: lines 2257-2265
-- open_sol/viz/: lines 2267-2286
-- open_sol/web/: lines 2288-2327
+- open_sol/model/: lines 592-763
+- open_sol/photonic_circuit/: lines 765-784
+- open_sol/photonic_link/: lines 786-800
+- open_sol/physics/: lines 802-806
+- open_sol/physics/acoustics/: lines 808-861
+- open_sol/physics/ale/: lines 863-869
+- open_sol/physics/em/: lines 871-1036
+- open_sol/physics/em/solvers/: lines 1038-1062
+- open_sol/physics/em3d/: lines 1064-1163
+- open_sol/physics/eme/: lines 1165-1186
+- open_sol/physics/fluid/: lines 1188-1219
+- open_sol/physics/heat/: lines 1221-1265
+- open_sol/physics/magnetic/: lines 1267-1436
+- open_sol/physics/mechanics/: lines 1438-1732
+- open_sol/physics/membrane/: lines 1734-1770
+- open_sol/physics/migration/: lines 1772-1780
+- open_sol/physics/moisture/: lines 1782-1790
+- open_sol/physics/nlfd/: lines 1792-1828
+- open_sol/physics/particles/: lines 1830-1838
+- open_sol/physics/pde/: lines 1840-1852
+- open_sol/physics/potential/: lines 1854-1951
+- open_sol/physics/semiconductor/: lines 1953-2028
+- open_sol/physics/species/: lines 2030-2039
+- open_sol/physics/superfluid/: lines 2041-2171
+- open_sol/plane_wave/: lines 2173-2179
+- open_sol/quantum/: lines 2181-2198
+- open_sol/quantum_well/: lines 2200-2207
+- open_sol/rcwa/: lines 2209-2218
+- open_sol/solvers/: lines 2220-2250
+- open_sol/thin_film/: lines 2252-2258
+- open_sol/times_report/: lines 2260-2268
+- open_sol/viz/: lines 2270-2289
+- open_sol/web/: lines 2291-2330
 
 ## open_sol/
 
@@ -622,6 +622,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `edge_cells.py`: Cells of a 2D grid that the outline of a drawn object may cross, found from the outlines alone, and the material at the fine samples of such cells: all samples of any other cell share one material, so one of them is enough ...
 - `estimates.py`: One model's CPU estimate sequence (ModelEstimates): parameters and geometry resolved once, the used meshes, the memory estimate fitted to the budgets (plain roles), and the run-time estimates; a stage that raised keeps its message ...
 - `estimation.py`: Parameter estimation parts that need no model run (StudySpec.estimation): the resolved setup and its checks (shared by validate and model.study_estimation), the weighted residuals of targets and measured curves, and fit statistics.
+- `exceeded_level.py`: Operation 'exceeded_level' of derived values: the smallest level L such that the samples above L measure at most the allowed part of the selection (an area, a volume or a fraction of it)
 - `expression_derivatives.py`: Exact source-to-source derivatives of checked expression trees (model.expressions.parse_expression, before its power rewrite): differentiate(tree, name) -> the derivative tree (compile it with expressions.expression_from_tree), the folding ...
 - `expressions.py`: Safe arithmetic expressions over parameters, coordinates and physics fields (numpy / cupy generic).
 - `fab_layout.py`: Fabrication layouts of a model (CPU, host numpy): per layer (a material, the region it paints with the paint order applied, or a top-level object as drawn) the exact plane region of the geometry as boundary loops, or the closed triangle ...
@@ -661,6 +662,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `resonance_follow.py`: One resonance followed through the parameter sweep of an eigenfrequency study (settings follow_resonance and follow_physics): the resonance whose field has the largest share of the field followed so far
 - `resonance_window.py`: A frequency window around a resonance of the model (study settings frequency_range 'resonance' of frequency_response and quantum_noise; nonlinear_vibration: detunings from it, detuned_range): the shared Params and their checks, the range ...
 - `result_views.py`: Data side of the result views both GUIs share (Qt gui.results*, browser web.results_api): sorted curve xy dicts, the Sweep tab's plots (labels and xy per analytic.sweep_quantities entry) and the Derived values / Derived curves texts and ...
+- `run_extremes.py`: RunExtremes: the largest or smallest value of the derived values with `over_time` over a whole time-dependent run, at every step and not only at the output times, with its time and place.
 - `sampling.py`: Random parameter sets and their statistics on plain numbers (numpy and the standard library, no scipy): marginal distributions, plain random and Latin hypercube samples with correlations, summary statistics, the Wilson interval of a yield ...
 - `scene_3d.py`: 3D preview scene of a 3D model (view_3d C; numpy only, GUI-thread safe): surface faces of every domain object in its material's paint order and of the sheets, point / line glyphs and highlights; drawn by viz.scene_figure (no model import ...
 - `schema.py`: Self-describing parameter / feature / physics / coupling / study types, templates, selftest cases and the discovered type registry.
@@ -753,6 +755,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `templates.py`: Ready-made example models ('New from template'): the built-in ones plus those definition modules register; every template validates without errors.
 - `tetrahedral_meshing.py`: Tetrahedron meshes of 'tetrahedra' MeshSpecs: the model's 3D primitives, sheets and CAD imports as gmsh inputs (the only reader of shape internals for the 3D mesher), the gmsh mesher or the builtin Kuhn split, element regions tagged by the ...
 - `time_estimate.py`: Run-time estimate of a model: per used mesh every physics' time recipe on a TimeContext (its solver roles through their SolverType recipes, its array bytes from the memory estimate), multiplied by the study counts (time steps, wavelengths, ...
+- `time_stages.py`: Stages of a time-dependent run (study setting `stages`): rows (duration, output_interval, time_step) run one after the other on one clock with one state
 - `triangle_meshing.py`: Triangle meshes of 'triangles' MeshSpecs: PSLG and size field from the resolved geometry (the only reader of shape internals for the mesher), the fem mesher (built-in or gmsh), the PML layer ring, and element regions / boundary edges / ...
 - `unset_values.py`: Materials that leave a property unset which a physics reads (schema.UnsetValue): one Issue per physics and property, naming the materials, what the run computes with instead and how to set it or to say that it is meant; a material that an ...
 - `validate.py`: CPU-only model validation: every problem of a ModelSpec becomes an Issue at its GUI node path. validate() never raises for model errors; physics / feature / coupling rules come from the types' validate callbacks.

@@ -378,6 +378,8 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         for probe in self.probes:
             probe.clear()
 
+    variable_time_step = True
+
     def dt_limit(self) -> float:
         return self.time_step if self.time_mode == 'transient' else math.inf
 

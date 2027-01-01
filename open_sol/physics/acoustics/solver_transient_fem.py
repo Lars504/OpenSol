@@ -126,6 +126,7 @@ class PressureAcousticsTransientPhysics(OutlineFieldsMixin, PhysicsSolver):
     name = 'pressure_acoustics_transient'
     type_label = 'pressure_acoustics_transient'
     long_step = SUB_STEPS
+    variable_time_step = True
     material_schema = dict(ACOUSTIC_HARMONIC_SCHEMA)
     coordinate_grids = ('cartesian',)
     conformal_locator = None

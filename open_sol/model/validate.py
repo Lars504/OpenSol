@@ -24,6 +24,7 @@ from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_N
                           is_reserved_name, referenced_names)
 from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, evaluates_to, holds_azimuthal_order,
                                  is_axisymmetric, merged_materials, mesh_kind_of, ring_angle_conflict)
+from .definition_sensor import needed_derived_values
 from .interface_sampling import interface_selection, partner_component
 from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, POLAR_CURVE_KIND, POLAR_CURVE_MOST, PRINTED_KIND,
                        SAMPLED_KINDS, SHEET_KIND, SPLINE_MAX_VERTICES, VARIED_KIND, array_overlap,
@@ -45,9 +46,10 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, EIGENFREQ
                      GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, NONLINEAR_STUDY, OPTOMECHANICAL_STUDIES,
                      SOURCE_FREE_DERIVED_OPERATIONS, INTERFACE_PROJECTIONS, INTERFACE_SIDES, INTERFACE_VARIABLES,
                      FREE_MESH_KINDS, MESH_KIND_DEFAULTS, MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS, MODEL_CHECKS,
-                     GYRATION_PROPERTY_NAMES, PERMITTIVITY_PROPERTY_NAMES, PRECISIONS, SELECTION_KINDS,
+                     GYRATION_PROPERTY_NAMES, OVER_TIME, PERMITTIVITY_PROPERTY_NAMES, PRECISIONS, SELECTION_KINDS,
                      SOURCE_DERIVED_OPERATIONS, SOLVER_BACKENDS, SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES,
-                     THERMAL_NOISE_STUDY, Issue, ValidationContext, check_value, conformal_boundaries_physics,
+                     THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, Issue, ValidationContext, check_value,
+                     conformal_boundaries_physics,
                      coupling_role_text, coupling_type_accepts, coupling_writes, default_precision_ignored,
                      effective_coupling_every, with_default_precision, with_node_precision, feature_precision_misfit,
                      fill_defaults, get_registry, known_physics, memory_check_level, model_check_level, node_label,
@@ -2876,6 +2878,8 @@ class _Validator:
                 self.error(path, 'selection: a derived value of a feature result reduces over its samples; '
                                  'clear the selection')
             self._check_derived_point(path, derived)
+            self._check_derived_over_time(path, derived)
+            self._check_exceeded_part(path, derived)
             if derived.source is not None and derived.operation == 'at' and derived.at is None:
                 self.error(path, "at: operation 'at' needs the abscissa value at (m for wavelength, s for t, the x "
                                  'unit of an xy result, the 0-based row of a table)')
@@ -2990,6 +2994,47 @@ class _Validator:
         if obj is None or obj.kind != 'point':
             self.error(path, f"point: {short_repr(derived.point)} is no point object; point objects: "
                              f"{_name_list(point_entities(self.spec))}")
+
+    def _check_derived_over_time(self, path, derived):
+        """Errors at path for DerivedValueSpec.over_time: a value without a source in a time_dependent study, which
+        reads no value with a source (those are computed once, after the run)."""
+        if derived.over_time == '':
+            return
+        if derived.over_time not in OVER_TIME:
+            self.error(path, f"over_time: {short_repr(derived.over_time)}; valid: '' (the final state), "
+                             f"{', '.join(OVER_TIME)}")
+            return
+        if derived.source is not None:
+            self.error(path, 'over_time: a result with a source already holds the whole run; take operation max or min '
+                             'over its samples and clear over_time')
+            return
+        if self.spec.study.type != TIME_DEPENDENT_STUDY:
+            self.error(path, f"over_time follows the steps of a time_dependent study; this study is "
+                             f"{self.spec.study.type}: clear it")
+        sourced = [needed.name for needed in needed_derived_values(self.spec, derived.name)
+                   if needed.source is not None]
+        if sourced:
+            self.error(path, f"over_time: it reads {_name_list(sourced)}, computed from a result after the run and not "
+                             'at every step; read the fields or computed numbers themselves')
+
+    def _check_exceeded_part(self, path, derived):
+        """Errors at path for exceeded_size / exceeded_fraction of operation 'exceeded_level'."""
+        given = {name: raw for name, raw in (('exceeded_size', derived.exceeded_size),
+                                             ('exceeded_fraction', derived.exceeded_fraction)) if raw is not None}
+        if derived.operation != 'exceeded_level':
+            for name in given:
+                self.error(path, f"{name} applies to operation 'exceeded_level' only; clear it")
+            return
+        if len(given) != 1:
+            self.error(path, "operation 'exceeded_level' needs the part of the selection that may lie above the level: "
+                             'exceeded_size (m^2; 3D and axisymmetric m^3) or exceeded_fraction (0 .. 1), one of them')
+        for name, raw in given.items():
+            value, message = self._scalar(raw)
+            if message is not None:
+                self.error(path, f'{name}: {message}')
+            elif not (value > 0.0 and (name == 'exceeded_size' or value < 1.0)):
+                self.error(path, f"{name}: must be {'> 0' if name == 'exceeded_size' else 'between 0 and 1'}, got "
+                                 f'{value:g}')
 
     def _check_derived_reduction(self, path, derived, source_kind):
         """Errors / warnings at path for window, wavelength, fit and degree of a derived value (source_kind: the

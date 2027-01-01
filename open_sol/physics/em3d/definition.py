@@ -1007,6 +1007,7 @@ EM_FDTD_3D = PhysicsType(
     create=_create,
     domain_requirements=_domain_requirements,
     steps_in_time=steps_in_time,
+    fixed_time_step='the Yee scheme steps at the limit of its cells',
     shortest_wavelength=make_source_shortest_wavelength({feature.name: feature for feature in _FEATURES}),
     validate=_validate,
     memory_estimate=_memory_estimate,
