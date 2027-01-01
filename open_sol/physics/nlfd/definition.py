@@ -48,6 +48,7 @@ from .definition_design import (DESIGN_RESPONSE_PARAMS, POLING_DESIGN, design_re
 from .definition_goals import NONLINEAR_OPTICS_GOALS
 from .definition_raman import RAMAN_NEEDS_INDEX, RAMAN_PARAMS, instantaneous_chi3, raman_issues, raman_response
 from .definition_sheets import SHEET_NONLINEARITY, SURFACE_CHI2, sheet_mixing_tensors
+from .depletion import DEPLETION_WARN_SHARE
 from .iteration import ANDERSON_GRAM_CHUNK, GMRES_MAX_ITERATIONS, GMRES_RESTART, ITERATION_METHODS, NEWTON_BUFFERS
 from .media import CarrierModel
 from .media_params import (CHI3_RATIOS, CLASS_CHOICES, CLASS_FROM_MATERIAL_HELP, CLASS_LABELS, GENERAL, ORIENTED,
@@ -990,7 +991,8 @@ _NONLINEAR_SETTINGS = (
           choice_labels=(('undepleted', 'Undepleted (one pass)'), ('pump_depleted', 'Pump depleted (self-consistent)')),
           help='undepleted: each channel solved once in rank order (inputs 0, a combination 1 + the highest rank it '
                'names), fed only by lower-rank channels (no back-action, SPM / XPM or free carriers; small '
-               'conversion). pump_depleted: every mixing term and the chi3 free carriers, self-consistent by '
+               'conversion: a warning when more than a few percent of a driven channel would be converted, scalar '
+               'depletion_left_out). pump_depleted: every mixing term and the chi3 free carriers, self-consistent by '
                'iteration_method to tolerance.',
           tip='Undepleted solves each wavelength once and ignores the reaction on the pump; pump depleted iterates '
               'until all wavelengths agree (strong conversion, Kerr effect, parametric gain).'),
@@ -1749,7 +1751,8 @@ def _scalar_outputs(settings_values, physics_spec):
     names = [f'power_exchange_{name}' for name in _channel_names(physics_spec) if is_identifier(name)]
     return tuple(dict.fromkeys(names + ['power_exchange_imbalance', 'nonlinear_absorption', 'raman_absorption',
                                         'raman_photon_imbalance',
-                                        'free_carrier_absorption', 'peak_carrier_density', 'iterations', 'residual']))
+                                        'free_carrier_absorption', 'peak_carrier_density', 'iterations', 'residual',
+                                        'depletion_left_out']))
 
 
 _SCALAR_OUTPUTS_HELP = (
@@ -1768,7 +1771,10 @@ _SCALAR_OUTPUTS_HELP = (
     'polarisation over every channel (> 0 absorbs; also of carriers a semiconductor_em_free_carriers coupling '
     'brings). peak_carrier_density (1/m^3): the largest steady-state N of the media with free_carriers. '
     'iterations (1): sweeps or Newton steps of the last solve (1 undepleted, summed over continuation steps); '
-    "residual (1): the last iterate's largest relative channel change (0 undepleted).")
+    "residual (1): the last iterate's largest relative channel change (0 undepleted); "
+    'depletion_left_out (1): undepleted, the share of the power of a driven channel that the conversion would take (or '
+    'add), the largest over the channels: about the relative error of the generated powers, a warning above '
+    f'{DEPLETION_WARN_SHARE:g}; above 1 more light comes out than goes in (0 pump_depleted).')
 _DESCRIPTION = (
     '2D frequency-domain chi2 / chi3 mixing between harmonic channels: every harmonic_channel feature is one '
     'em_fdfd_ez or em_fdfd_hz solve at its own frequency on the shared mesh and materials (phase matching from the '

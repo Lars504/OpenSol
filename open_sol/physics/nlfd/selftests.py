@@ -1000,6 +1000,7 @@ _MIRROR_SOURCE_X = 0.455e-6     # m from the plane (cell 45 centre)
 _MIRROR_SLAB = 0.3e-6           # m, slab half width
 _MIRROR_PROBES = {'pump_probe': ('p', 0.205e-6), 'sh_inside': ('sh', 0.155e-6), 'sh_outside': ('sh', 0.705e-6)}
 _MIRROR_TOLERANCE = 1e-5        # relative complex phasor (exact restriction)
+_MIRROR_SCALARS = ('power_exchange_sh', 'depletion_left_out')
 
 
 def _mirror_strip_spec(half):
@@ -1033,19 +1034,30 @@ def _mirror_strip_spec(half):
         title=f"Self-test: em_fdfd_nonlinear channel mirror parity ({'half, antisymmetric x_lo' if half else 'full'})",
         domain=DomainSpec(size_x=size_x, size_y=size_y), geometry=geometry, materials=[_uniform_medium()],
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings=settings, features=features)],
-        mesh=MeshSpec(mode='uniform', dx=_STRIP_CELL), study=StudySpec(type=NONLINEAR_STUDY))
+        mesh=MeshSpec(mode='uniform', dx=_STRIP_CELL), study=StudySpec(type=NONLINEAR_STUDY),
+        derived_values=[DerivedValueSpec(name, f'{_PHYSICS}_{name}', [], 'mean') for name in _MIRROR_SCALARS])
     spec.solver_defaults.backend = 'cpu'
     return spec
 
 
 def _check_mirror_parity(results_by_name):
-    """Half vs full probe phasors (pump odd, SH even); error = the largest relative deviation."""
+    """Half vs full probe phasors (pump odd, SH even), half the SH power in the half model, and the share of the pump
+    that both leave undepleted against W_sh / P of the lattice wave; error = the largest relative deviation."""
     full, half = results_by_name['full'], results_by_name['half']
     errors, details = {}, {}
     for name in _MIRROR_PROBES:
         full_value, half_value = probe_phasor(full, _PHYSICS, name), probe_phasor(half, _PHYSICS, name)
         errors[name] = relative_error(half_value, full_value)
         details[name] = {'full': _pair(full_value), 'half': _pair(half_value)}
+    wavenumber = 2.0 * math.pi / _PUMP_WAVELENGTH * math.sqrt(_UNIFORM_EPS_R)
+    launched = (0.5 * EPS0 * C0 * math.sqrt(_UNIFORM_EPS_R) * _PUMP_AMPLITUDE ** 2 * _STRIP_ROWS * _STRIP_CELL
+                * math.sqrt(1.0 - (0.5 * wavenumber * _STRIP_CELL) ** 2))   # W/m of one source to its slab
+    for results, part in ((full, 2.0), (half, 1.0)):
+        power, share = (float(results.summary()['derived'][name]) for name in _MIRROR_SCALARS)
+        label = 'full' if part == 2.0 else 'half'
+        errors[f'{label} share'] = relative_error(share, power / (part * launched))
+        details[f'{label} power'], details[f'{label} share'] = power, share
+    errors['half power'] = relative_error(2.0 * details['half power'], details['full power'])
     return worst_result(errors, _MIRROR_TOLERANCE, **details)
 
 
@@ -1421,7 +1433,9 @@ NLFD_GPU_SELFTESTS = (
                     '(one source at 0.455 um). The pump is odd, its SH P_z = eps0 d33 E_z^2 even, so the SH channel '
                     '(2 p) must solve the plane as symmetric (channel_boundary_config). Expected: the half model is '
                     'the exact restriction of the full one, so the pump probe (0.205 um) and the SH probes in the '
-                    'slab (0.155 um) and beyond the source (0.705 um, from the plane) agree. error = the largest '
+                    'slab (0.155 um) and beyond the source (0.705 um, from the plane) agree, and its '
+                    'power_exchange_sh is half (no ghost cells counted). depletion_left_out of both: that power over '
+                    'the power of the lattice wave that each source sends to the slab. error = the largest '
                     f'relative complex deviation, tolerance {_MIRROR_TOLERANCE:g} (round-off; an SH channel left '
                     'antisymmetric is off by O(1)).',
         specs=lambda: {'full': _mirror_strip_spec(False), 'half': _mirror_strip_spec(True)},

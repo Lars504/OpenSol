@@ -499,14 +499,16 @@ def sheet_grid_density(site_polarizations, sheets, components, shape, xp, wrap=N
     return {component: grid.reshape(shape) for component, grid in density.items()}
 
 
-def sheet_site_work(site_polarizations, sheets, target_grid_fields, omega, xp, wrap=None):
+def sheet_site_work(site_polarizations, sheets, target_grid_fields, omega, xp, wrap=None, cell_area=None):
     """W [W/m] = (omega / 2) sum_s L_s Im(conj(E_s) . P_s) of site densities on the target's grid fields (wrap: its
-    Bloch factors; host sync)."""
+    Bloch factors; host sync); cell_area (sources.CellAreas): without the sites in its ghost cells."""
     total = 0.0
     for name, values in site_polarizations.items():
         sheet = sheets[name]
         site_field = site_fields(sheet, target_grid_fields, xp, wrap)
-        total += float(xp.sum(sheet.site_length * (xp.conj(site_field) * values).sum(axis=1).imag))
+        shares = 1.0 if cell_area is None else cell_area.site_shares(sheet.positions)
+        length = sheet.site_length if isinstance(shares, float) else sheet.site_length * xp.asarray(shares)
+        total += float(xp.sum(length * (xp.conj(site_field) * values).sum(axis=1).imag))
     return 0.5 * float(omega) * total
 
 
