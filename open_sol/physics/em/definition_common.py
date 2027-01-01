@@ -215,7 +215,8 @@ def boundary_settings_params(bc_help):
                   '10 to 20 is typical. Use more if waves reflect from the edges.',
               help='Added outside every cpml face (the domain keeps its size); dx wide on a uniform grid, on a graded '
                    'one growing by max_ratio per cell from the edge cell up to the base size (an edge cell wider '
-                   'than that, as with outer_dx or edges of an axis: all at its width). 10-20 typical; thicker '
+                   'than that, as with outer_dx or edges of an axis: all at its width). On triangles x the element '
+                   'size at the face (the smallest object size that reaches it). 10-20 typical; thicker '
                    'absorbs grazing and long waves better.'),
         Param('pml_order', 'int', 3, label='Absorbing layer grading', min=1, visible_if=_PML_VISIBLE,
               tip='How steeply the absorption rises from the inner to the outer side of the absorbing layer.\n\n'
@@ -234,7 +235,10 @@ def boundary_settings_params(bc_help):
               tip='How strongly the absorbing layer stretches space, which helps it absorb fast-decaying and grazing '
                   'waves.\n\n'
                   '1 means no stretch; 5 to 15 is typical.',
-              help='Peak real CPML stretch (1 = none); larger damps evanescent and grazing waves; 5-15 typical.'),
+              help='Peak real CPML stretch (1 = none); larger damps evanescent and grazing waves; 5-15 typical. On '
+                   'triangles and tetrahedra an upper limit: every solve lowers it per face until one stretched '
+                   'element layer is at most half a wavelength in its densest medium (a quarter with linear elements), '
+                   'and a run warns when the layers are too coarse even so.'),
         Param('pml_alpha_max', 'float', 0.0, label='Absorbing layer low-frequency damping', unit='S/m', min=0.0,
               visible_if=_PML_VISIBLE,
               tip='Extra damping of fast-decaying and long-wavelength waves in the absorbing layer.\n\n'

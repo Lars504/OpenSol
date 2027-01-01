@@ -3152,7 +3152,8 @@ def _mesh_section(physics_types):
          'maximum sizes in / along / at their objects, h_min (null: dx / 100, lower with a '
          'finer refinement or size point), curvature_factor along circle '
          'and ellipse edges; auto: the wavelength rule with points_per_wavelength (null: 5), else the '
-         'physics-controlled rule; the absorbing ring has pml_layers structured layers.'),
+         'physics-controlled rule; the absorbing ring has pml_layers structured layers (null: as many '
+         'as it needs).'),
         ((TETRAHEDRON_MESH,),
          'Mesh kind tetrahedra (3D Cartesian models): for '
          f"{', '.join(on_tetrahedra) or 'none registered'} (em_fdfd_3d: its eigenfrequency study, Nedelec edge "

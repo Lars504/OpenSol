@@ -91,6 +91,7 @@ class FEMResonancePhysics3D(MultiShiftResonances, WavelengthRerun, StaticEM3DCon
         self.dispersive_regions = []   # [(pole, None, run-backend bool (n_elements,) mask)]
         self._coupled_shear = {}       # SHEAR_ARRAYS name -> host float32 (n_elements,) change by a coupling
         self.finalize_warnings = []
+        self._shell_noted = False
         self.runtime_warnings = []     # the study logs entries appended during a run (driven size warnings)
         self.eigen_solve = None
         self.selected_resonance = None
@@ -426,8 +427,16 @@ class FEMResonancePhysics3D(MultiShiftResonances, WavelengthRerun, StaticEM3DCon
         self.driven_shown = False
         self.eigen_solve = self.fem.solve_eigenfrequencies(n_resonances, shift_request=self.shift_request)
         self.host_factor_bytes = self.eigen_solve.info['factor_host_bytes']
+        self._note_shell_issue()
         self._show_absorbed()
         return self.eigen_solve
+
+    def _note_shell_issue(self):
+        """The FEM's shell_issue (a PML shell too coarse for the wave) into runtime_warnings, once."""
+        text = self.fem.shell_issue
+        if text and not self._shell_noted:
+            self._shell_noted = True
+            self.runtime_warnings.append(f'em_fdfd_3d on tetrahedra: {text}')
 
     def mode_shape(self, resonance):
         """ModeShapeSolver hook (em.resonance_mode_shape): sqrt(|eps|) E at the degree-2 quadrature points of the window
@@ -482,6 +491,7 @@ class FEMResonancePhysics3D(MultiShiftResonances, WavelengthRerun, StaticEM3DCon
         self._show_absorbed()
         self.host_factor_bytes = solve.info['factor_host_bytes']
         self.last_driven_info = dict(solve.info)
+        self._note_shell_issue()
         for warning in solve.info['warnings']:   # size rule: once per run
             if warning not in self.runtime_warnings:
                 self.runtime_warnings.append(warning)

@@ -8,7 +8,7 @@ import numpy as np
 from ..conical import COMPONENTS
 from ..fem_conical import (FEM_CONICAL_SIZE_REMEDY, absorbed_power_means, assemble_fem_conical, fem_conical_layout,
                            resonance_field, solve_fem_conical_resonances)
-from ..fem_modes import FEMModeMaterials, element_means, mode_error_indicator, nodal_fields
+from ..fem_modes import FEMModeMaterials, element_means, mode_error_indicator, mode_index, nodal_fields
 from ..harmonic import shown_phasor_fields
 from ..renderer_conical import ConicalRenderer
 from ..resonance_mode_shape import conical_triangle_shape
@@ -71,6 +71,7 @@ class FEMConicalPhysics(MultiShiftResonances, WavelengthRerun, TriangleEMPhysics
         issue = self._size_issue(layout)
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'eigenfrequency solve: {issue[1]}')
+        layout = self._layer_resolved(layout, mode_index(materials), omega)
         system = assemble_fem_conical(layout, materials, omega, self.k_z)
         self.eigen_solve = solve_fem_conical_resonances(system, int(n_resonances), eigen_solver=self.eigen_solver,
                                                         warnings=() if issue is None else (issue[1],),

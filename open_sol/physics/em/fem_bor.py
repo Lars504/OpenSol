@@ -49,6 +49,7 @@ from .body_of_revolution import axis_class, order_eigen_solve
 from .boundaries import MIRROR_TYPES, BCType, _grading_values
 from .eigenfrequency import solve_resonances
 from .fem_modes import _LOCAL_NODES, PERIODIC_TEXT, pml_ring
+from .layer_resolution import element_index
 
 FEM_BOR_DEGREE = TRIANGLE_DEGREES[-1]   # rule of every assembly: the 1 / r, r~ and PML factors are no polynomials
 FEM_BOR_SIZE_REMEDY = ('coarsen the triangle mesh (larger maximum element size), use discretization linear, or halve the '
@@ -81,7 +82,7 @@ def stretched_radius(ring, radius, omega):
     nodes, weights = np.polynomial.legendre.leggauss(_RADIUS_POINTS)
     span = np.minimum(depth[inside], width)[:, None]
     sigma, kappa, alpha = _grading_values(span * (0.5 * (nodes + 1.0)) / width, ring.sigma_max['x_hi'],
-                                          ring.kappa_max, ring.alpha_max, ring.grading_order)
+                                          ring.kappa_max['x_hi'], ring.alpha_max, ring.grading_order)
     excess = kappa + sigma / (alpha + 1j * float(omega) * EPS0) - 1.0
     result[inside] += 0.5 * span[:, 0] * (excess @ weights)
     return result
@@ -201,6 +202,12 @@ def _check_materials(materials, n_elements):
         if not (np.all(np.isfinite(usable)) and np.all(usable != 0)):
             raise ValueError(f'BORMaterials {name} must be finite and non-zero on non-PEC elements')
     return (*values, pec)
+
+
+def bor_index(materials, n_elements) -> np.ndarray:
+    """layer_resolution.element_index of BORMaterials over the mesh elements."""
+    eps_rr, eps_phi, eps_zz, mu, pec = _check_materials(materials, n_elements)
+    return element_index((eps_rr, eps_phi, eps_zz), mu, pec)
 
 
 class FEMBORAssembly:

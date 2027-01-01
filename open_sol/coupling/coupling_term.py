@@ -53,6 +53,30 @@ class TransferredPhysics:
         return self._fresh[name]
 
 
+class _OnTargetMaterials:
+    """A source physics as the transform of a coupling into a wave physics with its own permittivity on the same mesh
+    sees it: `domain` is the target's (the reference index n0 is the target's; every other material array is shared),
+    everything else the source's own."""
+
+    def __init__(self, solver, domain):
+        self._solver = solver
+        self.domain = domain
+
+    def __getattr__(self, name):
+        solver = self.__dict__.get('_solver')
+        if solver is None:
+            raise AttributeError(name)
+        return getattr(solver, name)
+
+
+def _on_target_materials(source, target):
+    """source, or its _OnTargetMaterials where the target keeps material arrays of its own on the source's mesh."""
+    own, shared = getattr(target, 'domain', None), getattr(source, 'domain', None)
+    if shared is None or getattr(own, 'shared_domain', None) is not shared:   # core.domain.own_materials_domain
+        return source
+    return _OnTargetMaterials(source, own)
+
+
 class _TransferredState(Mapping):
     """state() mapping of a TransferredPhysics: each field interpolated on access."""
 
@@ -152,6 +176,8 @@ class CouplingTerm:
             src.refresh(state_revisions(physics_by_name, (self.source,)))
         elif self.value_transfer is not None:   # 'value': it runs on the source mesh
             tgt = self._view(tgt, None, src)
+        else:
+            src = _on_target_materials(src, tgt)
         state = src.state()
         if self.source_field not in state:
             raise KeyError(f"coupling '{self.name}': physics '{self.source}' has no state field "

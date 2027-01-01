@@ -46,6 +46,7 @@ from ...solvers.host_direct import host_library_remedy
 from .boundaries import BCType
 from .eigenfrequency import element_region_rows, solve_resonances
 from .fem_modes import _LOCAL_NODES, pml_ring
+from .layer_resolution import element_index
 
 POLARIZATIONS = ('ez', 'hz')
 # faces whose condition holds the out-of-plane unknown at 0 (a cpml face: the ring's pec outer side); others natural
@@ -244,6 +245,13 @@ class FEMFDFDMaterials:
     @property
     def tensor(self) -> bool:
         return np.ndim(self.eps) == 3
+
+    def index(self) -> np.ndarray:
+        """layer_resolution.element_index of the elements."""
+        eps = np.asarray(self.eps)
+        if not self.tensor:
+            return element_index((eps,), self.mu, self.pec)
+        return element_index((eps[:, 0, 0], eps[:, 1, 1]), self.mu, self.pec, shear=eps[:, 0, 1])
 
     def inverse_eps(self, elements) -> np.ndarray:
         """Complex (k, 2, 2) eta = eps_t^-1 of hz elements (closed-form 2 x 2 inverse in components: no per-matrix

@@ -20,7 +20,7 @@ matrix of one frequency)."""
 # S = S^T). Excitation labels: `excitation_labels` (one excitation: the term label; several: 'label:1', 'label:2'...).
 # Materials of the frequency for a term's prepare: fem.element_materials(omega) ((m, 3) complex eps_r, (m,) complex
 # 1 / mu_r, (m,) bool pec per element of fem.mesh), the mesh / dofs / BoundaryConfig3D as fem.mesh / fem.dofs /
-# fem.boundary_config, the PML shell fem.pml (PMLShell3D: stretches at points).
+# fem.boundary_config, the PML shell fem.shell_at(omega) (PMLShell3D: stretches at points).
 # Registration: a feature apply of another module attaches its term to the em_fdfd_3d tetrahedral solver with
 # `physics.add_boundary_term(term)` (fem_solver3d.FEMResonancePhysics3D; scripts: FEMPhysics3D.add_boundary_term);
 # labels are unique per physics (checked there and at finalize). em3d sub file "Driven solve".

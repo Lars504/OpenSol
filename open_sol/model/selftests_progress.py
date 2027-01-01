@@ -274,7 +274,7 @@ def _check_result_warnings(_results_by_name):
     from types import SimpleNamespace
 
     from ..io.results_io import result_digest
-    from .study import LogEvent, _WarningLog, tell_result_warnings
+    from .study import LogEvent, SweepStep, _WarningLog, tell_result_warnings
     checks, events = SubChecks(), []
     log = _WarningLog(events.append)
     table = {'kind': 'table', 'columns': ['a'], 'units': ['1'], 'rows': [[1.0]]}
@@ -306,6 +306,15 @@ def _check_result_warnings(_results_by_name):
     checks.add('once_per_study', found == [('warning', 'film.a: at the second value')], found)
     checks.add('summary', log.warnings == ["physics 'film': coarse at 2 m", "physics 'film': late", 'film.a: thin',
                                            'film.b: thin', 'film.a: at the second value'], log.warnings)
+    for index, wavelength in enumerate((1.5, 1.6)):   # sweep values that differ in a number of the line: one range
+        log(SweepStep(index, 2, 'p', wavelength))
+        log(LogEvent('warning', f"data of 'x2' hold at 1.06 um, used at {wavelength} um", of_build=True))
+    log.tell_repeated()
+    merged = "data of 'x2' hold at 1.06 um, used at 1.5 .. 1.6 um (said 2 times in the study)"
+    found = [event for event in events if isinstance(event, LogEvent)]
+    checks.add('range_of_a_sweep', [event.message for event in found[1:]] == [merged]
+               and found[1].replaces == (found[0].message,), [event.message for event in found])   # first one, all
+    checks.add('range_in_the_summary', [text for text in log.warnings if "'x2'" in text] == [merged], log.warnings)
     plain = {'kind': 'table', 'columns': ['a'], 'units': ['1'], 'n_rows': 1, 'rows': [[1.0]]}
     checks.add('digest', result_digest(results['film.b']) == {**plain, 'warnings': ['thin']})
     checks.add('plain_digest', result_digest(table) == result_digest({**table, 'warnings': []}) == plain)
