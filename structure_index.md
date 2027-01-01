@@ -6,49 +6,49 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 53-57
 - open_sol/api/: lines 59-77
-- open_sol/app_state/: lines 79-132
-- open_sol/circuit/: lines 134-148
-- open_sol/core/: lines 150-241
-- open_sol/coupling/: lines 243-322
-- open_sol/fem/: lines 324-440
-- open_sol/io/: lines 442-451
-- open_sol/laser/: lines 453-460
-- open_sol/materials/: lines 462-531
-- open_sol/mesh_study/: lines 533-543
-- open_sol/method_compare/: lines 545-554
-- open_sol/model/: lines 556-731
-- open_sol/photonic_circuit/: lines 733-752
-- open_sol/photonic_link/: lines 754-768
-- open_sol/physics/: lines 770-774
-- open_sol/physics/acoustics/: lines 776-829
-- open_sol/physics/ale/: lines 831-837
-- open_sol/physics/em/: lines 839-1003
-- open_sol/physics/em/solvers/: lines 1005-1029
-- open_sol/physics/em3d/: lines 1031-1130
-- open_sol/physics/eme/: lines 1132-1153
-- open_sol/physics/fluid/: lines 1155-1186
-- open_sol/physics/heat/: lines 1188-1232
-- open_sol/physics/magnetic/: lines 1234-1407
-- open_sol/physics/mechanics/: lines 1409-1710
-- open_sol/physics/membrane/: lines 1712-1750
-- open_sol/physics/migration/: lines 1752-1760
-- open_sol/physics/moisture/: lines 1762-1770
-- open_sol/physics/nlfd/: lines 1772-1808
-- open_sol/physics/particles/: lines 1810-1818
-- open_sol/physics/pde/: lines 1820-1832
-- open_sol/physics/potential/: lines 1834-1933
-- open_sol/physics/semiconductor/: lines 1935-2010
-- open_sol/physics/species/: lines 2012-2021
-- open_sol/physics/superfluid/: lines 2023-2153
-- open_sol/plane_wave/: lines 2155-2161
-- open_sol/quantum/: lines 2163-2180
-- open_sol/quantum_well/: lines 2182-2189
-- open_sol/rcwa/: lines 2191-2200
-- open_sol/solvers/: lines 2202-2232
-- open_sol/thin_film/: lines 2234-2240
-- open_sol/times_report/: lines 2242-2250
-- open_sol/viz/: lines 2252-2272
-- open_sol/web/: lines 2274-2313
+- open_sol/app_state/: lines 79-133
+- open_sol/circuit/: lines 135-149
+- open_sol/core/: lines 151-242
+- open_sol/coupling/: lines 244-323
+- open_sol/fem/: lines 325-441
+- open_sol/io/: lines 443-452
+- open_sol/laser/: lines 454-461
+- open_sol/materials/: lines 463-532
+- open_sol/mesh_study/: lines 534-544
+- open_sol/method_compare/: lines 546-555
+- open_sol/model/: lines 557-734
+- open_sol/photonic_circuit/: lines 736-755
+- open_sol/photonic_link/: lines 757-771
+- open_sol/physics/: lines 773-777
+- open_sol/physics/acoustics/: lines 779-832
+- open_sol/physics/ale/: lines 834-840
+- open_sol/physics/em/: lines 842-1006
+- open_sol/physics/em/solvers/: lines 1008-1032
+- open_sol/physics/em3d/: lines 1034-1133
+- open_sol/physics/eme/: lines 1135-1156
+- open_sol/physics/fluid/: lines 1158-1189
+- open_sol/physics/heat/: lines 1191-1235
+- open_sol/physics/magnetic/: lines 1237-1410
+- open_sol/physics/mechanics/: lines 1412-1713
+- open_sol/physics/membrane/: lines 1715-1753
+- open_sol/physics/migration/: lines 1755-1763
+- open_sol/physics/moisture/: lines 1765-1773
+- open_sol/physics/nlfd/: lines 1775-1811
+- open_sol/physics/particles/: lines 1813-1821
+- open_sol/physics/pde/: lines 1823-1835
+- open_sol/physics/potential/: lines 1837-1936
+- open_sol/physics/semiconductor/: lines 1938-2013
+- open_sol/physics/species/: lines 2015-2024
+- open_sol/physics/superfluid/: lines 2026-2156
+- open_sol/plane_wave/: lines 2158-2164
+- open_sol/quantum/: lines 2166-2183
+- open_sol/quantum_well/: lines 2185-2192
+- open_sol/rcwa/: lines 2194-2203
+- open_sol/solvers/: lines 2205-2235
+- open_sol/thin_film/: lines 2237-2243
+- open_sol/times_report/: lines 2245-2253
+- open_sol/viz/: lines 2255-2275
+- open_sol/web/: lines 2277-2316
 
 ## open_sol/
 
@@ -91,6 +91,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `document.py`: Model document of the GUI: the edited ModelSpec with undo/redo, file state, the current tree node and node operations, with signals (app_state.signals); CPU-side checks (parameters, mesh estimate, validation) are cached per revision; ...
 - `estimation.py`: Parameter estimation rules (StudySpec.estimation) of the GUI: the switch-on blocker, the on / off edit, the tree label and overview, the estimation node form's Params, tips and texts, measured data parsing and the estimation edits as ...
 - `examples.py`: Examples menu catalog: one entry per <repo>/examples subfolder (a physics area, 2D / 3D / axisymmetric together); model files read only for title, description, domain and physics types (no load, no validation); thread safe (the web ...
+- `figure_view.py`: Typed view of the model canvas (the Figure box: axis limits and tick steps, colour bar tick step): the texts of its fields in the units shown -> the PlotStyle fields axis_view / colorbar_step in SI units, refused with a message that names ...
 - `file_rules.py`: File and folder rules of the GUI (web.run_api / windows_api / app): the Save run folder (a new folder name in a 'Save in' folder; never silently into an existing non-empty folder: Overwrite or the next free name), the default run folder ...
 - `flow_diagrams.py`: Small teaching pictures of the solve flow (MethodStep.diagram / SolveMethod.diagram): a toy mesh, a stencil, a matrix pattern, an iteration
 - `flow_diagrams_continuum.py`: Solve flow teaching pictures: continuum family (registered in app_state.flow_diagrams; its docstring is the contract)
@@ -578,6 +579,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_sensor.py`: Sensor figures of merit offered by every physics type (registry shared features): 'noise_equivalent_input' (a responsivity and named noise spectra -> noise-equivalent input versus frequency, detection limit) and 'allan_deviation' of its ...
 - `definition_shape.py`: The 'shape_region' feature shared by the EM physics that have it (em_fdfd_ez / em_fdfd_hz, em_fdtd_3d; em_eme_3d with the outline in the zx plane): its params, the core.shape_map.ShapeOutline they describe (tables whose entries are ...
 - `definition_switch.py`: Feature threshold_switch, offered by every physics type: a switch that a result of the run turns on and off (thermostat, relay, fuse, limit switch)
+- `derived_units.py`: Units of the derived values, for tables, curves and the summary (no run reads them): `derived_units` and, of those in kelvin, `derived_temperatures`, the ones that are a temperature itself and may be shown in degrees C.
 - `describe.py`: API reference generated from the registry, the spec dataclasses, the expression vocabulary and the material library: describe() gives markdown text or a JSON-able dict (CPU only, deterministic, ASCII).
 - `describe_brief.py`: Short views of the API reference (describe(topic, brief=True), and what the command shows of a long text): one line per part of a topic, params by name with unit and default, and without a topic every topic in one line.
 - `describe_goals.py`: The chapter 'goals' of the API reference: which physics type, study and features belong together for a goal ('how long does a vortex stay'), one table per family of goals, every name checked against the registry.
@@ -603,6 +605,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `import_contracts.py`: Import contracts of the package (the layering and lazy-import rules, as data) and their AST check, run as the api built-in selftest import_contracts
 - `interface_sampling.py`: Interface-aware field sampling (host numpy, GUI-thread safe): samples along the outline of domain objects with outward normals, and one-sided values read from the cells of one side only, extrapolated onto the outline
 - `json_text.py`: JSON text of a model as a person would write it (files of examples/, saved models, models in describe): one entity per line, a longer one over a few filled lines.
+- `kept_fields.py`: The stored fields that a study of several runs keeps of each of them (SweepSpec.keep_fields, ParameterStudySpec.keep_fields): which runs of a parameter study, within which size, and the host memory they take (counted from the meshes for ...
 - `layout_cell.py`: S-parameter models of layout cells (CPU, host numpy, no files, no layout program): an in-memory model.fab_layout Layout, its ports (LayoutPort: position, outward direction, width, layer) and a process stack made into an em_fdtd_3d ...
 - `layout_import.py`: Model geometry of an imported fab Layout (io.fab_import; CPU, host numpy): every plane layer's region as polygon objects (an outer loop with holes: a difference of polygons) painted by one material per layer, z-extruded over the layer's ...
 - `layout_lines.py`: Line parameters straight from a chip layout: a vertical cut through a layout and its process stack as a 2D cross-section model, the metal in it as terminals and grounds of electric_currents_ac with a line_parameters feature
