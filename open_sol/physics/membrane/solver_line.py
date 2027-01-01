@@ -529,17 +529,17 @@ class MembraneLinePhysics(MembraneBase):
             return
         system.film_loss = lambda dofs, ids: self._line_loss_form(dofs, ids, coefficients, coefficients.bending_loss)
 
-    def _film_loss_form(self, system, coefficients, loss, layers=True):
-        return self._line_loss_form(system.dofs, system.global_ids, coefficients, loss, layers)
+    def _film_loss_form(self, system, coefficients, loss, layers=True, stored=False):
+        return self._line_loss_form(system.dofs, system.global_ids, coefficients, loss, layers, stored)
 
-    def _line_loss_form(self, dofs, global_ids, coefficients, loss, layers=True):
+    def _line_loss_form(self, dofs, global_ids, coefficients, loss, layers=True, stored=False):
         clamped = {0 if face == 'x_lo' else self._n_elements() for face in self._face_clamps} if layers else set()
         tension = self._end_tension(coefficients)
         if not layers:   # one value per cell: no kink
             tension = np.ones_like(tension)
         return restrict(assemble_line_bending_loss(
             dofs, coefficients.film_bending, loss, coefficients.poisson, tension, self.axial_wavenumber ** 2,
-            clamped, ~coefficients.hole, self._refuse_slack_layer), global_ids)
+            clamped, ~coefficients.hole, None if stored else self._refuse_slack_layer, stored), global_ids)
 
     def _slack_tension(self, coefficients) -> np.ndarray:
         return coefficients.tension_xx   # along y the wave is given (axial_wavenumber): T_yy < 0 shifts it, no more

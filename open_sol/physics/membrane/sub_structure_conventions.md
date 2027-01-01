@@ -22,6 +22,7 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   pulled in every direction; a 2D ribbon has T = 0 across it, its film modes are degenerate and mix, so no check or mesh
   saves it: texts send there to bending_stiffness, `_plate_advice`). A new hold, load or border that
   kinks the film must enter there, as a clamp or as a kink (`_apply_bending_loss`), else its loss is missing without a sign.
+- A new condition, load or port on an edge also joins `_free_sides`, else a typed tension there gives a false warning.
 - The tension arrays hold one value per element, at its centre. A term that integrates or samples the tension (stiffness,
   loss, cuts, seams, indicators) takes `MembraneCoefficients.tension_at` / `tension_tensor_at`; the arrays alone are for
   pictures, summaries and tests of sign. A coupling that has the stress at the P2 nodes of its elements hands it over too
@@ -32,7 +33,8 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
 - `_ready_system` judges the resting tension before every study (`_check_slack_film`): a film compressed over a
   large area is refused. A model that needs such a film sets bending_stiffness. After every solve with a bending loss
   `_judge_low_tension` and `_judge_bending` (`bending_check.py`) judge the loss itself: resonances are refused, driven
-  motion only warned about. A new eigen or driven solve path calls both.
+  motion only warned about. A new driven solve path calls both, a new eigen path `_judge_resonances`, which also warns how
+  much the bending left out would raise the frequencies (`_judge_frequencies`: the loss form with `stored=True`).
 - `lossy` means loss_factor alone (the dtype of T and of film port guides); a test for "K is complex" also asks
   `bending_lossy`, in the estimates `_complex_stiffness`.
 - A new method that adds a condition, load or port calls `_discard_system`: the next solve rebuilds. A changed
