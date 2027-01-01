@@ -96,11 +96,11 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
         parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None, timing='basic',
         timing_runs=1, history=True) -> 'Results':
     """Build + run a spec on this thread, blocking (never next to a GUI BackendWorker in one process) -> Results; spec:
-    a ModelSpec, a dict in the form of the model file, or the path of one; progress: True prints short lines, those of
-    the running study at most every 2 s (ProgressPrinter to stdout), or callable(event), which gets every event but
-    live frames (str(event) is its short line; the lines of a long build come from a helper thread, one call at a
-    time); parameters {name: expression} and backend ('auto' | 'gpu' | 'cpu': solver_defaults.backend) override the
-    model (kept in model.json); snapshots False stores only the final state
+    a ModelSpec, a dict in the form of the model file, or the path of one; progress: False or None is silent, True
+    prints short lines, those of the running study at most every 2 s (ProgressPrinter to stdout), or callable(event),
+    which gets every event but live frames (str(event) is its short line; the lines of a long build come from a helper
+    thread, one call at a time); parameters {name: expression} and backend ('auto' | 'gpu' | 'cpu':
+    solver_defaults.backend) override the model (kept in model.json); snapshots False stores only the final state
     (StudyType.final_state_settings, not kept in model.json). html True
     (<out_dir>/<name>.html) or a path: writes the web page of Results.export_html() while the run is live; an
     eigenfrequency run without a mode_shapes feature gets one (schema.with_gui_run_features, kept in model.json). With
@@ -126,6 +126,10 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
         raise ValueError(f'raise_on_failure must be None, True or False, got {raise_on_failure!r}')
     if progress is True:
         progress = ProgressPrinter()
+    elif progress is False:
+        progress = None
+    elif progress is not None and not callable(progress):
+        raise TypeError(f'progress must be True, False, None or a function called with each event, got {progress!r}')
     timing, timing_runs = checked_level(timing), checked_timing_runs(timing_runs)
     max_wall_time = None if max_wall_time is None else float(max_wall_time)
     if max_wall_time is not None and not max_wall_time > 0.0:

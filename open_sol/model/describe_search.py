@@ -774,9 +774,19 @@ def _named(index, name):
     return sorted(dict.fromkeys(same_case or found), key=lambda entry: len(entry.topic))
 
 
+_MAX_READ_TOGETHER = 3   # entries of one name shown whole
+
+
 def _name_answer(index, query, named, registry, brief):
     """(record, text) of a query that names something: the entry itself when it is one thing, else the owners."""
     topics = list(dict.fromkeys(entry.topic for entry in named))
+    if 1 < len(topics) <= _MAX_READ_TOGETHER and any(normalized(topic) == normalized(query) for topic in topics):
+        # the query is the topic of one of them, so "read one" would lead back here
+        parts = [_name_answer(index, topic, [entry for entry in named if entry.topic == topic], registry, brief)
+                 for topic in topics]
+        record = _record(query, 'entry', '', len(named), [hit for part, _ in parts for hit in part['hits']])
+        record['entry'] = [part['entry'] for part, _ in parts]
+        return record, '\n'.join(text.rstrip('\n') + '\n' for _, text in parts)
     if len(topics) > 1:
         labelled = [entry for entry in index.by_label.get(normalized(query), ()) if entry not in named]
         groups = _groups(named + labelled)

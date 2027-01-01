@@ -57,7 +57,7 @@ def _electrode_current(_, currents, species):
 def _create_velocity(ctx, coupling_spec, values, every):
     return CouplingTerm(coupling_spec.source, 'u_x', coupling_spec.target, _VELOCITY_SLOT,
                         FluidVelocity(coupling_spec.name, 2), every=every, name=coupling_spec.name,
-                        also_reads=((coupling_spec.source, 'u_y'),))
+                        also_reads=((coupling_spec.source, 'u_y'),), initial_transfer=True)
 
 
 def _create_solved(slot, transform):

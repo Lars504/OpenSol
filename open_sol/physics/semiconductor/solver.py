@@ -1087,6 +1087,38 @@ class DriftDiffusionPhysics(PhysicsSolver):
         waveforms += [waveform for _, waveform in self._generation_waveforms]
         return tuple(point for waveform in waveforms for point in waveform.breakpoints())
 
+    def solve_start(self, t) -> None:
+        """transient: the stationary state at t, from which the integrator starts."""
+        if not self.transient or (self.integrator is not None and self.n_solves):
+            return
+        system, t_start = self.system, float(t)
+        if not self._finalized:
+            self.finalize()
+        if len(self._heat_readers) > 1:
+            raise RuntimeError(f"drift_diffusion '{self.name}': the heat of a transient goes to one "
+                               'semiconductor_heat_dissipation coupling (each transfer takes the energy since the '
+                               'last one)')
+        self.integrator = None
+        self._forget_ramp()
+        if system.circuit_drive is not None:
+            system.circuit_drive.time = float(t_start)   # the sources' values there, as the waveforms
+        self._apply_waveforms(t_start)
+        self.time = t_start
+        self._solve()
+        self._prepare_transient_inputs()
+        self.integrator = TransientIntegrator(
+            system, self._transient_inputs, self.time_scheme, self.time_tolerance, self.absolute_density,
+            self.initial_time_step, self.time_step, self._transient_breakpoints())
+        self.integrator.on_step = self._after_transient_step
+        if self.temperature_laws:
+            self.integrator.before_stage = self._apply_ramp
+            if system.site_temperature is not None:
+                system.held_scale = system.scale
+        self._temperature_time = self._heat_start = self._heat_time = t_start
+        self._heat_energy = self._heat_power = None
+        self.integrator.start(t_start)
+        self._start_recorded = False
+
     def _advance_transient(self, t_start, t_end) -> None:
         """One runner step of the transient: the stationary state at t_start on the first call (or after
         reset_records); after an input change outside the waveforms (materials, the coupled generation, a feature
@@ -1094,33 +1126,11 @@ class DriftDiffusionPhysics(PhysicsSolver):
         TransientIntegrator.advance(t_end) and the outputs."""
         system = self.system
         if self.integrator is None or self.n_solves == 0:
-            if not self._finalized:
-                self.finalize()
-            if len(self._heat_readers) > 1:
-                raise RuntimeError(f"drift_diffusion '{self.name}': the heat of a transient goes to one "
-                                   'semiconductor_heat_dissipation coupling (each transfer takes the energy since the '
-                                   'last one)')
-            self.integrator = None
-            self._forget_ramp()
-            if system.circuit_drive is not None:
-                system.circuit_drive.time = float(t_start)   # the sources' values there, as the waveforms
-            self._apply_waveforms(t_start)
-            self.time = t_start
-            self._solve()
-            self._prepare_transient_inputs()
-            self.integrator = TransientIntegrator(
-                system, self._transient_inputs, self.time_scheme, self.time_tolerance, self.absolute_density,
-                self.initial_time_step, self.time_step, self._transient_breakpoints())
-            self.integrator.on_step = self._after_transient_step
-            if self.temperature_laws:
-                self.integrator.before_stage = self._apply_ramp
-                if system.site_temperature is not None:
-                    system.held_scale = system.scale
-            self._temperature_time = self._heat_start = self._heat_time = t_start
-            self._heat_energy = self._heat_power = None
-            self.integrator.start(t_start)
+            self.solve_start(t_start)
+        if not self._start_recorded:
+            self._start_recorded = True
             self._record_probes(t_start)
-        elif self._dirty:
+        if self._dirty:
             start = time.perf_counter()
             self._set_system_inputs()
             converged = system.converged_state()

@@ -49,7 +49,7 @@ def _create(ctx, coupling_spec, values, every):
         ctx.sim.physics[coupling_spec.target].set_compensated_polarization(
             values['polarization_surfaces'] == _COMPENSATED)
     group = CouplingGroup(terms, every=every, name=coupling_spec.name, after_source_step=phase)
-    group.initial_transfer = True   # runner._initial_transfers: the carriers' start state sees the stress
+    group.initial_transfer = True   # runner.start: the carriers' start state sees the stress
     return group
 
 

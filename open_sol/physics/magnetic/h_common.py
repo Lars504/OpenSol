@@ -198,6 +198,13 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
             raise ValueError(f"{self._label()}: conductor(s) {', '.join(unbound)} have drive 'circuit' but no "
                              'external_circuit feature names them')
 
+    def solve_start(self, t) -> None:
+        """The static field of magnetized magnets; else the run starts from rest."""
+        if self._start_pending:
+            if not self._built:
+                self._build()
+            self._magnet_start()
+
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """One step over [t, t + dt] in controller sub-steps (fields, probes and conductor values belong to t + dt); dt
         None / inf: only a probe sample at t (end-of-run flush)."""

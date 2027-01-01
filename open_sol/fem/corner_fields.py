@@ -141,3 +141,9 @@ def carried_load(dofs, u, offset, vector, elements, degree, axisymmetric=False, 
             load -= np.einsum('m,mq,qn->mn', power / block.weights.sum(axis=1), block.weights, block.basis)
         scatter_add(result, block.dofs, load)
     return result
+
+
+def edge_ends(vertices) -> np.ndarray:
+    """(n_edges, 2) local vertices of the edge dofs of a quadratic triangle (vertices 3) or tetrahedron (4), in the
+    order of the dofs."""
+    return np.array(LOCAL_EDGES if vertices == 4 else _MIDSIDES, dtype=np.int64)

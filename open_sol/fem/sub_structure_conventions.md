@@ -204,6 +204,10 @@ Conditions and assembly:
 - Changes for both dimensions go into `FEMDiffusionSystemCommon` / `FEMDiffusionPhysicsCommon`.
 - Only a new condition kind, Robin h, held region, loss or material re-assembles. Dirichlet and Robin-external values
   refresh the lift, Neumann values are read at every solve: a transient with fixed dt factors once.
+- Elements that store or lose but do not conduct (`IdleElements`) never enter the consistent matrices, which would ask
+  M du/dt = 0 of their rows: their storage, loss and source are diagonal shares per dof, none on a dof that a
+  conducting element holds (that dof keeps the conductor's balance exact). A caller that prices storage or reads the
+  capacity uses `storage_masses`.
 - Outer faces act on the WINDOW EDGE, not on the mesh's outer tags. The harmonic systems do the opposite.
 - A flux on an object outline is a line source that feeds both sides (tensor grids: the perimeter cells inside).
 - Axisymmetric integrals, reactions and fluxes are per radian; point sources are whole-ring totals. Physics multiply
