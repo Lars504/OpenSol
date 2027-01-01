@@ -1,6 +1,6 @@
 """Looking things up in the API reference without its exact topic name: a bare or partial name ('flux_monitor',
 'heat.convection.h'), a name spelled otherwise, or words ('vortex trap light'), ranked over names, labels, help texts,
-result columns, templates and example models; and the Python tools of the package beside them (describe_tools)."""
+result columns and example models; and the Python tools of the package beside them (describe_tools)."""
 import json
 import math
 import re
@@ -10,7 +10,7 @@ from functools import cache
 from itertools import chain
 
 from . import describe as reference_text
-from .describe_goals import EXAMPLES_DIR, goal_lines, step_text, table_blocks
+from .describe_goals import EXAMPLES_DIR, START_EXAMPLES, goal_lines, step_text, table_blocks
 from .describe_solvers import role_lines
 
 MAX_HITS = 10            # entries a search or a list of owners shows (the record's n_hits counts all)
@@ -61,12 +61,12 @@ _STOP_WORDS = frozenset('a an and are as at be between by can do does for from g
 _KIND_WEIGHTS = {'physics type': 1.25, 'feature': 1.2, 'feature of every physics type': 1.2, 'coupling type': 1.2,
                  'study type': 1.2, 'goal': 1.0, 'solver type': 1.0, 'geometry kind': 1.0,
                  'library material': 1.0, 'chapter': 1.1,
-                 'template': 0.85, 'example': 0.85, 'setting': 0.85, 'material property': 0.85, 'parameter': 0.8,
+                 'example': 0.85, 'setting': 0.85, 'material property': 0.85, 'parameter': 0.8,
                  'result column': 0.7, 'mesh setting': 1.0}
 _DEFAULT_KIND_WEIGHT = 0.8
 _NAMED_KINDS = ('physics type', 'feature', 'coupling type', 'study type', 'library material')
-_MODEL_KINDS = ('template', 'example')
-_MODEL_WORDS = frozenset(('template', 'templates', 'example', 'examples'))   # each asks for models of both kinds
+_MODEL_KINDS = ('example',)
+_MODEL_WORDS = frozenset(('example', 'examples'))   # among the words searched: only example models
 # kind -> a word its entries answer to, so that 'studies eigenfrequency' or 'physics superfluid' finds them
 _KIND_WORDS = {'physics type': 'physics', 'feature': 'feature', 'feature of every physics type': 'feature',
                'coupling type': 'coupling', 'study type': 'study'}
@@ -112,7 +112,7 @@ def _entries(reference):
     for topic, title in (('goals', 'Goals'), ('spec', 'Model spec'), ('expressions', 'Expressions'),
                          ('geometry', 'Geometry'),
                          ('materials', 'Materials'), ('mesh', 'Mesh'), ('solvers', 'Solvers'),
-                         ('templates', 'Templates'), ('results', 'Results, reports and files')):
+                         ('results', 'Results, reports and files')):
         found.append(Entry(topic, 'chapter', topic, title, reference[topic]['about']))
     _add_goals(found, reference['goals'])
     _add_model_entries(found, reference)
@@ -127,12 +127,6 @@ def _entries(reference):
         for item in reference[section].values():
             _add_type(found, item['name'], kind, item, '')
     _add_result_entries(found, reference['results'])
-    for key, item in reference['templates']['entries'].items():
-        uses = reference_text._template_uses(item['model'])
-        lines = [*reference_text._markdown(reference_text._templates_blocks(
-            {'about': f'Uses {uses}.', 'entries': {key: item}})).split('\n')[2:-1]]
-        found.append(Entry(f'templates.{key}', 'template', key, item['label'], f"{item['description']} Uses {uses}.",
-                           lines=lines, data=item))
     _add_examples(found)
     return found
 
@@ -326,7 +320,7 @@ def _add_examples(found):
         model = json.loads(path.read_text(encoding='utf-8'))
         topic = '/'.join(('examples', *folders, path.name))
         title, text = (_ascii(model.get(key) or '') for key in ('title', 'description'))
-        uses = reference_text._template_uses({'study': {'type': 'time_dependent'}, **model})
+        uses = reference_text._model_uses({'study': {'type': 'time_dependent'}, **model})
         lines = [f'### Example `{topic}` - {title}', '', *text.split('\n'), '', f'Uses {uses}.', '',
                  f'Copy the file and change the copy; python -m open_sol show {topic} prints its outline.']
         found.append(Entry(topic, 'example', path.stem, title, f'{text} Uses {uses}.', ' '.join(folders), lines,
@@ -487,7 +481,7 @@ def _look_up_model(query, registry, brief=False, index=None, search=False):
     names}) or 'search' (words), 'note', 'n_hits', 'hits': [{'topic', 'also' (topics of the same name and label),
     'kind', 'label', 'text' (the sentence that matches)}], 'entry'}, and its markdown text; brief: as describe's;
     index: a ready _Index of the registry's entries; search: names are words to search for too. A word of _MODEL_WORDS
-    among the words is not looked for: it asks for the templates and example files that have the others.
+    among the words is not looked for: it asks for the example files that have the others.
     UnknownTopicError (with the record, 'answer' 'unknown', hits = the closest) when a name or word is not found."""
     words = [word for word in re.split(r'[\s,;]+', query.strip().strip('?')) if word]
     if len(words) == 1 and words[0].startswith('selftests.') and not search:
@@ -586,7 +580,7 @@ def _tools_block(head, shown):
 
 
 _SECTIONS = {'goals', 'spec', 'expressions', 'geometry', 'materials', 'mesh', 'solvers', 'shared_features',
-             'physics_types', 'coupling_types', 'study_types', 'templates', 'results'}
+             'physics_types', 'coupling_types', 'study_types', 'results'}
 _READ_MORE = 'Read one: python -m open_sol describe <topic>; fewer hits: add words, e.g. a physics type.'
 
 
@@ -598,7 +592,7 @@ def _named_words(index, words, registry):
     words = list(dict.fromkeys(words))
     if len(words) < 2 or not all(word in topics or _is_name(word) and _named(index, word) for word in words):
         return False, ''
-    chapters = {*reference_text._LEADING_TOPICS, *reference_text._TRAILING_TOPICS, reference_text._SELFTESTS_TOPIC}
+    chapters = {*reference_text._LEADING_TOPICS, 'results', reference_text._SELFTESTS_TOPIC}
     if any(map(_is_name, words)) and chapters.isdisjoint(words):
         return True, ''
     return False, f"Each word is a topic of its own too: {'; '.join(f'describe {word}' for word in words)}."
@@ -675,34 +669,34 @@ def _text_of_lines(topic, lines, heading, brief, owner=None):
 
 
 def _look_up_models(index, query, asked, registry, brief):
-    """look_up of a query that asks for models: the templates and example files with the words asked, both kinds in the
-    list; brief: all that have every word, a line each. No model with any of the words: the search of everything.
-    Without words the number of models per folder."""
+    """look_up of a query that asks for models: the example files with the words asked; brief: all that have every word,
+    a line each. No model with any of the words: the search of everything. Without words: START_EXAMPLES and the number
+    of models per folder."""
     models = [entry for entry in index.entries if entry.kind in _MODEL_KINDS]
-    notes = [] if any(entry.kind == 'example' for entry in models) else [_NO_EXAMPLES]
+    notes = [] if models else [_NO_EXAMPLES]
     if _STOP_WORDS.issuperset(' '.join(asked).lower().translate(_BLANKED).split()):
         return _models_overview(query, models, notes)
     words = ' '.join(asked)
     stems, word_notes, is_guess, all_words = _query_stems(index, asked)
-    notes += word_notes
     hits = _search(index, stems, _MODEL_KINDS)
     whole = [entry for entry, _ in hits if _has_all(entry, stems)]
+    if stems and not hits and not is_guess:   # the words are known: what else has them
+        record, text = _look_up_model(words, registry, brief, index, search=True)
+        note = ' '.join([*notes, f'No example has {all_words}; what else does:'])
+        return {**record, 'query': query, 'note': f"{note} {record['note']}".rstrip()}, f'{note}\n\n{text}'
+    notes += word_notes
     if whole:
         notes.append(f"{_counted(whole)} {'has' if len(whole) == 1 else 'have'} {all_words}.")
-    elif stems and not hits and not is_guess:   # the words are known: what else has them
-        record, text = _look_up_model(words, registry, brief, index, search=True)
-        note = f'No template or example has {all_words}; what else does:'
-        return {**record, 'query': query, 'note': f"{note} {record['note']}".rstrip()}, f'{note}\n\n{text}'
     elif stems and not is_guess:
-        notes.append(f'No template or example has {all_words}.')
+        notes.append(f'No example has {all_words}.')
         others = len(_groups([entry for entry in index.entries if _has_all(entry, stems)]))
         if others:
-            notes.append("The same without 'templates' or 'examples' searches everything: python -m open_sol describe "
+            notes.append("The same without 'examples' searches everything: python -m open_sol describe "
                          f"{words} ({others} {'hit' if others == 1 else 'hits'} with {all_words}).")
     if is_guess or not hits:
         return _refuse(index, query, words, stems, hits, notes, registry, _MODEL_KINDS)
     found = whole or [entry for entry, _ in hits]
-    shown = found if brief and whole else _of_both_kinds(found, MAX_HITS) if whole else found[:MAX_HITS]
+    shown = found if brief and whole else found[:MAX_HITS]
     sentences = dict(hits)
     listed = [_hit([entry], sentences.get(entry), stems) for entry in shown]
     record = _record(query, 'search', ' '.join(notes), len(found), listed)
@@ -710,56 +704,39 @@ def _look_up_models(index, query, asked, registry, brief):
         listed = [{**hit, 'text': ''} for hit in listed]
     which = ('The nearest' if not whole else 'All' if len(shown) == len(whole)
              else f'The best {len(shown)} of {len(whole)}')
-    rest = (f'All {len(whole)}, one line each: python -m open_sol describe templates {words} --brief; fewer: add '
+    rest = (f'All {len(whole)}, one line each: python -m open_sol describe examples {words} --brief; fewer: add '
             'words. ' if whole and len(shown) < len(whole) else '')
-    return record, _text([' '.join([f'Search for `{words}` in the templates and example files.', *notes,
-                                    f"{which}{', templates first' if whole else ''}:"])], listed,
-                         rest + _how_to_use(shown))
+    return record, _text([' '.join([f'Search for `{words}` in the example files.', *notes, f'{which}:'])], listed,
+                         rest + _USE_EXAMPLE)
 
 
 def _models_overview(query, models, notes):
-    """(record, text) of a query for models without a word to search: how many there are, the examples per folder, each
-    hit's topic a query that lists them."""
-    folders = {}
+    """(record, text) of a query for models without a word to search: START_EXAMPLES, then how many there are per
+    folder, each folder's topic a query that lists them."""
+    folders, by_topic = {}, {entry.topic: entry for entry in models}
     for entry in models:
-        if entry.kind == 'example':
-            folder = entry.topic.split('/')[1]
-            folders[folder] = folders.get(folder, 0) + 1
-    hits = [{'topic': 'templates', 'also': [], 'kind': 'chapter', 'label': f'{len(models) - sum(folders.values())} '
-             'templates', 'text': ''}]
-    hits += [{'topic': f'examples {folder}', 'also': [], 'kind': 'example folder',
-              'label': f"{count} {'file' if count == 1 else 'files'}", 'text': ''}
-             for folder, count in folders.items()]
+        folder = entry.topic.split('/')[1]
+        folders[folder] = folders.get(folder, 0) + 1
+    start = [_hit([by_topic[topic]]) for name in START_EXAMPLES if (topic := f'examples/{name}.json') in by_topic]
+    listed = [{'topic': f'examples {folder}', 'also': [], 'kind': 'example folder',
+               'label': f"{count} {'file' if count == 1 else 'files'}", 'text': ''}
+              for folder, count in folders.items()]
     notes = [f'{_counted(models)} to start from.', *notes]
-    return (_record(query, 'search', ' '.join(notes), len(models), hits),
-            _text([' '.join([*notes, _SEARCH_MODELS])], hits, _how_to_use(models)))
+    text = _text([' '.join(notes)], [], '') if not models else '\n'.join([
+        _text([' '.join([*notes, 'Start here (typical first models, solved in seconds):'])], start, _USE_EXAMPLE),
+        _text(['All by folder:'], listed, 'Search them with words, a folder name is one too: python -m open_sol '
+                                          'describe examples superfluid vortex.')])
+    return _record(query, 'search', ' '.join(notes), len(models), start + listed), text
 
 
-_NO_EXAMPLES = 'No example files here (a checkout of the repository has them in examples/): templates only.'
-_SEARCH_MODELS = ('Search both with words, a folder name is one too: python -m open_sol describe examples superfluid '
-                  'vortex. The templates, one line each: python -m open_sol describe templates --brief.')
+_NO_EXAMPLES = 'No example files here: a checkout of the repository has them in examples/.'
+_USE_EXAMPLE = ('Use an example: it is a model file, copy it and change the copy. Read one: python -m open_sol '
+                'describe <topic>.')
 
 
 def _counted(models):
-    """'3 templates and 17 examples' of model entries."""
-    counts = [(sum(entry.kind == kind for entry in models), kind) for kind in _MODEL_KINDS]
-    return ' and '.join(f"{count} {kind}{'' if count == 1 else 's'}" for count, kind in counts)
-
-
-def _of_both_kinds(models, count):
-    """The first count of the models, templates first: half of them of each kind while there are as many."""
-    templates, examples = ([entry for entry in models if entry.kind == kind] for kind in _MODEL_KINDS)
-    templates = templates[:max(count // 2, count - len(examples))]
-    return templates + examples[:count - len(templates)]
-
-
-def _how_to_use(models):
-    template = next((entry.name for entry in models if entry.kind == 'template'), None)
-    ways = [f"Use a template: python -m open_sol template {template} [FILE] writes its model file (the key is the "
-            "topic without 'templates.')."] if template else []
-    if any(entry.kind == 'example' for entry in models):
-        ways.append('Use an example: it is a model file, copy it and change the copy.')
-    return ' '.join([*ways, 'Read one: python -m open_sol describe <topic>.'])
+    """'17 examples' of model entries."""
+    return f"{len(models)} example{'' if len(models) == 1 else 's'}"
 
 
 def _has_all(entry, stems):
@@ -1050,10 +1027,7 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('flux_montor', 'unknown', 'em_fdfd_ez.flux_monitor'), ('monitor_flux', 'unknown', 'em_fdfd_ez.flux_monitor'),
     ('vortex trap light', 'search', 'superfluid_film.trap_table'), ('blackbody', 'search', 'heat.radiation.emissivity'),
     ('studies eigenfrequency', 'search', 'eigenfrequency'),
-    ('templates superfluid traceback', 'search', 'templates.superfluid_disk_3d'),   # none has both words: the nearest
-    ('templates.superfluid_disk_3d', 'entry', 'templates.superfluid_disk_3d'),
-    ('templates phononic waveguide', 'search', 'templates.solid_bloch_band_diagram'),   # the rarer word first
-    ('templates duffing', 'search', 'solid_mechanics.duffing_response'),   # in no template: what else has it
+    ('examples duffing', 'search', 'solid_mechanics.duffing_response'),   # in no example here: what else has it
     ('vortex_motion trap_table', 'topics', 'superfluid_film.trap_table'),
     ('heat superfluid_film.film', 'topics', 'heat'), ('heat fluid_flow', 'search', 'heat_fluid'),
     ('mesh triangles', 'entry', 'mesh.triangles'),
@@ -1080,7 +1054,7 @@ _CHECKED_TOOLS = (    # query, answer, tool among the first two of them
     ('kerr resonator', 'search', 'open_sol.circuit.KerrResonator'),
     ('KerResonator', 'unknown', 'open_sol.circuit.KerrResonator'),
     ('open_sol.circuit', 'tool', 'open_sol.circuit'))
-_CHECKED_MODELS = ('superfluid_silica_disk', 'superfluid_disk_resonator', 'superfluid_disk_3d')
+_CHECKED_MODELS = ('fluid/analytic_superfluid_disk_thickness', 'fluid/superfluid_vortex_count')   # of 'superfluid'
 
 
 def lookup_problems(registry) -> list:
@@ -1122,26 +1096,30 @@ def lookup_problems(registry) -> list:
 
 
 def _model_lookup_problems(registry, models) -> list:
-    """Each word for models finds the superfluid templates and, in a repository checkout, examples beside them; brief
-    lists all it counts; without words the list is of folders; the path of an example is still its name."""
+    """In a repository checkout (no example: nothing to look up): each word for models finds the superfluid examples;
+    brief lists all it counts; without words the list is START_EXAMPLES, then the folders; of two words no example has
+    together the rarer counts; the path of an example is its name."""
+    if not models:
+        return []
     index, problems = _Index(models), []
-    example = next((entry.topic for entry in models if entry.kind == 'example'), None)
-    for query in ('templates superfluid', 'Superfluid example'):
+    for query in ('examples superfluid', 'Superfluid example'):
         record, _ = look_up(query, registry, index=index)
         _, brief_text = look_up(query, registry, brief=True, index=index)
-        kinds = {hit['kind'] for hit in record['hits']}
-        if kinds != set(_MODEL_KINDS[:2 if example else 1]):
-            problems.append(f"describe {query}: shows {' and '.join(sorted(kinds))} only")
-        missed = [key for key in _CHECKED_MODELS if f'- `templates.{key}`' not in brief_text]
+        missed = [name for name in _CHECKED_MODELS if f'- `examples/{name}.json`' not in brief_text]
         if missed or brief_text.count('\n- `') != record['n_hits']:
             problems.append(f"describe {query} --brief: not the {record['n_hits']} models it counts, or without "
                             f"{', '.join(missed) or 'some'}")
     record, _ = look_up('examples', registry, index=index)
-    if record['n_hits'] != len(models) or [hit['kind'] for hit in record['hits'][:2]] != [
-            'chapter', 'example folder'][:2 if example else 1]:
-        problems.append(f"describe examples: {record['n_hits']} models of {len(models)}, or no list of folders")
-    if example and look_up(example, registry, index=index)[0]['answer'] != 'entry':
-        problems.append(f'describe {example} does not show the example')
+    topics = [hit['topic'] for hit in record['hits']]
+    if (record['n_hits'] != len(models) or topics[:len(START_EXAMPLES)]
+            != [f'examples/{name}.json' for name in START_EXAMPLES] or 'examples fluid' not in topics):
+        problems.append(f"describe examples: {record['n_hits']} models of {len(models)}, or without the first models "
+                        'or the folders')
+    best = look_up('examples phononic waveguide', registry, index=index)[0]['hits'][0]
+    if 'honon' not in best['label'] + best['topic'] + best['text']:
+        problems.append(f"describe examples phononic waveguide: first {best['topic']}, not one with the rarer word")
+    if look_up(models[0].topic, registry, index=index)[0]['answer'] != 'entry':
+        problems.append(f'describe {models[0].topic} does not show the example')
     return problems
 
 

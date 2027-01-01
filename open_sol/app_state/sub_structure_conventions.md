@@ -16,7 +16,7 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
 - Mirrored in JavaScript, change both: `canvas_draw_shapes.snap_pick` / `grid_step` (draw_tools.js),
   `results_plots.axis_tick_strings` / `tick_places` (plot.js).
 - The front-end thread (Qt GUI thread, server request threads) calls only spec / schema / expressions, numpy geometry,
-  validate, `model.estimates`, templates, io, the registry and `gpu_memory.format_bytes`. Everything that touches cupy
+  validate, `model.estimates`, io, the registry and `gpu_memory.format_bytes`. Everything that touches cupy
   or a Session goes through the worker (`call(fn)`; a cupy array in the returned value fails the task).
 
 ## Document and signals (document.py, signals.py)

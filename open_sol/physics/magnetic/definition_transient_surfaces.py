@@ -237,7 +237,7 @@ def edge_counts(context, mesh) -> tuple:
     """(interior sheet edges, one-sided edges, impedance edge x branch products, features) of the enabled surface
     features: outline edges of the built mesh, else bounding-box perimeters (domain objects) or lengths (lines) /
     dx_min; outer faces their side lengths / dx_min."""
-    from ...model.geometry import bounding_box, resolve_geometry
+    from ...model.geometry import bounding_box, domain_size, resolve_geometry
     spacing = float(getattr(mesh, 'dx_min', 0.0) or 0.0)
     features = _enabled_surfaces(context.physics_spec, SURFACE_FEATURES)
     if not (features and spacing > 0.0):
@@ -246,14 +246,14 @@ def edge_counts(context, mesh) -> tuple:
         shapes = resolve_geometry(context.spec, context.parameters, errors={})
     except (ValueError, KeyError, TypeError):   # reported by validate
         shapes = {}
-    domain = context.spec.domain
-    face_length = {'x_lo': domain.size_y, 'x_hi': domain.size_y, 'y_lo': domain.size_x, 'y_hi': domain.size_x}
+    size_x, size_y = domain_size(context.spec, context.parameters)
+    face_length = {'x_lo': size_y, 'x_hi': size_y, 'y_lo': size_x, 'y_hi': size_x}
     interior = one_sided = branches = 0.0
     for feature in features:
         inside = faces = 0.0
         for name in feature.selection:
             if name in face_length:
-                faces += float(face_length[name]) / spacing
+                faces += face_length[name] / spacing
                 continue
             outline = mesh.outline_edges.get(name)
             if outline is None and name in shapes:

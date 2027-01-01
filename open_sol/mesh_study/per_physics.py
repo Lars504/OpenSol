@@ -1,4 +1,4 @@
-"""S7.8 per-physics meshes (CPU, api.check): cells and estimated memory of every multiphysics template / example on its
+"""S7.8 per-physics meshes (CPU, api.check): cells and estimated memory of every multiphysics example on its
 shared mesh vs each physics on its own mesh rule -> tables/per_physics.csv.
 Own rules (a first guess at S7.2): EM types (family 'em') keep the model mesh; laminar_flow uniform at its smallest
 object side / N_FLUID; every other type graded, base max(size_x, size_y) / N_BASE, each of its objects (material
@@ -11,7 +11,6 @@ from ..model.geometry import domain_size, resolve_geometry
 from ..model.meshing import physics_objects, smallest_side
 from ..model.schema import get_registry
 from ..model.spec import MeshSpec, RefinementSpec
-from ..model.templates import make_template, template_entries
 from .common import EXAMPLES_DIR, api
 
 N_BASE, N_OBJECT, N_FLUID = 50.0, 4.0, 16.0   # the S7.2 auto rule took these (meshing PHYSICS_* divisors)
@@ -19,12 +18,7 @@ TABLE_FILE = 'per_physics.csv'
 
 
 def multiphysics_models():
-    """(name, spec) of every template and example file with two or more physics."""
-    registry = get_registry()
-    for entry in template_entries(registry):
-        spec = make_template(entry.key, registry)
-        if len(spec.physics) >= 2:
-            yield f'template:{entry.key}', spec
+    """(name, spec) of every example file with two or more physics."""
     for path in sorted(EXAMPLES_DIR.glob('*/*.json')):   # none outside a repository checkout
         try:
             spec = api.load(path)
@@ -32,7 +26,7 @@ def multiphysics_models():
             print(f'{path.name}: load failed ({exc})')
             continue
         if len(spec.physics) >= 2:
-            yield f'example:{path.parent.name}/{path.stem}', spec
+            yield f'{path.parent.name}/{path.stem}', spec
 
 
 def own_mesh(spec, physics_spec, physics_type, parameters):
@@ -97,7 +91,7 @@ def run(options):
                      'gpu_on_shared_mesh': shared_gpu, 'gpu_on_own_mesh': own_total_gpu, 'host_own': shared_host,
                      'rule': 'shared = coupled model as is; own = sum of single-physics estimates'})
     if not rows:
-        print('[per_physics] no multiphysics template or example found')
+        print('[per_physics] no multiphysics example found')
         return
     options.tables_dir.mkdir(parents=True, exist_ok=True)
     out_file = options.tables_dir / TABLE_FILE

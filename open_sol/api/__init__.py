@@ -1,4 +1,4 @@
-"""Headless interface for agents and scripts (no Qt): describe, template / load / save, check, run, selftest, Results,
+"""Headless interface for agents and scripts (no Qt): describe, load / save, check, run, selftest, Results,
 export_layout / import_layout (fab files), check_layout (their design rules), read_process_stack /
 write_process_stack, layout_cell_model / simulate_cell (the S matrix of a KLayout / gdsfactory cell),
 layout_lines_model (the line parameters of its interconnect), load_circuit / save_circuit / check_circuit /
@@ -15,12 +15,11 @@ looks it up."""
 from ..model.describe import describe
 from ..model.study import (BuildFailed, Built, LogEvent, Progress, StudyFailed, StudyFinished, StudyStarted, SweepStep,
                            SweepValueDone)
-from ..model.templates import template_entries
 from .app import app_page, run_app
 from .check_report import check, profile_machine
 from .design_loop import DesignLoop
-from .common import (API_REFERENCE_PATH, API_TEMPLATES_PATH, export_layout, import_layout, load,
-                     read_process_stack, save, scene_figure, template, write_process_stack)
+from .common import (API_REFERENCE_PATH, export_layout, import_layout, load, read_process_stack, save, scene_figure,
+                     write_process_stack)
 from .layout_check import check_layout
 from .layout_cells import layout_cell_model, layout_lines_model, simulate_cell
 from .photonic_circuits import (check_circuit, load_circuit, photonic_component_catalogue, run_circuit,
@@ -33,7 +32,7 @@ from .selftest_runner import (BUILTIN_SELFTESTS, EXAMPLES_DIR, SELFTEST_REPORT_F
 from .surrogates import (SurrogateSearch, fit_surrogate, load_surrogate, optimize_function, optimize_parameters,
                          save_surrogate)
 
-__all__ = ['API_REFERENCE_PATH', 'API_TEMPLATES_PATH', 'BUILTIN_SELFTESTS', 'describe', 'template', 'template_entries', 'load', 'save', 'check', 'run',
+__all__ = ['API_REFERENCE_PATH', 'BUILTIN_SELFTESTS', 'describe', 'load', 'save', 'check', 'run',
            'save_session_run', 'export_session_html', 'scene_figure', 'export_layout', 'import_layout', 'read_process_stack',
            'write_process_stack', 'check_layout', 'layout_cell_model', 'layout_lines_model', 'simulate_cell',
            'load_circuit', 'save_circuit', 'check_circuit', 'run_circuit', 'run_circuit_variation',

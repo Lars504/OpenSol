@@ -1,4 +1,4 @@
-"""Command line python -m open_sol describe | template | check | profile | run | compare | app | show | circuit |
+"""Command line python -m open_sol describe | check | profile | run | compare | app | show | circuit |
 selftest | times | mesh-study | export | import-layout | check-layout; every command leaves a file (app --list and compare
 --list only print).
 Exit codes: 0 success, 1 model errors / run not completed / selftest not passed, 2 usage errors (incl. missing files),
@@ -67,36 +67,30 @@ def _build_parser():
     describe_parser = commands.add_parser('describe', help='API reference generated from the registry: a topic, a '
                                                            'name inside one, or a search for words')
     describe_parser.add_argument('topic', nargs='*',
-                                 help="one topic, e.g. 'spec', 'em_fdtd_ez', 'em_fdtd_ez.flux_monitor', 'templates'; a "
+                                 help="one topic, e.g. 'spec', 'em_fdtd_ez', 'em_fdtd_ez.flux_monitor', 'examples'; a "
                                       "name inside the topics, e.g. 'flux_monitor' or 'heat.convection.h'; a Python "
                                       "tool for scripts, e.g. KerrResonator or open_sol.circuit; several "
                                       "names, e.g. heat superfluid_film.trap_table, to see each; or words to "
-                                      "search every text for, e.g. vortex trap light (no quotes needed); 'templates' "
-                                      "or 'examples' among the words: only templates and example models, both kinds")
+                                      "search every text for, e.g. vortex trap light (no quotes needed); 'examples' "
+                                      "among the words: only example models")
     target = describe_parser.add_mutually_exclusive_group()
     target.add_argument('--out', metavar='FILE', help='write the text to FILE (UTF-8, LF line ends)')
     target.add_argument('--update-reference', action='store_true',
-                        help=f'write the full text into {api.API_REFERENCE_PATH.name} and '
-                             f'{api.API_TEMPLATES_PATH.name} in the package folder (local copies, not in git) and, '
+                        help=f'write the full text into {api.API_REFERENCE_PATH.name} in the package '
+                             'folder (a local copy, not in git) and, '
                              f'in a repository checkout, {STRUCTURE_INDEX_PATH.name}')
     target.add_argument('--update-index', action='store_true',
                         help=f'rewrite only {STRUCTURE_INDEX_PATH.name}, the module index of a repository checkout')
     length = describe_parser.add_mutually_exclusive_group()
     length.add_argument('--brief', action='store_true',
                         help='a short view: one line per part of the topic (no topic: one line per topic; a search for '
-                             f'templates or examples: every hit). A text over {SHORT_VIEW_CHARS // 1000} kB comes so '
+                             f'examples: every hit). A text over {SHORT_VIEW_CHARS // 1000} kB comes so '
                              'unless --full or --out is given')
     length.add_argument('--full', action='store_true', help='the whole text, however long')
     describe_parser.add_argument('--search', action='store_true',
                                  help='search for the words even where they are topics or names')
     describe_parser.add_argument('--json', action='store_true', help='structured JSON instead of markdown text')
     describe_parser.set_defaults(handler=_describe)
-
-    template_parser = commands.add_parser('template', help='write a template model file to start from')
-    template_parser.add_argument('key', help="template key (python -m open_sol describe templates lists them)")
-    template_parser.add_argument('file', nargs='?', help='model JSON file to write (default ./<key>.json)')
-    template_parser.add_argument('--force', action='store_true', help='overwrite an existing file')
-    template_parser.set_defaults(handler=_template)
 
     check_parser = commands.add_parser('check', help='CPU-only validation, mesh and step estimate -> check.json')
     check_parser.add_argument('model', help='model JSON file')
@@ -586,8 +580,8 @@ def _offset_values(text):
 
 # ---- commands ----
 def _describe(args):
-    """describe: markdown (or --json) to stdout, to --out FILE, or into api_reference.md + api_templates.md (+
-    structure_index.md in a checkout) (--update-reference), or that index alone (--update-index). Long texts come
+    """describe: markdown (or --json) to stdout, to --out FILE, or into api_reference.md (+ structure_index.md in
+    a checkout) (--update-reference), or that index alone (--update-index). Long texts come
     short on stdout, whole with --full and in files. Nothing found: exit 2, the closest on stderr (--json: their record
     on stdout too)."""
     topic = ' '.join(args.topic) if args.topic else None
@@ -628,21 +622,6 @@ def _describe(args):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(target_text, encoding='utf-8', newline='\n')
         print(f'wrote {target}')
-    return 0
-
-
-def _template(args):
-    """template: write the template KEY as a model JSON file (an existing file only with --force)."""
-    target = Path(args.file) if args.file else Path(f'{args.key}.json')
-    if target.exists() and not args.force:
-        return _usage_error(f'{target} exists; pass --force to overwrite it or name another FILE')
-    try:
-        spec = api.template(args.key)
-    except KeyError as exc:   # unknown key: the message lists the keys
-        return _usage_error(error_message(exc))
-    target.parent.mkdir(parents=True, exist_ok=True)
-    api.save(spec, target)
-    print(f'wrote {target}')
     return 0
 
 

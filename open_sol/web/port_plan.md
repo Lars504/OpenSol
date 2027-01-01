@@ -63,7 +63,7 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 ### Menus and toolbar (main_window)
 | feature | done |
 |---|---|
-| File > New, New from template | done (agent-verified) |
+| File > New | done (agent-verified) |
 | File > Open…, Open recent (+ Clear list) | done (agent-verified) |
 | File > New window, Open in new window, Duplicate window | done (agent-verified) |
 | File > Save, Save As…, dirty mark, discard prompt | done (agent-verified) |

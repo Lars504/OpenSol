@@ -105,15 +105,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from ..app_state.defaults import DEFAULT_TEMPLATE, USER_ERRORS as EDIT_ERRORS
+from ..app_state.defaults import USER_ERRORS as EDIT_ERRORS
 from ..app_state.canvas_model import NODE_VIEWS
 from ..app_state.document import ModelDocument
 from ..app_state.examples import is_example_file
+from ..app_state.file_rules import empty_start_text
 from ..app_state.tree import select_geometry_range
 from ..core.run_times import checked_level
 from ..model.expressions import error_message
 from ..model.schema import ISSUE_LEVELS, get_registry, with_gui_run_features
-from ..model.templates import make_template
 from . import model_view
 from ..core.gpu_memory import format_bytes
 from .app_settings import AppSettings
@@ -277,13 +277,12 @@ class WebApp:
         # (MainWindow._requested_revision / _job_model_file): run_api's build issues and Save run model file
         self.job_request = (None, None)
         with self.doc_lock:
-            self.document = ModelDocument(self.registry, make_template(DEFAULT_TEMPLATE, self.registry))
+            self.document = ModelDocument(self.registry)   # web.app shows the first example
             if model_path:
                 try:
                     self.document.open(model_path)
                 except (OSError, ValueError, KeyError) as exc:
-                    message = (f'Could not open {model_path}: {error_message(exc)}\n'   # gui.app's text
-                               f'Showing the {DEFAULT_TEMPLATE} template.')
+                    message = empty_start_text(f'Could not open {model_path}: {error_message(exc)}')   # as gui.app
                     self.startup_errors.append(message)
                     sys.stderr.write(message + '\n')
             self.pump = WorkerPump(self.doc_lock, self.broadcast, self.arrays, on_memory=self._on_memory,
@@ -614,10 +613,9 @@ class WebApp:
         with self.doc_lock:
             self.document.redo()
 
-    def _cmd_new(self, template=None):
-        template = None if template is None else _text(template, 'template')
+    def _cmd_new(self):
         with self.doc_lock:
-            self.document.new_model(template)
+            self.document.new_model()
 
     def _cmd_open(self, file):
         """Open a model file; a failure is refused with Qt's text, and a file that does not exist leaves the recent
@@ -714,9 +712,6 @@ class WebApp:
         with self.doc_lock:
             self.pump.set_live_field(physics, component, int(max_pixels))
 
-    def _cmd_list_templates(self):
-        return model_view.templates(self.registry)
-
     def _cmd_list_examples(self, folder=None):
         """The GET /api/examples tree (settings_api's route, its one ExampleCatalog), for the front end's op."""
         handler = self.find_route('GET', '/api/examples')
@@ -734,7 +729,7 @@ COMMANDS = {
     'build': WebApp._cmd_build,
     'compute': WebApp._cmd_compute, 'stop': WebApp._cmd_stop, 'pause': WebApp._cmd_pause,
     'resume': WebApp._cmd_resume, 'set_live_field': WebApp._cmd_set_live_field,
-    'list_templates': WebApp._cmd_list_templates, 'list_examples': WebApp._cmd_list_examples,
+    'list_examples': WebApp._cmd_list_examples,
 }
 # add {what} -> ModelDocument method (its keyword arguments come from the command args)
 _ADDERS = {'parameter': 'add_parameter', 'geometry': 'add_geometry', 'combine_geometry': 'combine_geometry',

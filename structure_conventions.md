@@ -14,11 +14,11 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - `open_sol/simulation.py`: `Simulation`, the scripting API. `open_sol/__main__.py`: the CLI over `api/`.
 - `open_sol/api/`: headless entry points: run, check, describe, selftest, Results, apps, fab layouts, circuits.
 - The reference of every type, setting, result, file format and command is a command, not a file (CPU only, seconds):
-  `python -m open_sol describe` lists the topics, `describe WORDS` searches, `describe examples WORDS` the templates
-  and example models, `describe TOPIC` shows one topic (one over 20 kB as one line per part; `--full`: all of it),
+  `python -m open_sol describe` lists the topics, `describe WORDS` searches, `describe examples WORDS` the example
+  models, `describe TOPIC` shows one topic (one over 20 kB as one line per part; `--full`: all of it),
   `describe TOPIC.NAME` one part, `describe TOPIC TOPIC` each. It finds the Python tools for scripts too:
   `describe KerrResonator`, `describe open_sol.circuit`. To grep the whole text, `describe --update-reference` writes
-  `open_sol/api_reference.md` and `api_templates.md`: local copies outside git, current only when just written.
+  `open_sol/api_reference.md`: a local copy outside git, current only when just written.
 - `open_sol/core/`: constants (import, never redefine), grids and Domains, MaterialGrid, backends and kernel twins,
   memory, tensor-mesh diffusion, design regions, mirror planes, electrical circuits. Its sub file also for: a kernel, a
   host sync, device memory, mirror planes, polar or 3D tensor grids, run-time operations.
@@ -29,7 +29,7 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - `open_sol/coupling/`: runner, coupling protocol, source slots, all coupling types (`definitions_*.py`). Its sub file
   also for: anything one physics hands to another.
 - `open_sol/model/`: spec, schema and registry, geometry, validation, meshing, builder, Session, studies, estimates,
-  solve flow, templates, self-test machinery. Its sub file is long; also for: a study, a sweep, reads of a Session,
+  solve flow, self-test machinery. Its sub file is long; also for: a study, a sweep, reads of a Session,
   mesh options, validation rules.
 - `open_sol/materials/`: library materials, one file each.
 - `open_sol/physics/<package>/`, one per family:
@@ -82,7 +82,7 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - A new, moved or removed module or a changed first docstring sentence outdates `structure_index.md`: write it with
   `python -m open_sol describe --update-index` (in the repository root), never by hand; self-test
   structure_index_current fails while it differs. Every module starts with a docstring whose first sentence says what
-  it holds. Help texts, registry entries, templates and library values need no generated file.
+  it holds. Help texts, registry entries and library values need no generated file.
 - A gotcha that a user can meet belongs in a help text or a validation message, not in these files.
 - Texts state tolerances and settings as they are: no 'not yet run' or 'first estimate'.
 - `ruff check --select F open_sol tools_profilers examples` stays clean; a false F821 or a re-export (F401) gets a
@@ -324,7 +324,7 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - An example file has one entity (parameter, object, feature, derived value) per line, a longer one over a few lines of
   at most 120 characters: `api.save` writes this form (`model.json_text`); never json.dumps with indent.
 - At module level a selftests module imports no physics and no scipy: they go inside the checks. Definitions import
-  their cases inside the selftest loader. A module that holds templates joins `import_contracts.TEMPLATE_SOURCES`.
+  their cases inside the selftest loader.
 - Records, relative errors and skips come from `model.selftest_helpers`, never a local copy.
 - `check` gets live Results and reads only `status`, `summary()`, `field`, `snapshot_field`, `volume`, `result`,
   `sector_result` and `sweep_field`. `summary()['derived']` holds only the `derived_values` of the spec, so a scalar

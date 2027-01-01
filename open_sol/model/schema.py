@@ -1001,14 +1001,12 @@ class GoalStep:
 
 @dataclass(frozen=True)
 class Goal:
-    """A row of a GoalTable: what is wanted -> steps, text (what to read, what limits it), example models
-    and templates."""
+    """A row of a GoalTable: what is wanted -> steps, text (what to read, what limits it) and example models."""
     name: str                 # identifier: describe goals.<name>
     label: str                # what is wanted, in the words one would search for
     steps: tuple              # GoalSteps, in the order they are run
     text: str                 # names of features, settings, columns in `backticks`: model.describe_goals checks them
     examples: tuple = ()      # '<folder>/<file stem>' below examples/
-    templates: tuple = ()     # keys of register_template: models to start from
 
 
 @dataclass(frozen=True)

@@ -1,22 +1,23 @@
 """An optimisation loop of your own on a density design (api.DesignLoop): second harmonic out of a metasurface per pump
-intensity, so that the film is not damaged by the strongest hot spot. The model is the shg_metasurface_optimization
-template on a coarse mesh; its second-harmonic flux is the objective of channel sh, and the script adds a smooth
-maximum of |E|^2 in the film to channel p, as a function of the field with its derivative. The ascent is a few plain
-steps on purpose: put any optimiser in its place. Ends with a finite-difference check of the combined gradient. Runs in
-seconds."""
+intensity, so that the film is not damaged by the strongest hot spot. The model is the example
+shg_metasurface_optimization on a coarse mesh; its second-harmonic flux is the objective of channel sh, and the script
+adds a smooth maximum of |E|^2 in the film to channel p, as a function of the field with its derivative. The ascent is a
+few plain steps on purpose: put any optimiser in its place. Ends with a finite-difference check of the combined
+gradient. Runs in seconds."""
 import os
 import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))   # not after pip
+FOLDER = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(os.path.dirname(FOLDER)))   # not needed after pip install -e .
 
 from open_sol import api
 
 STEPS, STEP_SIZE = 6, 0.1      # of the ascent; largest change of a density per step
 NORM = 8                       # the p-norm of |E|^2 that stands for its maximum
 
-spec = api.template('shg_metasurface_optimization')
+spec = api.load(os.path.join(FOLDER, 'shg_metasurface_optimization.json'))
 spec.meshes[0].dx = 25e-9
 film = next(entry.params for entry in spec.geometry if entry.name == 'film')
 

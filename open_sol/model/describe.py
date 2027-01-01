@@ -1,5 +1,5 @@
-"""API reference generated from the registry, the spec dataclasses, the expression vocabulary, the material library
-and the templates: describe() gives markdown text or a JSON-able dict (CPU only, deterministic, ASCII)."""
+"""API reference generated from the registry, the spec dataclasses, the expression vocabulary and the material
+library: describe() gives markdown text or a JSON-able dict (CPU only, deterministic, ASCII)."""
 import json
 import math
 import numbers
@@ -24,7 +24,6 @@ from .app_layout import LAYOUT_HELP
 from .describe_goals import goal_problems, goals_blocks, goals_section
 from .describe_solvers import role_solver_types
 from .geometry import GEOMETRY_KINDS
-from .json_text import json_lines
 from .layout_rules import RULES as LAYOUT_RULES
 from .meshing import MAX_AXIS_CELLS, MAX_MESH_CELLS
 from .peak_search import PEAK_KINDS, PEAK_START_VALUES
@@ -34,19 +33,16 @@ from .schema import (DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS, GMSH_SIZES_TE
                      get_registry, node_label, restricted_feature_precisions)
 from .spec import _NESTED_FIELDS, OUTER_FACES, RESERVED_ENTITY_NAMES, SPEC_VERSION, MeshSpec, ModelSpec
 from .structure_index import CONVENTIONS_PATH
-from .templates import template_entries, template_model
 
 REGENERATE_COMMAND = 'python -m open_sol describe --update-reference'   # also in api's selftest messages
 _MADE_FROM = 'Made from open_sol'     # start of the line of a written copy that tells its source (same_reference)
-REFERENCE_FILE = 'api_reference.md'   # reference_files() keys = the files --update-reference writes (not in git)
-TEMPLATES_FILE = 'api_templates.md'   # the template JSON (the main file's Templates section is an index)
+REFERENCE_FILE = 'api_reference.md'   # the file --update-reference writes (not in git)
 _CONTENTS_SPLIT_LINES = 400   # a '## ' section longer than this also lists its '### ' subsections in the contents
 # MeshSpec fields of some mesh kinds only, where no visible_if of MESH_PARAMS says so (validation refuses the others)
 _MESH_FIELD_KINDS = {'outer_dx': (TENSOR_MESH, TETRAHEDRON_MESH), 'outer_ratio': (TENSOR_MESH, TETRAHEDRON_MESH),
                      'axes': (TENSOR_MESH, TETRAHEDRON_MESH), 'size_points': FREE_MESH_KINDS,
                      'boundary_layers': FREE_MESH_KINDS, 'face_sizes': (TETRAHEDRON_MESH,)}
 _LEADING_TOPICS = ('goals', 'spec', 'expressions', 'geometry', 'materials', 'mesh', 'solvers')
-_TRAILING_TOPICS = ('templates', 'results')
 SELFTEST_ABOUT = ('selftest checks the program itself, not a model of yours. To check a model: '
                   'python -m open_sol check MODEL')   # the first line of its help and output
 _SELFTESTS_TOPIC = 'selftests'   # topic only: the selftest cases (the 'results' section only points to it)
@@ -1144,15 +1140,13 @@ _RESULTS_NOTES = (
         'or lists the topics that '
         'have it; several names (describe heat superfluid_film.trap_table: every word a name, one of them with a _ or '
         'a dot) show each, --search looks for their words instead; words (describe vortex trap light, no quotes '
-        'needed) search every name, label, help text, result column, template and example model, best hits '
-        'first; what is not found exits with 2 and names the closest. template(s) or example(s) among the words '
-        '(describe examples superfluid) searches the templates and example models only, always both; --brief then '
-        'lists all that have the words; describe examples alone counts them per folder. --brief: the short view of any '
+        'needed) search every name, label, help text, result column and example model, best hits '
+        'first; what is not found exits with 2 and names the closest. example(s) among the words '
+        '(describe examples superfluid) searches the example models only; --brief then lists all that have the words; '
+        'describe examples alone names models to start from and counts all per folder. --brief: the short view of any '
         'topic, without a topic one line per topic (as describe alone); --update-reference writes the full text into '
-        f'{REFERENCE_FILE} and {TEMPLATES_FILE} in the package folder (no topic, no --json); --update-index, in a '
+        f'{REFERENCE_FILE} in the package folder (no topic, no --json); --update-index, in a '
         'repository checkout: only the module index structure_index.md, within seconds.',
-        'template KEY [FILE] [--force]: write the template KEY (see Templates) as a model JSON file, default '
-        './KEY.json; an existing file is overwritten only with --force.',
         'check MODEL.json [--out DIR] [--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--max-wall-time S] [--json]: '
         'CPU-only validation, mesh, memory and run-time estimates, time step and step count -> check.json; '
         '--max-wall-time S warns when the estimated run time exceeds S seconds.',
@@ -1333,12 +1327,11 @@ _RESULTS_NOTES = (
         'overwritten.',
     )),
     ('Exit codes', (
-        '0: success (check without errors, run completed, every selftest passed, describe / template / show done).',
+        '0: success (check without errors, run completed, every selftest passed, describe / show done).',
         '1: model errors (check), a run status other than completed, a failed or erroring selftest, an incomplete '
         'documentation table (describe), a model or option an export cannot take, a file or option a layout import '
         'cannot take.',
-        '2: usage errors: bad arguments, a missing model file, an unknown describe topic, template key or selftest '
-        'name, an existing template FILE without --force.',
+        '2: usage errors: bad arguments, a missing model file, an unknown describe topic or selftest name.',
         '3 (check, run, app): too little free memory at that moment is the only reason (summary.json memory_shortage): '
         'a later try can pass.',
     )),
@@ -1740,11 +1733,11 @@ _RESULTS_NOTES = (
         'checks with value and limit (at most five; all of them in its details).',
         'An interrupted selftest writes the cases already run (passed false, a warning says so); a failing progress '
         'callback is dropped with a warning.',
-        'Built-in cases, run first: templates_validate (every template validates without errors), '
-        'examples_validate (every examples/**/*.json of a repository checkout loads and validates without errors), '
+        'Built-in cases, run first: examples_validate (every examples/**/*.json of a repository checkout loads and '
+        'validates without errors; it fails where there is no examples folder), '
         'api_reference_current (the full reference passes its documentation checks, and describe finds a few names, '
-        f'misspelt names and words; a written copy, {REFERENCE_FILE} or {TEMPLATES_FILE}, that is out of date is '
-        'named and does not fail), '
+        f'misspelt names and words; a written copy, {REFERENCE_FILE}, that is out of date is named and does not '
+        'fail), '
         'describe_topics (describe answers every topic it lists), '
         'import_contracts (every package import keeps the layering rules of model/import_contracts.py) and '
         'structure_index_current (the repository module index equals the text generated from the module '
@@ -1953,10 +1946,10 @@ _RESULTS_NOTES = (
         "texts alone are summary()['warnings'] and summary()['errors'].",
     )),
     ('Python API (open_sol.api, re-exported by open_sol)', (
-        "describe(topic=None, as_dict=False, brief=False, search=False) -> this reference as text (templates as an "
-        "index; describe('templates') has their JSON), or as a dict; brief: a short text, None: only where the whole "
-        'is a long one (as the command does); search: names are words to search for too; template(key) -> ModelSpec; '
-        'load(path) -> ModelSpec; save(spec, path).',
+        "describe(topic=None, as_dict=False, brief=False, search=False) -> this reference as text, or as a "
+        "dict; brief: a short text, None: only where the whole "
+        'is a long one (as the command does); search: names are words to search for too; load(path) -> ModelSpec; '
+        'save(spec, path).',
         "describe of what is no topic looks it up, as the command does: a name ('flux_monitor') or words ('vortex trap "
         "light', 'examples superfluid' for models only); as_dict gives {query, answer ('entry' one thing has the name, "
         "'names' several have it, 'topics' each word names something, 'search' words), note, n_hits, hits [{topic, "
@@ -2566,10 +2559,10 @@ _RESULTS_NOTES = (
         'A derived value that runs out of GPU memory becomes NaN plus a warning.',
     )),
     ('A copy of this reference in files', (
-        f'{REGENERATE_COMMAND} writes {REFERENCE_FILE} (over 4 MB: read slices by its Contents) and {TEMPLATES_FILE} '
-        '(the model JSON of every template) into the package folder, for reading or searching without this command. '
-        'They are not in the repository and nothing reads them: after a change of the package describe is current, '
-        'the copies only when written again. Their third line names the version and commit they were made from.',
+        f'{REGENERATE_COMMAND} writes {REFERENCE_FILE} (over 4 MB: read slices by its Contents) into the package '
+        'folder, for reading or searching without this command. It is not in the repository and nothing reads it: '
+        'after a change of the package describe is current, the copy only when written again. Its third line names the '
+        'version and commit it was made from.',
     )),
 )
 
@@ -2639,12 +2632,10 @@ def topic_failures(registry=None) -> dict:
 
 
 def reference_files(registry=None, source='') -> dict:
-    """{REFERENCE_FILE: describe(), TEMPLATES_FILE: the template JSON text}: what --update-reference writes, source
-    (package_source()) in the line that tells what the copy was made from."""
+    """{REFERENCE_FILE: describe()}: what --update-reference writes, source (package_source()) in the line that tells
+    what the copy was made from."""
     registry = get_registry() if registry is None else registry
-    reference = _checked_reference(registry)
-    return {REFERENCE_FILE: _reference_file_text(reference, registry, source),
-            TEMPLATES_FILE: _templates_file_text(reference, source)}
+    return {REFERENCE_FILE: _reference_file_text(_checked_reference(registry), registry, source)}
 
 
 def package_source() -> str:
@@ -2672,7 +2663,7 @@ def same_reference(written, generated) -> bool:
 
 def describe_topics(registry=None) -> list:
     """Valid topics in reference order: model sections, 'mesh.<kind>', physics types, '<physics>.<feature>', coupling
-    and study types (each sorted by name), templates, results, selftests; a name shared with a physics type resolves
+    and study types (each sorted by name), results, selftests; a name shared with a physics type resolves
     to the physics."""
     registry = get_registry() if registry is None else registry
     return list(dict.fromkeys(topic for _, names in _topic_groups(registry) for topic in names))
@@ -2694,7 +2685,7 @@ def _topic_groups(registry):
         ('each coupling type name', [coupling_type.name
                                      for coupling_type in _sorted_by_name(registry.coupling_types())]),
         ('each study type name', [study_type.name for study_type in _sorted_by_name(registry.study_types())]),
-        *[(topic, [topic]) for topic in (*_TRAILING_TOPICS, _SELFTESTS_TOPIC)],
+        *[(topic, [topic]) for topic in ('results', _SELFTESTS_TOPIC)],
     ]
 
 
@@ -2783,7 +2774,6 @@ def _reference(registry, sections=None):
                                    for coupling_type in _sorted_by_name(registry.coupling_types())},
         'study_types': lambda: {study_type.name: _study_entry(study_type)
                                 for study_type in _sorted_by_name(registry.study_types())},
-        'templates': lambda: _templates_section(registry),
         'results': lambda: _results_section(registry, physics_types, shared_features,
                                             with_selftests=sections is None or _SELFTESTS_TOPIC in sections),
     }
@@ -2792,7 +2782,7 @@ def _reference(registry, sections=None):
 
 def _topic_sections(registry, topic) -> set:
     """Top-level reference keys (plus _SELFTESTS_TOPIC for the selftests list) a valid topic's view needs."""
-    if topic in _LEADING_TOPICS or topic == 'templates':
+    if topic in _LEADING_TOPICS:
         return {topic}
     if topic in ('results', _SELFTESTS_TOPIC):
         return {'results', _SELFTESTS_TOPIC}
@@ -2812,7 +2802,7 @@ def _topic_view(reference, topic):
     {'physics_types': {physics: {'features': {feature: ...}}}}, its result kind's keys inlined as 'result_keys');
     'selftests' as {'selftests': the results section's case list}. reference needs only the topic's _topic_sections;
     KeyError for a topic none of them holds."""
-    if topic in _LEADING_TOPICS or topic in _TRAILING_TOPICS:
+    if topic in _LEADING_TOPICS or topic == 'results':
         return {topic: reference[topic]}
     if topic == _SELFTESTS_TOPIC:
         return {_SELFTESTS_TOPIC: reference['results']['selftests']}
@@ -3436,18 +3426,6 @@ def _study_entry(study_type):
             'params': [_param_entry(param) for param in study_type.params]}
 
 
-def _templates_section(registry):
-    return {
-        'about': 'Worked examples that validate without errors (selftest templates_validate): modifying the closest '
-                 'one is the most reliable way to write a valid model. api.template(key) returns one as a ModelSpec, '
-                 'python -m open_sol template KEY FILE writes its model file. python -m open_sol describe examples '
-                 'WORDS searches them together with the example models.',
-        'entries': {entry.key: {'key': entry.key, 'label': entry.label, 'description': entry.description,
-                                'model': _plain(template_model(entry).to_dict())}
-                    for entry in template_entries(registry)},
-    }
-
-
 def _results_section(registry, physics_types, shared_features, with_selftests=True):
     producers = {kind: [f'<any physics>.{feature.name}' for feature in shared_features if feature.result_kind == kind]
                  for kind in RESULT_KINDS}
@@ -3569,30 +3547,17 @@ def _shared_texts(reference):
 
 
 def _source_line(source):
-    return (f'{_MADE_FROM} {__version__}{source}. As a file ({REFERENCE_FILE}, {TEMPLATES_FILE}) it is a local copy, '
-            'out of date once the package changes: python -m open_sol describe is always current, '
-            f'{REGENERATE_COMMAND} writes the copies again.')
+    return (f'{_MADE_FROM} {__version__}{source}. As a file ({REFERENCE_FILE}) it is a local copy, out of '
+            'date once the package changes: python -m open_sol describe is always current, '
+            f'{REGENERATE_COMMAND} writes the copy again.')
 
 
 def _reference_file_text(reference, registry, source=''):
-    """REFERENCE_FILE text: header, Contents, Shared help texts and the body with the templates as an index."""
+    """REFERENCE_FILE text: header, Contents, Shared help texts and the body."""
     shared = _shared_texts(reference)
-    body = _view_blocks(reference, shared, template_index=True)
+    body = _view_blocks(reference, shared)
     header = _header_blocks(_topic_groups(registry), source)
-    return _markdown(header + _contents_blocks(REFERENCE_FILE, header, body, bool(shared)) + body)
-
-
-def _templates_file_text(reference, source=''):
-    """TEMPLATES_FILE text: its own header and Contents, then the 'templates' topic text (the JSON per template)."""
-    header = [
-        ['# open_sol templates'],
-        [_source_line(source)],
-        [f"Generated by describe() from the templates (the body below is describe('templates')). Types, settings and "
-         f'help texts are in {REFERENCE_FILE}, whose Templates section lists every template with the physics, feature, '
-         'coupling, solver and study types it uses.'],
-    ]
-    body = _view_blocks({'templates': reference['templates']})
-    return _markdown(header + _contents_blocks(TEMPLATES_FILE, header, body) + body)
+    return _markdown(header + _contents_blocks(header, body, bool(shared)) + body)
 
 
 def _header_blocks(topic_groups, source=''):
@@ -3600,15 +3565,15 @@ def _header_blocks(topic_groups, source=''):
     return [
         ['# open_sol API reference'],
         [_source_line(source)],
-        ['Generated by describe() from the registry, the model spec, the expression vocabulary, the material '
-         'library and the templates.'],
-        ['Workflow: write the closest template (Templates) to a model JSON file with python -m open_sol template KEY '
-         'model.json, edit it, run python -m open_sol check model.json (check.json), then python -m open_sol run '
+        ['Generated by describe() from the registry, the model spec, the expression vocabulary and the material '
+         'library.'],
+        ['Workflow: copy the closest example, a model JSON file of examples/<physics area>/ beside the package (python '
+         '-m open_sol describe examples WORDS finds it, describe examples lists some to start from, examples/README.md '
+         'all of them; many have an analytic reference) to model.json, edit it, run python -m open_sol check '
+         'model.json (check.json), then python -m open_sol run '
          'model.json --figures (summary.json, log.txt, figures/) or --html (a self-contained interactive web page: '
          'animated vibration modes or the first stored field); --set NAME=EXPR changes a parameter for one check / '
          'run. Units are SI unless a unit says otherwise; every wavelength is a vacuum wavelength.'],
-        ['More worked model files, many with an analytic reference, are in examples/<physics area>/*.json beside the '
-         'package (examples/README.md; not part of this reference).'],
         [f'Topics (describe(topic) or python -m open_sol describe <topic>): {rules}. Any other '
          'name or words are looked up: describe flux_monitor, describe heat.convection.h, describe vortex trap light; '
          f'--brief gives a short view, which the command also prints of a text over {SHORT_VIEW_CHARS // 1000} kB '
@@ -3616,9 +3581,9 @@ def _header_blocks(topic_groups, source=''):
     ]
 
 
-def _contents_blocks(file_name, header, body, has_shared_texts=False):
+def _contents_blocks(header, body, has_shared_texts):
     """'## Contents': file line range of every '## ' section of header + contents + body (and of the '### '
-    subsections of sections over _CONTENTS_SPLIT_LINES lines), for offset / limit reads of file_name."""
+    subsections of sections over _CONTENTS_SPLIT_LINES lines), for offset / limit reads of REFERENCE_FILE."""
     shared_rule = (' "Help: shared `<key>`" (a line, or the end of a param line) stands for the text under "#### '
                    '`<key>`" in Shared help texts (Grep it); every occurrence of a repeated long text points there.'
                    if has_shared_texts else '')
@@ -3637,7 +3602,7 @@ def _contents_blocks(file_name, header, body, has_shared_texts=False):
 
     def contents(line_offset):
         return [['## Contents'],
-                [f"Line ranges in {file_name} (Read with offset / limit; Grep '^## ' lists the same headings). "
+                [f"Line ranges in {REFERENCE_FILE} (Read with offset / limit; Grep '^## ' lists the same headings). "
                  f'Sections over {_CONTENTS_SPLIT_LINES} lines also list their subsections.{shared_rule}'],
                 [f'{indent}- lines {start + line_offset}-{end + line_offset}: {title}'
                  for indent, start, end, title in entries]]
@@ -3647,11 +3612,11 @@ def _contents_blocks(file_name, header, body, has_shared_texts=False):
     return contents(prefix_line_count + 2)
 
 
-def _view_blocks(view, shared=None, template_index=False, legend=False):
+def _view_blocks(view, shared=None, legend=False):
     """Markdown blocks of a reference view (the whole reference or one topic), sections in topic order; shared
     ({text: key}, full reference only) prints those texts once in '## Shared help texts' before the physics;
-    template_index prints one line per template instead of its JSON (REFERENCE_FILE); legend (topic views) starts a
-    view with param lines with _LEGEND_LINE (the full reference has the legend in the spec notes)."""
+    legend (topic views) starts a view with param lines with _LEGEND_LINE (the full reference has the legend in the spec
+    notes)."""
     shared = shared or {}
     blocks = []
     if legend and any(key in view for key in _PARAM_SECTIONS):
@@ -3686,8 +3651,6 @@ def _view_blocks(view, shared=None, template_index=False, legend=False):
         blocks += _coupling_blocks(entry, shared)
     for entry in view.get('study_types', {}).values():
         blocks += _study_blocks(entry, shared)
-    if 'templates' in view:
-        blocks += (_template_index_blocks if template_index else _templates_blocks)(view['templates'])
     if 'results' in view:
         blocks += _results_blocks(view['results'])
     if _SELFTESTS_TOPIC in view:
@@ -3891,25 +3854,7 @@ def _study_blocks(entry, shared):
             [f"- {'; '.join(facts)}"], _params_block('Params (StudySpec.settings):', entry['params'], shared)]
 
 
-def _templates_blocks(section):
-    blocks = [['## Templates'], [section['about']]]
-    for entry in section['entries'].values():
-        blocks += [[f"### `{entry['key']}` - {entry['label']}"], _paragraph(entry['description']),
-                   ['```json', *json_lines(entry['model']), '```']]
-    return blocks
-
-
-def _template_index_blocks(section):
-    """REFERENCE_FILE's Templates: one line per template (key, label, description, the types it uses)."""
-    return [['## Templates'], [section['about']],
-            ['Their model JSON: python -m open_sol template KEY FILE writes the file of one, describe templates.KEY '
-             'prints it (all of them: describe templates --full). One line per template: key - label: description, '
-             'then the physics types it uses (their feature types in parentheses), couplings, solver types and study.'],
-            [f"- `{entry['key']}` - {entry['label']}: {entry['description']} Uses {_template_uses(entry['model'])}."
-             for entry in section['entries'].values()] or ['none']]
-
-
-def _template_uses(model):
+def _model_uses(model):
     """'physics a (x, y), b; couplings c; solvers s; study t' of a plain model dict: each physics type with its
     feature types in parentheses (empty groups left out)."""
     features = {}   # physics type -> its feature types, first use order

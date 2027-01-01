@@ -9,14 +9,14 @@ import traceback
 from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 
-from ..app_state.defaults import DEFAULT_TEMPLATE
-from ..app_state.file_rules import copy_failed_text, copy_opened_text, copy_path_problem
+from ..app_state.examples import open_start_example
+from ..app_state.file_rules import copy_failed_text, copy_opened_text, copy_path_problem, empty_start_text
 from ..model.expressions import error_message
 from ..model.schema import get_registry
-from ..model.templates import make_template
 from .document import ModelDocument
 from ..app_state.defaults import SETTINGS_APPLICATION, SETTINGS_FOLDER, SETTINGS_ORGANIZATION
 from ..core.local_data import local_data_folder
+from .helpers import recent_files
 from .main_window import MainWindow
 from .worker_bridge import WorkerBridge
 
@@ -122,8 +122,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog='python -m open_sol.gui',
                                      description='open_sol model editor and GPU solver')
     parser.add_argument('model', nargs='?', default=None,
-                        help=f'model file (.json) to open; default: the last opened model (File > Open recent), else '
-                             f'the {DEFAULT_TEMPLATE} template')
+                        help='model file (.json) to open; default: the last opened model (File > Open recent), else '
+                             'the first example')
     # internal, from MainWindow.launch_window: Duplicate in new window's copy (read as untitled, then deleted) and its
     # display name; --cascade = started by another window
     parser.add_argument('--copy', default=None, help=argparse.SUPPRESS)
@@ -161,15 +161,16 @@ def main(argv=None) -> int:
     try:
         if arguments.app is not None:
             return _app_form(app, relay, arguments.app)
-        document = ModelDocument(registry, make_template(DEFAULT_TEMPLATE))
+        document = ModelDocument(registry)
         open_error = None
         copy_status = None
+        # New window (--cascade) never reopens the last model: two windows would save over one file
+        reopen = arguments.copy is None and not arguments.model and not arguments.cascade and bool(recent_files())
         if arguments.copy is not None:
             try:
                 document.new_from_file(arguments.copy, source_folder=arguments.copy_folder)
             except (OSError, ValueError, KeyError) as exc:   # the copy is kept for a look at what failed
-                open_error = copy_failed_text(arguments.copy_name, arguments.copy, error_message(exc),
-                                              DEFAULT_TEMPLATE)
+                open_error = copy_failed_text(arguments.copy_name, arguments.copy, error_message(exc))
             else:
                 os.remove(arguments.copy)
                 copy_status = copy_opened_text(arguments.copy_name)
@@ -177,8 +178,11 @@ def main(argv=None) -> int:
             try:
                 document.open(arguments.model)
             except (OSError, ValueError, KeyError) as exc:
-                open_error = (f'Could not open {arguments.model}: {error_message(exc)}\n'
-                              f'Showing the {DEFAULT_TEMPLATE} template.')
+                open_error = empty_start_text(f'Could not open {arguments.model}: {error_message(exc)}')
+        elif not reopen:
+            example_error = open_start_example(document)
+            if example_error:
+                open_error = empty_start_text(example_error)
         bridge = WorkerBridge()
         try:
             window = MainWindow(document, bridge, registry)
@@ -191,8 +195,8 @@ def main(argv=None) -> int:
             if open_error is not None:
                 window.log_message('error', open_error)
                 QtWidgets.QMessageBox.warning(window, 'Open failed', open_error)
-            elif arguments.copy is None and not arguments.model and not arguments.cascade:
-                window.open_last_model()     # New window (--cascade) starts from the template
+            elif reopen:
+                window.open_last_model()
             return app.exec()
         finally:
             bridge.shutdown()

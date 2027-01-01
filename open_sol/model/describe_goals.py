@@ -9,24 +9,29 @@ from itertools import chain
 from pathlib import Path
 
 from .schema import FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, STATIONARY_STUDY
-from .templates import template_entries, template_model
 
 ABOUT = ('What to combine for a goal: physics type, study and features, then what to read. describe goals.<name> shows '
          'one goal, describe <physics>.<feature> a feature. Not every goal has a table: describe WORDS searches all.')
 EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'   # repository checkout only (examples/README.md)
+# Typical first models across the modules, short and solved in seconds: the 'Start here' group of the Examples menus and
+# of describe examples. A first start and New window of the GUIs show the first one. examples_validate checks the names.
+START_EXAMPLES = (
+    'em/dielectric_scattering', 'em/silicon_strip_modes_benchmark', 'em/pec_waveguide_te10_ports_3d',
+    'potential/coax_capacitor_electrostatics', 'magnetic/coil_over_plate_3d', 'semiconductor/pn_junction_depletion',
+    'heat/cooling_fin', 'mechanics/kirsch_plate_hole', 'fluid/poiseuille_channel_pressure',
+    'fluid/analytic_superfluid_disk_thickness', 'multiphysics/analytic_thermo_optic_phase_shifter')
 _QUOTED, _NAME = re.compile(r'`([^`]*)`'), re.compile(r'[A-Za-z_]\w*')
 
 
 def goals_section(registry) -> dict:
     """{'about', 'tables': {name: {'name', 'label', 'about', 'subjects', 'goals': {name: {'name', 'label', 'steps':
-    [{'physics', 'studies', 'parts'}], 'text', 'examples', 'templates'}}}}} of the registered GoalTables."""
+    [{'physics', 'studies', 'parts'}], 'text', 'examples'}}}}} of the registered GoalTables."""
     return {'about': ABOUT, 'tables': {table.name: {
         'name': table.name, 'label': table.label, 'about': table.about, 'subjects': list(table.subjects),
         'goals': {goal.name: {'name': goal.name, 'label': goal.label, 'text': goal.text,
                               'steps': [{'physics': list(step.physics), 'studies': list(step.studies),
                                          'parts': list(step.parts)} for step in goal.steps],
-                              'examples': [f'examples/{example}.json' for example in goal.examples],
-                              'templates': list(goal.templates)}
+                              'examples': [f'examples/{example}.json' for example in goal.examples]}
                   for goal in table.goals}} for table in registry.goal_tables()}}
 
 
@@ -44,13 +49,11 @@ def table_blocks(table) -> list:
 
 
 def goal_lines(goal) -> list:
-    """'- `name` - label', then the steps, the text, the templates and the examples as sub-items."""
+    """'- `name` - label', then the steps, the text and the examples as sub-items."""
     then = ('  - ', '  - then ')
     return [f"- `{goal['name']}` - {goal['label']}",
             *(f'{then[position > 0]}{step_text(step)}' for position, step in enumerate(goal['steps'])),
             f"  - {goal['text']}",
-            *([f"  - Templates: {', '.join(f'`{key}`' for key in goal['templates'])} (python -m open_sol template KEY "
-               'FILE writes the model)'] if goal['templates'] else []),
             *([f"  - Examples: {', '.join(goal['examples'])}"] if goal['examples'] else [])]
 
 
@@ -103,14 +106,6 @@ def _goal_problems(owner, goal, registry) -> list:
             for part in parts:
                 words.update(_NAME.findall(part.description), _param_words(part.params))
     problems += _text_problems(owner, goal.text, words)
-    templates = {entry.key: entry for entry in template_entries(registry)}
-    for key in goal.templates:
-        if key not in templates:
-            problems.append(f'{owner}: no template {key!r}')
-            continue
-        model = template_model(templates[key])
-        if not _fits_a_step({item.type for item in model.physics}, model.study.type, goal):
-            problems.append(f'{owner}: the template {key!r} has the physics and study of none of its steps')
     if EXAMPLES_DIR.is_dir():
         for example in goal.examples:
             path = EXAMPLES_DIR / f'{example}.json'

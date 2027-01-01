@@ -279,10 +279,10 @@ def _validate_coupling(vctx, physics_spec, feature_spec, values):
     elif vctx.study_type not in OPTOMECHANICAL_STUDIES and not enabled(physics_spec, 'light_drive'):
         issues.append(Issue('warning', path, f'filled only by an {_STUDIES_TEXT} study (this model runs {vctx.study_type}): '
                                              'its result will be missing'))
-    if values['normalisation'] == 'point' and vctx.spec.dimensions != 3:
-        domain = vctx.spec.domain
-        if not (0.0 <= values['reference_x'] <= domain.size_x
-                and (domain.size_y is None or 0.0 <= values['reference_y'] <= domain.size_y)):
+    if values['normalisation'] == 'point' and vctx.spec.dimensions != 3 and vctx.domain_size is not None:
+        size_x, size_y = vctx.domain_size
+        if not (0.0 <= values['reference_x'] <= size_x
+                and (vctx.spec.dimensions == 1 or 0.0 <= values['reference_y'] <= size_y)):
             issues.append(Issue('error', path, 'the reference point lies outside the drawing'))
     values = {**_NOT_ON_PLANES, **values}
     if values['typed_resonance']:

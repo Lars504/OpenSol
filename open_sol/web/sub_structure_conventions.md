@@ -57,7 +57,7 @@ canvas and plot APIs in the headers of `canvas.js` and `plot.js`; the form proto
 - Record a recent file or folder outside doc_lock.
 - The theme cannot live in localStorage: every window has its own port, so its own origin.
 - Open a new tab before the request that needs it: a later `window.open` is blocked as a popup.
-- New window passes `--template`, else it would reopen the last model.
+- New window passes `--new-window`, else it would reopen the last model.
 
 ## Results (results_api, results_views, results.js)
 - Session reads are refused while the worker is busy or has no session: views fetch again on `built` / `study_finished`.

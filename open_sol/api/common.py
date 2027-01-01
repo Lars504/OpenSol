@@ -1,5 +1,5 @@
 """Shared helpers of the api package (spec coercion and overrides, host field records, DFT stacks, issue records, log
-and error texts) and its model-file entry points: template / load / save, the 3D scene_figure, export_layout /
+and error texts) and its model-file entry points: load / save, the 3D scene_figure, export_layout /
 import_layout (fab files), read_process_stack / write_process_stack."""
 import os
 import time
@@ -15,7 +15,7 @@ from ..io.fab_import import read_layout
 from ..io.model_io import load_model, save_model
 from ..io.results_io import FieldRecord, MappedFieldRecord
 from ..io.stack_io import read_stack, write_stack
-from ..model.describe import REFERENCE_FILE, TEMPLATES_FILE
+from ..model.describe import REFERENCE_FILE
 from ..model.expressions import error_message, evaluate_parameters
 from ..model.fab_layout import plane_layout, solid_layout
 from ..model.layout_import import layout_model
@@ -23,21 +23,14 @@ from ..model.process_stack import ProcessStack, mask_layers, parse_mask, process
 from ..model.scene_3d import build_scene
 from ..model.schema import get_registry, node_label
 from ..model.spec import ModelSpec, check_nested_specs
-from ..model.templates import make_template
 from ..viz.scene_figure import DEFAULT_VIEW, scene_figure as new_scene_figure
 
-# where describe --update-reference writes a copy of the reference and of the templates: not in git nor in the package,
-# so neither need exist (describe() gives the same texts)
+# where describe --update-reference writes a copy of the reference: not in git nor in the package, so it need not exist
+# (describe() gives the same text)
 API_REFERENCE_PATH = Path(__file__).resolve().parents[1] / REFERENCE_FILE
-API_TEMPLATES_PATH = API_REFERENCE_PATH.parent / TEMPLATES_FILE
 
 
 # ---- model files ----
-def template(key) -> ModelSpec:
-    """Fresh ModelSpec of a template (built-in or registered); KeyError listing the keys."""
-    return make_template(key)
-
-
 def load(path) -> ModelSpec:
     """ModelSpec of a JSON model file; ValueError naming the file for invalid content, OSError when unreadable."""
     return load_model(path)

@@ -3,7 +3,7 @@ together); model files read only for title, description, domain and physics type
 safe (the web server's request threads share one catalog). Each entry carries its space (EXAMPLE_SPACES) and its
 physics type group, the menu's two levels below the folder. Menu path and title convention: examples/README.md
 "Naming" (change both together). examples_menu_tree is the menu as JSON (the browser GUI; the Qt GUI builds the same
-tree in MainWindow._populate_examples_menu)."""
+tree in MainWindow._populate_examples_menu); above the folders stands the group of first models (START_EXAMPLES)."""
 import html
 import json
 import os
@@ -13,10 +13,9 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..model.describe_goals import EXAMPLES_DIR, START_EXAMPLES
 from ..model.expressions import error_message
 from ..model.schema import instance_spaces, type_spaces
-
-EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'   # beside the package (examples/README.md)
 
 
 def is_example_file(path) -> bool:
@@ -24,9 +23,26 @@ def is_example_file(path) -> bool:
     opens it), so Save never overwrites an example."""
     return Path(path).resolve().is_relative_to(EXAMPLES_DIR.resolve())
 
+
+def open_start_example(document) -> str:
+    """Show the model of a first start and of New window: an untitled copy of the first START_EXAMPLES. The document
+    stays as it is (empty) where the package came without the examples folder, and when the file cannot be read: then
+    the message for the user is returned, else ''."""
+    path = EXAMPLES_DIR / f'{START_EXAMPLES[0]}.json'
+    if not path.is_file():
+        return ''
+    try:
+        document.new_from_file(path)
+    except (OSError, ValueError, KeyError) as exc:
+        return f'Could not open the example {path}: {error_message(exc)}'
+    return ''
+
+
 _RUN_DIR_SUFFIX = '_out'          # CLI default run directory '<model stem>_out' (holds a model.json copy)
 MULTIPHYSICS_FOLDER = 'multiphysics'   # listed last, after a separator
 MULTIPHYSICS_LABEL = 'Multiphysics'   # an area folder's submenu of its models with several physics types
+START_LABEL = 'Start here'         # the submenu above the folders
+START_TOOLTIP = 'Typical first models of each area, short and solved in seconds.'
 AXISYMMETRIC_LABEL = 'Axisymmetric'
 SPHERICAL_LABEL = 'Spherical'
 # ExampleModel.space values, in menu order -> submenu tooltip
@@ -167,19 +183,9 @@ class ExampleCatalog:
         listed, newly_unreadable = [], []
         with self._lock:
             for path in model_files(self.directory / folder_name):
-                try:
-                    file_stat = path.stat()
-                except OSError:
-                    continue                  # removed since the listing
-                version = (file_stat.st_mtime_ns, file_stat.st_size)
-                previous = self._read.get(path)
-                if previous is not None and previous[0] == version:
-                    example = previous[1]
-                else:
-                    example, reason = self._read_header(path)
-                    if example is None:
-                        newly_unreadable.append((self._relative(path), reason))
-                self._read[path] = (version, example)
+                example, reason = self._read_cached(path)
+                if reason:
+                    newly_unreadable.append((self._relative(path), reason))
                 if example is not None:
                     listed.append(example)
         space_rank = {space: rank for rank, space in enumerate(EXAMPLE_SPACES)}
@@ -187,6 +193,30 @@ class ExampleCatalog:
                                          example.n_physics_types, example.group.casefold(), example.title.casefold(),
                                          example.relative_path))
         return listed, newly_unreadable
+
+    def start_examples(self) -> list:
+        """ExampleModels of START_EXAMPLES, in its order (the readable files that are there: examples_validate checks
+        the names, the scan of its folder names an unreadable file)."""
+        with self._lock:
+            read = [self._read_cached(self.directory / f'{name}.json', keep_failure=False)[0]
+                    for name in START_EXAMPLES]
+        return [example for example in read if example is not None]
+
+    def _read_cached(self, path, keep_failure=True):
+        """(ExampleModel or None, why the file is unreadable when that is new since the last call that kept it, else
+        ''); (None, '') for a file that is gone. Call with the lock held."""
+        try:
+            file_stat = path.stat()
+        except OSError:
+            return None, ''
+        version = (file_stat.st_mtime_ns, file_stat.st_size)
+        previous = self._read.get(path)
+        if previous is not None and previous[0] == version:
+            return previous[1], ''
+        example, reason = self._read_header(path)
+        if example is not None or keep_failure:
+            self._read[path] = (version, example)
+        return example, reason
 
     def _relative(self, path):
         return path.relative_to(self.directory).as_posix()
@@ -254,6 +284,12 @@ def _menu(label, children, tooltip=''):
     return {'kind': 'menu', 'label': label, 'tooltip': tooltip, 'children': children}
 
 
+def _example_node(example):
+    return {'kind': 'example', 'title': example.title, 'file': example.relative_path, 'path': str(example.path),
+            'summary': example.summary(),
+            'status_tip': f'Open the example {example.relative_path} as an untitled model'}
+
+
 def _example_spaces(examples):
     """A submenu per space present (EXAMPLE_SPACES order, even a single one), inside it the examples, folded into a
     submenu per physics type group when there are several (MainWindow._add_example_spaces / _add_example_groups)."""
@@ -268,10 +304,7 @@ def _example_spaces(examples):
             if several_groups and example.group != group:
                 group = example.group
                 children.append(_menu(group, []))
-            entry = {'kind': 'example', 'title': example.title, 'file': example.relative_path,
-                     'path': str(example.path), 'summary': example.summary(),
-                     'status_tip': f'Open the example {example.relative_path} as an untitled model'}
-            (children[-1]['children'] if several_groups else children).append(entry)
+            (children[-1]['children'] if several_groups else children).append(_example_node(example))
         nodes.append(_menu(space, children, tooltip))
     return nodes
 
@@ -302,13 +335,18 @@ def examples_menu_tree(catalog, folder_name=None) -> dict:
     """{'directory', 'children': menu nodes, 'unreadable': [{file, reason}] newly unreadable since the last scan}.
     Nodes: {'kind': 'menu', label, tooltip, children} / {'kind': 'example', title, file (POSIX path below examples/,
     as web.model_view.example_path takes), path, summary, status_tip} / {'kind': 'separator'} / {'kind':
-    'placeholder', label, tooltip}. folder_name: only that folder's nodes (a menu opened lazily), else every folder."""
+    'placeholder', label, tooltip}. folder_name: only that folder's nodes (a menu opened lazily), else every folder,
+    after the 'Start here' menu ('start': True; its examples stand in their folders too) and a separator."""
     if folder_name is not None:
         if folder_name not in dict(catalog.folders()):
             raise ValueError(f'{folder_name!r} is no example folder of {catalog.directory}')
         children, unreadable = example_folder_nodes(catalog, folder_name)
         return {'directory': str(catalog.directory), 'children': children, 'unreadable': unreadable}
     children, unreadable = [], []
+    first = catalog.start_examples()
+    if first:
+        children += [_menu(START_LABEL, [_example_node(example) for example in first], START_TOOLTIP) | {'start': True},
+                     {'kind': 'separator'}]
     folders = catalog.folders()
     for name, label in folders:
         if name == MULTIPHYSICS_FOLDER and children:

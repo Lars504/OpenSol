@@ -700,9 +700,9 @@ def _validate(vctx, physics_spec, feature_spec, values):
     subpixel-smoothing note."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if values['normalisation'] == 'point':
-        domain = vctx.spec.domain
-        if not (0.0 <= values['reference_x'] <= domain.size_x and 0.0 <= values['reference_y'] <= domain.size_y):
+    if values['normalisation'] == 'point' and vctx.domain_size is not None:
+        size_x, size_y = vctx.domain_size
+        if not (0.0 <= values['reference_x'] <= size_x and 0.0 <= values['reference_y'] <= size_y):
             issues.append(Issue('error', path, f"reference point ({values['reference_x']:g}, {values['reference_y']:g}) "
                                                'm lies outside the domain'))
     if values['light_source'] == LIGHT_OF_FILE:

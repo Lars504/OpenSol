@@ -1,10 +1,10 @@
 """Self-tests of the quantum_noise study (model.study_quantum_noise): without quantum features it reproduces an
 optomechanics run (same g0 table, same snapshots) and adds the analysis frequencies and the 'quantum' summary;
 validation refuses a model without optical / mechanical roles and a decreasing frequency range, and validates the
-optomechanics templates as the optomechanics study does; the cavity drive, quantum readout and feedback cooling of the
+silicon disk as the optomechanics study does; the cavity drive, quantum readout and feedback cooling of the
 disk against closed forms and a direct open_sol.quantum build; the seam's sign, frame, stability and optical-only
 paths and its squeezed-light sources (degenerate, pump-power chain, non-degenerate, Kerr) against closed forms; the
-drive / readout / feedback validation. CPU only; the template specs are built inside the cases."""
+drive / readout / feedback validation. CPU only; the specs are built inside the cases."""
 import copy
 import dataclasses
 import math
@@ -14,8 +14,6 @@ from .schema import OPTOMECHANICS_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks, no_runs, relative_difference
 from .spec import FeatureSpec, SolverDefaultsSpec
 
-_DISK_TEMPLATE = 'silicon_disk_wgm_g0'          # em_fdfd_hz + solid_mechanics, optomechanics study
-_RING_TEMPLATE = 'silicon_ring_breathing_g0'    # em_modes + solid_mechanics, optomechanics study
 _PARITY_CELL = 46e-9           # m: 50 cells across the 2.3 um quarter domain (coarse: both runs share it)
 _PARITY_MODES = 2              # n_mechanical_modes = n_optical_resonances of both runs
 _PARITY_TOLERANCE = 1e-4       # relative: two runs of the same eigen-solves (ARPACK start vectors differ)
@@ -25,9 +23,16 @@ _NO_DRIVE_TEXT = 'no enabled cavity_drive'      # the info of a quantum_noise mo
 _INTEGRAND_REFUSED = ('background', 'spare')     # sorted: the solids of _integrand_spec without an om_integrand
 
 
-def _template(key):
-    from .templates import make_template
-    return make_template(key)
+def _disk_spec():
+    """A silicon disk: em_fdfd_hz + solid_mechanics, optomechanics study."""
+    from ..physics.mechanics.selftests_optomechanics import silicon_disk_wgm_g0_spec
+    return silicon_disk_wgm_g0_spec()
+
+
+def _ring_spec():
+    """The cross-section of a silicon ring: em_modes + solid_mechanics, optomechanics study."""
+    from ..physics.mechanics.selftests_optomechanics import silicon_ring_breathing_g0_spec
+    return silicon_ring_breathing_g0_spec()
 
 
 def _with_study(spec, study_type, **settings):
@@ -39,8 +44,8 @@ def _with_study(spec, study_type, **settings):
 
 
 def _parity_specs():
-    """The silicon disk template on a coarse CPU mesh, run under optomechanics and under quantum_noise."""
-    spec = _template(_DISK_TEMPLATE)
+    """The silicon disk on a coarse CPU mesh, run under optomechanics and under quantum_noise."""
+    spec = _disk_spec()
     spec.mesh.dx = _PARITY_CELL
     spec.solver_defaults = SolverDefaultsSpec(backend='cpu')
     settings = {'n_mechanical_modes': _PARITY_MODES, 'n_optical_resonances': _PARITY_MODES}
@@ -83,7 +88,7 @@ def _issue_keys(issues, levels=('error', 'warning')) -> list:
 
 
 def _check_validation(results_by_name):
-    """quantum_noise validates the optomechanics templates with the same errors / warnings (plus the no-drive info),
+    """quantum_noise validates the optomechanics models with the same errors / warnings (plus the no-drive info),
     and refuses a model without coupling or optical quantum feature and a decreasing analysis range."""
     from .schema import get_registry
     from .validate import validate
@@ -91,8 +96,7 @@ def _check_validation(results_by_name):
     registry = get_registry()
     checks = SubChecks()
     checks.add('registered', registry.study_type(QUANTUM_NOISE_STUDY).name == QUANTUM_NOISE_STUDY)
-    for key in (_DISK_TEMPLATE, _RING_TEMPLATE):
-        spec = _template(key)
+    for key, spec in (('disk', _disk_spec()), ('ring', _ring_spec())):
         reference = validate(spec, registry)
         issues = validate(_with_study(spec, QUANTUM_NOISE_STUDY), registry)
         checks.add(f'{key}_same_issues', _issue_keys(issues) == _issue_keys(reference),
@@ -102,13 +106,13 @@ def _check_validation(results_by_name):
                    value=[issue.message for issue in issues if issue.level == 'error'])
         checks.add(f'{key}_no_drive_info', any(issue.level == 'info' and tuple(issue.path) == ('study',)
                                                and _NO_DRIVE_TEXT in issue.message for issue in issues))
-    uncoupled = _with_study(_template(_DISK_TEMPLATE), QUANTUM_NOISE_STUDY)
+    uncoupled = _with_study(_disk_spec(), QUANTUM_NOISE_STUDY)
     for physics in uncoupled.physics:
         physics.features = [feature for feature in physics.features if feature.type != 'optomechanical_coupling']
     checks.add('needs_roles', any(issue.level == 'error' and tuple(issue.path) == ('study',)
                                   and f'{QUANTUM_NOISE_STUDY} study needs' in issue.message
                                   for issue in validate(uncoupled, registry)))
-    decreasing = _with_study(_template(_DISK_TEMPLATE), QUANTUM_NOISE_STUDY, frequency_start=1e9, frequency_stop=1e6)
+    decreasing = _with_study(_disk_spec(), QUANTUM_NOISE_STUDY, frequency_start=1e9, frequency_stop=1e6)
     checks.add('decreasing_range', any(issue.level == 'error' and tuple(issue.path) == ('study',)
                                        and 'frequency_stop' in issue.message
                                        for issue in validate(decreasing, registry)))
@@ -125,7 +129,7 @@ def _integrand_spec(study_type):
     """The disk under study_type plus an uncoupled solid 'background' and a coupled solid 'spare' that solved_physics
     leaves out, each solid's om_integrand stored: only the coupled, solved 'solid' has one (mechanics renderer:
     optomechanics.integrand_refusal; default snapshots skip the others)."""
-    spec = _with_study(_template(_DISK_TEMPLATE), study_type)
+    spec = _with_study(_disk_spec(), study_type)
     solid = next(physics for physics in spec.physics if physics.name == 'solid')
     background, spare = copy.deepcopy(solid), copy.deepcopy(solid)
     background.name, spare.name = 'background', 'spare'
@@ -141,7 +145,7 @@ def _integrand_spec(study_type):
 # at Omega / 2 pi ~ 1.9 GHz). Cold damping wants the motion in the readout within 60 deg of phase; at zero detuning
 # that phase is atan(2 Omega / kappa) (resolved sidebands, kappa / 2 pi = 2e8 Hz: ~86 deg, hardly any damping)
 _DRIVE_LINEWIDTH = 5e10
-# Hz, the solid's target_frequency: the radial breathing mode (1.94 GHz on the 46 nm grid). The template's 1.6 GHz
+# Hz, the solid's target_frequency: the radial breathing mode (1.94 GHz on the 46 nm grid). The spec's own 1.6 GHz
 # lands nearest a 1.34 GHz wine-glass mode whose g0 vanishes by symmetry (standing whispering-gallery intensity)
 _BREATHING_TARGET = 1.9e9
 _DRIVE_POWER = 1e-5           # W: ~1e3 photons, weak coupling (g << kappa)
@@ -533,7 +537,7 @@ def _check_drive_validation(results_by_name):
     cold_issues = [issue for issue in issues if tuple(issue.path) == ('feature', 'solid', 'cold')]
     checks.add('feedback_empty_readout_skips_sourced', not any(issue.level == 'error' for issue in cold_issues),
                value=[issue.message for issue in cold_issues])
-    ring = _with_study(_template(_RING_TEMPLATE), QUANTUM_NOISE_STUDY)
+    ring = _with_study(_ring_spec(), QUANTUM_NOISE_STUDY)
     optical = next(physics for physics in ring.physics if physics.type == 'em_modes')
     optical.features = list(optical.features) + [
         FeatureSpec('drive', 'cavity_drive', params={'optical_mode': 1, 'external_linewidth': 1e9, 'power': 1e-5}),
@@ -547,7 +551,7 @@ QUANTUM_NOISE_SELFTEST_CASES = (
     SelfTestCase(
         name='quantum_noise_optomechanics_parity',
         label='Quantum noise study without quantum features equals optomechanics',
-        description=f'CPU: the {_DISK_TEMPLATE} template (em_fdfd_hz disk resonance + plane-strain solid, '
+        description='CPU: a silicon disk (em_fdfd_hz disk resonance + plane-strain solid, '
                     f'{_PARITY_CELL * 1e9:g} nm cells, {_PARITY_MODES} optical resonances and vibration modes) run '
                     'under the optomechanics and the quantum_noise study: the g0 table rows (frequency, effective '
                     'mass, zero-point motion, |g0|) agree within relative '
@@ -560,7 +564,7 @@ QUANTUM_NOISE_SELFTEST_CASES = (
     SelfTestCase(
         name='quantum_noise_validation',
         label='Quantum noise study validation',
-        description=f'CPU validation only: the {_DISK_TEMPLATE} and {_RING_TEMPLATE} templates under the '
+        description='CPU validation only: a silicon disk and a silicon ring (optomechanics models) under the '
                     'quantum_noise study give the same errors and warnings (level and path) as under optomechanics, '
                     'none of them an error, plus the info that no cavity_drive is enabled; the disk without its '
                     'optomechanical_coupling (no optical or mechanical role) and a frequency_stop below '
@@ -639,8 +643,8 @@ QUANTUM_NOISE_SELFTEST_CASES = (
                     'readouts and the feedback are errors, without readouts the feedback, without the bath the '
                     'coupled solid, a coupling naming optical_mode 2 against the drive\'s 1, and the port-less drive '
                     'without external_linewidth; a feedback with an empty readout beside a readout a parametric_source '
-                    f'names is valid (the other readout is the drive\'s only one); on the {_RING_TEMPLATE} template a '
-                    'ring drive whose external_linewidth differs from a loss_budget\'s is an error at the drive. error '
+                    'names is valid (the other readout is the drive\'s only one); on the ring a '
+                    'drive whose external_linewidth differs from a loss_budget\'s is an error at the drive. error '
                     '= number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_drive_validation),

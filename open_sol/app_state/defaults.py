@@ -1,9 +1,7 @@
-"""Start-up defaults and app-wide names both GUIs share: the template a new window shows when no model file is given
-(or it fails to open), the About and What's this texts, the settings store's names and the errors that are the
-user's (shown as a message, no traceback)."""
+"""Start-up defaults and app-wide names both GUIs share: the About and What's this texts, the settings store's names
+and the errors that are the user's (shown as a message, no traceback)."""
 from ..model.expressions import ExpressionError
 
-DEFAULT_TEMPLATE = 'dielectric_cylinder'   # a model.templates name
 ABOUT_TITLE = 'About open_sol'
 WHATS_THIS_TIP = "Click a control or a setting's label to read its description (Shift+F1; Esc cancels)."
 # the user settings, in core.local_data's SETTINGS_FOLDER: Qt QSettings <organisation>/<application>.ini (gui.app), the
