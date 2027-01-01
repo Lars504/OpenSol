@@ -57,7 +57,7 @@ from ...core.gpu_memory import format_bytes
 from ...core.run_log import modes_text
 from ...core.solve_method import WidestSearch
 from ...solvers.arpack_shift_invert import (LDLT_FACTORIZATIONS, ArpackShiftInvertSolver, arnoldi_basis_size,
-                                            device_arnoldi_fits)
+                                            device_arnoldi_fits, mass_sizes)
 from ...solvers.cudss_factor import is_cudss_factor
 from ...solvers.device_matrices import host_product
 from ...solvers.host_direct import is_host_direct_factor, library_solve_text
@@ -581,7 +581,9 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
             return squared_cayley
         apply_on_backend = mapped(solve)
         # several vectors in one solve (solvers/block_krylov): not the corrected solves of a mixed factor
-        apply_block = None if on_device or refine else mapped(getattr(factorization, 'solve_host_block', None))
+        solve_block = getattr(factorization, 'solve_host_block', None)   # a line-block factor has none
+        apply_block = None if on_device or refine or solve_block is None else mapped(solve_block)
+        sizes = mass_sizes(b_mass.diagonal if b_mass.matrix is None else b_mass.matrix)   # of a host search
         resonance_filter = _ResonanceFilter(operator, b_mass, energy_weights, in_window, in_region,
                                             row_scale if polish else None,
                                             on_gpu=on_device or eigen_solver.device_arnoldi,
@@ -619,7 +621,7 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
                     theta, vectors, pass_applications, converged, kept_decomposition = eigs_host(
                         apply_on_backend, n_unknowns, n_wanted, start_vector, tolerance_floor=floor,
                         default_basis=default_basis, resume=kept_decomposition, reserve_basis=reserve_basis,
-                        factor=factorization, block_matvec=apply_block)
+                        factor=factorization, block_matvec=apply_block, sizes=sizes)
                 else:
                     theta, vectors, pass_applications, converged = eigen_solver.eigs(
                         apply_on_backend, n_unknowns, n_wanted, start_vector, tolerance_floor=floor,

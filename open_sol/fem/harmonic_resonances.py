@@ -236,7 +236,7 @@ def solve_harmonic_resonances(stiffness, mass, target_frequency, n_resonances, *
     resonances in the summary ('membrane'); strain: the K whose energy tells a buckled mode (None = stiffness; a K with
     frozen frequency terms: the K without them), buckling_cause() -> text naming the compressive part."""
     from ..solvers.arpack_shift_invert import (EIGSH_SHIFT_RELATIVE_OFFSET, SINGLE_BASIS_MIN_TOLERANCE,
-                                               ArpackShiftInvertSolver, device_factor_matvec)
+                                               ArpackShiftInvertSolver, device_factor_matvec, mass_sizes)
     started = time.perf_counter()
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     target_frequency = float(target_frequency)
@@ -316,7 +316,8 @@ def solve_harmonic_resonances(stiffness, mass, target_frequency, n_resonances, *
                             and eigen_solver.tolerance >= SINGLE_BASIS_MIN_TOLERANCE)
             while True:
                 theta, vectors, _, converged = eigen_solver.eigs(host_apply, n_free, n_wanted, start_vector,
-                                                                 device_matvec=device_apply, single_basis=single_basis)
+                                                                 device_matvec=device_apply, single_basis=single_basis,
+                                                                 sizes=mass_sizes(mass, stiffness))
                 theta = np.asarray(theta, dtype=np.complex128)
                 usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
                 eigenvalues = np.full(theta.shape, np.nan, dtype=np.complex128)
@@ -531,7 +532,7 @@ def solve_damped_resonances(stiffness, damping, mass, target_frequency, n_resona
     complex symmetric (False: a Bloch-reduced Hermitian pencil, general factor). Filters, field_of and the info as
     solve_harmonic_resonances (pencil 'damped_quadratic'); a host search on 2 n complex128 rows (the Krylov basis is
     twice the linear pencil's)."""
-    from ..solvers.arpack_shift_invert import ArpackShiftInvertSolver, field_sizes, pattern_combination
+    from ..solvers.arpack_shift_invert import ArpackShiftInvertSolver, field_sizes, mass_sizes, pattern_combination
     started = time.perf_counter()
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     target_frequency = float(target_frequency)
@@ -565,23 +566,25 @@ def solve_damped_resonances(stiffness, damping, mass, target_frequency, n_resona
     eigen_seconds_before = eigen_solver.total_eigen_seconds
 
     def apply(vector):
-        upper, lower = vector[:n_free], scale * vector[n_free:]
+        upper, lower = vector[:n_free], vector[n_free:]
         mass_upper = complex_mass @ upper
         solved = factorization.solve_host(-1j * (complex_damping @ upper) + complex_mass @ lower + sigma * mass_upper)
-        return np.concatenate((solved, (sigma * solved + upper) / scale))
+        return np.concatenate((solved, sigma * solved + upper))
     random = np.random.default_rng(_START_VECTOR_SEED)
     start_vector = random.standard_normal(2 * n_free) + 1j * random.standard_normal(2 * n_free)
-    # the search measures (u, omega u / scale): halves of one size (field_sizes)
-    scale = sigma or 1.0
+    scale = sigma   # of the half omega u
     if not sigma:
-        sizes = field_sizes(apply, np.repeat((0, 1), n_free), start_vector)
-        scale = float(sizes[-1] / sizes[0])
+        halves = field_sizes(apply, np.repeat((0, 1), n_free), start_vector)
+        scale = float(halves[-1] / halves[0])
+    sizes = mass_sizes(mass, stiffness)
+    sizes = np.ones(n_free) if sizes is None else sizes
+    sizes = np.concatenate((sizes, scale * sizes))
     # the mirror roots -conj(omega) lie ~2 omega_t from the shift: the nearest Ritz values are the wanted ones
     n_wanted = min(2 * n_resonances + EXTRA_EIGENVALUES, 2 * n_free - 2)
     widenings, previous_count, warnings = 0, -1, []
     try:
         while True:
-            theta, vectors, _, converged = eigen_solver.eigs(apply, 2 * n_free, n_wanted, start_vector)
+            theta, vectors, _, converged = eigen_solver.eigs(apply, 2 * n_free, n_wanted, start_vector, sizes=sizes)
             theta = np.asarray(theta, dtype=np.complex128)
             usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
             omegas = np.full(theta.shape, np.nan, dtype=np.complex128)
