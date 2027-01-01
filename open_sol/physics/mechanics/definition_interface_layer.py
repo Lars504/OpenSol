@@ -29,12 +29,22 @@ _STRUCTURE_COUPLING = 'structure_coupling'         # the acoustics' feature
 _MODAL_ONLY = ('duffing_coefficients', 'duffing_response', 'kerr_coefficients', 'electrostatic_transducer')
 _LOCAL, _AXES_MODE = 'normal_tangential', 'axes'
 _FILM, _TYPED = 'film', 'stiffness'
+FRONTS = 'crack_fronts'   # report: the energy release rate at the ends of initial_crack (crack_fronts.py)
 
 _SPRING_RESULT = (
     "Result 'table' [feature, F_x, F_y{z}, area, u_max, energy] of the last static or time step: F the force of the "
     'springs (dynamics: and dampers) on the solid, area of the sprung surface, its largest displacement, the stored '
     'energy (planar: per m of depth or x thickness; axisymmetric: whole rings); after a frequency response the complex '
     'F per frequency.')
+
+
+_FRONTS_TEXT = (
+    'report crack_fronts: time, load_factor, x, y(, z) of the front, G_I (opening), G_II (slip in the direction the '
+    'crack runs), (3D: G_III, slip along the front,) their sum G [J/m^2] and G_to_critical per front and converged '
+    'step (3D: per mesh edge of the front); every report has front_x .., G_I .. of the front with the largest G now as '
+    'extras. '
+    "Refine at the front to a quarter of Young's modulus / layer stiffness (a warning names a mesh that is "
+    'too coarse). ')
 
 
 # ---- selections ----
@@ -262,13 +272,25 @@ _STIFFNESS_PARAMS = (
 
 
 def _report_param(choices) -> Param:
-    labels = {'summary': 'Summary', 'points': 'Along the interface', 'history': 'History (peel curve)'}
+    labels = {'summary': 'Summary', 'points': 'Along the interface', 'history': 'History (peel curve)',
+              FRONTS: 'Crack fronts (energy release rate)'}
     return Param('report', 'choice', 'summary', label='Result table', choices=choices,
                  choice_labels=tuple((name, labels[name]) for name in choices),
                  help='summary: one row; points: one row per integration point with its position, opening, slip and '
-                      'tractions' + ('; history: one row per converged increment.' if 'history' in choices else '.'),
+                      'tractions' + ('; history: one row per converged increment' if 'history' in choices else '') +
+                      '; crack_fronts: the energy release rate at every end of initial_crack inside the interface, one '
+                      'row per front and converged step.',
                  tip='What the result table lists.')
 
+
+_INITIAL_CRACK_PARAM = Param(
+    'initial_crack', 'float', None, label='Initial crack where > 0', unit='1', optional=True,
+    field_dependent=True,
+    help='Expression of x, y (z in 3D) at the middle of each interface edge / face: debonded from the start '
+         'where it is > 0 (e.g. a0 - x: up to x = a0). Empty: fully bonded. The crack ends at the nearest mesh '
+         'edge.',
+    tip='Marks the part that is already separated: the expression is above 0 there, for example a0 - x for a '
+        'crack from the left end to x = a0.')
 
 _COHESIVE_PARAMS = (
     Param('normal_strength', 'float', 30e6, label='Normal strength', unit='Pa', min=0.0, min_exclusive=True,
@@ -291,19 +313,13 @@ _COHESIVE_PARAMS = (
     Param('mixed_mode_exponent', 'float', 1.75, label='Mixed-mode exponent', unit='1', min=0.0, min_exclusive=True,
           help='eta or a of mixed_mode, fitted to mixed-mode tests. The default is a placeholder.',
           tip='Exponent of the mixed-mode law, from a fit to tests.'),
-    Param('initial_crack', 'float', None, label='Initial crack where > 0', unit='1', optional=True,
-          field_dependent=True,
-          help='Expression of x, y (z in 3D) at the middle of each interface edge / face: debonded from the start '
-               'where it is > 0 (e.g. a0 - x: up to x = a0). Empty: fully bonded. The crack ends at the nearest mesh '
-               'edge.',
-          tip='Marks the part that is already separated: the expression is above 0 there, for example a0 - x for a '
-              'crack from the left end to x = a0.'),
+    _INITIAL_CRACK_PARAM,
     Param('viscosity', 'float', 0.0, label='Viscous regularisation', unit='s', min=0.0,
           help='Relaxation time tau of the damage in a time_dependent study: tau dD_v / dt = D - D_v. 0: none. It '
                'steadies Newton through sudden failure and dissipates extra energy, so keep tau well below the loading '
                'time and check dissipated_energy / crack_area against the fracture energy.',
           tip='Small time constant that smooths sudden failure in time-dependent studies; 0 switches it off.'),
-    _report_param(('summary', 'points', 'history')),
+    _report_param(('summary', 'points', 'history', FRONTS)),
 )
 
 
@@ -338,7 +354,8 @@ def _apply_layer(ctx, solver, feature_spec, values, selection):
         opening = film_expansion(values['thickness'], values['film_expansion'], values['film_poisson_ratio'])
     facets, elements = _interface_facets(ctx, solver, feature_spec)
     return (solver.add_interface_layer(feature_spec.name, facets, elements, ('normal', _layer_stiffness(values)),
-                                       opening=opening), values['report'])
+                                       opening=opening, debonded=_initial_crack(ctx, values['initial_crack'], facets),
+                                       critical=values['critical_energy']), values['report'])
 
 
 def _cohesive_law(values) -> CohesiveLaw:
@@ -458,6 +475,25 @@ def _interface_issues(vctx, physics_spec, feature_spec, values) -> list:
     if values['specify'] == _TYPED and not (values['k_normal'] or values['k_tangential']):
         issues.append(Issue('error', path, 'k_normal and k_tangential are both 0: the bodies are not connected (leave '
                                            'a gap between them instead)'))
+    return issues + _crack_issues(vctx, path, values)
+
+
+def _crack_issues(vctx, path, values) -> list:
+    """The names of initial_crack, and what is set for a crack that is not there."""
+    crack, issues = values['initial_crack'], []
+    if crack is None:
+        wanted = [name for name, set_ in (("report 'crack_fronts'", values['report'] == FRONTS),
+                                          ('critical_energy', values.get('critical_energy') is not None)) if set_]
+        return [Issue('error', path, f"{' and '.join(wanted)}: needs initial_crack, the part of the interface that is "
+                                     'open from the start')] if wanted else []
+    if not isinstance(crack, (int, float)):
+        try:
+            unknown = sorted(compile_expression(crack).names - set(vctx.parameters) - {'x', 'y', 'z'})
+        except ExpressionError as exc:
+            unknown = [str(exc)]
+        if unknown:
+            issues.append(Issue('error', path, f"initial_crack: {', '.join(unknown)} is not known here (parameters, x, "
+                                               'y and z only)'))
     return issues
 
 
@@ -468,15 +504,6 @@ def _validate_cohesive(vctx, physics_spec, feature_spec, values):
         law = _cohesive_law(values)
     except ValueError as exc:
         return issues + [Issue('error', path, str(exc))]
-    crack = values['initial_crack']
-    if crack is not None and not isinstance(crack, (int, float)):
-        try:
-            unknown = sorted(compile_expression(crack).names - set(vctx.parameters) - {'x', 'y', 'z'})
-        except ExpressionError as exc:
-            unknown = [str(exc)]
-        if unknown:
-            issues.append(Issue('error', path, f"initial_crack: {', '.join(unknown)} is not known here (parameters, x, "
-                                               'y and z only)'))
     study = background_context(vctx, physics_spec).study_type
     if values['viscosity'] and study != TIME_DEPENDENT_STUDY:
         issues.append(Issue('info', path, f'viscosity acts in a {TIME_DEPENDENT_STUDY} study only'))
@@ -525,7 +552,14 @@ def elastic_layer_feature(grid) -> FeatureType:
                       help='Linear expansion alpha of the layer: heated by dT (the mean of the elements on both sides) '
                            'it opens freely by t alpha dT (1 + nu) / (1 - nu).',
                       tip='Thermal expansion of the layer material; heating then pushes the bodies apart.'),
-                _report_param(('summary', 'points'))),
+                _report_param(('summary', 'points', FRONTS)), _INITIAL_CRACK_PARAM,
+                Param('critical_energy', 'float', None, label='Critical energy release rate (G_c)', unit='J/m^2',
+                      optional=True, min=0.0, min_exclusive=True,
+                      help='Measured fracture energy of the bond at the mode of loading of its crack (it grows with '
+                           'the share of shear); adds G_to_critical = G / G_c at the fronts of initial_crack. The '
+                           'layer itself never breaks: a cohesive_interface does.',
+                      tip='Energy per area it takes to open the bond further. The table then shows how close the crack '
+                          'is to growing: at 1 it grows.')),
         result_kind='table', grids=(grid,),
         summary='Puts a thin glue, solder or oxide layer between two touching bodies without meshing it.',
         description='The displacement may jump across the interface of touching bodies (one doubled node per side; the '
@@ -537,7 +571,11 @@ def elastic_layer_feature(grid) -> FeatureType:
                     "object wins where they overlap. Result 'table' summary: F the force of the layer on the selected "
                     'object, area, opening_min / opening_max / slip_max, the largest normal and shear traction, the '
                     'stored energy; points: x, y(, z), opening, slip, traction_n, traction_t per integration point. No '
-                    'result while a mode is shown.',
+                    'result while a mode is shown. ' + _FRONTS_TEXT + 'G is half of traction times jump of the layer '
+                    "at the front, each part with its own components (G_I: opening only), which is the model's exact "
+                    'energy release rate. For a thin stiff layer it is that of a crack between bodies joined '
+                    'directly. The open part carries no traction; in the nonlinear solids its faces press on each '
+                    'other where they close, in the linear ones they pass through each other (warned).',
         apply=_apply_layer, result=_result, validate=_interface_issues)
 
 
@@ -559,5 +597,9 @@ def cohesive_interface_feature(grid) -> FeatureType:
                     'interface_area, crack_area (fully debonded) and damaged_area (partly), in 2D lengths in m, '
                     'dissipated_energy, stored energy, opening_max, slip_max, the largest tractions, force_n (the '
                     'normal force summed along the interface); points adds the damage; history: time, load_factor, '
-                    'force_n, crack_area, damaged_area, dissipated_energy, energy per converged increment.',
+                    'force_n, crack_area, damaged_area, dissipated_energy, energy per converged increment. ' +
+                    _FRONTS_TEXT + 'G is the energy per area the bond at the front of the initial crack has taken up, '
+                    'stored and dissipated (the J integral around its softening zone); G_to_critical = G / G_c at its '
+                    'mix of modes reaches 1 when the crack runs on from there and then stays (crack_area tells how '
+                    'far).',
         apply=_apply_cohesive, result=_result, validate=_validate_cohesive)

@@ -298,6 +298,103 @@ def _check_layers(results_by_name):
     return scaled_worst_result(errors, dict.fromkeys(errors, _LAYER_TOLERANCE), **details)
 
 
+# ---- nonlinear_solid_free_ends: generalized plane strain of a strip of two layers ('left' and 'right' half of the
+# lower one, 'top'), cooled from 450 K to 300 K through the glass transition of the lower layer, under an axial force
+# and both moments. With one Poisson ratio int stress_zz h dA = int E (eps_zz - eps_th) h dA for h = 1, x, y (the
+# in-plane stresses of a body without tractions have no resultant and no moment), so (e0, e1, e2) solves the composite
+# beam, exact on any P2 mesh. Compared: eps_zz averaged over the three parts.
+_STRIP_WIDTH, _STRIP_HEIGHTS = 4e-3, (0.5e-3, 0.25e-3)
+_STRIP_MODULI, _STRIP_NU = (10e9, 100e9), 0.3
+_STRIP_ALPHA, _STRIP_ALPHA_ABOVE, _TRANSITION = (30e-6, 5e-6), 90e-6, 400.0
+_COOLED = (450.0, 300.0)
+_END_LOADS = {'axial_force': 40.0, 'bending_moment_x': 0.02, 'bending_moment_y': -0.03}
+_STRIP_PARTS = {'left': (0.0, 0.0), 'right': (0.5 * _STRIP_WIDTH, 0.0), 'top': (0.0, _STRIP_HEIGHTS[0])}
+_FREE_END_TOLERANCE = 2e-6            # float32 material arrays and samples
+
+
+def _part_box(name) -> tuple:
+    (x, y), top = _STRIP_PARTS[name], name == 'top'
+    return x, y, x + (1.0 if top else 0.5) * _STRIP_WIDTH, y + _STRIP_HEIGHTS[top]
+
+
+def _free_end_specs():
+    boxes = {name: _part_box(name) for name in _STRIP_PARTS}
+    geometry = [_block(name, box[:2], box[2:]) for name, box in boxes.items()]
+    geometry += [_point('corner', (0.0, 0.0)), _point('other', (_STRIP_WIDTH, 0.0))]
+    features = [FeatureSpec('held', 'point_constraint', ['corner'], {'u_x': 0.0, 'u_y': 0.0}),
+                FeatureSpec('level', 'point_constraint', ['other'], {'u_y': 0.0}),
+                FeatureSpec('cooling', 'temperature_change', ['all'], {'delta_T': _COOLED[1] - _COOLED[0]}),
+                FeatureSpec('polymer', 'material_model', ['left', 'right'], {
+                    'material_model': 'linear_elastic', 'glass_transition_temperature': _TRANSITION,
+                    'expansion_above_transition': _STRIP_ALPHA_ABOVE}),
+                *(_average(f'eps_{name}', name, 'strain_zz') for name in _STRIP_PARTS)]
+    materials = [MaterialSpec(name, properties={'youngs_modulus': modulus, 'poisson_ratio': _STRIP_NU, 'alpha': alpha},
+                              selection=selection)
+                 for name, modulus, alpha, selection in zip(('polymer', 'metal'), _STRIP_MODULI, _STRIP_ALPHA,
+                                                            (['left', 'right'], ['top']))]
+    settings = {'discretization': 'quadratic', 'out_of_plane': 'generalized_plane_strain',
+                'reference_temperature': _COOLED[0], **_END_LOADS}
+    return {'strip': _spec('strip with free ends', (_STRIP_WIDTH, sum(_STRIP_HEIGHTS)), settings, features, materials,
+                           StudySpec(type=STATIONARY_STUDY), geometry)}
+
+
+def _check_free_ends(results):
+    start, end = _COOLED
+    free = (_STRIP_ALPHA_ABOVE * (_TRANSITION - start) + _STRIP_ALPHA[0] * (end - _TRANSITION),
+            _STRIP_ALPHA[1] * (end - start))
+    matrix, load = np.zeros((3, 3)), np.zeros(3)
+    centres = {}
+    for name in _STRIP_PARTS:
+        x0, y0, x1, y1 = _part_box(name)
+        top, area = name == 'top', (x1 - x0) * (y1 - y0)
+        centre = np.array([1.0, 0.5 * (x0 + x1), 0.5 * (y0 + y1)])
+        spread = np.diag([0.0, (x1 - x0) ** 2 / 12.0, (y1 - y0) ** 2 / 12.0])
+        matrix += _STRIP_MODULI[top] * area * (np.outer(centre, centre) + spread)
+        load += _STRIP_MODULI[top] * area * free[top] * centre
+        centres[name] = centre
+    load += (_END_LOADS['axial_force'], -_END_LOADS['bending_moment_y'], _END_LOADS['bending_moment_x'])
+    terms = np.linalg.solve(matrix, load)
+    expected = {name: float(centre @ terms) for name, centre in centres.items()}
+    scale = max(map(abs, expected.values()))
+    return scaled_worst_result({name: abs(_series(results['strip'], f'eps_{name}')[1][-1] - value) / scale
+                                for name, value in expected.items()},
+                               dict.fromkeys(expected, _FREE_END_TOLERANCE))
+
+
+# ---- nonlinear_solid_cycle_corners: one plane strain block (free in the plane, E, perfectly plastic) through
+# temperature_cycle without dwells, in steps that end beside every corner but the last. Uniaxial along z: the plastic
+# strain grows by alpha |T - T_last| - 2 yield / E on every ramp, so a corner that is cut off shows at once.
+_CYCLE = {'low': -200.0, 'high': 200.0, 'ramp': 900.0, 'cycles': 2}
+_CYCLE_STEPS = 7
+_CORNER_BODY = {'youngs_modulus': 10e9, 'poisson_ratio': 0.3, 'alpha': 2e-5}
+_CORNER_YIELD = 20e6
+_CORNER_TOLERANCE = 1e-6
+
+
+def _corner_specs():
+    side = 2.0 * _CELL
+    course = 'temperature_cycle(t, 0, {low}, {high}, {ramp}, 0, {cycles})'.format(**_CYCLE)
+    duration = _CYCLE['ramp'] * (0.5 + 2.0 * _CYCLE['cycles'])
+    features = [FeatureSpec('held', 'point_constraint', ['corner'], {'u_x': 0.0, 'u_y': 0.0}),
+                FeatureSpec('level', 'point_constraint', ['other'], {'u_y': 0.0}),
+                FeatureSpec('cycling', 'temperature_change', ['all'], {'delta_T': 1.0, 'time_factor': course}),
+                _average('plastic', 'all', 'equivalent_plastic_strain')]
+    settings = {'material_model': 'j2_plasticity', 'yield_stress': _CORNER_YIELD, 'time_step': duration / _CYCLE_STEPS}
+    return {'cycle': _spec('temperature cycle with corners inside the steps', (side, side), settings, features,
+                           [MaterialSpec('body', properties=dict(_CORNER_BODY), selection=['block'])],
+                           StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}),
+                           [_block('block', (0.0, 0.0), (side, side)), _point('corner', (0.0, 0.0)),
+                            _point('other', (side, 0.0))])}
+
+
+def _check_corners(results):
+    alpha, elastic = _CORNER_BODY['alpha'], _CORNER_YIELD / _CORNER_BODY['youngs_modulus']
+    whole = alpha * (_CYCLE['high'] - _CYCLE['low']) - 2.0 * elastic
+    expected = alpha * abs(_CYCLE['low']) - elastic + 2 * _CYCLE['cycles'] * whole
+    return scaled_worst_result({'plastic_strain': abs(_series(results['cycle'], 'plastic')[1][-1] / expected - 1.0)},
+                               {'plastic_strain': _CORNER_TOLERANCE})
+
+
 NONLINEAR_THERMAL_CASES = (
     SelfTestCase(
         name='nonlinear_solid_free_expansion',
@@ -327,4 +424,21 @@ NONLINEAR_THERMAL_CASES = (
                      f'relaxation, within {_LAYER_TOLERANCE:g} of their largest value (reasoned, not calibrated). '
                      'measured = error in tolerance units, tolerance 1.'),
         specs=_layer_specs, check=_check_layers),
+    SelfTestCase(
+        name='nonlinear_solid_free_ends',
+        label='Nonlinear solid: generalized plane strain of a layered strip through a glass transition',
+        description=('Two layers of one Poisson ratio cooled by 150 K, the lower one through its glass transition, '
+                     'with an axial force and two moments on the free ends: the out-of-plane strain averaged over '
+                     'three parts of the section against the composite beam, whose stretching and bending follow '
+                     f'exactly, within {_FREE_END_TOLERANCE:g} of the largest. measured = error in tolerance units, '
+                     'tolerance 1.'),
+        specs=_free_end_specs, check=_check_free_ends),
+    SelfTestCase(
+        name='nonlinear_solid_cycle_corners',
+        label='Nonlinear solid: temperature cycle with corners inside the time steps',
+        description=('A perfectly plastic block held along its depth through two temperature cycles in '
+                     f'{_CYCLE_STEPS} steps whose ends miss the corners: accumulated plastic strain against the sum '
+                     f'over the ramps, within {_CORNER_TOLERANCE:g}. measured = error in tolerance units, tolerance '
+                     '1.'),
+        specs=_corner_specs, check=_check_corners),
 )

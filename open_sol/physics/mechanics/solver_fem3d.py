@@ -2373,6 +2373,7 @@ class SolidMechanicsFEMPhysics3D(PotentialMirrors, DynamicSolid, FEMSolidCommon,
     def _record_probes(self, t, replace_same_time):
         record_fatigue(self, t)
         record_reactions(self, t)
+        self._record_crack_fronts(t, replace_same_time)
         names = {probe.field_component for probe, _, _ in self.probes}
         measured = names.intersection(STRESS_MEASURES_3D)
         self._ensure_outputs(names.union(STRESS_COMPONENTS_3D) if measured else names)

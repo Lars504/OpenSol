@@ -158,9 +158,14 @@ class KnownTractions:
         nodal = self.displacement[term.local[at]]
         jump = (nodal[:, half:] - nodal[:, :half]) * self._side_sign(term, at, sides)[:, None, None]
         tensor = _tensor(term.stiffness, sides.normals, f"{term.kind} '{term.name}'")
+        cracked = term.debonded[at]
         traction = np.einsum('kqab,kqb->kqa', tensor, sides.trace_values(self.dofs.order, jump))
         if opening is not None:
             traction = traction - float(term.stiffness[1][0]) * opening[at][..., None] * sides.normals
+        if cracked.any():   # free faces, or pressed together (nonlinear solids)
+            pressure = np.minimum(np.einsum('kqa,kqa->kq', traction, sides.normals), 0.0) if term.closes else 0.0
+            closed = np.asarray(pressure)[..., None] * sides.normals
+            traction = np.where(cracked[:, None, None], closed, traction)
         return traction
 
     def _followed_pressure(self, load, at, sides) -> np.ndarray:

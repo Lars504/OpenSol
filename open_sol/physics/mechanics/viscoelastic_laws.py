@@ -38,6 +38,7 @@ GROWTH_MODELS = ('none', 'shear', 'shear_and_bulk')
 # Williams, Landel, Ferry, J. Am. Chem. Soc. 77 (1955) 3701: "universal" constants of amorphous polymers, T_r = T_g
 UNIVERSAL_WLF = (17.44, 51.6)
 # constants of the law -> default (None: must be given where the chosen models read it)
+TRANSITION = ('glass_transition_temperature', 'expansion_above_transition')   # taken by every law (checked_transition)
 DEFAULTS = {
     'relaxation_branches': None, 'shift_model': 'none', 'shift_reference_temperature': None,
     'wlf_c1': UNIVERSAL_WLF[0], 'wlf_c2': UNIVERSAL_WLF[1], 'shift_q_over_r': None,
@@ -77,7 +78,7 @@ def checked_viscoelastic(values) -> dict:
         constants[name] = value
     _check_branches(constants)
     _check_shift(constants)
-    _check_expansion(constants)
+    constants.update(checked_transition(constants, 'viscoelastic'))
     _check_cure(constants)
     return constants
 
@@ -117,11 +118,22 @@ def _check_shift(constants) -> None:
             raise ValueError('viscoelastic: shift_q_over_r must be >= 0 K')
 
 
-def _check_expansion(constants) -> None:
-    if constants['expansion_above_transition'] is not None:
-        _need(constants, ('glass_transition_temperature',), 'expansion_above_transition')
-        if not constants['glass_transition_temperature'] > 0.0:
-            raise ValueError('viscoelastic: glass_transition_temperature must be > 0 K')
+def has_transition(values) -> bool:
+    """A second thermal expansion is set (raw, resolved or checked values)."""
+    return values.get('expansion_above_transition') not in (None, '')
+
+
+def checked_transition(values, model) -> dict:
+    """{} or the two TRANSITION constants of the thermal strain of a law `model` (transition_strain); ValueError for a
+    missing or impossible one."""
+    if not has_transition(values):
+        return {}
+    constants = {name: math.nan if values.get(name) is None else float(values[name]) for name in TRANSITION}
+    if not constants['glass_transition_temperature'] > 0.0:
+        raise ValueError(f'{model}: expansion_above_transition needs glass_transition_temperature > 0 K')
+    if not all(map(math.isfinite, constants.values())):
+        raise ValueError(f"{model}: {' and '.join(TRANSITION)} must be finite")
+    return constants
 
 
 def _check_cure(constants) -> None:
@@ -151,8 +163,7 @@ def _check_cure(constants) -> None:
 
 def follows_temperature(values) -> bool:
     """The law reads the absolute temperature with these constants (raw, resolved or checked)."""
-    return ((values.get('shift_model') or 'none') != 'none' or (values.get('cure_model') or 'none') != 'none'
-            or values.get('expansion_above_transition') not in (None, ''))
+    return (values.get('shift_model') or 'none') != 'none' or (values.get('cure_model') or 'none') != 'none'
 
 
 def start_history(constants, count) -> dict:

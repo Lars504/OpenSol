@@ -17,6 +17,7 @@ from .definition_load_path import (load_path_features, path_iterations, path_mem
                                    scales_unread)
 from .definition_material_laws import used_laws
 from .load_path import SCALE_ALL, SCALE_LOADS, SCALE_TEMPERATURE
+from .viscoelastic_laws import has_transition
 from .snap_through import STABILITY_SOLVES
 
 TEMPERATURE_FEATURE = 'temperature_change'
@@ -95,7 +96,8 @@ def solid_path_issues(vctx, physics_spec, settings_values) -> list:
                                              'without limit points. For large rotations and snap-through set '
                                              'material_model to neo_hookean'))
     if scales != SCALE_LOADS and heated:
-        factors = sorted({name for _, values, _ in laws for name in _FACTORS if values.get(name) not in (None, '')})
+        factors = sorted({name for _, values, _ in laws for name in _FACTORS if values.get(name) not in (None, '')}
+                         | {'expansion_above_transition' for _, values, _ in laws if has_transition(values)})
         if factors:
             issues.append(Issue('error', path, f"load_path_scales {scales} does not work with {', '.join(factors)}: "
                                                'the path needs the exact slope of the stress over the temperature'))

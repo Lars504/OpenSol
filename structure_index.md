@@ -8,48 +8,48 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 60-77
 - open_sol/app_state/: lines 79-132
 - open_sol/circuit/: lines 134-148
-- open_sol/core/: lines 150-240
-- open_sol/coupling/: lines 242-321
-- open_sol/fem/: lines 323-438
-- open_sol/gui/: lines 440-476
-- open_sol/io/: lines 478-487
-- open_sol/laser/: lines 489-496
-- open_sol/materials/: lines 498-567
-- open_sol/mesh_study/: lines 569-579
-- open_sol/method_compare/: lines 581-590
-- open_sol/model/: lines 592-763
-- open_sol/photonic_circuit/: lines 765-784
-- open_sol/photonic_link/: lines 786-800
-- open_sol/physics/: lines 802-806
-- open_sol/physics/acoustics/: lines 808-861
-- open_sol/physics/ale/: lines 863-869
-- open_sol/physics/em/: lines 871-1036
-- open_sol/physics/em/solvers/: lines 1038-1062
-- open_sol/physics/em3d/: lines 1064-1163
-- open_sol/physics/eme/: lines 1165-1186
-- open_sol/physics/fluid/: lines 1188-1219
-- open_sol/physics/heat/: lines 1221-1265
-- open_sol/physics/magnetic/: lines 1267-1439
-- open_sol/physics/mechanics/: lines 1441-1735
-- open_sol/physics/membrane/: lines 1737-1773
-- open_sol/physics/migration/: lines 1775-1783
-- open_sol/physics/moisture/: lines 1785-1793
-- open_sol/physics/nlfd/: lines 1795-1831
-- open_sol/physics/particles/: lines 1833-1841
-- open_sol/physics/pde/: lines 1843-1855
-- open_sol/physics/potential/: lines 1857-1956
-- open_sol/physics/semiconductor/: lines 1958-2033
-- open_sol/physics/species/: lines 2035-2044
-- open_sol/physics/superfluid/: lines 2046-2176
-- open_sol/plane_wave/: lines 2178-2184
-- open_sol/quantum/: lines 2186-2203
-- open_sol/quantum_well/: lines 2205-2212
-- open_sol/rcwa/: lines 2214-2223
-- open_sol/solvers/: lines 2225-2255
-- open_sol/thin_film/: lines 2257-2263
-- open_sol/times_report/: lines 2265-2273
-- open_sol/viz/: lines 2275-2294
-- open_sol/web/: lines 2296-2335
+- open_sol/core/: lines 150-241
+- open_sol/coupling/: lines 243-322
+- open_sol/fem/: lines 324-439
+- open_sol/gui/: lines 441-477
+- open_sol/io/: lines 479-488
+- open_sol/laser/: lines 490-497
+- open_sol/materials/: lines 499-568
+- open_sol/mesh_study/: lines 570-580
+- open_sol/method_compare/: lines 582-591
+- open_sol/model/: lines 593-765
+- open_sol/photonic_circuit/: lines 767-786
+- open_sol/photonic_link/: lines 788-802
+- open_sol/physics/: lines 804-808
+- open_sol/physics/acoustics/: lines 810-863
+- open_sol/physics/ale/: lines 865-871
+- open_sol/physics/em/: lines 873-1038
+- open_sol/physics/em/solvers/: lines 1040-1064
+- open_sol/physics/em3d/: lines 1066-1165
+- open_sol/physics/eme/: lines 1167-1188
+- open_sol/physics/fluid/: lines 1190-1221
+- open_sol/physics/heat/: lines 1223-1267
+- open_sol/physics/magnetic/: lines 1269-1441
+- open_sol/physics/mechanics/: lines 1443-1740
+- open_sol/physics/membrane/: lines 1742-1778
+- open_sol/physics/migration/: lines 1780-1788
+- open_sol/physics/moisture/: lines 1790-1798
+- open_sol/physics/nlfd/: lines 1800-1836
+- open_sol/physics/particles/: lines 1838-1846
+- open_sol/physics/pde/: lines 1848-1860
+- open_sol/physics/potential/: lines 1862-1961
+- open_sol/physics/semiconductor/: lines 1963-2038
+- open_sol/physics/species/: lines 2040-2049
+- open_sol/physics/superfluid/: lines 2051-2181
+- open_sol/plane_wave/: lines 2183-2189
+- open_sol/quantum/: lines 2191-2208
+- open_sol/quantum_well/: lines 2210-2217
+- open_sol/rcwa/: lines 2219-2228
+- open_sol/solvers/: lines 2230-2260
+- open_sol/thin_film/: lines 2262-2268
+- open_sol/times_report/: lines 2270-2278
+- open_sol/viz/: lines 2280-2299
+- open_sol/web/: lines 2301-2340
 
 ## open_sol/
 
@@ -208,6 +208,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `monitors.py`: FieldProbe: time trace of one field component at one grid cell, buffered on the field's backend, its probe_result dict, and the step-graph sample tables (ProbeRows; FieldProbeRows: every FieldProbe of an engine in one launch).
 - `nonlinear_crystals.py`: Second-order susceptibility tensors of crystals (numpy only): the d_il of a crystal class, Voigt d -> rank-3 chi(2), crystal cuts, rotation of a tensor; shared by the nonlinear frequency-domain physics and the mode overlaps.
 - `picklable_error.py`: PicklableError: base of the exceptions whose __init__ does not take their args, so that they can be sent between processes
+- `piecewise_linear.py`: Piecewise linear functions of expressions (model/expressions.py): interpolate (a typed table) and temperature_cycle (ramps and dwells), and the corners of each (corner_nodes), which a run that steps in time has to meet ...
 - `power_balance.py`: Power balance of the driven solves of a frequency-domain solver: work in = power out + losses, the worst solve kept for the run summary (conservation check driven_power_balance).
 - `raman.py`: Delayed Raman response of a medium in the frequency domain (numpy only): the damped-oscillator spectrum H(Omega) of the two-time model of silica and of a Raman line given by its shift and width.
 - `renderer.py`: FieldInfo (label, unit, colormap, mirror parity of one field component), polar relabelling and the PhysicsRenderer ABC that maps a solver's state to fields over the physical window.
@@ -754,6 +755,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `symmetry_check.py`: Symmetry check of mirror and axisymmetric models (symmetry 2.7; CPU, numpy, GUI-thread safe): geometry drawn beyond a mirror plane or the (r, z) axis must be the mirror image of the half the run solves, else one warning per plane
 - `templates.py`: Ready-made example models ('New from template'): the built-in ones plus those definition modules register; every template validates without errors.
 - `tetrahedral_meshing.py`: Tetrahedron meshes of 'tetrahedra' MeshSpecs: the model's 3D primitives, sheets and CAD imports as gmsh inputs (the only reader of shape internals for the 3D mesher), the gmsh mesher or the builtin Kuhn split, element regions tagged by the ...
+- `time_corners.py`: Corners in time of the expressions of a model: where interpolate(t, ...) and temperature_cycle(t, ...) change their slope. feature_corners: of the features of a physics, for solvers that divide a step there; corner_issues: what a ...
 - `time_estimate.py`: Run-time estimate of a model: per used mesh every physics' time recipe on a TimeContext (its solver roles through their SolverType recipes, its array bytes from the memory estimate), multiplied by the study counts (time steps, wavelengths, ...
 - `time_stages.py`: Stages of a time-dependent run (study setting `stages`): rows (duration, output_interval, time_step) run one after the other on one clock with one state
 - `triangle_meshing.py`: Triangle meshes of 'triangles' MeshSpecs: PSLG and size field from the resolved geometry (the only reader of shape internals for the mesher), the fem mesher (built-in or gmsh), the PML layer ring, and element regions / boundary edges / ...
@@ -1443,6 +1445,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `__init__.py`: Solid mechanics package: re-exports SolidMechanicsPhysics (2D), SolidMechanics3DPhysics, the elastic systems, field sets, renderers and mechanical schema.
 - `anisotropic_elasticity.py`: Elastic constants of the nonlinear solids per mesh element: ElementElasticity (youngs_modulus / poisson_ratio or the c_ij entries, the solid mask, the modulus their length scales and penalties use) with the coefficients of the linear ...
 - `arc_length.py`: Arc-length continuation of the equilibrium path r(u, lambda) = 0 of a structure under a load factor lambda, through limit points (snap-through) and turning points of the displacement (snap-back): Crisfield's cylindrical arc-length method ...
+- `axial_strain.py`: Generalized plane strain of the nonlinear 2D solid: AxialStrain holds the free terms of eps_zz = e0 + e1 x + e2 y, their balance with the axial force and the two bending moments, and the bordered Newton solve
 - `band_dispersion.py`: Exact group velocity and group-velocity dispersion of the Bloch bands of solid_mechanics_3d (tetrahedra): the first and second derivatives of each discrete band omega(k) along one periodic axis from the k-derivative of the Bloch ...
 - `bath.py`: Mode weights and damped-pencil quality factors of the solid vibration modes for the mechanical_bath feature (solver_hooks.MechanicalBathSolver of the 2D tensor, triangle and tetrahedron solids): per mode the quadrature points [m] of its ...
 - `beam.py`: Straight in-plane beam on a 1D model (type beam, definition_beam.py): axial u_x and transverse u_y deflection with the section rotation theta (counterclockwise, = du_y/dx for Euler-Bernoulli) on the cells of the line, two-node elements ...
@@ -1464,6 +1467,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `contact_search3d.py`: Contact search of the 3D nonlinear solid's deformable pairs (contact_pair3d.MortarContactPair3D): mesh faces oriented out of the solid, candidate (slave face, master face) pairs by a sorted sweep of face boxes with an opposed-normal and a ...
 - `continued_solid.py`: Hysteresis of the nonlinear solids (nonlinear_solid.py, nonlinear_solid3d.py): ContinuedSolid, their part that starts a stationary solve from the converged state of the previous sweep value (SweepSpec.continue_previous, ...
 - `coupling.py`: Heat -> mechanics transfer: the heat temperature rise T - T0 into the temperature_rise slot of a solid, beam, frame, plate or shell (T0 of the heat physics is the stress-free temperature), and the term that carries it and the moisture ...
+- `crack_fronts.py`: Energy release rate at the fronts of a crack inside an interface layer (interface_terms.InterfaceLayer, its softening kind cohesive.CohesiveInterface): CrackFronts finds the ends of the debonded part and reads the jump of the two bodies ...
 - `craig_bampton.py`: Craig-Bampton reduction of a FEM solid (triangles, tetrahedra): its stiffness and mass on the rigid motions of a few interface faces plus the lowest vibration modes with these faces held, small dense matrices for a system model
 - `cure.py`: Cure kinetics of thermosets (underfill, mould compound) at the quadrature points of the nonlinear solids (viscoelastic_laws.py): the degree of cure p in [0, 1] by the autocatalytic rate law dp/dt = (k_1 + k_2 p^m)(1 - p)^n with Arrhenius ...
 - `definition.py`: Model-layer definitions of the 'solid_mechanics' physics type (static plane strain: features, validation, memory estimate; settings and material vocabulary from definition_common), the heat_solid_thermal_strain coupling (also targets ...
@@ -1502,6 +1506,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_nonlinear_solid3d.py`: Model-layer definition of the 'nonlinear_solid_3d' physics type (nonlinear_solid3d.NonlinearSolid3DPhysics on tetrahedron meshes): the settings of nonlinear_solid without its 2D geometry, 3D features (supports, time-dependent prescribed ...
 - `definition_object_surfaces.py`: Model-layer side of fem.object_surfaces, shared by the solids on element meshes: the help text on what counts as the surface of a selected object, and the warning where a load, support, gas film or contact on an object reaches a Roller ...
 - `definition_optomechanics.py`: Model-layer definition of the solid_mechanics feature optomechanical_coupling (the vacuum g0 table of the optomechanics study): params, validation, apply, result, templates and self-tests; registered by definition.py (the templates by ...
+- `definition_out_of_plane.py`: Settings and rules of generalized plane strain that solid_mechanics and nonlinear_solid share: the force and the moments that set eps_zz = e0 + e1 x + e2 y (generalized_plane_strain.py), and the terms a symmetry plane excludes.
 - `definition_piezo.py`: Model-layer pieces of the piezoelectric 2D solid (solid_mechanics with piezoelectric on: piezo.py on a tensor mesh, piezo_triangles.py on triangles): the electrode features with their loads and values of time t, the electrode_signal ...
 - `definition_piezo_mirror.py`: Model-layer rules of a piezoelectric solid with mirror planes (theory: piezo_mirror.py): which Symmetry faces the crystals allow, electrodes on planes with an odd potential, the planes handed to the solver at create
 - `definition_plate.py`: Model-layer definition of the 'plate' physics type (plate.MindlinPlatePhysics: Reissner-Mindlin MITC3 on 2D triangle meshes): settings (thickness, shear correction, eigen target, in-plane prestress, time integration), features (supports, ...
