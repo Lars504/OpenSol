@@ -1,0 +1,99 @@
+{
+  "title": "Busbar in still air: named designs against a temperature limit (parameter study)",
+  "description": "Which copper busbar carries 600 A in still air of 40 degC without passing 85 degC? Four named designs: the bare bar, the same bar painted, a taller one and a thicker one. The heat of the current and the cooling both follow the temperature that is solved for.\n\n### Model\n- Cross-section of a flat bar on edge: thickness `w_bar` (x), height `h_bar` (y), current `I_load` along z. Only the copper is drawn; the air acts through the edges.\n- `load`: current along the bar. Its heat is I^2 rho / area, and rho rises by 0.39 percent per kelvin (the temperature coefficient of the library copper).\n- `air`: convection with the coefficient of still air (natural convection at a vertical plate, Churchill-Chu) from the surface temperature, length = height of the bar. The narrow edges above and below take the same formula.\n- `glow`: heat radiation to surroundings at the air temperature, emissivity `eps_bar`.\n\n### Parameter study\n- `study.parameter_study` with method `corners`: each design sets what differs from the bare 30 x 5 bar; `limits` holds the accepted temperature.\n- The limit is chosen for this example: take the one of your standard and your joints.\n\n| Design | Thickness x height | Emissivity | Temperature |\n|---|---|---|---|\n| `bare_30x5` | 5 x 30 mm | 0.3 | 104.7 degC |\n| `painted_30x5` | 5 x 30 mm | 0.95 | 84.1 degC |\n| `bare_40x5` | 5 x 40 mm | 0.3 | 81.4 degC |\n| `bare_30x10` | 10 x 30 mm | 0.3 | 70.0 degC |\n\n### Check\n- The copper is isothermal to 0.01 K, so one balance describes it: I^2 rho(T) / (w h) = 2 (w + h) (h_air(T) (T - T_air) + eps sigma (T^4 - T_air^4)). Its root was found separately for each design and stands in `T_lumped`.\n\n### Derived values tab\n| Value | Meaning | Limit | Expected agreement |\n|---|---|---|---|\n| `temperature` | hottest point of the bar [degC] | `T_limit` | 2e-4 |\n| `heat_per_metre` | heat of the current per metre of bar [W/m] | | 2e-4 |\n| `voltage_per_metre` | voltage along one metre of bar [V/m] | | 2e-4 |\n| `h_air_mean` | coefficient of the still air, mean over the surface [W/(m^2 K)] | | |\n\n### Result\n- The bare 30 x 5 bar is 20 K too hot. Paint alone brings it just below the limit: it then radiates nearly as much heat as the air carries away.\n- The thicker bar is the coolest, with twice the copper; the taller one needs a third more.\n- Skin effect is left out. The skin depth of copper is 9 mm at 50 Hz, so it is small in these bars; for thicker bars or a higher frequency use magnetic fields AC with induction heating.",
+  "version": 2,
+  "parameters": [
+    {"name": "I_load", "expression": 600.0, "description": "current along the bar, direct or rms [A]"},
+    {"name": "w_bar", "expression": "5*mm", "description": "thickness of the bar [m]; set by the designs"},
+    {"name": "h_bar", "expression": "30*mm", "description": "height of the bar on edge [m]; set by the designs"},
+    {"name": "eps_bar", "expression": 0.3,
+     "description": "emissivity of the surface: tarnished copper 0.3, paint 0.95; set by the designs"},
+    {"name": "T_air", "expression": 313.15, "description": "air and surroundings, 40 degC [K]"},
+    {"name": "T_limit", "expression": 85.0, "description": "largest accepted temperature [degC]"},
+    {"name": "T_lumped", "expression": 104.668,
+     "description": "root of the balance of an isothermal bar [degC]; set by the designs"},
+    {"name": "dx_mesh", "expression": "1*mm", "description": "size of the triangles [m]"},
+    {"name": "R_exact", "expression": "(1 + 0.00393*(T_lumped - 20))/(5.8e7*w_bar*h_bar)",
+     "description": "resistance per metre at T_lumped [ohm/m]"}
+  ],
+  "domain": {"size_x": "w_bar", "size_y": "h_bar", "size_z": null, "coordinates": "cartesian", "radius_min": 0.0,
+    "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [],
+  "selections": [{"name": "surface", "kind": "boundary", "entities": ["x_lo", "x_hi", "y_lo", "y_hi"], "side": ""}],
+  "materials": [{"name": "copper", "library": "copper", "properties": {}, "dispersion": null, "selection": ["all"]}],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"geometry": "planar", "T0": "T_air"},
+      "features": [
+        {"name": "load", "type": "current_heating", "selection": ["all"], "params": {"current": "I_load"},
+         "enabled": true},
+        {"name": "air", "type": "convection", "selection": ["surface"],
+         "params": {"h_from": "air_vertical_plate", "length": "h_bar", "T_ext": "T_air"}, "enabled": true},
+        {"name": "glow", "type": "radiation", "selection": ["surface"],
+         "params": {"emissivity": "eps_bar", "T_amb": "T_air"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_mesh", "max_ratio": null,
+     "wavelength_min": null, "points_per_wavelength": null, "refinements": [], "outer_dx": null, "outer_ratio": null,
+     "axes": [], "h_min": null, "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0,
+     "geometry_order": 1, "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["heat.T"], "sweep": null, "stored_cuts": [],
+    "adaptation": null, "estimation": null, "solved_physics": [],
+    "parameter_study": {
+      "parameters": [
+        {"name": "w_bar", "distribution": "normal", "spread": null, "relative": false, "lower": null, "upper": null,
+         "values": []},
+        {"name": "h_bar", "distribution": "normal", "spread": null, "relative": false, "lower": null, "upper": null,
+         "values": []},
+        {"name": "eps_bar", "distribution": "normal", "spread": null, "relative": false, "lower": null, "upper": null,
+         "values": []},
+        {"name": "T_lumped", "distribution": "normal", "spread": null, "relative": false, "lower": null, "upper": null,
+         "values": []}
+      ],
+      "method": "corners",
+      "samples": 100,
+      "seed": 0,
+      "correlations": [],
+      "corners": [
+        {"name": "bare_30x5", "values": {}},
+        {"name": "painted_30x5", "values": {"eps_bar": 0.95, "T_lumped": 84.14}},
+        {"name": "bare_40x5", "values": {"h_bar": "40*mm", "T_lumped": 81.431}},
+        {"name": "bare_30x10", "values": {"w_bar": "10*mm", "T_lumped": 69.968}}
+      ],
+      "corner_sigma": null,
+      "limits": [{"result": "temperature", "lower": null, "upper": "T_limit"}],
+      "nominal_run": false,
+      "reuse_build": false
+    }},
+  "derived_values": [
+    {"name": "temperature", "expression": "heat_T - 273.15", "selection": ["all"], "operation": "max", "source": null,
+     "at": null, "reference": "T_lumped", "tolerance": 0.001, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "heat_per_metre", "expression": "heat_load_heat_per_length", "selection": [], "operation": "expression",
+     "source": null, "at": null, "reference": "I_load**2*R_exact", "tolerance": 0.001, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "voltage_per_metre", "expression": "heat_load_voltage_per_length", "selection": [],
+     "operation": "expression", "source": null, "at": null, "reference": "I_load*R_exact", "tolerance": 0.001,
+     "window": [], "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "",
+     "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "h_air_mean", "expression": "heat_air_h_mean", "selection": [], "operation": "expression", "source": null,
+     "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

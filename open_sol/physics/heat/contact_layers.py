@@ -23,10 +23,10 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.fv_diffusion import DiffusionSystem
 from ...core.iteration_log import IterationStream
-from .surface_radiation import AndersonMixer
 
 # largest relative change of an interface temperature between two rounds of a steady solve with R(T)
 CONTACT_TOLERANCE = 1e-7
+ANDERSON_DEPTH = 5        # of those rounds
 LOG_STEP_LIMIT = 7.0      # largest change of ln h of a face per round of a T^4 law (a factor of 1000)
 TEMPERATURE_FLOOR = 1e-3  # x the largest interface temperature: what such a round takes for a solved T <= 0
 
@@ -89,6 +89,38 @@ class PhononRadiationLaw(ContactLaw):
     @staticmethod
     def points(first, second) -> np.ndarray:
         return np.concatenate([first, second])
+
+
+class AndersonMixer:
+    """Anderson(depth) acceleration of a fixed point x = g(x) on the interface temperatures: update(x, g(x)) returns the
+    next point (plain g(x) at the first call, after a reset or when the extrapolation leaves T > 0; positive False: x is
+    any real vector)."""
+
+    def __init__(self, depth=ANDERSON_DEPTH):
+        self.depth = int(depth)
+        self.reset()
+
+    def reset(self) -> None:
+        self._residuals = []
+        self._images = []
+
+    def update(self, point, image, positive=True) -> np.ndarray:
+        residual = image - point
+        self._residuals.append(residual)
+        self._images.append(image)
+        if len(self._residuals) > self.depth + 1:
+            self._residuals.pop(0)
+            self._images.pop(0)
+        if len(self._residuals) < 2:
+            return image
+        residual_steps = np.diff(np.array(self._residuals), axis=0).T
+        image_steps = np.diff(np.array(self._images), axis=0).T
+        coefficients, *_ = np.linalg.lstsq(residual_steps, residual, rcond=None)
+        mixed = image - image_steps @ coefficients
+        if not (np.all(np.isfinite(mixed)) and (np.all(mixed > 0.0) or not positive)):
+            self._residuals, self._images = [residual], [image]
+            return image
+        return mixed
 
 
 class InterfaceTemperatures:

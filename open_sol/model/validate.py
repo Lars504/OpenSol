@@ -882,16 +882,22 @@ class _Validator:
     def _present_material_reads(self):
         """(present physics type names, material property names they read), or None when the model has no physics or
         an unregistered physics type (then nothing is known to be unread)."""
-        present_types = {}
+        present_types, by_features, feature_only = {}, [], set()
         for physics in self.spec.physics:
             try:
-                present_types.setdefault(physics.type, self.registry.physics_type(physics.type))
+                physics_type = present_types.setdefault(physics.type, self.registry.physics_type(physics.type))
             except (KeyError, TypeError):   # unknown type: reported by check_physics
                 return None
+            for feature_type in physics_type.features:
+                if feature_type.reads_material_properties:
+                    feature_only.update(feature_type.reads_material_properties)
+                    if any(feature.enabled and feature.type == feature_type.name for feature in physics.features):
+                        by_features.extend(feature_type.reads_material_properties)
         if not present_types:
             return None
-        read_names = list(dict.fromkeys(param.name for physics_type in present_types.values()
-                                        for param in physics_type.material_properties))
+        own = [param.name for physics_type in present_types.values() for param in physics_type.material_properties
+               if param.expands_to or param.name not in feature_only]
+        read_names = list(dict.fromkeys(own + by_features))
         return list(present_types), read_names
 
     def _ignored_material_properties(self):

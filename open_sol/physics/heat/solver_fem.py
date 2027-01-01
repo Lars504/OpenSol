@@ -7,25 +7,24 @@ import math
 import numpy as np
 
 from ...core.backend import to_host, write_host_into
-from ...core.constants import DTYPE, STEFAN_BOLTZMANN
+from ...core.constants import DTYPE
 from ...core.fv_diffusion import BCSide, host_copies, write_host_copies
-from ...core.iteration_log import active_log
 from ...core.monitors import probe_counts, rewind_probes
-from ...fem.diffusion import (EdgeCondition, FEMDiffusionPhysicsBase, coefficient_tensor, element_means,
-                              no_conduction_axis)
+from ...fem.diffusion import FEMDiffusionPhysicsBase, coefficient_tensor, element_means, no_conduction_axis
 from ...fem.indicators import CarriedFlux, diffusion_indicator
 from ...fem.renderer import FEMFieldRenderer
 from ..em.index_reference import record_reference_index
-from .contact_layers import (CONTACT_TOLERANCE, ContactLaw, InterfaceTemperatures, constant_conductance,
-                             contact_stream, contact_unconverged)
+from .contact_layers import CONTACT_TOLERANCE, ContactLaw, InterfaceTemperatures, constant_conductance
+from .current_heating import CurrentTerm
 from .fields import heat_state
 from .materials import THERMAL_SCHEMA
+from .nonlinear import (STATE_TOLERANCE, ConvectionTerm, ExchangeTerm, RadiationLaw, StateSolveMixin, StateTerm,
+                        check_radiation)
 from .renderer import FEM_FIELD_INFOS
 from .solver import (ANCHOR_TEXT, CAPACITY_MATERIALS, PHASE_MAX_ITERATIONS, PHASE_MIN_STEP_SCALE, PHASE_TOLERANCE,
-                     RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, REMEDY_TEXT, check_phase_change,
-                     check_radiating_temperature, check_radiation, check_time_settings, invert_phase_enthalpy,
-                     phase_fraction, phase_unconverged, radiation_linearisation, radiation_stream,
-                     radiation_unconverged)
+                     REMEDY_TEXT, check_phase_change, check_time_settings, invert_phase_enthalpy, phase_fraction,
+                     phase_unconverged)
+from .state_sites import ElementLoad, ElementSite, EntitySite
 from .surface_law import SURFACE_LAW_SLOT, SurfaceLawTerm, surface_law_stream, surface_law_unconverged
 
 # Thermoelectric heat flux slot (currents_heat_peltier): S J [W/(m^2 K)] on the heat mesh, one float32 array: element
@@ -36,11 +35,11 @@ RANGE_ERROR_SHARE = 5e-3   # of the temperature span: a transient step further o
 PELTIER_COUPLING = 'currents_heat_peltier'   # the coupling type that fills it (coupling.definitions_thermoelectric)
 
 
-class FEMHeatMixin:
+class FEMHeatMixin(StateSolveMixin):
     """Heat physics over a FEMDiffusionPhysicsBase[3D] (FEMHeatPhysics, FEMHeatPhysics3D): T0 handling, steps, state,
     sources, radiation and per-element fields; a subclass gives _operator_materials, _coefficient_tensor(materials) and
     the boundary-entity hooks of radiation (_entity_count, _add_entity_condition, _set_entity_condition,
-    _entity_rise) and of the contact layers (_facet_elements, _contact_trace_map, _contact_traces)."""
+    _entity_rise, _entity_weights) and of the contact layers (_facet_elements, _contact_trace_map, _contact_traces)."""
 
     name = 'heat'
     material_schema = THERMAL_SCHEMA
@@ -48,6 +47,7 @@ class FEMHeatMixin:
     slot_names = ('volumetric_power', THERMOELECTRIC_SLOT, SURFACE_LAW_SLOT)
     _probe_field = 'T'
     _operator_materials = frozenset()
+    radiating_places = 'boundaries'
 
     def _init_heat(self, T0, time_mode, time_step) -> None:
         """Checked time settings and the reference temperature (before _init_fem)."""
@@ -62,15 +62,13 @@ class FEMHeatMixin:
         self._tensor = None        # host (n_elements, d, d) k of the last assembly
         self._flux_stale = False   # heat_flux_abs is computed on read (_refresh_flux), not after every step
         self._flux_tensor = None
-        # radiation terms: [boundary entities, condition handle, eps sigma, T_amb, T of the last linearisation]
-        self._radiation = []
-        self.radiation_iterations = 0   # steady re-linearisations solved (work counter)
-        self.runtime_warnings = []      # append-only study log (an unconverged radiation loop)
+        self._init_state_terms()        # radiation, h(T), a current's heat: nonlinear.StateTerm (StateSolveMixin)
+        self.runtime_warnings = []      # append-only study log (an unconverged contact / phase loop, a range left)
         self.runtime_notes = []         # the largest temperature error of a step that leaves the range (_check_range)
         self._range_error = RANGE_ERROR_SHARE
         self._axis_warned = False
         # surface-to-surface radiation (as HeatPhysics): per feature (host element bool union, eps, T_amb), the shared
-        # (side, enclosure, shadowing), the built {'term', 'entities', 'handle'}
+        # (side, enclosure, shadowing), the built nonlinear.ExchangeTerm
         self._s2s_sets = []
         self._s2s_settings = None
         self._s2s = None
@@ -86,7 +84,6 @@ class FEMHeatMixin:
         # 'facet_h' (its value per facet at the last evaluation, read by the 'h' callable)}
         self._contact_layers = []
         self._interface = InterfaceTemperatures()   # where the laws were last evaluated
-        self.contact_iterations = 0     # steady R(T) rounds of the contact layers solved (work counter)
         # S J of the THERMOELECTRIC_SLOT (float32, run backend), None until a currents_heat_peltier transfer: the
         # Peltier load int S T J . grad w, T of the values before the solve (lagged one solve)
         self._thermoelectric_flux = None
@@ -115,7 +112,7 @@ class FEMHeatMixin:
         record_reference_index(self.domain.materials)
         self._register_contact_layers()
         if self._s2s_sets and self._s2s is None:
-            self._linearise_radiation()
+            self._build_s2s()
         self.rebuild_operator()
 
     def materials_changed(self, names) -> None:
@@ -135,69 +132,74 @@ class FEMHeatMixin:
         time_step = float(dt) if transient else math.inf
         if not time_step > 0.0:
             raise ValueError(f"heat '{self.name}': transient step needs dt > 0, got {dt}")
-        # radiation: Newton-linearised at the current T (transient: lagged one step); steady: re-linearised and
-        # re-solved until the radiating entities' T settles (each re-linearisation re-assembles: h changes)
-        radiating = bool(self._radiation or self._s2s_sets)
-        # contact layers with R(T): the temperatures of the step start (transient), iterated with the radiation (steady)
+        # contact layers with R(T): the temperatures of the step start (transient), iterated in the rounds (steady)
         contacts_follow = any(layer['law'] is not None for layer in self._contact_layers)
-        contact_loop = contacts_follow and not transient
         if contacts_follow and transient:
             self._update_contacts()
-        law = self._checked_surface_law(transient)
-        iterations = (RADIATION_MAX_ITERATIONS if ((radiating or contact_loop or law is not None) and not transient)
-                      else 1)
-        log = active_log() if iterations > 1 else None
         previous = (self.system.values.min(), self.system.values.max()) if transient else None
-        change = contact_change = law_change = 0.0
-        for iteration in range(iterations):
-            if contact_loop:
-                contact_change = self._update_contacts(keep_settled=iteration > 0, accelerate=True)
-                if log is not None and iteration:
-                    log.add(contact_stream(self.name), iteration, contact_change)
-            if radiating:
-                change, coldest = self._linearise_radiation(keep_settled=iteration > 0, accelerate=not transient)
-                if log is not None and iteration:
-                    log.add(radiation_stream(self.name), iteration, change)
-            if law is not None:
-                law_change = law.linearise(keep_settled=iteration > 0 and change <= RADIATION_TOLERANCE
-                                           and contact_change <= CONTACT_TOLERANCE)
-                if log is not None and iteration:
-                    log.add(surface_law_stream(self.name), iteration, law_change)
-            if radiating or contact_loop or law is not None:
-                settled = (iteration > 0 and change <= RADIATION_TOLERANCE and contact_change <= CONTACT_TOLERANCE
-                           and law_change <= RADIATION_TOLERANCE)
-                if radiating and (transient or settled):   # the T of the last step / the settled solve
-                    check_radiating_temperature(self.name, coldest, 'boundaries')
-                if settled:
-                    break
-                if iteration:
-                    self.radiation_iterations += int(radiating)
-                    self.contact_iterations += int(contact_loop)
-            if transient and self._phase is not None:
-                self._solve_phase_change(time_step)   # assembles per Newton iterate
-            else:
-                if (self.system.operator_dirty or time_step != self._assembled_time_step
-                        or (transient and self._capacity_stale)):
-                    self._assemble(time_step)
-                if law is None:
-                    self.system.solve(self._source(), self._thermoelectric_load())
-                else:
-                    law.solve(self._source(), self._thermoelectric_load())
-        else:
-            if iterations > 1 and radiating and not change <= RADIATION_TOLERANCE:
-                self.runtime_warnings.append(radiation_unconverged(self.name, iterations, 'boundaries'))
-            if iterations > 1 and contact_loop and not contact_change <= CONTACT_TOLERANCE:
-                self.runtime_warnings.append(contact_unconverged(self.name, iterations, self._interface))
-            if law is not None and not law_change <= RADIATION_TOLERANCE:
-                self.runtime_warnings.append(surface_law_unconverged(self.name, law_change))
-                law.law.settle(law.temperature())
+        self._solve_rounds(t + time_step if transient else t, time_step, transient,
+                           contact_loop=contacts_follow and not transient)
         if transient:
             self._check_range(previous, t + time_step, time_step)
         self._publish()
         record_time = t + time_step if transient else t
         if transient:
             self.time = record_time
+        self._check_ranges()
         self._record_probes(record_time)
+
+    # --- nonlinear.StateSolveMixin ---
+    def _prepare_round(self, time_step, transient) -> None:
+        # a phase change assembles per Newton iterate
+        if (not (transient and self._phase is not None)
+                and (self.system.operator_dirty or time_step != self._assembled_time_step
+                     or (transient and self._capacity_stale))):
+            self._assemble(time_step)
+
+    def _step_start(self):
+        return self.system.values.copy()
+
+    def _last_solution(self):
+        solution = self.system._solution
+        return None if solution is None else solution.copy()   # None: no free unknown
+
+    def _new_load(self) -> ElementLoad:
+        return ElementLoad(self.system.values.size, self.domain.mesh.n_elements)
+
+    def _solve_load(self, load, start, guess) -> None:
+        system = self.system
+        peltier = self._thermoelectric_load()
+        if start is not None:
+            system.values[...] = start   # the capacity terms read the step start
+        if guess is not None:
+            system._solution[...] = guess
+        source = self._source()
+        if load is None:
+            system.solve(source, peltier)
+        else:
+            system.solve(source + load.elements, load.nodal if peltier is None else load.nodal + peltier)
+
+    def _solve_alone(self, time_step, transient, start, law) -> bool:
+        if law is not None:
+            law.solve(self._source(), self._thermoelectric_load())
+            return True
+        if not transient or self._phase is None:
+            return False
+        if start is not None:
+            self.system.values[...] = start
+        self._solve_phase_change(time_step)
+        return True
+
+    def _linearise_surface_law(self, law, solves, log, change, contact_change) -> float:
+        law_change = law.linearise(keep_settled=solves > 0 and change <= STATE_TOLERANCE
+                                   and contact_change <= CONTACT_TOLERANCE)
+        if log is not None and solves:
+            log.add(surface_law_stream(self.name), solves, law_change)
+        return law_change
+
+    def _surface_law_unsettled(self, law, law_change) -> None:
+        self.runtime_warnings.append(surface_law_unconverged(self.name, law_change))
+        law.law.settle(law.temperature())
 
     def _check_range(self, previous, time, time_step) -> None:
         """A note on the largest distance by which a transient step left the range of the temperatures before it and of
@@ -250,6 +252,7 @@ class FEMHeatMixin:
         self.runtime_notes = []
         self._range_error = RANGE_ERROR_SHARE
         self._axis_warned = False
+        self._clear_state_records()
 
     variable_time_step = True
 
@@ -562,66 +565,35 @@ class FEMHeatMixin:
         self._add_radiation_term(self._face_entities(face), emissivity, ambient_temperature)
 
     def _add_radiation_term(self, entities, emissivity, ambient_temperature) -> None:
-        """Register one radiation term on mesh edges (2D) / faces (3D): a Robin condition whose per-entity h and
-        external are the Newton linearisation at the entity's T, re-linearised by every step."""
+        """Register one radiation term on mesh edges (2D) / faces (3D)."""
         check_radiation(self.name, emissivity, ambient_temperature)
         entities = np.unique(np.asarray(entities, dtype=np.int64))
-        if not entities.size or emissivity == 0.0:
-            return
-        handle = self._add_entity_condition(entities, EdgeCondition('robin'))
-        self._radiation.append([entities, handle, float(emissivity) * STEFAN_BOLTZMANN, float(ambient_temperature),
-                                None])
-        self._linearise_radiation()
+        if entities.size and emissivity > 0.0:
+            self.add_state_term(StateTerm(EntitySite(self, entities), RadiationLaw(emissivity, ambient_temperature)))
 
-    def _linearise_radiation(self, keep_settled: bool = False, accelerate: bool = False) -> tuple:
-        """Every radiation term's Robin condition at the current T: loss c (T^4 - T_amb^4) ~ q_k + g (T - T_k)
-        (radiation_linearisation), h = g, external = T_k - q_k / g (per entity, in the rise), and the same for the
-        surface-to-surface patches (their self slope; accelerate: Anderson on the patch T); returns (largest change
-        of a radiating entity's T since its previous linearisation over max(largest T, T_amb), inf at the first;
-        coldest radiating T [K]). keep_settled: nothing written when the change is within RADIATION_TOLERANCE."""
-        change, coldest, temperatures = 0.0, math.inf, []
-        patch_temperature = None
-        if self._s2s_sets:
-            if self._s2s is None:
-                self._build_s2s()
-            patch_temperature = self.T0 + self._entity_rise(self._s2s['entities'])
-            coldest = float(np.min(patch_temperature))
-            change = self._s2s['term'].change(patch_temperature)
-        for entities, _, _, ambient, linearised_at in self._radiation:
-            temperature = self.T0 + self._entity_rise(entities)
-            temperatures.append(temperature)
-            coldest = min(coldest, float(np.min(temperature)))
-            change = (math.inf if linearised_at is None else
-                      max(change, float(np.max(np.abs(temperature - linearised_at)))
-                          / max(float(np.max(temperature)), ambient)))
-        if keep_settled and change <= RADIATION_TOLERANCE:
-            return change, coldest
-        count = self._entity_count()
-        for term, temperature in zip(self._radiation, temperatures):
-            entities, handle, coefficient, ambient, _ = term
-            slope, loss = radiation_linearisation(temperature, coefficient, ambient)
-            h, external = np.zeros(count), np.zeros(count)
-            h[entities] = slope
-            external[entities] = np.where(slope > 0.0, temperature - loss / np.where(slope > 0.0, slope, 1.0)
-                                          - self.T0, 0.0)
-            self._set_entity_condition(handle, EdgeCondition('robin', h=h, external=external))
-            term[4] = temperature
-        if patch_temperature is not None:
-            s2s = self._s2s
-            point, slope, loss = s2s['term'].linearise(patch_temperature, accelerate, restart=not keep_settled)
-            h, external = np.zeros(count), np.zeros(count)
-            h[s2s['entities']] = slope
-            external[s2s['entities']] = np.where(slope > 0.0, point - loss / np.where(slope > 0.0, slope, 1.0)
-                                                 - self.T0, 0.0)
-            self._set_entity_condition(s2s['handle'], EdgeCondition('robin', h=h, external=external))
-        self._rhs_changed()
-        return change, coldest
+    def add_entity_convection(self, entities, law) -> ConvectionTerm:
+        """Convection with h(T) (air_convection.ConvectionLaw) on mesh edges / faces; returns its term."""
+        term = ConvectionTerm(EntitySite(self, np.unique(np.asarray(entities, dtype=np.int64))), law)
+        self.add_state_term(term)
+        return term
+
+    def add_face_convection(self, face, law) -> ConvectionTerm:
+        """add_entity_convection on an outer face, in place of the face's condition."""
+        self.set_face_bc(face, BCSide())
+        term = self.add_entity_convection(self._face_entities(face), law)
+        self.face_terms[face] = term
+        return term
+
+    def set_face_bc(self, face, bc, **options) -> None:
+        """The base's set_face_bc; a convection with h(T) there goes (the later condition wins)."""
+        self._drop_face_term(face)
+        super().set_face_bc(face, bc, **options)
 
     def add_surface_to_surface(self, mask, emissivity, ambient_temperature, side='outside', enclosure='open',
                                shadowing=True) -> None:
         """HeatPhysics.add_surface_to_surface on the mesh: mask = per-element bool union of the feature's objects; the
         patches are the edges (triangles) / faces (tetrahedra) between owner and medium elements
-        (surface_radiation.mesh_patches), each a Robin condition of its self slope. Planar only."""
+        (surface_radiation.mesh_patches). Planar only."""
         check_radiation(self.name, emissivity, ambient_temperature)
         if getattr(self.system, 'axisymmetric', False):
             raise ValueError(f"heat '{self.name}': surface-to-surface radiation needs a planar model (no axisymmetric "
@@ -642,16 +614,16 @@ class FEMHeatMixin:
         self._s2s_sets.append((union, float(emissivity), float(ambient_temperature)))
 
     def _build_s2s(self) -> None:
-        """Patches, view factors and radiosity of the registered surfaces (host, once), their Robin condition."""
-        from .surface_radiation import Enclosure, SurfaceRadiation, mesh_patches
+        """Patches, view factors and radiosity of the registered surfaces (host, once) as an ExchangeTerm."""
+        from .surface_radiation import Enclosure, mesh_patches
         side, enclosure, shadowing = self._s2s_settings
         unions, emissivity, ambient = zip(*self._s2s_sets)
         conducting = np.asarray(to_host(self.domain.materials.k_xx), dtype=np.float64).reshape(-1) > 0.0
         patches, entities = mesh_patches(self.domain.mesh, list(unions), conducting, side, emissivity, ambient)
         label = f"heat '{self.name}' surface_to_surface_radiation"
-        term = SurfaceRadiation(Enclosure(patches, enclosure == 'closed', shadowing, label), entities)
-        handle = self._add_entity_condition(entities, EdgeCondition('robin'))
-        self._s2s = {'term': term, 'entities': entities, 'handle': handle}
+        self._s2s = ExchangeTerm(EntitySite(self, entities),
+                                 Enclosure(patches, enclosure == 'closed', shadowing, label))
+        self.add_state_term(self._s2s)
         self.s2s_patches = patches.count
 
     # --- contact layers (feature contact_layer; fem.interface_layers) ------------
@@ -1026,6 +998,24 @@ class FEMHeatPhysics(FEMHeatMixin, FEMDiffusionPhysicsBase):
 
     def _set_entity_condition(self, handle, condition) -> None:
         self.system.set_edge_condition(handle, condition)
+
+    def add_current_heating(self, elements, conductivity, current, share, label) -> CurrentTerm:
+        """HeatPhysics.add_current_heating through the mesh `elements` of a planar section."""
+        if self.system.axisymmetric:
+            raise ValueError(f"heat '{self.name}': the heat of a current along the bar needs a planar section")
+        term = CurrentTerm(ElementSite(self, elements), conductivity, current, share, label)
+        self.add_state_term(term)
+        return term
+
+    def _entity_weights(self, edges) -> tuple:
+        """(dof ids (k, n), weights (k, n) int phi dS) of the traces on mesh edges, beside a contact layer on the
+        conducting element's side."""
+        from ...fem.interface_layers import facet_trace_dofs, facet_trace_weights, split_side_elements
+        mesh, system = self.domain.mesh, self.system
+        full, split = system.full, system.interface_split
+        beside = mesh.edge_elements[edges].max(axis=1) if split is None else split_side_elements(split, mesh, edges)
+        return (full.global_ids[facet_trace_dofs(full, edges, beside)],
+                facet_trace_weights(full, edges, axisymmetric=system.axisymmetric))
 
     def _entity_rise(self, edges) -> np.ndarray:
         """Rise at the edge midpoints (P2: the midside dof, never split off a contact layer; P1: the mean of the end

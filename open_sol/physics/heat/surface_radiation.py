@@ -3,15 +3,15 @@
 3D: the contour integral from Gauss points of the emitting patch) with obstruction by vectorised ray tests against the
 patches themselves, and the radiosity method reduced to a net loss per patch that is linear in sigma T^4:
 q = K sigma T^4 - b (open enclosures see the ambient at T_amb through 1 - sum_j F_ij). The heat solvers linearise q
-like ambient radiation (solver.HeatPhysics on tensor meshes, solver_fem.FEMHeatMixin on triangles / tetrahedra): the
-self slope K_ii 4 sigma T_i^3 enters the operator, the exchange with the other patches is lagged; a steady loop is
-Anderson-accelerated on the patch temperatures. Host numpy throughout: the dense matrices are n_patches^2."""
+(nonlinear.ExchangeTerm): the slope K_ii 4 sigma T_i^3 of a patch's own temperature is in the operator, that of the
+others in the Krylov part of the Newton step. Host numpy throughout: the dense matrices are n_patches^2."""
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
 from ...core.constants import STEFAN_BOLTZMANN
+from .nonlinear import radiated_point
 
 MAX_PATCHES = 4000          # dense view factor / radiosity matrices: three 4000^2 float64 (384 MB) at the reduction
 _ROW_BLOCK_2D = 256         # emitting patches per vectorised 2D view-factor block
@@ -22,7 +22,6 @@ _SUBDIVISIONS = 4           # 2D: sub-segments per patch of a partly obstructed 
 _RELATIVE_EPS = 1e-9        # ray parameters and facing tests, relative to the enclosure size
 _SINKHORN_ITERATIONS = 1000
 _SINKHORN_TOLERANCE = 1e-12
-ANDERSON_DEPTH = 5          # steady loops: Anderson(5) on the patch temperatures
 _GAUSS = 0.5 - 0.5 / math.sqrt(3.0), 0.5 + 0.5 / math.sqrt(3.0)
 
 
@@ -481,16 +480,23 @@ class Enclosure:
         self.operator = response   # K
         self.self_coefficient = np.diag(response).copy()
 
-    def linearisation(self, temperature) -> tuple:
-        """(slope dq_i / dT_i [W/(m^2 K)], q_i [W/m^2]) per patch at patch temperatures T [K] (float64): the self
-        slope K_ii 4 sigma T_i^3 (T_i <= 0: the secant K_ii sigma T_amb^3, positive after an overshoot)."""
-        positive = temperature > 0.0
-        clamped = np.where(positive, temperature, 0.0)
-        loss = self.operator @ (STEFAN_BOLTZMANN * clamped ** 4) - self.offset
-        coefficient = np.maximum(self.self_coefficient, 0.0)
-        slope = np.where(positive, 4.0 * coefficient * STEFAN_BOLTZMANN * clamped ** 3,
-                         coefficient * STEFAN_BOLTZMANN * self.patches.ambient ** 3)
-        return slope, loss
+    # --- the law of nonlinear.ExchangeTerm ---
+    @property
+    def reference(self) -> float:
+        return float(np.max(self.patches.ambient))
+
+    advance = staticmethod(radiated_point)
+
+    def linearise(self, temperature) -> tuple:
+        """(slope dq_i / dT_i [W/(m^2 K)], q_i [W/m^2]) per patch at patch temperatures T [K]: the slope of the patch's
+        own T only, K_ii 4 sigma T_i^3; that of the others is `exchange`."""
+        loss = self.operator @ (STEFAN_BOLTZMANN * temperature ** 4) - self.offset
+        return 4.0 * np.maximum(self.self_coefficient, 0.0) * STEFAN_BOLTZMANN * temperature ** 3, loss
+
+    def exchange(self, temperature, change) -> np.ndarray:
+        """Heat [W/m^2] each patch gains when the others are `change` [K] warmer than `temperature`, linearised."""
+        emitted = 4.0 * STEFAN_BOLTZMANN * temperature ** 3 * change
+        return np.maximum(self.self_coefficient, 0.0) * emitted - self.operator @ emitted
 
 
 # host bytes of one Enclosure build, counted from _view_factors_2d / _3d and Blockers (reads + writes, float64), by the
@@ -536,67 +542,3 @@ def _sinkhorn(exchange, areas, label) -> np.ndarray:
         if float(np.max(np.abs(scale * (exchange @ scale) / areas - 1.0))) <= _SINKHORN_TOLERANCE:
             break
     return exchange * scale[:, None] * scale[None, :]
-
-
-class AndersonMixer:
-    """Anderson(depth) acceleration of a fixed point x = g(x) on the patch temperatures: update(x, g(x)) returns the
-    next point (plain g(x) at the first call, after a reset or when the extrapolation leaves T > 0; positive False: x is
-    any real vector)."""
-
-    def __init__(self, depth=ANDERSON_DEPTH):
-        self.depth = int(depth)
-        self.reset()
-
-    def reset(self) -> None:
-        self._residuals = []
-        self._images = []
-
-    def update(self, point, image, positive=True) -> np.ndarray:
-        residual = image - point
-        self._residuals.append(residual)
-        self._images.append(image)
-        if len(self._residuals) > self.depth + 1:
-            self._residuals.pop(0)
-            self._images.pop(0)
-        if len(self._residuals) < 2:
-            return image
-        residual_steps = np.diff(np.array(self._residuals), axis=0).T
-        image_steps = np.diff(np.array(self._images), axis=0).T
-        coefficients, *_ = np.linalg.lstsq(residual_steps, residual, rcond=None)
-        mixed = image - image_steps @ coefficients
-        if not (np.all(np.isfinite(mixed)) and (np.all(mixed > 0.0) or not positive)):
-            self._residuals, self._images = [residual], [image]
-            return image
-        return mixed
-
-
-class SurfaceRadiation:
-    """One enclosure of a heat solver: its Enclosure, the owner of each patch (tensor: flat window cell, FEM: mesh
-    entity), the linearisation point and the Anderson state of steady loops."""
-
-    def __init__(self, enclosure, owners):
-        self.enclosure = enclosure
-        self.owners = owners
-        self.areas = enclosure.patches.areas
-        self.ambient = enclosure.patches.ambient
-        self.linearised_at = None
-        self.mixer = AndersonMixer()
-
-    def change(self, temperature) -> float:
-        """Largest change of a patch T since the last linearisation over max(largest T, T_amb); inf before one."""
-        if self.linearised_at is None:
-            return math.inf
-        return float(np.max(np.abs(temperature - self.linearised_at))
-                     / max(float(np.max(temperature)), float(np.max(self.ambient))))
-
-    def linearise(self, temperature, accelerate, restart) -> tuple:
-        """(point, slope, loss) per patch: point = the patch T, or (accelerate) the Anderson extrapolation from the
-        last point and this T (restart: a fresh history)."""
-        if restart:
-            self.mixer.reset()
-        point = temperature
-        if accelerate and self.linearised_at is not None and not restart:
-            point = self.mixer.update(self.linearised_at, temperature)
-        slope, loss = self.enclosure.linearisation(point)
-        self.linearised_at = point
-        return point, slope, loss

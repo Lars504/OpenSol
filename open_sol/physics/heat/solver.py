@@ -4,13 +4,12 @@ import math
 
 import numpy as np
 
-from ...core.backend import array_module_of, cp, to_host
+from ...core.backend import cp, to_host
 from ...core.box_values import BoxValues
-from ...core.constants import DTYPE, STEFAN_BOLTZMANN
+from ...core.constants import DTYPE
 from ...core.cut_cells import locate_held_edges
 from ...core.fv_adjoint import DiffusionDesignMixin
-from ...core.fv_diffusion import DiffusionPhysicsBase, host_copies, write_host_copies
-from ...core.iteration_log import IterationStream, active_log
+from ...core.fv_diffusion import BCSide, DiffusionPhysicsBase, host_copies, write_host_copies
 from ...core.kernels import twin
 from ...core.monitors import probe_counts, rewind_probes
 from ...solvers.line_block import LineBlockSolver
@@ -18,11 +17,13 @@ from ...solvers.sparse_direct import SparseDirectSolver
 
 from .fields import TemperatureField2D, TemperatureField3D, heat_state
 from .boundaries import HeatBoundaryConfig
-from .contact_layers import (CONTACT_TOLERANCE, ContactDiffusionSystem, ContactLaw, constant_conductance,
-                             contact_stream, contact_unconverged)
+from .contact_layers import ContactDiffusionSystem, ContactLaw, constant_conductance
 from ..em.index_reference import record_reference_index
+from .current_heating import CurrentTerm
 from .materials import THERMAL_SCHEMA
+from .nonlinear import ConvectionTerm, ExchangeTerm, RadiationLaw, StateSolveMixin, StateTerm, check_radiation
 from .renderer import HeatRenderer
+from .state_sites import CellSite, FaceSite, PatchSite, SectionSite
 from .thermal_noise import HarmonicHeatOperator, HarmonicParticleOperator, solve_noise_monitor
 
 
@@ -34,10 +35,6 @@ CAPACITY_MATERIALS = frozenset({'rho', 'cp'})
 # Anchor message parts of the singular-system check (FV DiffusionSystem and the FEM systems: solver_fem).
 ANCHOR_TEXT = 'temperature / convection {boundary}, fixed-temperature {held} or volumetric loss'
 REMEDY_TEXT = 'Anchor every conducting region, or solve in transient mode with rho and cp set there.'
-# Surface-to-ambient radiation (Newton-linearised at the radiating cells' T): re-linearisations of a steady solve, and
-# its convergence = the largest change of a radiating cell's T between two linearisations over the largest T
-RADIATION_MAX_ITERATIONS = 50
-RADIATION_TOLERANCE = 1e-7
 # Phase change (latent heat, transient steps only): enthalpy Newton iterations per step, converged when the largest
 # temperature change of a phase cell between two iterations is below PHASE_TOLERANCE x its transition interval dT
 PHASE_MAX_ITERATIONS = 40
@@ -54,47 +51,6 @@ def check_time_settings(time_mode, time_step) -> None:
     if time_mode == 'transient' and not (math.isfinite(time_step) and time_step > 0.0):
         raise ValueError(f'transient heat needs a finite time_step > 0, got {time_step}')
 
-
-def check_radiation(name, emissivity, ambient_temperature) -> None:
-    """ValueError unless 0 <= emissivity <= 1 and T_amb > 0 K."""
-    if not (0.0 <= emissivity <= 1.0 and ambient_temperature > 0.0):
-        raise ValueError(f"heat '{name}': radiation needs 0 <= emissivity <= 1 and T_amb > 0 K, got "
-                         f'{emissivity}, {ambient_temperature}')
-
-
-def radiation_linearisation(temperature, coefficient, ambient_temperature) -> tuple:
-    """(slope g, loss q_k) of c (T^4 - T_amb^4) ~ q_k + g (T - T_k) at T_k (c = eps sigma): Newton g = 4 c T_k^3 where
-    T_k > 0, else the secant through T_amb from T_k clamped to 0 K (g = c T_amb^3), so g > 0 after an overshoot."""
-    xp = array_module_of(temperature)
-    cube = temperature * temperature * temperature
-    secant_slope = coefficient * ambient_temperature ** 3
-    positive = temperature > 0.0
-    return (xp.where(positive, 4.0 * coefficient * cube, secant_slope),
-            xp.where(positive, coefficient * (cube * temperature - ambient_temperature ** 4),
-                     secant_slope * (temperature - ambient_temperature)))
-
-
-def check_radiating_temperature(name, coldest, radiating) -> None:
-    """RuntimeError when a solved temperature on radiating cells / boundaries is <= 0 K or NaN."""
-    if not coldest > 0.0:
-        raise RuntimeError(f"heat '{name}': the temperature on radiating {radiating} reached {coldest:.4g} K, but "
-                           'radiation eps sigma (T^4 - T_amb^4) needs T > 0 K: a heat sink larger than conduction and '
-                           'radiation can supply, or a transient time_step too long for the cooling')
-
-
-def radiation_stream(name) -> IterationStream:
-    """core.iteration_log stream of the steady radiation re-linearisations of heat physics `name`."""
-    return IterationStream(f'{name}/radiation', name, 'settling the radiated heat (it grows as T^4)',
-                           'Newton re-linearisation of the radiation, one heat solve each',
-                           'largest temperature change of a radiating cell / largest temperature',
-                           tolerance=RADIATION_TOLERANCE, solve_label='steady solve')
-
-
-def radiation_unconverged(name, iterations, radiating) -> str:
-    """The runtime warning of a steady radiation loop that did not settle in `iterations` solves."""
-    return (f"heat '{name}': the radiation re-linearisation did not converge in {iterations} solves (largest "
-            f'relative temperature change on radiating {radiating} above {RADIATION_TOLERANCE:g}); the last solve is '
-            'kept')
 
 def check_phase_change(name, T_pc, dT, L) -> None:
     """ValueError unless T_pc > 0 K, dT > 0 K and L >= 0 J/kg (all finite)."""
@@ -161,7 +117,7 @@ _temperature_to_rise = twin('heat.temperature_to_rise', cp.ElementwiseKernel(
     'heat_temperature_to_rise'), _temperature_to_rise_host)
 
 
-class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
+class HeatPhysics(StateSolveMixin, DiffusionDesignMixin, DiffusionPhysicsBase):
     """Anisotropic heat conduction on the physical window (2D planar, axisymmetric (r, z) with x = r, polar (r, phi) /
     spherical (r, theta) on a polar Domain, or 3D on a Domain3D): steady or implicit-Euler transient, a DiffusionSystem
     (`system`) solving the rise T - T0 by its linear_solver (None: Jacobi-PCG; models: the 'linear' role,
@@ -204,12 +160,9 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         # 'shifted' solver of the noise shifts: solvers.sparse_direct (host SuperLU each; None = a private one) or a
         # solvers.line_block.LineBlockSolver shared by every noise operator
         self.shifted_solver = shifted_solver
-        # radiation terms: [flat window cells, radiating area, eps sigma, T_amb, applied conductance, applied drive,
-        # T of the linearisation] (device arrays of the system dtype; float64 values)
-        self._radiation = []
-        self.radiation_iterations = 0   # steady re-linearisations solved (work counter)
-        self.contact_iterations = 0     # steady R(T) rounds of the contact layers solved (work counter)
-        self.runtime_warnings = []      # append-only study log (an unconverged radiation / contact / phase-change loop)
+        self._init_state_terms()        # radiation, h(T), a current's heat: nonlinear.StateTerm (StateSolveMixin)
+        self._applied_load = None       # window array [W]: the exchange of those terms in the drive of the losses
+        self.runtime_warnings = []      # append-only study log (unconverged contact / phase-change loop, range left)
         # phase change (add_phase_change; transient steps only): {'cells' flat window, 'grid_cells' flat full grid,
         # 'centre' T_pc, 'width' dT, 'latent' L} per-cell device arrays (float64), the window bool 'mask'; None = none
         self._phase = None
@@ -217,7 +170,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         self._phase_drive = None      # (cells, -rho V dH / dt [W]) the last phase iteration left in extra_rhs
         self.phase_iterations = 0     # enthalpy Newton solves beyond the first of each step (work counter)
         # surface-to-surface radiation (add_surface_to_surface): per feature (host window bool union, eps, T_amb), the
-        # shared (side, enclosure, shadowing); the built surface_radiation.SurfaceRadiation and its owner-cell map
+        # shared (side, enclosure, shadowing); the built nonlinear.ExchangeTerm
         self._s2s_sets = []
         self._s2s_settings = None
         self._s2s = None
@@ -260,7 +213,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         and assemble (fails early on singular setups)."""
         record_reference_index(self.domain.materials)
         if self._s2s_sets and self._s2s is None:
-            self._linearise_radiation()
+            self._build_s2s()
         self.rebuild_operator()
 
     def materials_changed(self, names) -> None:
@@ -301,57 +254,73 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
                 and system.refresh_capacity(self._capacity_over_dt(solve_time_step))):
             self._assembled_time_step = solve_time_step
             self._capacity_stale = False
-        # radiation: Newton-linearised at the current T (transient: lagged one step); steady: re-linearised and
-        # re-solved until the radiating cells' T settles (the settled linearisation is not written: the system stays
-        # the solved one, so heat_balance can judge it)
-        radiating = bool(self._radiation or self._s2s_sets)
-        contact_loop = contacts_follow and not transient
-        iterations = RADIATION_MAX_ITERATIONS if ((radiating or contact_loop) and not transient) else 1
-        log = active_log() if iterations > 1 else None
-        change = contact_change = 0.0
-        for iteration in range(iterations):
-            if contact_loop:
-                self._current_rise()
-                contact_change = system.update_contacts(self.T0, keep_settled=iteration > 0, accelerate=True)
-                if log is not None and iteration:
-                    log.add(contact_stream(self.name), iteration, contact_change)
-            if radiating:
-                change, coldest = self._linearise_radiation(keep_settled=iteration > 0, accelerate=not transient)
-                if log is not None and iteration:
-                    log.add(radiation_stream(self.name), iteration, change)
-            if radiating or contact_loop:
-                settled = (iteration > 0 and change <= RADIATION_TOLERANCE and contact_change <= CONTACT_TOLERANCE)
-                if radiating and (transient or settled):   # the T of the last step / the settled solve
-                    check_radiating_temperature(self.name, coldest, 'cells')
-                if settled:
-                    break
-                if iteration:
-                    self.radiation_iterations += int(radiating)
-                    self.contact_iterations += int(contact_loop)
-            if (radiating and system.operator_dirty and solve_time_step == self._assembled_time_step
-                    and not (transient and self._capacity_stale)):
-                system.refresh_diagonal()   # only the losses changed: no re-assembly when it succeeds
-            if (system.operator_dirty or solve_time_step != self._assembled_time_step
-                    or (transient and self._capacity_stale)):
-                self._assemble(solve_time_step)   # also resyncs a stale rise from T
-            if transient and self._phase is not None:
-                self._solve_phase_change(solve_time_step)
-            else:
-                system.build_rhs(self._Q_window, self._applied_source_window)
-                system.solve()
-        else:
-            if iterations > 1 and radiating and not change <= RADIATION_TOLERANCE:
-                self.runtime_warnings.append(radiation_unconverged(self.name, iterations, 'cells'))
-            if iterations > 1 and contact_loop and not contact_change <= CONTACT_TOLERANCE:
-                self.runtime_warnings.append(contact_unconverged(self.name, iterations, system.interface_temperatures))
+        self._solve_rounds(t + solve_time_step if transient else t, solve_time_step, transient,
+                           contact_loop=contacts_follow and not transient)
         _rise_to_temperature(system.unknown2d, self.T0, self._T_window)
         self._extend_into_pml()
 
         record_time = t + solve_time_step if transient else t
         if transient:
             self.time = record_time
+        self._check_ranges()
         for probe in self.probes:
             probe.record(self.fields, record_time)
+
+    # --- nonlinear.StateSolveMixin ---
+    def _prepare_round(self, time_step, transient) -> None:
+        system = self.system
+        capacity_stale = transient and self._capacity_stale
+        if self._applied_load is not None:   # the exchange of the last round: the terms are linearised anew
+            if system.operator_dirty:
+                system.extra_rhs -= self._applied_load
+            else:
+                system.add_loss_drive(-self._applied_load)
+            self._applied_load = None
+        if (self.state_terms and system.operator_dirty and time_step == self._assembled_time_step
+                and not capacity_stale):
+            system.refresh_diagonal()   # only the losses changed: no re-assembly when it succeeds
+        if system.operator_dirty or time_step != self._assembled_time_step or capacity_stale:
+            self._assemble(time_step)   # also resyncs a stale rise from T
+
+    def _step_start(self):
+        return self._current_rise().copy()
+
+    def _last_solution(self):
+        return self.system.unknown2d.copy()
+
+    def _new_load(self):
+        return self.xp.zeros(self.system.n_window)
+
+    def _solve_load(self, load, start, guess) -> None:
+        system = self.system
+        if load is not None or self._applied_load is not None:
+            load = (self.xp.zeros(system.window_shape, dtype=system.dtype) if load is None
+                    else load.reshape(system.window_shape).astype(system.dtype))
+            system.add_loss_drive(load if self._applied_load is None else load - self._applied_load)
+            self._applied_load = load
+        unknown = system.unknown2d
+        if start is not None:
+            self.xp.copyto(unknown, start)   # build_rhs reads the step start
+        system.build_rhs(self._Q_window, self._applied_source_window)
+        if guess is not None:
+            self.xp.copyto(unknown, guess)
+        system.solve()
+
+    def _solve_alone(self, time_step, transient, start, law) -> bool:
+        if not transient or self._phase is None:
+            return False
+        if start is not None:
+            self.xp.copyto(self.system.unknown2d, start)
+        self._solve_phase_change(time_step)
+        return True
+
+    def _update_contacts(self, keep_settled, accelerate) -> float:
+        self._current_rise()
+        return self.system.update_contacts(self.T0, keep_settled=keep_settled, accelerate=accelerate)
+
+    @property
+    def _interface(self):
+        return self.system.interface_temperatures
 
     def conservation_records(self):
         """ConservationSolver: heat_balance of the last solve over the free (not held) cells, from the assembled
@@ -377,6 +346,7 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         """RerunSolver (reused sweep build): clear the probe series; the next run re-solves from the last field."""
         for probe in self.probes:
             probe.clear()
+        self._clear_state_records()
 
     variable_time_step = True
 
@@ -421,8 +391,9 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         return self.T0   # mean objectives report T, the system solves T - T0
 
     def _design_refusal(self):
-        if self._radiation or self._s2s_sets:
-            return 'radiation makes the steady solve nonlinear, which the adjoint does not cover'
+        if self.state_terms or self._s2s_sets:
+            return ('radiation, h(T) or the heat of a current makes the steady solve nonlinear, which the adjoint does '
+                    'not cover')
         if self.time_mode == 'transient':
             return 'the adjoint covers the steady solve only (time_mode stationary)'
         if self.system.has_contact_layers:
@@ -488,8 +459,55 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         """Surface-to-ambient radiation eps sigma (T^4 - T_amb^4) per radiating area of the window cells with weights
         > 0 (full-grid radiating area / cell volume [1/m], as definition_helpers.perimeter_flux_weights; 3D a
         BoxValues on its box)."""
-        cells, area = self._weighted_cells(weights)
-        self._add_radiating_cells(cells, area, emissivity, ambient_temperature)
+        self._add_radiating_cells(*self._weighted_cells(weights), emissivity, ambient_temperature)
+
+    def add_perimeter_convection(self, weights, law):
+        """Convection with h(T) (air_convection.ConvectionLaw) per area of the weighted cells (as add_radiation), at the
+        cell temperature; returns its nonlinear.ConvectionTerm."""
+        self._refuse_order('a heat transfer coefficient that follows the temperature')
+        term = ConvectionTerm(CellSite(self, *self._weighted_cells(weights)), law)
+        self.add_state_term(term)
+        return term
+
+    def add_face_convection(self, face, law):
+        """Convection with h(T) on an outer face, T that of the face (state_sites.FaceSite), in place of the face's
+        condition; returns its nonlinear.ConvectionTerm."""
+        self._refuse_order('a heat transfer coefficient that follows the temperature')
+        self.set_face_bc(face, BCSide())
+        cells, area = self._face_cells(face)
+        window, axis = self.system.window, 'xyz'.index(face[0])
+
+        def conductivity():
+            materials = self.domain.materials
+            return (materials.k_xx, materials.k_yy, materials.k_zz)[axis][window].reshape(-1)[cells]
+        term = ConvectionTerm(FaceSite(self, cells, area, self._half_width(face, cells), conductivity), law)
+        self.add_state_term(term)
+        self.face_terms[face] = term
+        return term
+
+    def set_face_bc(self, face, bc) -> None:
+        """DiffusionPhysicsBase.set_face_bc; a convection with h(T) there goes (the later condition wins)."""
+        self._drop_face_term(face)
+        super().set_face_bc(face, bc)
+
+    def set_face_value(self, face, bc) -> None:
+        self._drop_face_term(face)
+        super().set_face_value(face, bc)
+
+    def add_current_heating(self, cells, conductivity, current, share, label):
+        """The heat of a current [A] along z through flat window `cells` of a planar section (current_heating.
+        CurrentTerm, conductivity a SectionConductivity over them); returns the term."""
+        system = self.system
+        if system.dimensions != 2 or not system.metric.cartesian_planar:
+            raise ValueError(f"heat '{self.name}': the heat of a current along the bar needs a planar section")
+        term = CurrentTerm(SectionSite(self, cells), conductivity, current, share, label)
+        self.add_state_term(term)
+        return term
+
+    def _refuse_order(self, what) -> None:
+        if self.system.azimuthal_order:
+            raise ValueError(f"heat '{self.name}': {what} needs azimuthal_order 0 (at an order m != 0 the unknown is "
+                             'the amplitude of cos(m phi), not a temperature)')
 
     def _weighted_cells(self, weights) -> tuple:
         """(flat unique window cells with weights > 0, weight x geometric cell area / volume there [m^2 per m; m^2 in
@@ -511,6 +529,10 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
 
     def add_face_radiation(self, face, emissivity, ambient_temperature) -> None:
         """Surface-to-ambient radiation on an outer face (its area on the boundary cells; axis faces have none)."""
+        self._add_radiating_cells(*self._face_cells(face), emissivity, ambient_temperature)
+
+    def _face_cells(self, face) -> tuple:
+        """(flat window cells, face area of each) of an outer face."""
         system = self.system
         axis = 'xyz'.index(face[0])
         last = face.endswith('hi')
@@ -530,60 +552,21 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         cells = np.ravel_multi_index(np.ix_(*index), shape).ravel()
         area = area.ravel()
         keep = area > 0.0
-        self._add_radiating_cells(self.xp.asarray(cells[keep]), self.xp.asarray(area[keep], dtype=system.dtype),
-                                  emissivity, ambient_temperature)
+        return self.xp.asarray(cells[keep]), self.xp.asarray(area[keep], dtype=system.dtype)
+
+    def _half_width(self, face, cells):
+        """Distance centre to face [m] of the boundary `cells` of an outer face."""
+        system = self.system
+        axis = 'xyz'.index(face[0])
+        length = self.xp.broadcast_to(system.face_geometry.length[axis], system.window_shape)
+        return 0.5 * length.reshape(-1)[cells].astype(np.float64)
 
     def _add_radiating_cells(self, cells, area, emissivity, ambient_temperature):
         """Register one radiation term (flat window cells, radiating area [m^2 per m; m^2 in 3D; whole ring W/K
-        weights axisymmetric]) and linearise it at the current T."""
+        weights axisymmetric])."""
         check_radiation(self.name, emissivity, ambient_temperature)
-        if not int(cells.size) or emissivity == 0.0:
-            return
-        zeros = self.xp.zeros(cells.shape, dtype=self.system.dtype)
-        self._radiation.append([cells, area, float(emissivity) * STEFAN_BOLTZMANN, float(ambient_temperature),
-                                zeros, zeros.copy(), None])
-        self._linearise_radiation()
-
-    def _linearise_radiation(self, keep_settled: bool = False, accelerate: bool = False) -> tuple:
-        """Linearisation of every radiation term at the current T (loss A c (T^4 - T_amb^4) ~ A (q_k + g (T - T_k)),
-        radiation_linearisation) written as a cell loss on the rise, and of the surface-to-surface enclosure
-        (_linearise_s2s; accelerate: Anderson on its patch temperatures, a steady loop); returns (largest change of a
-        radiating cell's / patch's T since its previous linearisation over max(largest T, T_amb), inf at the first;
-        coldest radiating T [K]). keep_settled: nothing written when the change is within RADIATION_TOLERANCE."""
-        xp = self.xp
-        system = self.system
-        rise = self._current_rise().reshape(-1)
-        temperatures, change, coldest = [], 0.0, math.inf
-        patch_temperature = None
-        if self._s2s_sets:
-            if self._s2s is None:
-                self._build_s2s()
-            term = self._s2s['term']
-            patch_temperature = (np.asarray(to_host(rise[self._s2s['cells']]), dtype=np.float64)[self._s2s['inverse']]
-                                 + self.T0)
-            coldest = float(np.min(patch_temperature))
-            change = term.change(patch_temperature)
-        for cells, _, _, ambient, _, _, linearised_at in self._radiation:
-            temperature = rise[cells].astype(np.float64) + self.T0
-            temperatures.append(temperature)
-            # one host sync per term (accepted: a nonlinear loop, core sub file)
-            moved = xp.max(xp.abs(temperature - linearised_at)) if linearised_at is not None else xp.zeros(())
-            low, high, moved = (float(value) for value in to_host(xp.stack(
-                (xp.min(temperature), xp.max(temperature), moved))))
-            coldest = min(coldest, low)
-            change = math.inf if linearised_at is None else max(change, moved / max(high, ambient))
-        if keep_settled and change <= RADIATION_TOLERANCE:
-            return change, coldest
-        for term, temperature in zip(self._radiation, temperatures):
-            cells, area, coefficient, ambient, conductance_old, drive_old, _ = term
-            slope, loss = radiation_linearisation(temperature, coefficient, ambient)
-            conductance = (area * slope).astype(system.dtype)
-            drive = (area * (slope * (temperature - self.T0) - loss)).astype(system.dtype)
-            system.add_cell_loss(cells, conductance - conductance_old, drive - drive_old)
-            term[4], term[5], term[6] = conductance, drive, temperature
-        if patch_temperature is not None:
-            self._linearise_s2s(patch_temperature, accelerate, restart=not keep_settled)
-        return change, coldest
+        if int(cells.size) and emissivity > 0.0:
+            self.add_state_term(StateTerm(CellSite(self, cells, area), RadiationLaw(emissivity, ambient_temperature)))
 
     def add_surface_to_surface(self, mask, emissivity, ambient_temperature, side='outside', enclosure='open',
                                shadowing=True) -> None:
@@ -610,15 +593,14 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         self._s2s_settings = settings
         union = np.asarray(to_host(self.xp.asarray(mask)[system.window]), dtype=bool)
         self._s2s_sets.append((union, float(emissivity), float(ambient_temperature)))
-        if self._s2s is not None:   # rebuilt (with every feature) at the next linearisation: drop its losses
-            old = self._s2s
-            system.add_cell_loss(old['cells'], -old['conductance'], -old['drive'])
-            self._s2s = None
+        if self._s2s is not None:
+            raise ValueError(f"heat '{self.name}': surface_to_surface_radiation features must all apply before the "
+                             'first solve')
 
     def _build_s2s(self) -> None:
-        """Patches, view factors and radiosity of the registered surfaces (host, once per build), the owner-cell map
-        and zero applied losses; ValueError when an owner cell does not conduct."""
-        from .surface_radiation import Enclosure, SurfaceRadiation, tensor_patches
+        """Patches, view factors and radiosity of the registered surfaces (host, once per build) as an ExchangeTerm;
+        ValueError when an owner cell does not conduct."""
+        from .surface_radiation import Enclosure, tensor_patches
         system = self.system
         side, enclosure, shadowing = self._s2s_settings
         edges = [np.asarray(axis_edges, dtype=np.float64)[window.start:window.stop + 1]
@@ -631,26 +613,10 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
                              'surface_to_surface_radiation lie on non-conducting cells (k = 0) on their solid side: '
                              "set k > 0 there or check the feature's side")
         label = f"heat '{self.name}' surface_to_surface_radiation"
-        radiation = SurfaceRadiation(Enclosure(patches, enclosure == 'closed', shadowing, label), owners)
-        cells, inverse = np.unique(owners, return_inverse=True)
-        zeros = self.xp.zeros(cells.size, dtype=system.dtype)
-        self._s2s = {'term': radiation, 'cells': self.xp.asarray(cells), 'inverse': inverse, 'count': cells.size,
-                     'conductance': zeros, 'drive': zeros.copy()}
+        self._s2s = ExchangeTerm(PatchSite(self, owners, patches.areas),
+                                 Enclosure(patches, enclosure == 'closed', shadowing, label))
+        self.add_state_term(self._s2s)
         self.s2s_patches = patches.count
-
-    def _linearise_s2s(self, temperature, accelerate, restart) -> None:
-        """Write the enclosure's linearisation at the patch T (or its Anderson point) as owner-cell losses:
-        conductance A slope, drive A (slope (T_k - T0) - q_k) summed per owner cell."""
-        s2s = self._s2s
-        system = self.system
-        point, slope, loss = s2s['term'].linearise(temperature, accelerate, restart)
-        areas = s2s['term'].areas
-        conductance = np.bincount(s2s['inverse'], areas * slope, minlength=s2s['count'])
-        drive = np.bincount(s2s['inverse'], areas * (slope * (point - self.T0) - loss), minlength=s2s['count'])
-        conductance = self.xp.asarray(conductance, dtype=system.dtype)
-        drive = self.xp.asarray(drive, dtype=system.dtype)
-        system.add_cell_loss(s2s['cells'], conductance - s2s['conductance'], drive - s2s['drive'])
-        s2s['conductance'], s2s['drive'] = conductance, drive
 
     def add_contact_layer(self, masks, h) -> int:
         """Contact layer of conductance h [W/(m^2 K)] (k_film / d or 1 / R_c: a number > 0, or a contact_layers.

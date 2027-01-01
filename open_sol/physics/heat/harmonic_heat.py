@@ -534,9 +534,9 @@ def _check_solver(solver) -> None:
     for found, what in refused:
         if found:
             raise ValueError(f'{name}: heat at one frequency cannot take {what}. Remove it from this heat physics')
-    nonlinear = solver._radiation or any(layer['law'] is not None for layer in solver._contact_layers)
+    nonlinear = solver.state_terms or any(layer['law'] is not None for layer in solver._contact_layers)
     if nonlinear and not solver.system.n_solves:
-        raise ValueError(f'{name}: it radiates or has a contact resistance that depends on the temperature: solve the '
+        raise ValueError(f'{name}: its radiation, its h or a contact resistance depends on the temperature: solve the '
                          'steady state first')
     if solver._surface_law is not None or solver.awaits_surface_law:
         model_check_of(solver.domain).refuse(

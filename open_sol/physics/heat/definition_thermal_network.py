@@ -19,6 +19,7 @@ from ...model.expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, Expression
 from ...model.schema import (OPTIMIZATION_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              feature_path, refusal_issue)
 from .definition_contact_layers import follows_temperature
+from .definition_temperature_laws import temperature_law_features
 from .solver_fem import PELTIER_COUPLING
 from .surface_law import surface_law_coupled
 from .thermal_impedance import impedance_network
@@ -154,7 +155,7 @@ def apply_network(ctx, solver, feature_spec, values, selection):
 
 # ---- results ----
 def _refuse_nonlinear(solver, name) -> None:
-    """Build-side twin of the validation rules for scripts: radiation and contact resistances of T."""
+    """Build-side twin of the validation rules for scripts: heat and contact resistances that follow T."""
     if solver._s2s_sets:
         raise ValueError(f"'{name}': surface-to-surface radiation has no thermal network (its exchange between the "
                          'surfaces is not part of the matrix)')
@@ -162,10 +163,10 @@ def _refuse_nonlinear(solver, name) -> None:
         contacts = any(layer.follows_temperature for layer in solver.system._contact_layers)
     else:
         contacts = any(layer['law'] is not None for layer in solver._contact_layers)
-    if solver._radiation or contacts or getattr(solver, '_surface_law', None) is not None:
+    if solver.state_terms or contacts or getattr(solver, '_surface_law', None) is not None:
         model_check_of(solver.domain).refuse(f"'{name}': a thermal network needs a linear heat model, but this one "
-                                             'radiates, evaporates or has a contact resistance that depends on the '
-                                             'temperature',
+                                             'has radiation, evaporation, an h, a current or a contact resistance '
+                                             'that depends on the temperature',
                                              NONLINEAR_CONSEQUENCE)
 
 
@@ -270,6 +271,7 @@ def validate_network(vctx, physics_spec, feature_spec, values):
     nonlinear = sorted({name for _, name in dynamic_material_values(vctx.spec, vctx.registry, _CONDUCTIVITIES)})
     if 'radiation' in enabled:
         nonlinear.append('radiation')
+    nonlinear += [f"{feature.type} '{feature.name}'" for feature in temperature_law_features(physics_spec)]
     if surface_law_coupled(vctx.spec, physics_spec.name):
         nonlinear.append('evaporation of a coupled film')
     nonlinear += [f"contact layer '{feature.name}'" for feature in physics_spec.features
