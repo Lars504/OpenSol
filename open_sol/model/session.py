@@ -141,39 +141,45 @@ def read_snapshot_field(session, index, key, plane=None):
     return nearest_snapshot_cut(snapshot, key, plane)
 
 
-def stored_line_profile(snapshot, name, key, start, end, height=None):
+PICTURE_READ = ('read from the stored picture of the field, not from the solution itself: this run holds no profile of '
+                'the line (it was made before such lines were stored, or with another line); compute again')
+
+
+def stored_line_profile(snapshot, name, key, start, end, height=None, side=('', ''), drawn_half=False):
     """The LineProfile a snapshot stored of line curve `name` (Snapshot.segments), None without one: also when it was
-    stored of another field than 'physics.component' key or another line (start, end [m], two or three coordinates;
-    height: the z of a line of two, None = not compared), and where a line of two reaches the half that the snapshot's
-    field was unfolded into (the profile covers the drawn half only, the cut both)."""
+    stored of another field than 'physics.component' key, another line (start, end [m], two or three coordinates;
+    height: the z of a line of two, None = not compared) or another side (the curve's interface and projection), and
+    where a line of two reaches the half that the snapshot's field was unfolded into (the profile covers the drawn half
+    only, the cut both), unless the drawn_half is what is asked for."""
     profile = snapshot.segments.get(name)
-    if profile is None or key != f'{profile.physics}.{profile.component}':
+    if (profile is None or key != f'{profile.physics}.{profile.component}'
+            or tuple(side) != (profile.interface, profile.projection)):
         return None
     wanted, stored = (*start, *end), (*profile.start[:len(start)], *profile.end[:len(end)])
     if height is not None and len(start) == 2:
         wanted, stored = (*wanted, height), (*stored, profile.start[2])
     if not np.allclose(wanted, stored, rtol=1e-12, atol=0.0):
         return None
-    unfolded = len(start) == 2 and getattr(snapshot.fields.get(key), 'unfolded', False)
+    unfolded = len(start) == 2 and not drawn_half and getattr(snapshot.fields.get(key), 'unfolded', False)
     if unfolded and np.isnan(profile.centres[0]).any():
         return None
     return profile
 
 
-def read_snapshot_line(session, index, name, key, start, end, plane=None, sampling='nearest'):
+def read_snapshot_line(session, index, name, key, start, end, plane=None, sampling='nearest', side=('', ''), spec=None):
     """Worker read of a line curve in snapshot `index` of a session for both GUIs: the stored profile of this line
-    (stored_line_profile), else read from the snapshot's kept solution; None when it has neither or a cut holds the
-    line's cells (a line of two coordinates on other meshes than tetrahedra)."""
+    (stored_line_profile; side: its interface and projection), else read from the snapshot's kept solution; None when
+    it has neither or the field holds the line's cells (a line of two coordinates on a tensor mesh)."""
     physics, component = split_key(key, 'physics.component')
     snapshot, segment = session.snapshots[index], len(start) == 3
     height = None if segment or session.domain.dimensions != 3 else cut_plane(plane, session.domain.size_z)[1]
-    profile = stored_line_profile(snapshot, name, key, start, end, height)
+    profile = stored_line_profile(snapshot, name, key, start, end, height, side)
     if profile is not None or physics not in snapshot.solutions:
         return profile
     with session.restored_snapshot(index, [physics]):
         if segment:
             return session.segment_profile(component, start, end, physics=physics, sampling=sampling)
-        return session.cut_line_profile(component, start, end, physics=physics, plane=plane)
+        return session.cut_line_profile(component, start, end, physics=physics, plane=plane, side=side, spec=spec)
 
 
 def live_snapshot_index(snapshots):
@@ -682,13 +688,16 @@ class Session:
             raise ValueError(f'the segment has zero length (start = end = {start!r}): give distinct points')
         return self.access.segment_profile(physics, component, start, end, sampling)
 
-    def cut_line_profile(self, component, start, end, physics=None, plane=None):
-        """LineProfile along the line start -> end [m] given in the axes of a cut plane (axis, position [m]; None =
-        mid-height z), as segment_profile. Tetrahedra only: the solution itself at exactly that position. None on
-        other meshes, where the cut of field() holds the cells a line reads (viz.common.line_profile)."""
+    def cut_line_profile(self, component, start, end, physics=None, plane=None, side=('', ''), spec=None):
+        """LineProfile along the line start -> end [m] of a triangle mesh, or on tetrahedra given in the axes of a cut
+        plane (axis, position [m]; None = mid-height z), as segment_profile: the solution itself at the points of the
+        line. side (triangles): (interface selection, projection) of an AnalyticCurveSpec, the selection of `spec`
+        (None: this session's). None on tensor meshes, where field() holds the cells a line reads
+        (viz.common.line_profile)."""
         self._require_open()
         physics = self._owner(component, physics)
-        return self._physics_view(physics).access.cut_line_profile(physics, component, start, end, plane)
+        return self._physics_view(physics).access.cut_line_profile(physics, component, start, end, plane, *side,
+                                                                  spec=spec)
 
     def volume(self, component, physics=None, max_bytes=VOLUME_MAX_BYTES) -> VolumeData:
         """Host float32 (wx, wy, wz) copy of a 3D field on the window cells with their centres (a cylindrical sector:

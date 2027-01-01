@@ -39,7 +39,7 @@ from ..app_state.results_tabs import (FFT_DECIMATED_NOTE, PROBE_PREVIEW_NOTE, cu
                                       table_x_columns, wavelength_labels, xy_table_view_xy)
 from ..app_state.results_text import (BUILD_FAILED_REASON, RUN_DROPPED_REASON, RUN_NOTE, refinement_text,
                                       study_lost_reason, sweep_step_text)
-from ..model.analytic import built_parameters, field_on_tetrahedra, is_wavelength_xy, parameters_with, split_key
+from ..model.analytic import built_parameters, field_on_elements, is_wavelength_xy, parameters_with, split_key
 from ..model.result_views import curve_error_notes, evaluate_derived_curves, fetch_feature_results
 from ..viz.result_plots import in_shown_units, table_row_texts, xy_series_groups
 
@@ -576,11 +576,11 @@ def _field_mesh(context, field_data):
 
 
 def _drawn_solution(context, query, field_data, start, end):
-    """drawn_line_solution of a line over the shown cut of a field on tetrahedra, None where the picture is read: a
-    frame, a kept sweep value, a field shown unfolded, a session that is busy or gone."""
+    """drawn_line_solution of a line over the shown field on triangles or cut of tetrahedra, None where the picture is
+    read: a frame, a kept sweep value, a field shown unfolded, a session that is busy or gone."""
     if (any(query.get(key) not in (None, '') for key in ('live', 'dft', 'kept')) or context.running
-            or context.refusal is not None or field_data.unfolded or field_data.plane is None
-            or start == end or not field_on_tetrahedra(context.curve_spec, field_data.physics)):
+            or context.refusal is not None or field_data.unfolded or start == end
+            or not field_on_elements(context.curve_spec, field_data.physics)):
         return None
     index = query.get('snapshot')
     return context.app.worker_call(drawn_line_solution, f'{field_data.physics}.{field_data.component}',

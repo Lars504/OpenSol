@@ -187,7 +187,7 @@ def element_estimate_text(mesh):
     sizes = f"size {format_quantity(float(mesh.dx_min), 'm')} to {format_quantity(float(mesh.dx_max), 'm')}"
     if mesh.kind == TETRAHEDRON_MESH:
         how = ('x-y triangles stacked in z layers, each prism split into 3' if mesh.sizing.sweep_axis
-               else 'cubes of the maximum size, each split into 6' if mesh.sizing.mesher == 'builtin' else 'gmsh')
+               else 'grid boxes, each split into 6' if mesh.sizing.mesher == 'builtin' else 'gmsh')
         return f'Tetrahedron mesh estimate: about {int(mesh.n_elements):,} elements, {sizes} ({how}).'
     return f'Triangle mesh estimate: about {int(mesh.n_elements):,} elements, {sizes}.'
 

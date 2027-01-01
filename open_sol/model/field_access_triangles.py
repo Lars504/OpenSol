@@ -1,5 +1,5 @@
 """TriangleAccess: the FieldAccess of triangle-mesh Session views (S7.5: renderers provide fem_field; host numpy
-rasters, quadrature-sample derived values)."""
+rasters, lines at their own points, quadrature-sample derived values)."""
 import math
 from dataclasses import replace
 
@@ -7,14 +7,17 @@ import numpy as np
 
 from ..core.backend import to_host
 from ..core.constants import DTYPE, FACES_3D, TRIANGLE_MESH
+from ..fem.line_points import in_window
 from ..viz.display_reduce import default_reduction, pixel_reduction, point_bins, reduce_points_into
 from .definition_helpers import TRIANGLE_FIELD_PIXELS
 from .exceeded_level import level_of
 from .field_access import SHARP_TURN, ElementAccess, evaluated_points as _evaluated, mode_volume_ratio, outline_void
-from .field_data import ElementValues, FieldData
-from .interface_sampling import interface_selection
+from .field_data import ElementValues, FieldData, LineProfile
+from .interface_sampling import (SAMPLE_SPACING, check_projection, interface_selection, nearest_outline,
+                                 partner_component, projected_info, projected_part, side_points)
 
 KEPT_RASTERS = 4   # raster / window point sets kept per access (oldest dropped)
+SIDE_STEP = 1e-4   # interface lines: distance from the outline at which its side is read [smallest element edge]
 
 
 def _read_only_points(x_centres, y_centres) -> np.ndarray:
@@ -80,6 +83,69 @@ class TriangleAccess(ElementAccess):
         renderer = self.view.renderer(physics)
         return self._field_data(physics, component, renderer, int(max_pixels), plane,
                                 default_reduction(self.field_info(physics, component)), samples=True)
+
+    def cut_line_profile(self, physics, component, start, end, plane, interface='', projection='', spec=None):
+        """The field (fem_field) at the points of TriangleDomain.line_points by each element's own shape functions; on
+        an edge the upper side (line_points.upper_side), beside elements without the field their neighbour. interface:
+        the side that this 'interface' selection of spec (None: the session's) names, at the nearest place of its
+        outline (NaN at a point that lies on the other side), projection: of the in-plane vector whose x
+        component this is."""
+        if plane is not None:
+            raise ValueError(f'plane={plane!r} needs a 3D model; triangle meshes are 2D')
+        check_projection(projection)
+        start, end = (tuple(float(value) for value in point) for point in (start, end))
+        if start == end:
+            raise ValueError(f'the line has zero length (start = end = {start!r}): give distinct points')
+        renderer, info = self.view.renderer(physics), self.field_info(physics, component)
+        distance, points, _ = self.domain.line_points(start, end)
+        if not interface:
+            values = self._line_values(renderer, component, start, end)
+        else:
+            points_read, other_side, normals = self._side_of_line(spec or self.view.spec, interface, distance, points)
+            values = self._side_values(renderer, component, points_read)
+            if projection:
+                partner = self._side_values(renderer, partner_component(component), points_read)
+                values, info = projected_part(values, partner, normals, projection), projected_info(info, projection)
+            values[other_side] = np.nan
+        outside = ~in_window(self.domain.mesh, points)
+        values[outside] = np.nan
+        centres = np.where(outside[:, None], np.nan, points)
+        return LineProfile(physics, component, distance, values, tuple(centres.T.copy()), start, end, info,
+                           self.view.time, renderer.time_label(), interface, projection)
+
+    def _line_values(self, renderer, component, start, end):
+        """Host float64 (n,) field at the points of line_points, each in its upper element that holds the field."""
+        from ..fem.outline_fields import beside_walls
+        from ..fem.sampling import Location, evaluate as fem_evaluate
+        dofs, coefficients = self.fem_field(renderer, component)
+        _, points, location = self.domain.line_points(start, end, dofs.geometry_order)
+        if dofs.mesh is not self.domain.mesh:
+            return fem_evaluate(dofs, coefficients, points)
+        present, _ = self._present_elements(renderer, component, dofs)
+        if not present.all():
+            location = Location(*beside_walls(dofs.mesh, location.element, location.reference, ~present))
+        return fem_evaluate(dofs, coefficients, location=location)
+
+    def _side_values(self, renderer, component, points):
+        from ..fem.sampling import evaluate as fem_evaluate
+        dofs, coefficients = self.fem_field(renderer, component)
+        return fem_evaluate(dofs, coefficients, points)
+
+    def _side_of_line(self, spec, interface, distance, points) -> tuple:
+        """(the points moved by SIDE_STEP into the side that an interface selection names, bool: still on the other
+        side, outward unit normals) of the points of a line."""
+        resolved = self.view.context.resolved_geometry
+        side, names, owners, normals = nearest_outline(
+            spec, interface, resolved, points, SAMPLE_SPACING * float(distance[1]),
+            lambda places: in_window(self.domain.mesh, places))
+        moved = side_points(side, normals, points, SIDE_STEP * self.domain.dx)
+        elements = self.domain.point_locator().locate(moved).element
+        other_side = np.zeros(len(points), dtype=bool)
+        for index, name in enumerate(names):
+            mine = np.flatnonzero((owners == index) & (elements >= 0))
+            members = self._member_elements([name])
+            other_side[mine] = members[elements[mine]] != (side == 'inside')
+        return moved, other_side, normals
 
     def fem_field(self, renderer, component, drawn=False):
         """(Lagrange DofMap, host float64 coefficients) of a field of a physics on this triangle mesh, for numbers the

@@ -117,6 +117,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   overridden one is reported twice.
 
 ## Validation (`validate`)
+- Whether two objects touch or overlap is asked of `shape_contact.contact_of` (every array copy by its own outline),
+  never of bounding boxes; its 'unknown' goes into the message with the reason. Against an outer face boxes are exact.
 - Validation never raises: an exception in a callback becomes an 'internal error in <owner>' Issue.
 - A type's validate runs after the generic checks (unknown keys, visible param values, 'ref' / 'names' targets,
   selection kinds and counts, `requires_uniform_mesh`): do not repeat them. The ValidationContext helpers return None or
@@ -166,8 +168,10 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 ## Curves and derived values (`analytic`, `session.derived_value`)
 - Analytic curves never touch a run: they are drawn over `built_parameters(spec, summary)`, sweep overlays over
   `parameters_with(spec, parameter, value)`.
+- A line on an element mesh reads the solution at its own points (`Session.cut_line_profile`), never the picture that
+  field() holds; the picture only where a saved run has no profile, and then the curve says so (`PICTURE_READ`).
 - Snapshots hold only the mid-height cut, so validate refuses a line curve with both a plane and a snapshot, except on
-  tetrahedra. The profile of a 3D segment, and on tetrahedra of every line curve, is stored per snapshot
+  tetrahedra. The profile of a 3D segment, and on element meshes of every line curve, is stored per snapshot
   (`Snapshot.segments`): read it through `session.stored_line_profile` / `read_snapshot_line`, which check that it is
   the line and field asked for.
 - Result curves: `analytic.result_curves` is the one rule from a result dict to curves (GUI tabs, curve files, sweeps).
@@ -191,9 +195,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   code of their own.
 - Curve errors all go through analytic. A new curve target kind or series rule changes both `feature_curve` and
   `feature_curve_samples` (they share `_axis_variables`).
-- A line curve is compared at the centres of the sampled cells (`line_cell_curve_values`), on tetrahedra at the sample
-  points: half a cell of offset would
-  cost about pi dx / lambda of a pulse peak.
+- A line curve is compared at the centres of the sampled cells (`line_cell_curve_values`), on element meshes at the
+  sample points: half a cell of offset would cost about pi dx / lambda of a pulse peak.
 - A line that ends on a material interface still samples one cell of the other side: example lines start a fraction of a
   cell off it.
 - Derived values over the unfolded model: every access kind reduces the drawn selection plus its images by
@@ -206,7 +209,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 ## Interface samples (`interface_sampling`; selections of kind 'interface', 2D only)
 - A derived value over exactly one interface selection reduces one-sided samples of the outline; the
   INTERFACE_VARIABLES then shadow parameters, and mirror images reflect the normals and tangents too.
-- Line curves with `AnalyticCurveSpec.interface` go through `interface_line_profile` in api and GUI alike. On polar
+- Line curves with `AnalyticCurveSpec.interface` go through `interface_line_profile` in api and GUI alike, on triangles
+  through `cut_line_profile(side=)` (`nearest_outline` serves both). On polar
   windows every read takes the (r, angle) cells (`native_cells`); only saves of format 1 and snapshots above
   `STORED_MAPPED_CELLS` cells have just the image.
 - A side thinner than about 4 cells has no usable samples (an error).

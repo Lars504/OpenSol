@@ -2162,9 +2162,11 @@ MESH_PARAMS = (
               'so it suits thin or long flat structures; curved objects get a staircase.',
           help="Triangles: 'builtin' = conforming Delaunay refinement (deterministic); tetrahedra: 'builtin' = the "
                'bricks of a rectilinear grid split into 6 tetrahedra each (no slivers at any aspect ratio; periodic '
-               'sides match), equal cells <= dx in uniform mode, else graded like a nonuniform tensor mesh at base dx '
+               'sides match), equal cells <= dx in uniform mode (equal between the flat object faces where dx does not '
+               'divide the geometry), else graded like a nonuniform tensor mesh at base dx '
                '(refinements with margin and per-axis sizes, axes, outer grading, face_sizes as bands across their '
-               'face plane), every flat face of a domain object snapped as an element face, the PML shell in cells '
+               'face plane), every flat face of a domain object snapped as an element face (a warning names one '
+               'closer than dx / 4 to another), the PML shell in cells '
                "of dx; curved objects are a staircase; size_points refused, h_min and a physics' edge sizes unused "
                '(a warning). Example, a slender clamped string: refinement {string, dx 0.5 um, dx_y = dx_z = 50 nm} '
                "plus face_sizes x_lo / x_hi 50 nm. 'gmsh' = the external gmsh program (OPEN_SOL_GMSH or the PATH; a "

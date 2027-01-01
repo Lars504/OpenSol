@@ -117,19 +117,21 @@ class FieldData:
 
 @dataclass
 class LineProfile:
-    """Host field profile along a 3D segment (Session.segment_profile, cut_line_profile): containing-cell (or trilinear)
-    values, on tetrahedra the solution at the sample points; NaN outside the window; centres = (x, y, z) [m] of the
-    sampled cells (trilinear, tetrahedra: the sample points)."""
+    """Host field profile along a 3D segment or a line of a triangle mesh (Session.segment_profile, cut_line_profile):
+    containing-cell (or trilinear) values, on triangles and tetrahedra the solution at the sample points; NaN outside
+    the window; centres = (x, y(, z)) [m] of the sampled cells (trilinear, element meshes: the sample points)."""
     physics: str
     component: str
     distance: np.ndarray        # float64 [m] from start
     values: np.ndarray          # float64
-    centres: tuple              # (x, y, z) float64 arrays [m], NaN outside the window
-    start: tuple                # (x, y, z) [m]
+    centres: tuple              # (x, y, z) float64 arrays [m], NaN outside the window; (x, y) on triangles
+    start: tuple                # as many coordinates [m]
     end: tuple
     info: FieldInfo
     time: float
     time_label: str | None
+    interface: str = ''         # triangles: the interface selection whose side it reads, '' = none
+    projection: str = ''        # ... and the part of the vector (INTERFACE_PROJECTIONS)
 
     @property
     def stored_bytes(self) -> int:

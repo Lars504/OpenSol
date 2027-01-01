@@ -8,16 +8,20 @@ device. Host numpy only."""
 # among them (a union hides a lost part in its volume). Never a false alarm for an object that changes nothing: one
 # outside the window, or covered by later materials or by the rest of its composite (_visible tests the drawn points).
 # The drawn size is sampled; the coarse sample decides unless its share is doubtful.
+import itertools
+
 import numpy as np
 
 from ..core.constants import TRIANGLE_MESH
-from .geometry import (CAD_KIND, GEOMETRY_KINDS, ResolvedShape, bounding_box, contains_points_3d, drawn_object,
-                       expand_entities, is_array_copy, mask_objects, material_paint_order, material_selections,
-                       primitive_names, rasterize, z_extent)
+from .geometry import (CAD_KIND, GEOMETRY_KINDS, ResolvedShape, axis_parallel_faces, bounding_box, contains_points_3d,
+                       drawn_object, expand_entities, is_array_copy, mask_objects, material_paint_order,
+                       material_selections, primitive_names, rasterize, z_extent)
 
 SIZE_SHARES = (0.5, 2.0)      # meshed / drawn volume outside: refused
 _CLEAR_SHARES = (0.7, 1.4)    # shares of the coarse sample that need no fine one
 _SAMPLES = {2: (32, 512), 3: (10, 64)}   # sample points per side of the bounding box: coarse, fine
+FACE_SHIFT = 0.05             # loose_faces: a flat face this many cells off the element planes is told
+BRICK_POINTS = 2_000_000      # ... with the volume error, for at most this many tetrahedra in the bounding box
 _VISIBLE_SHARE = 0.01         # of an object's drawn points that must matter: less is round-off on a shared face
 
 
@@ -135,6 +139,58 @@ def meshed_sizes(mesh, spec, shapes, features=()) -> dict:
     known = mesh.object_volumes or {}
     return {name: known[name] if name in known else
             float(volumes[element_membership(mesh, name, shapes) & window].sum()) for name in names}
+
+
+def _brick_volume(name, shapes, edges, window) -> float:
+    """Volume [m^3] inside the window of the builtin tetrahedra over `edges` (node coordinates along x, y, z) whose
+    centroid is in a domain object; None above BRICK_POINTS of them in its bounding box."""
+    x0, y0, x1, y1 = bounding_box(name, shapes)
+    centres, widths = [], []
+    for axis, low, high in zip(range(3), (x0, y0, z_extent(name, shapes)[0]), (x1, y1, z_extent(name, shapes)[1])):
+        nodes = np.asarray(edges[axis])
+        keep = ((nodes[1:] > max(low, window[axis])) & (nodes[:-1] < min(high, window[axis + 3]))
+                & (nodes[:-1] >= window[axis] - 1e-9 * (nodes[-1] - nodes[0]))
+                & (nodes[1:] <= window[axis + 3] + 1e-9 * (nodes[-1] - nodes[0])))
+        centres.append(nodes[:-1][keep])
+        widths.append(np.diff(nodes)[keep])
+    counts = [len(values) for values in centres]
+    if 6 * np.prod(counts, dtype=np.float64) > BRICK_POINTS:
+        return None
+    volumes = np.einsum('i,j,k->ijk', *widths).ravel() / 6.0
+    total = 0.0
+    for fractions in itertools.permutations((0.25, 0.5, 0.75)):   # the centroids of the 6 tetrahedra of a box
+        points = np.meshgrid(*(low + fraction * width for low, fraction, width in zip(centres, fractions, widths)),
+                             indexing='ij')
+        inside = np.asarray(contains_points_3d(name, shapes, *(values.ravel() for values in points)), dtype=bool)
+        total += float(volumes[inside].sum())
+    return total
+
+
+def loose_faces(spec, shapes, edges, window, features=()) -> list:
+    """[(name, axis, position [m], shift [m], shift / cell there, relative volume error or None)] of the judged objects
+    with a flat face more than FACE_SHIFT cells off the planes `edges` (x, y, z node coordinates) of builtin
+    tetrahedra, the worst face of each. Round and tilted surfaces are not listed: centroid tags keep their staircase
+    within a fraction of a cell, and misfits refuses the objects too small for it."""
+    found = []
+    for name in judged_objects(spec, shapes, features):
+        worst = None
+        for part in primitive_names(name, shapes):
+            for axis, positions in axis_parallel_faces(part, shapes).items():
+                index = 'xyz'.index(axis)
+                nodes = np.asarray(edges[index])
+                for position in positions:
+                    if not window[index] < position < window[index + 3]:
+                        continue
+                    upper = int(np.clip(np.searchsorted(nodes, position), 1, len(nodes) - 1))
+                    shift = min(position - nodes[upper - 1], nodes[upper] - position)
+                    cells = shift / (nodes[upper] - nodes[upper - 1])
+                    if cells > FACE_SHIFT and (worst is None or cells > worst[3]):
+                        worst = (axis, float(position), float(shift), float(cells))
+        if worst is not None:
+            points, each = _drawn_points(name, shapes, window, _SAMPLES[3][1])
+            meshed = _brick_volume(name, shapes, edges, window) if len(points) else None
+            found.append((name, *worst, None if meshed is None else meshed / (len(points) * each) - 1.0))
+    return found
 
 
 def refuse_misfits(spec, mesh_spec, mesh, shapes, sizing_values, model_check) -> None:

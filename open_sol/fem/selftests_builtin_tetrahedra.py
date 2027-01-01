@@ -1,6 +1,7 @@
 """Self-tests of the graded builtin tetrahedron mesher (CPU, no gmsh, specs() empty, check({}) directly): the
 exact estimate against the built Kuhn split, conforming object faces, the orthoscheme dihedral bound on a 10:1 graded
-mesh, the uniform case unchanged, the z axis alone (swept prisms), the mesh key and the refusals."""
+mesh, equal cells between the object faces of a uniform mesh and the warning for a face without an edge, the z axis
+alone (swept prisms), the mesh key and the refusals."""
 import math
 
 import numpy as np
@@ -97,15 +98,36 @@ def _graded_checks(add, registry):
 
 
 def _uniform_and_key_checks(add, registry):
-    """Uniform mode = the old equal cells (refinements ignored, no snaps); the mesh key follows a per-axis size."""
+    """Uniform mode: equal cells where the object faces fall on them (also for a dx typed with six digits), else equal
+    ones between the faces; a face without an edge is named; the mesh key follows a per-axis size."""
+    from ..model.geometry import resolve_geometry
+    from ..model.mesh_objects import loose_faces
     from ..model.meshing import element_mesh_key, kuhn_axis_edges, shell_axis_edges, tetrahedron_sizing
+    from ..model.spec import MaterialSpec
 
-    spec = _spec(_graded_mesh_spec(mode='uniform', face_sizes=[]))
-    sizing = tetrahedron_sizing(spec, spec.meshes[0], {}, registry)
-    expected = [kuhn_axis_edges(size, _H_MAX, 0.0, 0.0) for size in _SIZE]
-    add('uniform_unchanged', len(sizing.axis_edges) == 3
-        and all(np.array_equal(found, wanted) for found, wanted in zip(sizing.axis_edges, expected)),
-        [len(edges) for edges in sizing.axis_edges])
+    def uniform(dx, boxes):
+        mesh_spec = MeshSpec(name='tets', kind=TETRAHEDRON_MESH, mode='uniform', dx=dx, mesher='builtin')
+        spec = _spec(mesh_spec)
+        spec.geometry = [GeometrySpec(name, 'box', dict(box)) for name, box in boxes.items()]
+        spec.materials = [MaterialSpec('solid', properties={'rho': 2000.0}, selection=list(boxes))]
+        shapes = resolve_geometry(spec, {})
+        edges = tetrahedron_sizing(spec, mesh_spec, {}, registry, shapes).axis_edges
+        return edges, loose_faces(spec, shapes, edges, (0.0, 0.0, 0.0, *_SIZE))
+
+    twelfth = {**_BAR, 'x0': _SIZE[0] / 4.0, 'x1': 0.75 * _SIZE[0]}
+    edges = uniform(0.0833333 * _SIZE[0], {'bar': twelfth})[0]
+    add('uniform_equal_cells', np.array_equal(edges[0], kuhn_axis_edges(_SIZE[0], _SIZE[0] / 12.0, 0.0, 0.0)),
+        len(edges[0]))
+    edges, loose = uniform(_H_MAX, {'bar': _BAR, 'pad': _PAD})
+    off = max(float(np.abs(edges[k] - box[f'{axis}{end}']).min()) for k, axis in enumerate('xyz') for end in '01'
+              for box in (_BAR, _PAD))
+    add('uniform_faces_conform', off <= 1e-12 * _SIZE[0] and not loose
+        and max(float(np.diff(values).max()) for values in edges) <= _H_MAX * (1.0 + 2e-5),
+        {'largest_shift': off, 'cells': [len(values) - 1 for values in edges], 'named': loose})
+    film = {**_BAR, 'z0': _BAR['z1'], 'z1': _BAR['z1'] + 0.1 * _H_MAX}
+    loose = uniform(_H_MAX, {'bar': _BAR, 'film': film})[1]
+    add('lost_face_named', [entry[:2] for entry in loose] == [('film', 'z')]
+        and math.isclose(loose[0][3], 0.1 * _H_MAX) and loose[0][5] == -1.0, loose)
     first = tetrahedron_sizing(_spec(_graded_mesh_spec()), _graded_mesh_spec(), {}, registry)
     finer = _graded_mesh_spec(refinements=[RefinementSpec('bar', _H_MAX, dx_y=0.5 * _FINE, dx_z=_FINE)])
     second = tetrahedron_sizing(_spec(finer), finer, {}, registry)

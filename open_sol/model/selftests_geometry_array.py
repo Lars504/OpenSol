@@ -93,9 +93,10 @@ def _resolve_checks(add):
 # ---- bucketed rasters ----
 def _raster_checks(add):
     """_array_mask (per-copy tests near each point) equals the union of the copies exactly on float64 and float32
-    centres for rounded rectangles, overlapping rotated ellipses and polygons; rasterize_window and
+    centres for rounded rectangles, rotated ellipses whose boxes overlap, and polygons; rasterize_window and
     triangle_meshing.contained agree; the overlap warning."""
-    from .geometry import _array_mask, array_overlap, rasterize, rasterize_window
+    from .geometry import _array_mask, rasterize, rasterize_window
+    from .shape_contact import array_overlap
     from .triangle_meshing import contained
 
     um = _UM
@@ -131,15 +132,56 @@ def _raster_checks(add):
         add(f'{name}_contained_equals_copies', np.array_equal(contained(name, shapes, points), union)
             and np.array_equal(direct, union), int(union.sum()))
     warnings = {name: array_overlap(name, shapes) for name in names}
-    add('overlap_warning', warnings['grains'] is not None and 'overlap along x' in warnings['grains']
-        and warnings['pads'] is None and warnings['teeth'] is None, warnings)
+    tight = _shapes([objects[2], ('grains', 'array', {**objects[3][2], 'pitch_x': 0.1 * um})], size=size)
+    warnings['tight'] = array_overlap('grains', tight) or ''   # chord of a grain along x: 0.104 um
+    add('overlap_warning', 'overlap along x' in warnings.pop('tight') and not any(warnings.values()), warnings)
+
+
+def _contact_checks(add):
+    """shape_contact.contact of pairs whose bounding boxes meet, by their closed-form distance: interleaved fingers,
+    discs on a diagonal, a disc in the hole of a plate, a ball in a hollow one, one post on another."""
+    from .shape_contact import contact
+
+    def kind(first, second, *others, levels=None):
+        shapes = _shapes([('one', *first), ('two', *second), *others], size_z=None if levels is None else levels[1])
+        met = contact(['one'], ['two'], shapes, (0.0, 0.0, *_WINDOW), levels)
+        return 'apart' if met is None else met.kind
+
+    def disc(x, y, r, **extra):
+        return 'circle', {'cx': x * _UM, 'cy': y * _UM, 'r': r * _UM, **extra}
+
+    def ball(r, z=0.5):
+        return 'sphere', {'cx': 0.5 * _UM, 'cy': 0.5 * _UM, 'cz': z * _UM, 'r': r * _UM}
+
+    def comb(finger):
+        return 'array', {'base': finger, 'nx': 4, 'ny': 1, 'pitch_x': 0.4 * _UM}
+    fingers = [(name, 'rectangle', {'x0': x0 * _UM, 'y0': 0.2 * _UM, 'x1': x1 * _UM, 'y1': 1.0 * _UM})
+               for name, x0, x1 in (('left', 0.1, 0.2), ('right', 0.3, 0.4), ('wide', 0.2, 0.4))]
+    plate = ('difference', {'base': 'sheet', 'subtract': ['hole']})
+    holed = [('sheet', *disc(0.7, 0.7, 0.6)), ('hole', *disc(0.7, 0.7, 0.3))]
+    shell = [('sheet', *ball(0.45)), ('hole', *ball(0.3))]
+    diagonal = 0.2 * math.sqrt(2.0)   # shift along x and y that puts two discs of radius 0.2 in contact
+    solid = (0.0, 1.0 * _UM)
+    found = {
+        'fingers': (kind(comb('left'), comb('right'), *fingers), 'apart'),
+        'fingers_touch': (kind(comb('left'), comb('wide'), *fingers), 'touch'),
+        **{f'discs_{want}': (kind(disc(0.4, 0.4, 0.2), disc(0.4 + step * diagonal, 0.4 + step * diagonal, 0.2)), want)
+           for step, want in ((1.001, 'apart'), (1.0, 'touch'), (0.999, 'overlap'))},
+        'disc_in_hole': (kind(disc(0.7, 0.7, 0.2), plate, *holed), 'apart'),
+        'disc_over_hole': (kind(disc(0.85, 0.7, 0.2), plate, *holed), 'overlap'),
+        'ball_in_shell': (kind(ball(0.28), plate, *shell, levels=solid), 'apart'),
+        'ball_over_shell': (kind(ball(0.28, 0.55), plate, *shell, levels=solid), 'overlap'),
+        'posts_stacked': (kind(disc(0.4, 0.4, 0.2, z0=0.0, z1=0.5 * _UM),
+                               disc(0.6, 0.4, 0.2, z0=0.5 * _UM, z1=0.8 * _UM), levels=solid), 'touch')}
+    add('shape_contact', all(got == want for got, want in found.values()), found)
 
 
 # ---- copies that vary with their index ----
 def _varied_checks(add):
     """An array of varying copies of a ring against the circles its formulas give (places by cells side by side counted
     from the centre, one copy left out): masks, the region of a part, renames, and what is refused."""
-    from .geometry import array_overlap, rasterize, resolve_geometry, resolve_parts, varied_overlap
+    from .geometry import rasterize, resolve_geometry, resolve_parts
+    from .shape_contact import array_overlap, varied_overlap
     from .validate import validate
 
     um = _UM
@@ -343,6 +385,7 @@ def _check_geometry(results_by_name):
     add = checks.add
     _resolve_checks(add)
     _raster_checks(add)
+    _contact_checks(add)
     _varied_checks(add)
     _validation_checks(add)
     _part_checks(add)
@@ -433,8 +476,10 @@ GEOMETRY_ARRAY_SELFTEST_CASES = (
             'array; only the array is a domain entity (the base consumed); its bounding box is that of the copies; a '
             'difference base and a nested array are copied whole (raster vs the closed-form annuli). The bucketed '
             'raster (each copy tested only near its points) equals the union of the copies exactly on float64 and '
-            'float32 centres for 30 x 20 rounded rectangles, 12 x 9 overlapping rotated ellipses and 8 x 8 '
-            'polygons, as do rasterize_window and triangle_meshing.contained; the overlap warning. An array of varying '
+            'float32 centres for 30 x 20 rounded rectangles, 12 x 9 rotated ellipses and 8 x 8 '
+            'polygons, as do rasterize_window and triangle_meshing.contained; the overlap warning and shape_contact '
+            'against closed-form distances (comb fingers, discs, a holed plate, a hollow ball, stacked posts). An '
+            'array of varying '
             'copies (kind varied_array) of a ring: places, radii, a missing copy and the region of a part against closed '
             'forms, renamed parameters, constant settings equal to the plain array, four refusals. validate: nx 0, '
             'pitch 0, no base, a point base, nz in 2D, a base used twice refused, overlapping copies warned. Parts '

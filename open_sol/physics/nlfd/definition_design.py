@@ -118,12 +118,12 @@ def _response_issues(vctx, physics_spec, feature_spec, values):
 
 
 def _covered_by_small_region(vctx, physics_spec, feature_spec) -> bool:
-    """Whether a design region of this physics may still share cells the preview pixels miss (bounding boxes meet): the
+    """Whether a design region of this physics may still share cells the preview pixels miss (the shapes overlap): the
     build decides."""
     from .definition import _overlap_reason, _selection_regions   # definition imports this module
     region = _selection_regions(vctx, feature_spec.selection)
     return any(feature.enabled and feature.type == _DESIGN_REGION_FEATURE
-               and _overlap_reason(region, _selection_regions(vctx, feature.selection)) is not None
+               and _overlap_reason(vctx, region, _selection_regions(vctx, feature.selection)) is not None
                for feature in physics_spec.features)
 
 

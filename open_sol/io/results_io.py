@@ -631,7 +631,8 @@ def _snapshot_entries(snapshot, prefix, arrays, digests):
         for axis, centres in zip('xyz', profile.centres):
             arrays[f'{segment_prefix}centre_{axis}'] = np.asarray(centres, dtype=np.float64)
         segments[name] = {'physics': profile.physics, 'component': profile.component, 'start': list(profile.start),
-                          'end': list(profile.end), 'info': asdict(profile.info), 'time_label': profile.time_label}
+                          'end': list(profile.end), 'info': asdict(profile.info), 'time_label': profile.time_label,
+                          'interface': profile.interface, 'projection': profile.projection}
     return {'time': snapshot.time, 'label': snapshot.label, 'live': bool(snapshot.live),
             'fields': _snapshot_field_entries(snapshot.fields, prefix, arrays, digests),
             'cuts': [_snapshot_field_entries(fields, f'{prefix}cut{cut}/', arrays, digests)
@@ -972,9 +973,11 @@ def _read_snapshot(snapshot_entries, prefix, npz, array_names, grids):
         segment_prefix = f'{prefix}segment/{name}/'
         segments[name] = LineProfile(
             entries['physics'], entries['component'], npz[segment_prefix + 'distance'],
-            npz[segment_prefix + 'values'], tuple(npz[f'{segment_prefix}centre_{axis}'] for axis in 'xyz'),
+            npz[segment_prefix + 'values'], tuple(npz[f'{segment_prefix}centre_{axis}']
+                                                        for axis, _ in zip('xyz', entries['start'])),
             tuple(float(value) for value in entries['start']), tuple(float(value) for value in entries['end']),
-            FieldInfo(**entries['info']), snapshot_time, entries['time_label'])
+            FieldInfo(**entries['info']), snapshot_time, entries['time_label'],
+            entries.get('interface', ''), entries.get('projection', ''))   # older saves: 3D lines, none
     return Snapshot(time=snapshot_time, fields=fields, cuts=cuts, segments=segments,
                     label=snapshot_entries['label'], live=bool(snapshot_entries.get('live')))   # older saves: unknown
 

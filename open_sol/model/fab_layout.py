@@ -301,11 +301,11 @@ def _object_rings(geo, name, leaf_rings, cache) -> list:
     return rings
 
 
-def object_region(shapes, name, tolerance) -> list:
-    """Loops of the plane region of object `name` of resolved shapes (3D: its footprint), curves sampled within
-    tolerance [m]."""
+def object_region(shapes, name, tolerance, z=None) -> list:
+    """Loops of the plane region of object `name` of resolved shapes (3D: its cut at height z [m], None: its
+    footprint), curves sampled within tolerance [m]."""
     geo = SimpleNamespace(shapes=shapes, tolerance=float(tolerance), ring_cache={})
-    return _object_rings(geo, name, _section_leaf(geo, None), {})
+    return _object_rings(geo, name, _section_leaf(geo, z), {})
 
 
 def _section_leaf(geo, z):
