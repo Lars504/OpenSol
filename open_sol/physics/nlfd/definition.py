@@ -46,6 +46,7 @@ from .definition_design import (DESIGN_RESPONSE_PARAMS, POLING_DESIGN, design_re
 from .definition_goals import NONLINEAR_OPTICS_GOALS
 from .definition_raman import RAMAN_NEEDS_INDEX, RAMAN_PARAMS, instantaneous_chi3, raman_issues, raman_response
 from .definition_sheets import SHEET_NONLINEARITY, SURFACE_CHI2, sheet_mixing_tensors
+from .device_templates import DEVICE_TEMPLATES
 from .iteration import (ANDERSON_GRAM_CHUNK, GMRES_MAX_ITERATIONS, GMRES_RESTART, ITERATION_METHODS,
                         NEWTON_BUFFERS)
 from .media import CarrierModel
@@ -1831,7 +1832,7 @@ def _selftest_cases():
 def register(registry):
     """Register em_fdfd_nonlinear, its templates, then the selftest loader."""
     registry.register_physics(EM_FDFD_NONLINEAR)
-    for template in NLFD_TEMPLATES + SHEET_TEMPLATES + ADJOINT_TEMPLATES:
+    for template in NLFD_TEMPLATES + SHEET_TEMPLATES + ADJOINT_TEMPLATES + DEVICE_TEMPLATES:
         registry.register_template(*template)
     registry.register_goals(NONLINEAR_OPTICS_GOALS)
     registry.register_selftests(_selftest_cases)
