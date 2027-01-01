@@ -37,19 +37,19 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/nlfd/: lines 1795-1831
 - open_sol/physics/particles/: lines 1833-1841
 - open_sol/physics/pde/: lines 1843-1855
-- open_sol/physics/potential/: lines 1857-1954
-- open_sol/physics/semiconductor/: lines 1956-2031
-- open_sol/physics/species/: lines 2033-2042
-- open_sol/physics/superfluid/: lines 2044-2174
-- open_sol/plane_wave/: lines 2176-2182
-- open_sol/quantum/: lines 2184-2201
-- open_sol/quantum_well/: lines 2203-2210
-- open_sol/rcwa/: lines 2212-2221
-- open_sol/solvers/: lines 2223-2253
-- open_sol/thin_film/: lines 2255-2261
-- open_sol/times_report/: lines 2263-2271
-- open_sol/viz/: lines 2273-2292
-- open_sol/web/: lines 2294-2333
+- open_sol/physics/potential/: lines 1857-1956
+- open_sol/physics/semiconductor/: lines 1958-2033
+- open_sol/physics/species/: lines 2035-2044
+- open_sol/physics/superfluid/: lines 2046-2176
+- open_sol/plane_wave/: lines 2178-2184
+- open_sol/quantum/: lines 2186-2203
+- open_sol/quantum_well/: lines 2205-2212
+- open_sol/rcwa/: lines 2214-2223
+- open_sol/solvers/: lines 2225-2255
+- open_sol/thin_film/: lines 2257-2263
+- open_sol/times_report/: lines 2265-2273
+- open_sol/viz/: lines 2275-2294
+- open_sol/web/: lines 2296-2335
 
 ## open_sol/
 
@@ -1860,12 +1860,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `boundary_currents.py`: Prescribed current sources of electric_currents_ac and electric_currents_transient on element meshes (solver side; the features are definition_boundary_currents.py and definition_transient's current_source): a normal current density J_n ...
 - `breakdown.py`: Breakdown estimate ('breakdown_integral' feature): the criterion on one field, shared with the AC and transient currents of breakdown_time.py (LineCriterion, line_start_args, the Params, validation, estimates), and the electrostatics ...
 - `breakdown_time.py`: breakdown_integral of electric_currents_ac and electric_currents_transient (triangles, tetrahedra): the criterion of breakdown.LineCriterion on fields that change in time
+- `charge_traps.py`: Charge trapping in wide-gap crystals and insulators inside electric_currents_transient: one trap level in band transport (the one-centre model of photorefractive crystals) with the free carriers eliminated, for materials whose carriers ...
 - `contact_layers.py`: Contact layers of the potential types on element meshes (solver side; the feature is definition_contact_layers.py): a thin resistive / dielectric film or a contact resistance between two regions, or between a region and an electrode (an ...
 - `definition.py`: Model-layer definitions of the potential physics types 'electric_currents' and 'electrostatics' (one factory: settings, features, material vocabulary, validation) plus their template and selftests
 - `definition_ac.py`: Model-layer definition of the 'electric_currents_ac' physics type (frequency-domain electric currents: the complex admittivity sigma(omega) + j omega eps0 eps(omega) with the materials' dielectric dispersion (static sigma_dc / eps_dc plus ...
 - `definition_bem.py`: Model-layer definition of the 'electrostatics_bem' physics type (capacitance extraction of conductors in an unbounded homogeneous dielectric, optionally with dielectric bodies in it, by boundary elements on the conductor (and interface) ...
 - `definition_bem_exterior.py`: The 'bem_exterior' feature of electrostatics and electric_currents on triangles (planar 2D or axisymmetric (r, z)) and tetrahedra: exact open space beyond the selected window faces by a FEM-BEM coupling (fem.bem_coupling; solver side ...
 - `definition_boundary_currents.py`: Model-layer definition of the prescribed currents of electric_currents_ac and electric_currents_transient: the boundary feature 'current_density' of both types (electric_currents' feature of that name: same sign, unit and selection rules; ...
+- `definition_charge_traps.py`: Model-layer pieces of charge_traps.py and the surface compensation of electric_currents_transient: the material properties, the setting trap_carrier, the feature surface_compensation, validation, scalar names, memory and time items
 - `definition_contact_layers.py`: The 'contact_layer' feature of electric_currents, electrostatics, electric_currents_ac and electric_currents_transient on triangles and tetrahedra: a thin resistive / dielectric film or a contact resistance on the outline of the selected ...
 - `definition_dispersion_fit.py`: Model layer of the dispersion fits of electric_currents_transient (dispersion_fit.py: constant losses eps_dc_loss and Cole-Cole / Cole-Davidson / Havriliak-Negami relaxations as positive sums of Debye relaxations over a frequency band): ...
 - `definition_electrode_reactions.py`: The 'electrode_reaction' feature of electric_currents on triangles and tetrahedra: an electrode whose current into the electrolyte follows the kinetics of the reaction on its surface (secondary current distribution; solver side: ...
