@@ -1,7 +1,7 @@
-"""File > Export layout… rules of the browser GUI (web.layout_api, static/app.js): the dialog's fields for a model
-(which apply to which fab format of io.fab_export and to which layer choice, their defaults: the cut height at
-mid-height of a 3D domain, the file unit), its plain texts, the request checks that turn the dialog's answers into
-api.export_layout arguments, and the log lines of a written layout. Qt-free; every text is made here."""
+"""File > Export layout… rules (web.layout_api, static/app.js): the dialog's fields for a model (which apply to which
+fab format of io.fab_export and to which layer choice, their defaults: the cut height at mid-height of a 3D domain, the
+file unit), its plain texts, the request checks that turn the dialog's answers into api.export_layout arguments, and the
+log lines of a written layout. Every text is made here."""
 import math
 import os
 

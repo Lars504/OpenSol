@@ -1,8 +1,8 @@
-"""Field image of the model canvas, shared by both GUIs (Qt `gui.canvas_field_image`, browser `web.scene_api`): the
-colour scale of a shown FieldData (symmetric limits, a replay's fixed range, the user's colour limits, log scale), its
-image values, the view image (`view_window`: the visible window at the view's pixel size, the one rule of both canvases'
-base image and zoom), the title (with the display reduction), the hover readout
-and the colour bar tick texts. numpy only; the field's cells are `canvas_scene.field_cells`."""
+"""Field image of the model canvas (`web.scene_api`): the colour scale of a shown FieldData (symmetric limits, a
+replay's fixed range, the user's colour limits, log scale), its image values, the view image (`view_window`: the visible
+window at the view's pixel size, the one rule of the base image and of every zoom), the title (with the display
+reduction), the hover readout and the colour bar tick texts. numpy only; the field's cells are
+`canvas_scene.field_cells`."""
 import math
 from dataclasses import dataclass
 
@@ -17,8 +17,7 @@ from .form_text import display_label
 from .mesh_texts import field_mesh_name, several_meshes
 
 VIEW_MARGIN = 0.125            # view images: the visible range padded by this fraction of the view per side
-VIEW_DELAY_MS = 60             # zoom / pan settle time before a view image is made again (front ends wait this)
-COLORBAR_TICKS = 6             # about this many colour bar ticks (browser; Qt's axis picks its own)
+COLORBAR_TICKS = 6             # about this many colour bar ticks
 _SUPERSCRIPT_DIGITS = str.maketrans('0123456789', '⁰¹²³⁴⁵⁶⁷⁸⁹')
 
 
@@ -194,9 +193,9 @@ def view_image(field_data, cells, window):
 
 
 def time_text(seconds):
-    """'1.5 ns' of a time [s] (4 significant digits in the unit of viz.common.time_unit; zero is '0 fs', main's Qt
-    text, e.g. a stationary study's snapshot '1/1: t = 0 fs'): the ONE time text of the GUIs' field moments (canvas /
-    Results titles, snapshot labels, replay rates, the probes' iteration axis)."""
+    """'1.5 ns' of a time [s] (4 significant digits in the unit of viz.common.time_unit; zero is '0 fs', e.g. a
+    stationary study's snapshot '1/1: t = 0 fs'): the ONE time text of the field moments shown (canvas / Results titles,
+    snapshot labels, replay rates, the probes' iteration axis)."""
     seconds = float(seconds)
     scale, unit = time_unit(abs(seconds) or 1e-15)
     return f'{seconds / scale:.4g} {unit}'
@@ -293,8 +292,7 @@ def uniform_tick_strings(values, scale, spacing):
 
 
 def log_tick_strings(values, scale):
-    """Log-axis labels (values = log10 view coordinates) always as 10ⁿ or m·10ⁿ; pyqtgraph's own mixes 0.01 with
-    10⁻⁶."""
+    """Log-axis labels (values = log10 view coordinates) always as 10ⁿ or m·10ⁿ (never 0.01 beside 10⁻⁶)."""
     labels, shift = [], math.log10(scale)
     for exponent in values:   # split in log space: 10 ** exponent over/underflows past 1e308 / 1e-324
         total = float(exponent) + shift

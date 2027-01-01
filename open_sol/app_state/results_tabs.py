@@ -1,7 +1,7 @@
-"""Data of the Probes, Spectra, Far field, DFT and Curves & tables result views both GUIs share (Qt
-gui.results_spectra / gui.results, browser web.results_api): which results each tab lists, their plots as xy dicts
-(model.result_views.curve_xy), the Spectra quantities and ratios, the far-field polar pattern, wavelength / DFT
-choices and the worker-side DFT map read (float64: |H_z|^2 ~ 1e-35 underflows float32). numpy only."""
+"""Data of the Probes, Spectra, Far field, DFT and Curves & tables result views (web.results_api): which results each
+tab lists, their plots as xy dicts (model.result_views.curve_xy), the Spectra quantities and ratios, the far-field polar
+pattern, wavelength / DFT choices and the worker-side DFT map read (float64: |H_z|^2 ~ 1e-35 underflows float32). numpy
+only."""
 import numpy as np
 
 from ..core.renderer import FieldInfo
@@ -122,7 +122,7 @@ def fft_eligible(result):
 
 def probe_fft_curve(key, result, remove_mean, spectrum=None):
     """(series name, frequency, |FFT| dt, unit) of a timed, non-decimated probe, None for the others; spectrum: a
-    cached probe_spectrum of it (the Qt view caches per result)."""
+    cached probe_spectrum of it."""
     if not fft_eligible(result):
         return None
     if spectrum is None:

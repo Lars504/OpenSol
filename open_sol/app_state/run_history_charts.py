@@ -3,8 +3,7 @@ variables that follow the theme, or for a saved picture with a heading, a legend
 
 One code for the three runs in every drawing: the current run is the filled bar or dot in the colour of its kind of
 solver, the previous one an upright line, the first one a ring. The grey band is the noise around the run it is compared
-with. A row carries data-* attributes for its click and data-tip for its tooltip in the page, neither in a picture.
-Qt-free."""
+with. A row carries data-* attributes for its click and data-tip for its tooltip in the page, neither in a picture."""
 import html
 import math
 

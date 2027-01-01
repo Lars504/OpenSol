@@ -1,6 +1,6 @@
 """Mesh forms of the browser GUI (web.forms_schema's protocol, web.forms_core): the Meshes overview and the mesh form
-with its size, refinement and per-axis editors, Build mesh of element meshes and the estimate (mirrors
-gui.mesh_form; texts, rules and edits from app_state.mesh_form)."""
+with its size, refinement and per-axis editors, Build mesh of element meshes and the estimate (texts, rules and edits
+from app_state.mesh_form)."""
 from functools import partial
 
 from ..app_state.mesh_form import (

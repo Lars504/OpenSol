@@ -10,10 +10,10 @@
 <body>
 <div class="app" id="app">
 
-  <!-- menu bar (main_window menus: entries built when opened, app.js MENUS) and toolbar (main_window toolbar) -->
+  <!-- menu bar (entries built when opened, app.js MENUS) and toolbar -->
   <header class="top">
-    <!-- the run status sits beside the menus: the toolbar keeps its buttons on one row whatever the text (the browser has
-         no QToolBar overflow menu); texts: app_state.run_status via web/run_api.py -->
+    <!-- the run status sits beside the menus: the toolbar keeps its buttons on one row whatever the text (it has
+         no overflow menu); texts: app_state.run_status via web/run_api.py -->
     <div class="topline">
       <nav class="menubar" id="menubar" aria-label="Menu bar"></nav>
       <span class="progress"><progress id="progBar" max="1" value="0"></progress>

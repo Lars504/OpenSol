@@ -1,6 +1,5 @@
-"""Qt-free views of the document for the browser: the model tree and its context menus (app_state.tree, the Qt
-tree's data; routes /api/tree/*), issues mapped to tree nodes, example file paths and the generic
-spec-key setter of the settings forms (set_value)."""
+"""Views of the document for the browser: the model tree and its context menus (app_state.tree; routes /api/tree/*),
+issues mapped to tree nodes, example file paths and the generic spec-key setter of the settings forms (set_value)."""
 import json
 from dataclasses import fields, is_dataclass
 from pathlib import Path
@@ -27,7 +26,7 @@ _GROUP_KINDS = {'parameters': 'parameters', 'geometry': 'group', 'selections': '
                 'derived_values': 'group', 'analytic_curves': 'group', 'derived_curves': 'group'}
 
 
-# ---- tree (app_state.tree: the Qt tree's nodes and menus) ----
+# ---- tree (app_state.tree) ----
 def tree(document, registry, results_available=False):
     """(nested nodes, node path set): one root ('model',); each node {path (list of strings), label, kind, disabled,
     detail (the node's own tooltip text), tooltip (plain text: detail, then one paragraph per issue shown there),
@@ -58,7 +57,7 @@ def _node_kind(path) -> str:
 def issues_json(issues, node_paths) -> list:
     """[{path, node_text, severity, message, missing_package}]: path = the tree node showing the issue (its nearest
     ancestor in node_paths, as app_state.tree.issues_by_node); node_text = the issue's own path joined by ' / ' (the
-    Qt Validation tab's Node column)."""
+    Validation tab's Node column)."""
     result = []
     for issue in issues:
         path = issue_node_path(issue)

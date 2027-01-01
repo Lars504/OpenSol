@@ -37,7 +37,7 @@ def main(argv=None) -> int:
     parser.add_argument('--port', type=int, default=0, help='port (default 0: a free one)')
     parser.add_argument('--no-browser', action='store_true', help='print the URL only')
     # internal, from windows_api (Duplicate in new window): the copy (read as untitled, then deleted), its display
-    # name and the original's source_folder, as gui.app
+    # name and the original's source_folder
     parser.add_argument('--copy', default=None, help=argparse.SUPPRESS)
     parser.add_argument('--copy-name', default='another window', help=argparse.SUPPRESS)
     parser.add_argument('--copy-folder', default=None, help=argparse.SUPPRESS)
@@ -78,7 +78,7 @@ def main(argv=None) -> int:
         if not server.loopback_only:
             sys.stderr.write(f'warning: listening on {arguments.host}: anyone reaching it can open, save and run '
                              'models as you\n')
-        print(f'open_sol web GUI: {server.url}  (Ctrl+C stops it)', flush=True)
+        print(f'open_sol: {server.url}  (Ctrl+C stops it)', flush=True)
         if not arguments.no_browser:
             threading.Thread(target=webbrowser.open, args=(server.url,), daemon=True).start()
         _exit_on_terminate()

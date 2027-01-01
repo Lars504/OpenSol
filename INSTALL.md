@@ -10,7 +10,7 @@ Run the commands in an **Anaconda Prompt** (Windows) or a terminal with conda on
 
 | Level | Packages | What it means |
 |---|---|---|
-| Essential | numpy, scipy, matplotlib, threadpoolctl (+ PySide6, pyqtgraph for the Qt GUI only; the browser GUI needs neither) | open_sol does not run without them; scipy holds the CPU backend and the host direct solvers (SuperLU, ARPACK), there is no fallback; threadpoolctl lets open_sol set the BLAS threads itself (host SuperLU runs about 3 times slower without it) |
+| Essential | numpy, scipy, matplotlib, threadpoolctl | open_sol does not run without them; scipy holds the CPU backend and the host direct solvers (SuperLU, ARPACK), there is no fallback; threadpoolctl lets open_sol set the BLAS threads itself (host SuperLU runs about 3 times slower without it) |
 | Preferred | numba and pydiso (CPU, pydiso on Intel / AMD 64-bit only; python-mumps on ARM and macOS instead); cupy and nvmath-python (NVIDIA GPU) | used on their own once installed (Automatic solvers pick them, nothing to set: PARDISO, else MUMPS, on the CPU for 3D models of about 5 000 unknowns or more and large 2D ones: step 7b); without them the same models run, slower or on the CPU only |
 | Optional | python-mumps beside pydiso, gmsh, psutil | used only where a solver node or mesh setting selects them (MUMPS, gmsh; on a Linux server gmsh also needs system libraries: 7a); psutil only refines a RAM reading |
 
@@ -48,14 +48,11 @@ after `-n`) and repeat the steps there.
 numpy, scipy, matplotlib and threadpoolctl are required (scipy runs the CPU backend, the host direct solvers for FDFD,
 modes, eigenfrequencies, drift-diffusion and magnetic AC, and many self-tests; there is no scipy-less fallback).
 threadpoolctl lets open_sol hold the BLAS threads of the SuperLU factorisations at one, which made them about 3 times
-faster on a 24-thread machine; nothing needs setting. PySide6 and pyqtgraph run only the Qt GUI (`python -m
-open_sol.gui`, being retired); the browser GUI (`python -m open_sol.web`), the CLI and the Python API need neither.
+faster on a 24-thread machine; nothing needs setting. The GUI needs no further package, only a web browser.
 
 ```bash
 conda install -c conda-forge numpy scipy matplotlib threadpoolctl
 ```
-
-For the Qt GUI also `conda install -c conda-forge pyside6 pyqtgraph`.
 
 ## 3. Preferred on every machine: numba
 
@@ -108,17 +105,17 @@ ssh -L 8765:127.0.0.1:8765 user@gpu-machine          # on your computer, then op
 ```
 
 Each server process is one window (one model, one GPU worker, its own memory budget); File > New window starts another
-server on a free port, which needs its own tunnel. The Qt GUI (`python -m open_sol.gui`, `pip install -e ".[gui]"`)
-still works while it is being retired.
+server on a free port, which needs its own tunnel. File > Quit ends a window; closing the browser tab does not: the
+server, a running study and the graphics card memory it holds stay until Quit (or Ctrl+C in the console), and the
+printed URL opens the page again.
 
 Settings: only the recent models list and the light / dark theme are kept between starts; layout, plot styles and
 file-dialog folders start from their defaults every time. A start without a model file reopens the last opened model
 (an example as an untitled copy); File > New window, like a first start, opens the example
-`em/dielectric_scattering`. The browser GUI keeps them (and its list of
-open windows) in `local_data/settings/open_sol.json` next to the package (`OPEN_SOL_WEB_SETTINGS` names another file),
-the Qt GUI its own list in `local_data/settings/open_sol/open_sol.ini`. `local_data/` (git-ignored) also holds the gmsh
-mesh cache and the web pages of shown fields (`pages/`, never cleared on their own); it can be deleted while open_sol
-is closed. The machine profiles of the run-time estimate are in `time_profiles/` beside it.
+`em/dielectric_scattering`. They (and the list of open windows) are in `local_data/settings/open_sol.json` next to the
+package (`OPEN_SOL_WEB_SETTINGS` names another file). `local_data/` (git-ignored) also holds the gmsh mesh cache and the
+web pages of shown fields (`pages/`, never cleared on their own); it can be deleted while open_sol is closed. The
+machine profiles of the run-time estimate are in `time_profiles/` beside it.
 
 Without cupy the GUI's Solvers 'Run on' Automatic picks the CPU, and physics types that have no CPU backend are
 greyed out / refused by validation. Add `--backend cpu` to `check` / `run` to force the CPU on the CLI.
@@ -356,8 +353,7 @@ Activate the environment again in every new prompt.
 - `pip install gmsh`, only for models that select it (not on ARM Linux or Windows: 7a). If open_sol does not find it,
   set `OPEN_SOL_GMSH` to the path of the gmsh program (from gmsh.info, for example). Linux: its system libraries
   are listed in 7a.
-- `pip install psutil`, and for the Qt GUI `pip install PySide6 pyqtgraph`, as in the steps above. MUMPS needs a
-  few more lines, or conda (step 7b).
+- `pip install psutil`, as in the steps above. MUMPS needs a few more lines, or conda (step 7b).
 
 To remove everything delete the folder `env`.
 

@@ -1,7 +1,6 @@
-"""Field tab and Derived values rules both GUIs share (Qt gui.results_field / gui.results, browser web.results_api):
-cut-plane choices, which snapshot holds the chosen field and cut, kept sweep values, replay colour limits and rate,
-export messages, and the Derived values table (a stored value shown only while its definition is unchanged; the
-export table). numpy only."""
+"""Field tab and Derived values rules (web.results_api): cut-plane choices, which snapshot holds the chosen field and
+cut, kept sweep values, replay colour limits and rate, export messages, and the Derived values table (a stored value
+shown only while its definition is unchanged; the export table). numpy only."""
 import math
 
 import numpy as np
@@ -143,8 +142,8 @@ def labelled_field(field_data, summary, index, kept=None):
     not a time label (a frequency-domain field's 'λ = 1000 nm' / 'f = 5e+06 Hz, solve 7', a mode's own λ, a stationary
     field's 'solve 1': the titles name it as before the snapshot rule, even when the snapshot is unlabelled or labels
     it another way), and a field without a label of its own on an unlabelled snapshot (a stationary or
-    frequency-domain field: its title names no moment, as main's Qt GUI; the snapshot slider still says 't = 0 fs').
-    Its exports carry the shown label too."""
+    frequency-domain field: its title names no moment; the snapshot slider still says 't = 0 fs'). Its exports carry the
+    shown label too."""
     own = field_data.time_label
     if own and not str(own).startswith('t = '):
         return field_data
@@ -365,13 +364,12 @@ def raw_result_problem(key_text, result):
     return ''
 
 
-# ---- field map drawing data (browser field view; the Qt canvas draws its own) ----
+# ---- field map drawing data ----
 FIELD_DEFAULT_COLORMAP = 'Field default'   # colormap choice of the field's own FieldInfo.cmap
 
 
 def colormap_table(name):
-    """(256, 3) uint8 lookup table of a matplotlib colormap name (the names pyqtgraph takes from matplotlib, so both
-    GUIs draw one map alike); ValueError for an unknown name."""
+    """(256, 3) uint8 lookup table of a matplotlib colormap name; ValueError for an unknown one."""
     from matplotlib import colormaps
     if name not in colormaps:
         raise ValueError(f'unknown colormap {name!r} (e.g. {", ".join(COLORMAPS)})')

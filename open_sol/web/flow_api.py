@@ -1,7 +1,6 @@
-"""Solve flow routes of the browser GUI (gui.solve_flow_view's window): the chart of app_state.flow_view as SVG (box
-texts elided here by a character-count estimate, the full texts in each box's <title>) and the details HTML of the
-clicked step or of the totals. Measured values only while the last build / run is of the current model
-(flow_view.measured_inputs).
+"""Solve flow routes of the browser GUI: the chart of app_state.flow_view as SVG (box texts elided here by a
+character-count estimate, the full texts in each box's <title>) and the details HTML of the clicked step or of the
+totals. Measured values only while the last build / run is of the current model (flow_view.measured_inputs).
 
   GET  /api/flow[?key=<step key>]  {svg, details, selected, keys, intro, css, story}: the chart, the details of `key`
                                    (the totals when absent or no longer a step) and the reading path
@@ -43,8 +42,8 @@ from ..model.time_estimate import measure_computer, profile_state
 PX_PER_POINT = 96.0 / 72.0
 # average glyph width / font size of the box fonts (eliding by character count: the server has no font metrics)
 _TAG_EM, _TITLE_EM, _TEXT_EM = 0.72, 0.6, 0.56
-_ASCENT_EM = 0.92              # title ascent / font size (first baseline, as QFontMetricsF.ascent)
-_LINE_EM = 1.17                # text line spacing / font size (QFontMetricsF.lineSpacing)
+_ASCENT_EM = 0.92              # title ascent / font size (first baseline)
+_LINE_EM = 1.17                # text line spacing / font size
 _FONT_FAMILY = 'system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif'
 _PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
 _MAX_PNG_BYTES = 48 * 1024 ** 2
@@ -88,7 +87,7 @@ def _chart(app) -> dict:
 
 def _details(chart, key) -> tuple:
     """(details HTML, selected key or None) of key in chart; without a box the hint (the page shows the run list
-    as cards and the totals as the reading path's last section, not here: flow_view.overview_html is Qt's)."""
+    as cards and the totals as the reading path's last section, not here)."""
     flow = chart['flow']
     if key and any(box.key == key for box in chart['layout'].boxes):
         button = _compare_button(key) if key in chart['choices'] else ''
@@ -231,9 +230,9 @@ def _text(x, y, text, size_points, color, weight='normal', extra=''):
 
 def flow_svg(layout, margin, themed=False) -> str:
     """The chart as a standalone SVG, margin px around the items (themed False: white background, light boxes, as
-    the saved picture and the Qt window; True: every chart colour a CSS variable of the page, chart_palette_css, so it
-    follows the theme); each box is <g class="flow-box" data-key> with a <title> (its full texts); class 'sel' on it
-    draws the selected border."""
+    the saved picture; True: every chart colour a CSS variable of the page, chart_palette_css, so it follows the theme);
+    each box is <g class="flow-box" data-key> with a <title> (its full texts); class 'sel' on it draws the selected
+    border."""
     paint = _themed if themed else _plain
     bounds = layout.bounds.adjusted(margin)
     track = ('var(--fc-track)' if themed else
@@ -251,7 +250,7 @@ def flow_svg(layout, margin, themed=False) -> str:
         parts.append(_bracket_svg(bracket, paint))
     for index, box in enumerate(layout.boxes):
         parts.append(_box_svg(box, track, f'flow-clip-{index}', paint))
-    for curve in layout.links:   # over the boxes (Qt z order)
+    for curve in layout.links:   # over the boxes
         parts.append(_curve_svg(curve, paint))
     parts.append('</svg>')
     return ''.join(parts)

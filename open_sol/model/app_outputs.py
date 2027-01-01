@@ -1,7 +1,6 @@
 """Outputs of one app run (ModelSpec.app) read from a live session: the value outputs (derived values, with their
 reference) and the PNG images of the field and curve outputs (viz.result_plots), returned as a JSON-able host dict.
-Runs where the session lives (worker thread: gui.app_form through WorkerBridge.call; api.run_app on the calling
-thread); one path for every front end."""
+Runs on the thread of the session (api.run_app: the calling one)."""
 import math
 from pathlib import Path
 

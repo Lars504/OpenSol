@@ -1,6 +1,6 @@
-"""Parameter estimation rules (StudySpec.estimation) both GUIs share: the switch-on blocker, the on / off edit, the tree
+"""Parameter estimation rules (StudySpec.estimation) of the GUI: the switch-on blocker, the on / off edit, the tree
 label and overview, the estimation node form's Params, tips and texts, measured data parsing and the estimation edits
-as document.mutate apply functions (gui.estimation_form imports them, web.forms_schema describes its form with them)."""
+as document.mutate apply functions (web.forms_schema describes its form with them)."""
 import itertools
 import math
 import os
@@ -268,7 +268,6 @@ EDIT_ESTIMATION_TIP = ('Measured values and curves, estimated parameters and sea
                        'node under Study)')
 REMOVE_ESTIMATION_TIP = 'Run the study once again, without fitting (Undo brings the estimation back)'
 MAX_ESTIMATION_RUNS = 100_000   # 'Maximum number of runs' range: 1 .. this
-ESTIMATION_REBUILDING_SETTINGS = frozenset({'method'})   # the method shows / hides the derivative step
 
 
 def measured_data_info(value) -> str:

@@ -1,6 +1,6 @@
 """Material forms of the browser GUI (web.forms_schema's protocol, web.forms_core): the Materials root and the
-material form with its property groups, crystal data and dispersion poles (mirrors gui.material_form; texts, rules
-and edits from app_state.material_form)."""
+material form with its property groups, crystal data and dispersion poles (texts, rules and edits from
+app_state.material_form)."""
 from .. import materials as material_library
 from ..app_state.document import CHIP_LAYER_FEATURE, chip_layer_indices
 from ..app_state.form_text import value_text

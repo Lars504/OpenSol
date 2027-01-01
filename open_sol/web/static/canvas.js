@@ -1,6 +1,6 @@
-/* Model canvas panel: the geometry, mesh and field views of gui.canvas.ModelCanvas on a 2D canvas, drawn from the
+/* Model canvas panel: the geometry, mesh and field views on a 2D canvas, drawn from the
    server's scene (open_sol/web/scene_api.py: every rule, text, colour, colour scale and readout is Python). This file
-   keeps the view choices (mode, 3D view / layer / cut, sweep slider choice), pans / zooms (pyqtgraph's: drag pans,
+   keeps the view choices (mode, 3D view / layer / cut, sweep slider choice), pans / zooms (drag pans,
    right drag and wheel zoom, over an axis that axis alone; double click fits), draws and asks the server. Tools
    (scene_edit.py, canvas_edit rules): Select (click: /api/scene/click selects / toggles; side views: double click picks
    the Top view's layer), rectangle / circle / ellipse / line rubber bands (preview and shape from the server), polygon
@@ -10,7 +10,7 @@
    field, OS event 'profile_line'. A shown field and its colours come from the Results panel (DOM events
    os:field-shown / os:field-style -> POST /api/scene/field / field_style; SSE scene_field / scene_field_style); Show
    in viewer emits 'viewer_requested' (results.js answers: its Viewer panel). Figure box (OSPlot.createControls mode
-   'scene' over the shared 'canvas_plot_style', the Qt canvas PlotPanel): Axes (axis style, scale bar), Labels,
+   'scene' over the shared 'canvas_plot_style'): Axes (axis style, scale bar), Labels,
    Exports (Export plot…, export file, dpi); the drawing follows the style from GET /api/scene/figure_style (fonts,
    sizes, colours, axes or the scale bar: the 'Axes' box is the style's 'Scale bar instead of axes'). Export plot
    redraws into a display list for scene_export.py (to the export file when one is set).
@@ -33,7 +33,7 @@
    OS.canvasAddObject(kind), OS.highlight(entities, fill) | OS.highlight({node: path}) | OS.highlight(null) (hover
    highlight from other panels, also the local event 'highlight' with {entities, fill} | {node} | null),
    OS.canvasShowFieldMesh(flag), OS.canvasProfileLine() -> {p0, p1} | null, OS.canvasFigureBox(container) -> the
-   Figure box shown there too (the Results Field tab's, as the Qt Field tab embeds the canvas PlotPanel; after
+   Figure box shown there too (the Results Field tab's; after
    OSPlot.load(); one export file for every box).
    Animation player hooks (animation.js plays and records; the frames are the server's, animation_api.py):
    OS.canvasAnimationFrame(frame) -> Promise<bool>: frame {key, index} shows that frame of the prepared animation in
@@ -61,14 +61,14 @@
   const PX_PER_PT = 96 / 72;         // CSS px per pt (style sizes are pt)
   const NO_FIGURE_MARGIN = { left: 8, right: 8, top: 8, bottom: 8 };   // CSS px around the plot before the style loads
   const COLORBAR_GAP = 12, COLORBAR_W = 14;   // plot -> colour bar, its width [CSS px]
-  const TICK_WIDTH_TEMPLATE = '-0000.00';     // fixed left tick label room (gui.canvas: zooming never resizes the frame)
+  const TICK_WIDTH_TEMPLATE = '-0000.00';     // fixed left tick label room (zooming never resizes the frame)
   const COLORBAR_TEMPLATE = '-0.000e-00';     // colour bar tick label room: always kept (the plot never moves)
-  const INFO_MIN_PX = 40;           // text box below the plot: at least two lines (gui.canvas._INFO_BOX_MIN_LINES), its
+  const INFO_MIN_PX = 40;           // text box below the plot: at least two lines, its
                                     // text's height up to style.info_max_fraction of the area (canvas_model)
   const READOUT_PX = 18;            // the pointer readout's line right under the plot: always reserved (no jumps)
-  const MIN_DRAG_PX = 3;            // shorter drags are clicks (canvas_interaction._MIN_DRAG_PX)
-  const FIT_PAD = 0.04;             // fitted view: this fraction of the box around it (pyqtgraph padding)
-  const VIEW_DELAY_MS = 60;         // zoom / pan settle time before the view images (canvas_field.VIEW_DELAY_MS)
+  const MIN_DRAG_PX = 3;            // shorter drags are clicks
+  const FIT_PAD = 0.04;             // fitted view: this fraction of the box around it
+  const VIEW_DELAY_MS = 60;         // zoom / pan settle time before the view images
   const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;   // imageCanvas packs RGBA pixels
   const SWEEP_DELAY_MS = 120;      // slider moves settle before the estimates at the sweep value are fetched
   const RELOAD_DELAY_MS = 80;       // coalesced reloads (issues / mesh_store events)
@@ -78,8 +78,8 @@
   const MODES = [['geometry', 'Geometry'], ['mesh', 'Mesh'], ['field', 'Field']];
   const HANDLE_PX = 4.5;            // ROI / profile handle half size
   const GRIP_PX = 8;                // handle / outline grab distance
-  const DRAG_ZOOM = 1.02;           // right drag: scale per CSS px (pyqtgraph ViewBox: (1 + 0.02) ** px)
-  const WHEEL_ZOOM = 1.02;          // wheel: scale per 1/8 of a 120-unit notch (pyqtgraph wheelScaleFactor -1/8)
+  const DRAG_ZOOM = 1.02;           // right drag: scale per CSS px
+  const WHEEL_ZOOM = 1.02;          // wheel: scale per 1/8 of a 120-unit notch
   const PROFILE_EMIT_MS = 50;       // 'profile_line' events while dragging, at most one per this time
   const DASH_NAMES = Object.keys(DASHES);
   const TEXT_BOX_DARK = 'rgba(20,22,28,0.6)';
@@ -104,7 +104,7 @@
   // show the earlier one, never a blank)
   let field = null;
   let view = null;                  // {cx, cy [m] at the plot centre, s / t: CSS px per metre along u / v}
-  let fitted = null;                // {plane, detail, sweep} of the last fit decision (gui.canvas._view_key)
+  let fitted = null;                // {plane, detail, sweep} of the last fit decision
   let boxAspect = null;             // plot frame height / width of the last fit (null: fill the area; _box_aspect)
   const choices = { mode: 'geometry', view: 'xy', layer: null, cuts: {}, lastSide: null, sweep: {}, stretch: false,
                     fieldMesh: false, quality: '' };   // quality: 'Colour by' measure of the mesh view ('' = off)
@@ -252,8 +252,8 @@
   }
 
   function documentReplaced() {
-    // gui.canvas._on_document_replaced (+ preview_3d's): drop the old model's field, fit, shape in progress, view
-    // choices and node view; the profile tool ends; the field view returns to the geometry view
+    // drop the old model's field, fit, shape in progress, view choices and node view; the profile tool ends; the field
+    // view returns to the geometry view
     dropField('document'); fitted = null; selection = null; hover = null;
     materialView = null; ++materialToken;
     cancelDrawing();
@@ -392,12 +392,11 @@
         : kept;
       const newKey = !field || field.key !== data.key;
       field = { key: data.key, data, lut, look, images };
-      // gui.plot_controls show_color_range / mark_color_limits_invalid: the drawn levels as placeholders, a red
-      // outline on both limits while low >= high (they are ignored)
+      // the drawn levels as placeholders, a red outline on both limits while low >= high (they are ignored)
       [ui.low.placeholder, ui.high.placeholder] = data.auto_texts;
       for (const input of [ui.low, ui.high]) input.style.borderColor = data.limits_invalid ? 'var(--error)' : '';
       updateInfo();
-      // gui.canvas.show_field: the profile line reads the new field (or the tool's first line is placed)
+      // the profile line reads the new field (or the tool's first line is placed)
       if (newKey && tool === 'profile') { if (profile) emitProfile(true); else ensureProfile(); }
       draw();
       if (frameWaiter && frameWaiter.request === request) settleFrame(true);
@@ -801,8 +800,8 @@
   }
 
   function fitBox(box) {
-    // gui.canvas._reset_view_if_needed's fit: the frame tight to the box (placePlot), the box over the whole frame
-    // (unequal scales where the frame could not follow the box); 1D models: a line of zero height gets the u scale
+    // the frame tight to the box (placePlot), the box over the whole frame (unequal scales where the frame could not
+    // follow the box); 1D models: a line of zero height gets the u scale
     if (!box) return;
     const [u0, u1, v0, v1] = box;
     const width = Math.max(u1 - u0, 1e-30), height = v1 - v0;
@@ -815,8 +814,8 @@
   }
 
   function placePlot() {
-    // gui.canvas._place_plot: the plot frame at the top of the area, tight to the fitted box's aspect but each view
-    // side at least min_frame_fraction of its largest (the whole area without a box); the text box takes the rest
+    // the plot frame at the top of the area, tight to the fitted box's aspect but each view side at least
+    // min_frame_fraction of its largest (the whole area without a box); the text box takes the rest
     if (!area) return;
     const areaW = Math.max(Math.floor(area.clientWidth), 60), areaH = Math.max(Math.floor(area.clientHeight), 60);
     // the text box: its text (laid out at the area's width) at a fit / resize; text changes in between scroll
@@ -847,7 +846,7 @@
   }
 
   function applyFit(fit) {
-    // gui.canvas._reset_view_if_needed on the server's keys (canvas_model.fit_state): another sweep value keeps the
+    // when the view refits is decided by the server's keys (canvas_model.fit_state): another sweep value keeps the
     // zoom; the same plane refits only when the geometry / mesh view's detail (PML cells, element ring) moved
     if (!fit || !fit.box) return;
     if (fitted && view && fit.sweep !== fitted.sweep) {
@@ -1056,8 +1055,8 @@
       ctx.strokeStyle = rule; ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
       return;
     }
-    // gui PlotPanel._apply_style: the background (all of it in the style's own colours, else the plot area in the
-    // theme's), axes and texts in the foreground
+    // the background (all of it in the style's own colours, else the plot area in the theme's), axes and texts in the
+    // foreground
     const colors = figureColors();
     if (recording && !colors.own) {   // a movie has no page behind the canvas (transparent = black): the panel's colour
       ctx.fillStyle = cssVar('--panel', '#ffffff');
@@ -1097,8 +1096,8 @@
     if (scene.mode === 'geometry' && materialImage) drawMaterials();
     if (scene.layer_shade) fillBox(0, scene.size[0], scene.layer_shade[0], scene.layer_shade[1], style.layer_shade);
     if (scene.absorbing) for (const [u0, u1, v0, v1] of scene.absorbing.rings) fillBox(u0, u1, v0, v1, style.absorbing_fill);
-    // mesh lines and the domain outline stay dark over a dark field (gui.canvas: only object outlines turn light);
-    // the dark theme draws them light
+    // mesh lines and the domain outline stay dark over a dark field (only object outlines turn light); the dark theme
+    // draws them light
     if (meshDrawing) drawMesh(isDark());
     if (scene.outlines_hidden) return;   // a 3D side cut of an earlier build on a now-2D model
     strokeRun(scene.domain, isDark() ? '#ffffff' : '#000000', 1.5);
@@ -1377,7 +1376,7 @@
   }
 
   function drawColorbar(fg) {
-    // the colour bar in the axes style (gui PlotPanel._style_axes: pens, tick font / length / direction)
+    // the colour bar in the axes style (pens, tick font / length / direction)
     const S = figure.style, data = field.data, lut = field.lut;
     const rect = plotRect();
     const x = rect.x + rect.w + COLORBAR_GAP, w = COLORBAR_W, top = rect.y, h = rect.h;
@@ -1417,7 +1416,7 @@
              bg: own ? figure.style.background : isDark() ? cssVar('--view-top', '#1b1f29') : '#ffffff' };
   }
 
-  function shownTitle() { return figure.style.title || ownTitle(); }   // Qt: style.title or the owner's
+  function shownTitle() { return figure.style.title || ownTitle(); }
   // the drawn field image's own title (one frame of a live run with its image), else the scene's
   function ownTitle() { return (fieldShown() ? field.data.title : scene && scene.title) || ''; }
 
@@ -1452,8 +1451,8 @@
   }
 
   function askFigurePath() {
-    // the server's file browser (gui helpers.ask_save_path: start folder and remembered export folder);
-    // gui.results._ask_figure_path: 'Export figure', <view>.pdf, results_plots.PLOT_FILE_TYPES
+    // the server's file browser (start folder and remembered export folder); 'Export figure', <view>.pdf,
+    // results_plots.PLOT_FILE_TYPES
     return OS.fileDialog({ mode: 'save', title: 'Export figure', kind: 'export', initialName: `${choices.mode}.pdf`,
                            filter: tools.plot_export_suffixes });
   }
@@ -1471,8 +1470,8 @@
   }
 
   function axisTicks() {
-    // {x, y} ticks of the shown axes as the Qt axes place them (OSPlot.computeTicks: pyqtgraph + _ArticleAxis), in
-    // metres, labelled in scene units (results_plots.axis_tick_strings' mirror: scene_export checks the texts)
+    // {x, y} ticks of the shown axes (OSPlot.computeTicks), in metres, labelled in scene units
+    // (results_plots.axis_tick_strings' mirror: scene_export checks the texts)
     const S = figure.style, rect = plotRect(), scale = 1 / scene.scale;
     const [u0, v0] = toWorld(rect.x, rect.y + rect.h), [u1, v1] = toWorld(rect.x + rect.w, rect.y);
     ctx.save();
@@ -1486,7 +1485,7 @@
   }
 
   function axisLabels() {
-    // gui.canvas: 'u (unit)' / 'v (unit[, stretched])'; the style's x / y label replaces the whole text (Qt setLabel)
+    // 'u (unit)' / 'v (unit[, stretched])'; the style's x / y label replaces the whole text
     const [u, v] = scene.axes || ['x', 'y'];
     const stretched = scene.stretched ? ', stretched' : '';
     return { x: figure.style.x_label || `${u} (${scene.unit})`, y: figure.style.y_label || `${v} (${scene.unit}${stretched})` };
@@ -1505,8 +1504,8 @@
   }
 
   function drawAxes(fg, ticks) {
-    // gui PlotPanel._style_axes on the canvas axes: axis / tick widths, tick length (minor ticks two thirds) and
-    // direction, the frame on all sides (boxed: ticks, no labels), tick label and axis label fonts
+    // axis / tick widths, tick length (minor ticks two thirds) and direction, the frame on all sides (boxed: ticks, no
+    // labels), tick label and axis label fonts
     const S = figure.style, rect = plotRect(), pt = PX_PER_PT;
     const labels = axisLabels();
     const length = S.tick_length * pt, out = S.tick_direction === 'out' ? 1 : -1;
@@ -1558,8 +1557,8 @@
   }
 
   function contentBounds() {
-    // [u0, u1, v0, v1] [m] of the drawn images (gui.plot_controls._ScaleBar._content_bounds: the view box's
-    // childrenBounds; overlays never count), null without one: the scale bar sits in its corner
+    // [u0, u1, v0, v1] [m] of the drawn images (overlays never count), null without one: the scale bar sits in its
+    // corner
     const boxes = [];
     if (scene.mode === 'geometry' && materialImage) boxes.push(scene.preview.extent);
     if (fieldShown()) boxes.push(field.data.extent);
@@ -1571,8 +1570,8 @@
   }
 
   function scaleBarChoice() {
-    // gui.plot_controls._ScaleBar.refresh: the longest of the server's round lengths (canvas_model.scale_bar_lengths)
-    // within the style's share of the view width, and of its height where the scales differ (a vertical bar)
+    // the longest of the server's round lengths (canvas_model.scale_bar_lengths) within the style's share of the view
+    // width, and of its height where the scales differ (a vertical bar)
     if (!scene || !scene.scale_bar || !view || !figure) return null;
     const style = figure.scale_bar, rect = plotRect();
     const pick = (longest) => { let chosen = null; for (const entry of scene.scale_bar) if (entry[0] <= longest) chosen = entry; return chosen; };
@@ -1619,7 +1618,7 @@
   }
 
   function drawScaleBar() {
-    // in the style of canvas_plot_style, in a bottom corner of the drawn content (as the Qt canvas and the export)
+    // in the style of canvas_plot_style, in a bottom corner of the drawn content (as the export)
     const choice = scaleBarChoice();
     if (!choice) return;
     const style = figure.scale_bar, rect = plotRect(), pt = PX_PER_PT;
@@ -1671,7 +1670,7 @@
       parts.push(`<div style="color:var(--error)">${scene.banner.map(escapeHtml).join('<br>')}</div>`);
     }
     if (scene && scene.badge) {
-      // gui.canvas._update_mesh_badge: a bar in the mesh's colour beside it
+      // a bar in the mesh's colour beside it
       parts.push(`<div style="margin:2px 0;border-left:4px solid ${scene.badge.color};padding:2px 4px">`
                  + `${scene.badge.html.join('<br>')}</div>`);
     }
@@ -1686,7 +1685,7 @@
     for (const button of ui.modes) button.setAttribute('aria-pressed', String(button.dataset.mode === choices.mode));
     ui.fieldStyle.hidden = choices.mode !== 'field';
     ui.animationSlot.hidden = choices.mode !== 'field';   // the player (animation.js) animates the field view only
-    // gui.canvas._update_browser_button: the field view with a field
+    // Show in viewer: the field view with a field
     ui.browser.hidden = !(scene && scene.mode === 'field' && scene.field_name);
     syncViewRow();
     syncSweep();
@@ -1808,8 +1807,8 @@
   }
 
   function setMode(mode) {
-    // gui.canvas._set_mode; called only for the view the selected tree node asks for (applyNodeView, a field arriving
-    // while the Results node is selected, the same node asked for again: selectView)
+    // called only for the view the selected tree node asks for (applyNodeView, a field arriving while the Results node
+    // is selected, the same node asked for again: selectView)
     setChoiceMode(mode);
     toolFollowsMode();
     cancelDrawing();
@@ -1849,7 +1848,7 @@
   }
 
   function applyTexts() {
-    // the Qt widgets' tooltips (app_state.canvas_texts, sent with the tools)
+    // the controls' tooltips (app_state.canvas_texts, sent with the tools)
     if (!tools) return;
     const t = tools.texts;
     const titles = [[ui.viewSelect, t.view_tip], [ui.layerSelect, t.layer_tip], [ui.cutInput, t.cut_tip],
@@ -1872,8 +1871,8 @@
   }
 
   function setTool(name) {
-    // gui.canvas.set_tool: a tool works only in its view (canvas_edit.tool_refusal: draw tools the geometry view, the
-    // line profile the field view, which needs a field); asked elsewhere it is refused with a hint, never a view switch
+    // a tool works only in its view (canvas_edit.tool_refusal: draw tools the geometry view, the line profile the field
+    // view, which needs a field); asked elsewhere it is refused with a hint, never a view switch
     if (!tools) throw new Error('canvas tools are not loaded yet');
     const entry = tools.tools.find((t) => t.name === name);
     if (!entry) {
@@ -1923,9 +1922,9 @@
 
   function setProfileLine(data) {
     // OS event 'profile_line_set' {p0, p1} [m]: move the line (the profile tool and its field view); {p0: null, p1:
-    // null}: Results 'Draw profile line' (gui: canvas.set_tool('profile'), the line kept or the default one), the
-    // Model panel brought to the front to draw it; outside the field view it selects the Results node first (the
-    // tool starts once its field view is loaded: pendingProfile)
+    // null}: Results 'Draw profile line' (the line kept or the default one), the Model panel brought to the front to
+    // draw it; outside the field view it selects the Results node first (the tool starts once its field view is loaded:
+    // pendingProfile)
     if (data && data.p0 === null && data.p1 === null) {
       if (OS.showPanel) OS.showPanel('model');
       if (choices.mode === 'field') { setTool('profile'); return; }
@@ -1944,7 +1943,7 @@
   }
 
   function requestFieldCut(axis, position) {
-    // gui.canvas._request_field_cut: the Results panel reads that cut (OS event; the row shows the shown cut meanwhile)
+    // the Results panel reads that cut (OS event; the row shows the shown cut meanwhile)
     OS.emit('field_cut_requested', { axis, position });
   }
 
@@ -1981,9 +1980,9 @@
   }
 
   function applyNodeView() {
-    // gui.canvas._on_node_selected after a selection change: the Geometry / a Mesh / the Results node shows its view
-    // (Results without a field: when one is shown, the scene_field handler); every other node, and an object picked
-    // on the canvas, keeps the shown view (scene.node_view null)
+    // the Geometry / a Mesh / the Results node shows its view (Results without a field: when one is shown, the
+    // scene_field handler); every other node, and an object picked on the canvas, keeps the shown view (scene.node_view
+    // null)
     const key = JSON.stringify((OS.state && OS.state.selected) || null);
     if (key === nodeKey) return false;
     nodeKey = key;
@@ -2051,7 +2050,7 @@
   }
 
   function marginAxis(px, py) {
-    // pyqtgraph AxisItem: a wheel / drag over the left axis acts on v alone, over the bottom axis on u alone
+    // a wheel / drag over the left axis acts on v alone, over the bottom axis on u alone
     if (!axesShown()) return null;
     const rect = plotRect();
     if (px < rect.x && py >= rect.y && py <= rect.y + rect.h) return 'v';
@@ -2072,8 +2071,8 @@
     if (event.button === 2) {
       if (pointer) return;   // a chorded press (onPointerMove)
       const [px, py] = eventPoint(event);
-      // pyqtgraph ViewBox right drag: zoom about the press point (right: u in, up: v in); a still click: the handle
-      // menu of a polygon vertex (onPointerUp)
+      // right drag: zoom about the press point (right: u in, up: v in); a still click: the handle menu of a polygon
+      // vertex (onPointerUp)
       pointer = { id: event.pointerId, x: px, y: py, s: view.s, t: view.t, dragged: false, kind: 'zoom',
                   world: toWorld(px, py), axis: marginAxis(px, py), grip: roiGrip(px, py) };
       canvas.setPointerCapture(event.pointerId);
@@ -2190,7 +2189,7 @@
       selection.roi.geometry.points.splice(start.grip.edge + 1, 0, world);
       draw();
       commitRoi(event.shiftKey);
-    } else if (dragged && kind === 'cut') {   // gui.canvas._on_cut_line_moved: the side view's cut moves
+    } else if (dragged && kind === 'cut') {   // the side view's cut moves
       choices.cuts[start.cut] = scene.cut_line.position;
       loadScene();
     } else if (dragged && kind === 'roi') {
@@ -2228,7 +2227,7 @@
   function onKeyDown(event) {
     if (shapeTool() && OS.drawTools.key(event)) return;   // the shape tools' keys (draw_tools.js header)
     if (!shapeTool() && !polygon.length && !rubber && OS.editTools && OS.editTools.key(event)) return;   // edit_tools.js
-    if (event.key === 'Escape') {   // gui.canvas_interaction._on_escape
+    if (event.key === 'Escape') {
       if (OS.menuShownBy(canvas)) { /* the handle menu: app.js closes it on Escape, nothing else */ }
       else if (polygon.length || rubber) { cancelDrawing(); draw(); } else if (tool !== 'select') setTool('select');
       event.preventDefault();
@@ -2236,8 +2235,7 @@
       finishPolygon();
       event.preventDefault();
     } else if (event.key === 'Delete' && !polygon.length && !rubber && !event.repeat) {
-      // Edit > Delete node while the canvas has focus (main_window: Del on the tree or canvas); a refusal comes back
-      // as the server's notice (the Qt status bar)
+      // Edit > Delete node while the canvas has focus; a refusal comes back as the server's notice
       event.preventDefault();
       OS.post('/api/scene/delete', {}).catch((error) => OS.showError(`Delete: ${error.message || error}`));
     }
@@ -2248,7 +2246,7 @@
     event.preventDefault();
     const [px, py] = eventPoint(event);
     const world = toWorld(px, py), axis = marginAxis(px, py);
-    // a 120-unit notch (3 lines, 100-120 px) zooms by 1.02 ** 15 as pyqtgraph's ViewBox
+    // a 120-unit notch (3 lines, 100-120 px) zooms by 1.02 ** 15
     const units = event.deltaY * (event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? 800 : 1);
     const factor = Math.pow(WHEEL_ZOOM, -units / 8);
     if (axis !== 'v') view.s *= factor;
@@ -2335,7 +2333,7 @@
   }
 
   async function postDraw(body) {
-    // add the drawn object (canvas_edit.add_drawn_object); back to the select tool as the Qt canvas
+    // add the drawn object (canvas_edit.add_drawn_object); back to the select tool
     try {
       const reply = await OS.post('/api/scene/draw' + viewQuery(), { ...body, ...pixelSize() });
       if (reply.ok) { setHint(''); setTool('select'); } else if (reply.error) setHint(reply.error);
@@ -2359,8 +2357,8 @@
     try {
       const reply = await OS.post('/api/scene/roi_commit' + viewQuery(),
                                   { name: roi.name, kind: roi.kind, geometry: roi.geometry, ...pixelSize(), free });
-      // the ROI from the model either way (gui._commit_roi's refresh): an edit that changed nothing (the handles kept
-      // within half a pixel, a line end snapped back) sends no state event, and a refusal goes back to the model's
+      // the ROI from the model either way: an edit that changed nothing (the handles kept within half a pixel, a line
+      // end snapped back) sends no state event, and a refusal goes back to the model's
       setHint(reply.ok ? '' : reply.error);
       loadSelection();
     } catch (error) {
@@ -2372,8 +2370,7 @@
   // ---------------------------------------------------------------- Export plot, Build mesh
   async function exportPlot() {
     // the canvas as drawn (WYSIWYG): draw() again into a display list for scene_export.py; to the Figure box's export
-    // file when one is set (gui.results.export_image; the server refuses an ending that is no plot format), else to
-    // a file asked for
+    // file when one is set (the server refuses an ending that is no plot format), else to a file asked for
     if (!scene || !scene.valid || !view || !figure) { OS.notice(tools.texts.canvas_nothing_text); return; }
     const path = exportFile || await askFigurePath();
     if (!path) return;
@@ -2397,7 +2394,7 @@
   }
 
   async function buildMesh() {
-    // gui.canvas_sweep._build_sweep_mesh: mesh at the shown sweep values, then the mesh view
+    // mesh at the shown sweep values, then the mesh view
     try {
       const reply = await OS.post('/api/scene/build_mesh' + viewQuery(), {});   // the view's active mesh
       if (reply.refusal) { setHint(reply.refusal); return; }
@@ -2409,7 +2406,7 @@
   }
 
   function setCanvasSize(width, height) {
-    // a new frame keeps the shown range (pyqtgraph): each scale follows its side
+    // a new frame keeps the shown range: each scale follows its side
     const dpr = window.devicePixelRatio || 1;
     if (width === size.w && height === size.h && canvas.width === Math.round(width * dpr)) return;
     const old = size.w > 0 ? plotRect() : null;
@@ -2536,7 +2533,7 @@
     for (const input of [ui.log, ui.low, ui.high]) input.addEventListener('change', () => { if (field) loadField(); });
     ui.viewSelect.addEventListener('change', () => {
       const name = ui.viewSelect.value;
-      if (scene && scene.mode === 'field') {   // gui.canvas._on_view_changed: request that view's cut of the field
+      if (scene && scene.mode === 'field') {   // request that view's cut of the field
         const cut = scene.field_cuts && scene.field_cuts[name];
         ui.viewSelect.value = scene.view.view;   // the shown field's until the new one arrives
         if (name !== 'xy') choices.lastSide = name;
@@ -2595,9 +2592,8 @@
       if (kind) OS.command('add', { what: 'geometry', kind }).catch(() => {});   // the refusal is shown already
     });
     q('[data-act="export"]').addEventListener('click', exportPlot);
-    // one handler for both Show in viewer buttons (the Qt GUI's View in browser: view_in_browser_requested ->
-    // MainWindow): results.js writes the page of the Field tab's shown field, which is the canvas field, into the
-    // Viewer panel
+    // one handler for both Show in viewer buttons:
+    // results.js writes the page of the Field tab's shown field, which is the canvas field, into the Viewer panel
     ui.browser.addEventListener('click', () => OS.emit('viewer_requested', {}));
     ui.stretch.addEventListener('change', () => { choices.stretch = ui.stretch.checked; loadScene(); });
     ui.quality.addEventListener('change', () => {
@@ -2627,10 +2623,10 @@
     }
   }
 
-  // ---------------------------------------------------------------- 3D preview (gui.preview_3d; the Viewer panel's 3D model)
+  // ---------------------------------------------------------------- 3D preview (the Viewer panel's 3D model)
   // the server draws (scene_export.py: model.scene_3d with viz.scene_figure); here: the view direction, drag to turn
   // (small pictures while dragging, a full one on release), redraws only while the picture is on screen
-  const PREVIEW_DELAY_MS = 300;     // gui.preview_3d._REDRAW_DELAY_MS
+  const PREVIEW_DELAY_MS = 300;
   const PREVIEW_DRAG_SCALE = 0.4;   // picture size while dragging
   const PREVIEW_ZOOM = [0.02, 50];   // scene_export._PREVIEW_ZOOM
   const P3 = { el: null, box: null, img: null, note: null, stretch: null, planes: null, view: null, zoom: 1, key: null,
@@ -2699,7 +2695,7 @@
   }
 
   function updatePreview(state) {
-    // gui.preview_3d: redrawn after an edit or a selection change (the highlight), while visible
+    // redrawn after an edit or a selection change (the highlight), while visible
     if (!state || !P3.el) return;
     const key = JSON.stringify([state.version, state.selected, state.geometry_group]);
     if (key === P3.key) return;
@@ -2768,15 +2764,15 @@
     OS.registerPanel('model', { title: 'Model', area: 'right', order: 0, mount, update });
     // the 3D preview has no tab of its own: the Viewer panel (results.js) shows it as its '3D model' view
     OS.preview3d = { mount: mountPreview, update: updatePreview, dimensions: () => (scene ? scene.dimensions : null) };
-    // the field cut planes follow the shown field and its colours (gui: ResultsPanel.field_view_changed)
+    // the field cut planes follow the shown field and its colours
     for (const type of ['scene_field', 'scene_field_style', 'built', 'study_finished']) {
       OS.on(type, () => { if (P3.planes && P3.planes.checked) schedulePreview(0); });
     }
     OS.on('theme', draw);
-    // gui.canvas.show_field: a field shown by the Results panel switches to the field view only while the Results
-    // node is selected (its view waited for a field); else the canvas keeps its view and shows the field there later.
-    // A live run's frames: the last frame stays drawn until the new one lands, and a scene load in flight is not
-    // cancelled (frames faster than a load showed none and lagged the Results panel); it reloads once it ends
+    // a field shown by the Results panel switches to the field view only while the Results node is selected (its view
+    // waited for a field); else the canvas keeps its view and shows the field there later. A live run's frames: the
+    // last frame stays drawn until the new one lands, and a scene load in flight is not cancelled (frames faster than a
+    // load showed none and lagged the Results panel); it reloads once it ends
     OS.on('scene_field', () => {
       endAnimation('scene_field');   // the shown field changed: the prepared animation was the old one's
       if (!el) return;
@@ -2786,13 +2782,13 @@
       }
       if (sceneLoading) reloadAgain = true; else loadScene();
     });
-    // gui.canvas._on_mesh_store_changed: the shown mesh's drawings / preview state moved its sweep status line, and
-    // the mesh view or the field view's Show mesh
+    // the shown mesh's drawings / preview state moved its sweep status line, and the mesh view or the field view's Show
+    // mesh
     OS.on('mesh_store', (data) => {
       if (el && scene && data.mesh === scene.mesh_name && (choices.mode !== 'geometry' || scene.sweep)) scheduleReload();
     });
-    // the Results panel's colours of the shown field (gui.canvas set_colormap / set_symmetric): the image again and
-    // the scene (outlines turn light over a dark colormap)
+    // the Results panel's colours of the shown field: the image again and the scene (outlines turn light over a dark
+    // colormap)
     OS.on('scene_field_style', () => {
       frameCache.clear();   // prefetched animation frames carry the old colours
       if (el && choices.mode === 'field' && field) { loadField(); scheduleReload(); }
@@ -2811,7 +2807,7 @@
       if (el) selectView(mode);
     });
     // the Convergence tab's level changed: the field view's 'Show mesh' draws that level's meshes (the server reads
-    // them from the study summary: scene_api, results_study.adapted_mesh_estimates; gui canvas.set_results_meshes)
+    // them from the study summary: scene_api, results_study.adapted_mesh_estimates)
     OS.on('results_meshes', () => { if (el && choices.mode === 'field') scheduleReload(); });
     OS.on('highlight', (data) => highlight(data == null ? null : data));
     Object.assign(OS, {
@@ -2825,7 +2821,7 @@
         figureStore.load().catch((error) => OS.showError(`Figure style: ${error.message || error}`));
         return figureBox(container);
       },
-      // the Results Field tab's Show mesh is the one box (gui.results_field: set_show_field_mesh); the canvas has none
+      // the Results Field tab's Show mesh is the one box; the canvas has none
       canvasShowFieldMesh: (flag) => {
         choices.fieldMesh = !!flag;
         if (el) loadScene();

@@ -59,7 +59,7 @@ SOLVES_ITEM = 'CG solves'
 REFINEMENTS_ITEM = 'mixed-precision CG refinements'
 SETUP_ITEM = 'CG setup ({built})'
 SETUP_BUILT = {'multigrid': 'multigrid hierarchy', 'jacobi': 'Jacobi diagonal', 'caller': 'preconditioner'}
-# iteration log (core.iteration_log, the GUIs' Iterations plots): the relative residual at every residual read (never
+# iteration log (core.iteration_log, the GUI's Iterations plots): the relative residual at every residual read (never
 # an extra read), one stream per (physics, role); texts for the user
 ITERATION_TASK = 'solving the linear system A x = b'
 ITERATION_QUANTITIES = {'rhs': 'relative residual |b - A x| / |b|',

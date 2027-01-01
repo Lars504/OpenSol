@@ -1,10 +1,9 @@
-"""Qt-free synchronous signals for the shared model document: `Signal(*types)` as a class attribute gives every instance
-its own signal with connect / disconnect / emit (the QtCore.Signal call shape the Qt GUI uses); no threads, no queue.
+"""Synchronous signals of the model document: `Signal(*types)` as a class attribute gives every instance its own signal
+with connect / emit; no threads, no queue.
 
 Handlers run in connection order on the emitting thread, before emit returns. A handler that raises is reported to
-sys.excepthook (the Qt GUI's Messages tab, else stderr) and the remaining handlers still run, as with a Qt direct
-connection: an emitter's state stays consistent whatever one view does. Handlers are held by strong reference: an
-owner that goes away before the emitter must disconnect (Qt dropped the slots of a deleted QObject; this does not).
+sys.excepthook (web.app sends it to the page) and the remaining handlers still run: an emitter's state stays consistent
+whatever one view does. Handlers are held by strong reference and stay connected as long as the emitter lives.
 """
 import sys
 
@@ -45,16 +44,10 @@ class Signal:
             raise TypeError(f'signal {self._name!r}: handler {handler!r} is not callable')
         self._handlers.append(handler)
 
-    def disconnect(self, handler):
-        """Remove one connection of handler (equal bound methods match); ValueError when it is not connected."""
-        try:
-            self._handlers.remove(handler)
-        except ValueError:
-            raise ValueError(f'signal {self._name!r}: {handler!r} is not connected') from None
 
     def emit(self, *args):
-        """Call every handler connected now with args (a handler connected or disconnected during the emit takes
-        effect from the next one); an exception of a handler goes to sys.excepthook, the others still run."""
+        """Call every handler connected now with args (one connected during the emit takes effect from the next
+        one); an exception of a handler goes to sys.excepthook, the others still run."""
         self._require_bound()
         if len(args) != len(self._types):
             raise TypeError(f'signal {self._name!r} takes {len(self._types)} argument(s), got {len(args)}')
@@ -64,8 +57,6 @@ class Signal:
             except Exception as exc:   # noqa: BLE001 - reported loudly, the other views must still see the change
                 sys.excepthook(type(exc), exc, exc.__traceback__)
 
-    def handler_count(self) -> int:
-        return len(self._handlers)
 
     def _require_bound(self):
         if not self._bound:

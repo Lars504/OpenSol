@@ -1,7 +1,6 @@
-"""Parameter study rules and texts (StudySpec.parameter_study) of the GUIs, Qt-free: the switch-on blocker, the on / off
+"""Parameter study rules and texts (StudySpec.parameter_study) of the GUI: the switch-on blocker, the on / off
 edit, the settings as text tables (one line per parameter, correlation, corner or limit) with their parsers, and the
-Parameter study result tab (summary 'parameter_study'): info line, tables and plots. The browser GUI edits it
-(web.forms_schema); the Qt form has no editor, only the blockers."""
+Parameter study result tab (summary 'parameter_study'): info line, tables and plots. Its form is web.forms_schema's."""
 import re
 
 from ..model.parameter_study import CORNERS, GRID, LIST, histogram_xy, scatter_xy, study_conflicts, yield_text

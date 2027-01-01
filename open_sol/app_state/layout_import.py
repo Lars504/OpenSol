@@ -1,9 +1,9 @@
-"""File > Import layout… rules of the browser GUI (web.layout_api, static/app.js): the dialog's fields (the file unit
-and GDS cell per chosen file kind, the target fields per target: move into the current model or the margin of a new
-one, solid slices), its plain texts, the Read layers step over io.fab_import.read_layout (layer rows with their
-suggested material), the request checks that turn the dialog's answers into api.import_layout arguments (a process stack
-file, model.process_stack, takes the place of the per-layer answers; the answers can be saved as one), the document
-edit of an import into the current model, and the Messages lines of an import. Qt-free; every text is made here."""
+"""File > Import layout… rules (web.layout_api, static/app.js): the dialog's fields (the file unit and GDS cell per
+chosen file kind, the target fields per target: move into the current model or the margin of a new one, solid slices),
+its plain texts, the Read layers step over io.fab_import.read_layout (layer rows with their suggested material), the
+request checks that turn the dialog's answers into api.import_layout arguments (a process stack file,
+model.process_stack, takes the place of the per-layer answers; the answers can be saved as one), the document
+edit of an import into the current model, and the Messages lines of an import. Every text is made here."""
 import dataclasses
 import os
 import re

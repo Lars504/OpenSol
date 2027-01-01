@@ -1,17 +1,17 @@
-"""Qt-free settings of the browser GUI: the recent models, the theme and the window registry kept in a JSON file, the
+"""Settings of the browser GUI: the recent models, the theme and the window registry kept in a JSON file, the
 rest for this process only.
 
 AppSettings: the `saved` keys of SETTINGS (recent_files, theme, web_windows) are one JSON object in
 local_data/settings/<SETTINGS_APPLICATION>.json next to the package (core.local_data; OPEN_SOL_WEB_SETTINGS names
-another file). Several processes (one per window, as the Qt GUI) share the file: every write takes an
-inter-process lock (<file>.lock), re-reads the file, changes only its own key and replaces the file atomically (temp
-file + os.replace), so concurrent windows never drop each other's keys. Every other key (layout, front tabs, plot
-styles, file-dialog folders, auto-play) lives in memory for this process (one window) and starts from its
-default at every start. Unknown keys raise; keys the file holds that SETTINGS does not save are kept, not shown.
-Dict-valued keys (directories, plot styles, layout, front tabs) merge per entry; a None entry / value resets it.
+another file). Several processes (one per window) share the file: every write takes an inter-process lock (<file>.lock),
+re-reads the file, changes only its own key and replaces the file atomically (temp file + os.replace), so concurrent
+windows never drop each other's keys. Every other key (layout, front tabs, plot styles, file-dialog folders, auto-play)
+lives in memory for this process (one window) and starts from its default at every start. Unknown keys raise; keys the
+file holds that SETTINGS does not save are kept, not shown. Dict-valued keys (directories, plot styles, layout, front
+tabs) merge per entry; a None entry / value resets it.
 
-The Examples menu catalog (ExampleCatalog, examples_menu_tree) lives in app_state.examples (shared with the Qt GUI);
-it and EXAMPLES_DIR are re-exported here (settings_api, model_view)."""
+The Examples menu catalog (ExampleCatalog, examples_menu_tree) lives in app_state.examples; it and EXAMPLES_DIR are
+re-exported here (settings_api, model_view)."""
 import json
 import math
 import os
@@ -31,13 +31,13 @@ from ..viz.curve_figure import PlotStyle
 
 SETTINGS_PATH_ENV = 'OPEN_SOL_WEB_SETTINGS'   # optional override of the settings file path (tests, portable setups)
 
-RECENT_FILES = 'recent_files'                 # [absolute model paths], newest first (gui.helpers key; saved)
-MAX_RECENT_FILES = 10                         # gui.helpers.MAX_RECENT_FILES
+RECENT_FILES = 'recent_files'                 # [absolute model paths], newest first (saved)
+MAX_RECENT_FILES = 10
 WINDOWS = 'web_windows'                       # {pid: {url, port, model, started}} of the running servers (saved)
-LAST_DIRECTORY = 'last_directory'             # last folder used for any file (gui.helpers last folder)
+LAST_DIRECTORY = 'last_directory'             # last folder used for any file
 DIRECTORIES = 'directories'                   # {kind: last folder used for that kind of file}
 DIRECTORY_KINDS = ('model', 'run', 'export', 'import')
-PLOT_STYLE_KEYS = ('curve_plot_style', 'canvas_plot_style')   # gui PlotPanel style keys: ONE PlotStyle each
+PLOT_STYLE_KEYS = ('curve_plot_style', 'canvas_plot_style')   # ONE PlotStyle each
 LAYOUT = 'layout'                             # {panel or splitter name: size or [sizes]} (front-end units)
 THEME = 'theme'                               # 'system' | 'light' | 'dark' (saved: the user asked it be kept)
 FRONT_TABS = 'front_tabs'                     # {area: id of the panel last brought to the front there}
@@ -310,7 +310,7 @@ class AppSettings:
             return stored
         return self.update(key, merged)
 
-    # ---- recent files (gui.main_window._recent_files / _add_recent_file) ----
+    # ---- recent files ----
     def recent_files(self) -> list:
         return self.get(RECENT_FILES)
 
@@ -323,7 +323,7 @@ class AppSettings:
         return self.update(RECENT_FILES, lambda current: [recent for recent in current
                                                           if os.path.normcase(recent) != path])
 
-    # ---- file dialog folders (gui.helpers.start_directory / remember_directory) ----
+    # ---- file dialog folders ----
     def start_directory(self, kind='model', document_path=None) -> tuple:
         """(folder, source): the open model file's folder ('model'), else the folder this process last used for this
         kind of file ('kind') or any file ('last'), else the newest recent model's folder ('recent'; examples skipped),
@@ -349,7 +349,7 @@ class AppSettings:
             self.set(LAST_DIRECTORY, folder)
         return folder
 
-    # ---- plot styles (gui.plot_controls._SharedPlotStyle: ONE PlotStyle per key, shared by every plot) ----
+    # ---- plot styles (ONE PlotStyle per key, shared by every plot) ----
     def plot_style(self, key) -> PlotStyle:
         if key not in PLOT_STYLE_KEYS:
             raise ValueError(f'unknown plot style key {key!r} (known: {", ".join(PLOT_STYLE_KEYS)})')

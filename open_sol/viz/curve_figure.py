@@ -11,7 +11,7 @@ LEGEND_LOCATIONS = ('best', 'upper right', 'upper left', 'lower left', 'lower ri
 SCALE_BAR_LOCATIONS = ('lower left', 'lower right')
 _CHOICES = {'tick_direction': TICK_DIRECTIONS, 'legend_location': LEGEND_LOCATIONS,
             'scale_bar_location': SCALE_BAR_LOCATIONS}
-_MINOR_TICK_LENGTH = 2.0 / 3.0   # minor / major tick length (pyqtgraph's second tick level, gui preview)
+_MINOR_TICK_LENGTH = 2.0 / 3.0   # minor / major tick length (as plot.js draws them)
 # scale bar geometry in pt, shared by the GUI preview and the export (scale_bar_layout)
 SCALE_BAR_MARGIN = 9.0       # corner of the shown content (else of the view) to the scale bar's box
 SCALE_BAR_PAD = 3.0          # box edge to its content

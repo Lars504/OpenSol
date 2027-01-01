@@ -1,7 +1,7 @@
-"""Qt-free rules of the mesh forms both GUIs share (gui.mesh_form aliases them, web.forms_schema describes its mesh
-forms with them): the refinement, axis, band, segment and memory override Params and tips, the Meshes overview, estimate
-and automatic sizes texts, the mesh form's placeholders and the mesh edits as document.mutate apply functions (each
-looks its mesh up by name inside the mutate)."""
+"""Rules of the mesh forms (web.forms_schema describes its mesh forms with them): the refinement, axis, band, segment
+and memory override Params and tips, the Meshes overview, estimate and automatic sizes texts, the mesh form's
+placeholders and the mesh edits as document.mutate apply functions (each looks its mesh up by name inside the
+mutate)."""
 from dataclasses import replace
 
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -252,7 +252,7 @@ def base_cell_size(mesh_spec, parameters):
         return REFINEMENT_DX.default * 4
 
 
-# ---- texts of the mesh forms (gui.mesh_form and web.forms_schema show them) ----
+# ---- texts of the mesh forms (web.forms_schema shows them) ----
 MESH_SIZE_POINTS_TIP = ('Points with their own element size: the elements near each point are at most that large and '
                         'grow away from it. One point per line, its position and the size, separated by commas; every '
                         'value can be an expression of the parameters, so that the points move with the drawing.\n\n'
@@ -596,9 +596,6 @@ def mesh_value_edit(mesh_name, attribute, value):
         raise ValueError("the mesh mode goes through set_mesh_mode")
     return ('mesh', lambda spec: setattr(spec.mesh_by_name(mesh_name), attribute, value),
             f'Set mesh: {param_label_of(MESH_PARAMS, attribute)}')
-
-
-MESH_REBUILDING_FIELDS = frozenset({'kind', 'mesher', 'sweep_axis'})   # their groups depend on them (tensor_graded)
 
 
 def mesh_users_edit(mesh_name, checked):

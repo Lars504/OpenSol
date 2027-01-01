@@ -200,7 +200,7 @@ class SweepValueDone:
 @dataclass
 class Built:
     """A build succeeded; summary is the session.BuildSummary; session_serial: BackendWorker's number of the new
-    session (0 outside the worker), which WorkerBridge passes with each call."""
+    session (0 outside the worker), which app_state.worker_jobs passes with each call."""
     summary: object
     session_serial: int = 0
 

@@ -14,7 +14,7 @@ ABOUT = ('What to combine for a goal: physics type, study and features, then wha
          'one goal, describe <physics>.<feature> a feature. Not every goal has a table: describe WORDS searches all.')
 EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'   # repository checkout only (examples/README.md)
 # Typical first models across the modules, short and solved in seconds: the 'Start here' group of the Examples menus and
-# of describe examples. A first start and New window of the GUIs show the first one. examples_validate checks the names.
+# of describe examples. A first start and New window of the GUI show the first one. examples_validate checks the names.
 START_EXAMPLES = (
     'em/dielectric_scattering', 'em/silicon_strip_modes_benchmark', 'em/pec_waveguide_te10_ports_3d',
     'potential/coax_capacitor_electrostatics', 'magnetic/coil_over_plate_3d', 'semiconductor/pn_junction_depletion',

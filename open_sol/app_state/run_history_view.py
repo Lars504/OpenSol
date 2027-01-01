@@ -4,7 +4,7 @@ listed, how they are ordered, what is told about a change, and the sums of a mod
 Input is the result of times_report.history.query (plain JSON data); this module imports nothing of times_report. An
 item is one row of a list: a model with one of its solvers. Runs that cannot be compared, that did not complete and
 first runs are sections of their own: they enter no sum and no order by change. Every text is made here, the drawings
-are run_history_charts'. Qt-free."""
+are run_history_charts'."""
 import csv
 import html
 import io

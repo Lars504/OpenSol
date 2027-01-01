@@ -1,8 +1,8 @@
-"""Results routes of the web server (the data side of gui.results* and of MainWindow's View in browser): the result
-views of the current run, session / snapshot / kept sweep value / live / DFT field replies with their colour limits,
-replay frames, colormap tables, the curve views (results_views), derived values, every export (field, volume, figure,
-curve data, raw result, derived table) and the Viewer tab's field page. Session reads go to the
-worker through app.worker_call; every rule is app_state's (results_field / results_tabs / results_text / result_pages).
+"""Results routes of the web server (the data side of results.js): the result views of the current run, session /
+snapshot / kept sweep value / live / DFT field replies with their colour limits, replay frames, colormap tables, the
+curve views (results_views), derived values, every export (field, volume, figure, curve data, raw result, derived table)
+and the Viewer tab's field page. Session reads go to the worker through app.worker_call; every rule is app_state's
+(results_field / results_tabs / results_text / result_pages).
 
   GET  /api/results                         views of the current run (choices, tabs, banners, snapshots)
   GET  /api/results/field?physics&component&plane&snapshot&kept&unfold&live&dft...   one field's reply (title,
@@ -76,12 +76,12 @@ from .results_views import (ComparedFiles, ResultsState, build_context, build_vi
 
 ROUTE_PREFIX = '/api/results'
 PAGE_PREFIX = '/page/'
-FPS_RANGE = (1, 60)   # replay frame rates offered (the Qt spin box range)
+FPS_RANGE = (1, 60)   # replay frame rates offered
 _NO_BUILD = 'No results yet: build or compute the model first.'
 _BUSY = 'A job is running: results are fetched when it has finished.'
 _TABLE_SUFFIXES = ('.npz', '.csv')
 _PLOT_SUFFIXES = ('.pdf', '.svg', '.eps', '.png')
-# tooltips and fixed texts of the Results tabs (the Qt panel's; JS shows them as given)
+# tooltips and fixed texts of the Results tabs (JS shows them as given)
 _TEXTS = {name.lower(): getattr(module, name) for module, names in (
     (results_field, ('PLANE_AXIS_TIP', 'PLANE_POSITION_TIP', 'UNFOLD_TIP', 'SHOW_MESH_TIP', 'SWEEP_VALUE_TIP',
                      'PLAY_TIP', 'FIXED_LIMITS_TIP', 'EXPORT_VOLUME_TIP', 'EXPORT_TABLE_TIP', 'NO_SNAPSHOTS')),
@@ -128,8 +128,8 @@ def _shown_cut_samples(app):
 
 
 def _state_field(session, physics, component, plane, native_export=False, cut_samples=None):
-    """The session state as the Qt Show reads it (Session.canvas_field); native_export: a resampled one again on its
-    native cells (Session.field native, the Export data rule)."""
+    """The session state (Session.canvas_field); native_export: a resampled one again on its native cells (Session.field
+    native, the Export data rule)."""
     session.cut_samples = cut_samples
     field = session.canvas_field(component, physics, plane=plane)
     if native_export and field.native_shape is not None:
@@ -268,7 +268,7 @@ class _ResultsRoutes:
                          kept_values=[], far_field={}, dft={})
             return reply
         message = study_finished_text(study) if study is not None else built_text(build)
-        if errors:   # replaces the report, in red (gui results _on_feature_results)
+        if errors:   # replaces the report, in red
             message = 'Some results failed: ' + '; '.join(errors)
         physics_names = list(dict.fromkeys(physics for physics, _info in build.fields))
         primary = next((physics for physics, info in build.fields if info.primary),
@@ -481,9 +481,9 @@ class _ResultsRoutes:
 
     # ---- GET /api/results/frames, frame ----
     def _frames(self, app, req):
-        """Prepare the replay of the selected field: every snapshot frame read once and held server-side (as the Qt
-        panel's _replay_frames) with its fixed colour limits (frames_range); {count, frame_bytes, message}. The
-        browser then reads the frames one by one (GET frame), a bounded window ahead of the shown one."""
+        """Prepare the replay of the selected field: every snapshot frame read once and held server-side, with its fixed
+        colour limits (frames_range); {count, frame_bytes, message}. The browser then reads the frames one by one (GET
+        frame), a bounded window ahead of the shown one."""
         replay = self._replay_frames(app, _bridge_snapshot(app), _field_query(req))
         frames = replay['frames']
         return {'available': True, 'count': len(frames),
@@ -794,11 +794,10 @@ class _ResultsRoutes:
 
     # ---- POST /api/results/export_html {what | field, dft?, kept?, physics?, fields?} ----
     def _export_html(self, app, req):
-        """Write the Results Viewer tab's page (api.export_session_html on the worker, as the Qt
-        MainWindow._view_in_browser) and serve it at /page/<id> (the tab's iframe); a mode page past
-        MODE_PAGE_ASK_BYTES comes back unwritten with its groups to choose (result_pages.mode_page_groups) unless
-        `fields` names the groups to keep. field: 'physics.component', or a film view's key (film_views
-        of /api/results). The page is written where the Qt GUI writes it (result_pages.page_path), never to a path
+        """Write the Results Viewer tab's page (api.export_session_html on the worker) and serve it at /page/<id> (the
+        tab's iframe); a mode page past MODE_PAGE_ASK_BYTES comes back unwritten with its groups to choose
+        (result_pages.mode_page_groups) unless `fields` names the groups to keep. field: 'physics.component', or a film
+        view's key (film_views of /api/results). The page is written to result_pages.page_path, never to a path
         from the request."""
         body = req.json or {}
         if 'path' in body:
@@ -941,8 +940,8 @@ def _study_views(study, spec):
 def _bridge_snapshot(app):
     """results_spec, last_build_summary, last_study_summary and busy of app.bridge_state read together under doc_lock
     (the pump changes them under it): one consistent view of the last job's results. A session of the model before
-    the last New / Open reads as none (WorkerJobs.results_stale), as gui ResultsPanel drops its summary; the summary of
-    a run whose session closed is kept (ResultsState.closed_study)."""
+    the last New / Open reads as none (WorkerJobs.results_stale); the summary of a run whose session closed is kept
+    (ResultsState.closed_study)."""
     with app.doc_lock:
         state = app.bridge_state
         if state.results_stale:
@@ -951,7 +950,7 @@ def _bridge_snapshot(app):
         study = state.last_study_summary
         closed = app.results_state.closed_study
         if study is None and closed is not None and closed[0] is state.last_build_summary:
-            study = closed[1]   # its session closed: the bridge dropped the summary, the views keep it (gui)
+            study = closed[1]   # its session closed: the bridge dropped the summary, the views keep it
         return types.SimpleNamespace(results_spec=state.results_spec, last_build_summary=state.last_build_summary,
                                      last_study_summary=study, busy=bool(state.busy))
 

@@ -1,9 +1,9 @@
-"""Job rules both GUIs share over model.worker.BackendWorker (gui.worker_bridge.WorkerBridge: a Qt timer;
-web.worker_pump.WorkerPump: a pump thread): job tracking (busy until a job's final event), generations (a replaced
-document's jobs keep running, their events stop being current), pause / stop rules, the bridge state (results_spec,
-last_build_summary, last_study_summary, failed_run, device, last_memory_status), call callbacks and the latest-value order of one
-drain. A front end mixes WorkerJobs in, calls `_setup_jobs(worker)` once and `_deliver_events()` from its poll, and
-implements the `_on_*` / `_emit_*` hooks below (how it shows an event); it never reimplements a rule here."""
+"""Job rules of the GUI over model.worker.BackendWorker (web.worker_pump.WorkerPump, a pump thread): job tracking (busy
+until a job's final event), generations (a replaced document's jobs keep running, their events stop being current),
+pause / stop rules, the bridge state (results_spec, last_build_summary, last_study_summary, failed_run, device,
+last_memory_status), call callbacks and the latest-value order of one drain. A front end mixes WorkerJobs in, calls
+`_setup_jobs(worker)` once and `_deliver_events()` from its poll, and implements the `_on_*` / `_emit_*` hooks below
+(how it shows an event); it never reimplements a rule here."""
 import contextlib
 import queue
 import time
@@ -32,9 +32,9 @@ class Job:
 
 
 class WorkerJobs:
-    """Mixin (no __init__: a Qt front end is also a QObject) holding the worker and every job rule. Hooks the front end
-    implements (all run on its delivering thread, in event order):
-      _emit_state(busy_changed, paused_changed)   after a change of busy / paused
+    """Mixin (no __init__: call _setup_jobs) holding the worker and every job rule. Hooks the front end implements (all
+    run on its delivering thread, in event order):
+      _emit_state()                               after a change of busy / paused
       _emit_log(level, message)                   a log line (worker LogEvents and the rules' own notes)
       _emit_progress(progress), _emit_live_frame(field), _emit_live_results(results), _emit_memory(status)
       _emit_built(event), _emit_build_failed(event), _emit_study_started(), _emit_study_finished(event),
@@ -43,7 +43,6 @@ class WorkerJobs:
       _emit_iterations(run, version)              the worker's iteration log changed (at most every
                                                   ITERATIONS_PERIOD_S; read it with iteration_snapshot)
       _emit_run_history()                         a run was added to the run history (default: nothing)
-      _error_argument(event) -> what on_error gets for a TaskFailed
       _invoke(callback, argument)                 call a handler; an exception is reported, the batch goes on
       _delivery_stopped() -> True once shut down (no further events of the drained batch)"""
 
@@ -99,8 +98,7 @@ class WorkerJobs:
     def results_stale(self) -> bool:
         """True while the last build (its summary; results_spec, when its session is still open) was of a document
         replaced since (its job's generation is not the current one), also a replaced model's job built after the
-        replace or a closed session's kept summary: the views show no results then (gui ResultsPanel drops its summary
-        on replace)."""
+        replace or a closed session's kept summary: the views show no results then."""
         return self.last_build_summary is not None and self._results_generation != self.generation
 
     @property
@@ -175,10 +173,10 @@ class WorkerJobs:
         self._worker.set_live_field(physics, component, max_pixels)
 
     def call(self, fn, on_result=None, on_error=None, keep_if_replaced=False) -> int:
-        """Run fn(session) on the worker; on_result(value) / on_error(_error_argument(TaskFailed)) run later on the
-        delivering thread, both dropped when the document was replaced meanwhile (advance_generation) unless
-        keep_if_replaced (e.g. Save run of the session it captured). A session built after the last delivered Built is
-        refused (on_error). Returns the task id."""
+        """Run fn(session) on the worker; on_result(value) / on_error(TaskFailed) run later on the delivering thread,
+        both dropped when the document was replaced meanwhile (advance_generation) unless keep_if_replaced (e.g. Save
+        run of the session it captured). A session built after the last delivered Built is refused (on_error). Returns
+        the task id."""
         task_id = self._worker.call(fn, session_serial=self._session_serial)
         self._callbacks[task_id] = (on_result, on_error, None if keep_if_replaced else self.generation)
         return task_id
@@ -294,7 +292,7 @@ class WorkerJobs:
             yield
         finally:
             if (self.busy, self._paused) != (was_busy, was_paused):
-                self._emit_state(self.busy != was_busy, self._paused != was_paused)
+                self._emit_state()
 
     # ---- event rules ----
     def _on_built(self, event):
@@ -387,6 +385,6 @@ class WorkerJobs:
         if generation not in (None, self.generation):
             return   # a call for a replaced document (call: keep_if_replaced False)
         if on_error is not None:
-            self._invoke(on_error, self._error_argument(event))
+            self._invoke(on_error, event)
         else:
             self._emit_task_failed(event)

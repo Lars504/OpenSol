@@ -1,7 +1,7 @@
-"""Model canvas of the browser (gui.canvas.ModelCanvas without Qt): the geometry, mesh and field views of the
-document, every rule from app_state (canvas_model: evaluation, views, drawing data; canvas_texts: legend, banner, mesh
-badge, titles, readouts; canvas_field: colour scale, view image, colour bar ticks; canvas_sweep: sweep sliders;
-canvas_scene: colours, glyphs, highlight, hit tests). canvas.js only draws, pans / zooms and keeps the view choices.
+"""Model canvas of the browser: the geometry, mesh and field views of the document, every rule from app_state
+(canvas_model: evaluation, views, drawing data; canvas_texts: legend, banner, mesh badge, titles, readouts;
+canvas_field: colour scale, view image, colour bar ticks; canvas_sweep: sweep sliders; canvas_scene: colours, glyphs,
+highlight, hit tests). canvas.js only draws, pans / zooms and keeps the view choices.
 
 Routes (view query of every GET: mode=geometry|mesh|field, view=xy|xz|yz, layer=<z_lo>,<z_hi> (absent: all layers),
 cut_x= / cut_y= [m] (side views), last_side=xz|yz (the top view's cut line), sweep=<JSON {parameter: value index}>,
@@ -30,9 +30,8 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              session value (its study summary's parameters), else the model's. The body is kept with
                              the field (`app.scene_field.query()`: animation_api reads the frames of its animations)
   POST /api/scene/field_style {colormap: name | null, symmetric: bool | null, color_range: [low, high] | null}: the
-                             Results panel's colours of the shown field changed (gui.canvas set_colormap /
-                             set_symmetric, show_field's color_range: a replay's fixed limits), no re-read -> {key};
-                             SSE scene_field_style {key}
+                             Results panel's colours of the shown field changed (color_range: a replay's fixed limits),
+                             no re-read -> {key}; SSE scene_field_style {key}
   GET  /api/scene/field_image ?u0=&u1=&v0=&v1= [m] (the visible range) &nu=&nv= (the plot's backing-store pixels
                              over it) &low=&high=&log=1 (the Figure colour limits): the view image of the shown field
                              (canvas_field.view_window / view_image: the ONE image of the canvas, fit and zoom alike)
@@ -116,9 +115,9 @@ _REPLACED_TEXT = 'The model was replaced while the field was read: it is not sho
 
 
 def register(app):
-    app.scene_field = _FieldState()      # the field the canvas field view shows (one per process, as one Qt canvas)
+    app.scene_field = _FieldState()      # the field the canvas field view shows (one per process)
     app.scene_cache = _ModelCache()
-    app.scene_running = _RunningSweep()  # a running sweep's value (gui.canvas.set_sweep_value)
+    app.scene_running = _RunningSweep()  # a running sweep's value
     app.scene_adapted = _AdaptedMeshes()
     app.tetrahedron_cuts = TetrahedronCutCache()
     app.mesh_quality = MeshQualityCache()   # per-element quality of the mesh view's drawings (Colour by quality)
@@ -150,7 +149,7 @@ def register(app):
 
 
 def _on_sweep_step(app, data):
-    """A running sweep's step: the canvas shows that value until the study ends (gui.results._on_sweep_step)."""
+    """A running sweep's step: the canvas shows that value until the study ends."""
     if data.get('current') is False:
         return
     _set_running(app, (str(data['parameter']), float(data['value'])))
@@ -165,7 +164,7 @@ def _set_running(app, running):
 # ---- canvas state kept by the server ----
 @dataclass(frozen=True)
 class FieldStyle:
-    """The Results panel's colours of the shown field (gui.canvas _colormap_name, _symmetric, _color_range)."""
+    """The Results panel's colours of the shown field."""
     colormap: str | None = None           # the override, None = the field's own
     symmetric: bool | None = None         # None = FieldInfo.signed
     color_range: tuple | None = None      # (low, high) replacing the field's own limits (a replay's fixed limits)
@@ -291,7 +290,7 @@ class _ModelCache:
 
 @dataclass
 class _View:
-    """canvas.js' view choices (gui.canvas: mode, _view, _layer, _cuts, _last_side_view, _sweep_choice)."""
+    """canvas.js' view choices."""
     mode: str
     view: str
     layer: tuple | None
@@ -442,7 +441,7 @@ def _css_rgba(rgba):
     return f'rgba({red},{green},{blue},{alpha / 255:.3g})'
 
 
-# the canvases' drawing style (app_state.canvas_scene / canvas_model; gui.canvas draws with the same)
+# the canvas' drawing style (app_state.canvas_scene / canvas_model)
 _STYLE = {'cut_line': CUT_LINE_COLOR, 'layer_shade': _css_rgba(LAYER_SHADE_RGBA),
           'absorbing_fill': _css_rgba(ABSORBING_FILL_RGBA), 'highlight_fill_alpha': HIGHLIGHT_FILL_ALPHA,
           'grid_line_alpha': GRID_LINE_RGBA[3] / 255, 'grid_line_rgb': list(GRID_LINE_RGBA[:3]),
@@ -513,7 +512,7 @@ def _scene_json(app, shown):
     plane_key, detail, boxes = fit_state(model, mode, None if shown.cells is None else shown.cells.extent,
                                          view.stretch)
     base['stretched'] = bool(plane_key[3])
-    if mode == 'field' and model.size_z is not None:   # the cut each view choice requests (gui.canvas._on_view_changed)
+    if mode == 'field' and model.size_z is not None:   # the cut each view choice requests
         base['field_cuts'] = {name: (['z', None] if name not in VIEW_CUT_AXIS else
                                      [VIEW_CUT_AXIS[name], float(cut_position(model, VIEW_CUT_AXIS[name], view.cuts))])
                               for name in VIEW_AXES}
@@ -570,8 +569,8 @@ def _get_figure_style(app, req):
 
 
 def _scale_bar_style(style):
-    """The canvas_plot_style's scale bar (gui.plot_controls._ScaleBar draws the same; sizes in pt) and the layout
-    constants of viz.curve_figure.scale_bar_layout / scale_bar_origin, which canvas.js mirrors."""
+    """The canvas_plot_style's scale bar (sizes in pt) and the layout constants of viz.curve_figure.scale_bar_layout /
+    scale_bar_origin, which canvas.js mirrors."""
     return {'location': style.scale_bar_location,
             'fraction': 0.01 * style.scale_bar_length, 'width': style.scale_bar_width, 'bar_color': style.bar_color(),
             'font_size': style.scale_bar_font_size, 'bold': bool(style.scale_bar_bold),
@@ -710,8 +709,8 @@ def _shows_mesh(shown):
 
 
 def _field_mesh_source(app, shown):
-    """Field view 'Show mesh' (gui.canvas._draw_field_mesh): the worker session's elements of the field's mesh, else
-    the tensor cells of the results' last mesh refinement level (legend prefixed by it), else the model's mesh."""
+    """Field view 'Show mesh': the worker session's elements of the field's mesh, else the tensor cells of the results'
+    last mesh refinement level (legend prefixed by it), else the model's mesh."""
     if shown.field_drawing is not None:
         return _mesh_source(app, shown, shown.field_drawing)
     adapted = shown.adapted
@@ -837,8 +836,8 @@ def _get_mesh_view(app, req):
 
 # ---- selection highlight ----
 def _selection_inputs(app):
-    """Under doc_lock: (node, group, highlight entities, fill domains, wanted selection kind) as the Qt canvas reads
-    them (canvas_scene.highlight_request)."""
+    """Under doc_lock: (node, group, highlight entities, fill domains, wanted selection kind) of the canvas
+    (canvas_scene.highlight_request)."""
     with app.doc_lock:
         document = app.document
         node = tuple(document.current_node or ())
@@ -866,8 +865,8 @@ def _get_material_view(app, req):
 
 
 def _selection_json(app, shown, zoomed=None):
-    """Highlight of the current node (gui.canvas._draw_highlight): an interface selection's outline segments and read
-    side band (2D top views), else the entities (_entities_json); the editable ROI of a geometry node (roi_target)."""
+    """Highlight of the current node: an interface selection's outline segments and read side band (2D top views), else
+    the entities (_entities_json); the editable ROI of a geometry node (roi_target)."""
     model = shown.model
     node, group, entities, fill, wanted = _selection_inputs(app)
     result = {'revision': model.revision, 'node': list(node), 'group': group, 'wanted_kind': wanted,
@@ -894,7 +893,7 @@ def _selection_json(app, shown, zoomed=None):
 
 def _get_hover(app, req):
     """?node=<JSON path> (its highlight_request) | entities=<JSON list>&fill=1: hover highlight of a settings / tree
-    entry (gui.canvas.set_hover_entities; drawn dashed in HOVER_COLOR)."""
+    entry (drawn dashed in HOVER_COLOR)."""
     query = req.query or {}
     shown = _shown(app, _view_query(req))
     if query.get('node'):
@@ -917,7 +916,7 @@ def _get_hover(app, req):
 
 def _entities_json(app, shown, entities, fill, zoomed=None):
     """Faces / objects / points of `entities`, 'all', and the translucent domain fill as a uint8 mask on the preview
-    grid (gui.canvas._draw_entities) of `zoomed` (_zoomed_model; None: the whole plane's)."""
+    grid of `zoomed` (_zoomed_model; None: the whole plane's)."""
     model = shown.model
     fill_model = model if zoomed is None else zoomed
     result = {'faces': [], 'objects': [], 'points': [], 'all': False, 'mask': None}
@@ -966,7 +965,7 @@ def _get_selection(app, req):
 
 
 def _get_readout(app, req):
-    """?x=&y= [m]: the Qt canvas' hover line (position, then the field value, mesh cell or material under it)."""
+    """?x=&y= [m]: the canvas' hover line (position, then the field value, mesh cell or material under it)."""
     x, y = _float_query(req, 'x'), _float_query(req, 'y')
     shown = _shown(app, _view_query(req))
     model, mode = shown.model, shown.view.mode
@@ -984,7 +983,7 @@ def _get_readout(app, req):
 
 
 def _post_toggle(app, req):
-    """{path, entity}: toggle the entity in the node's selection (one undoable edit, as a Qt canvas click)."""
+    """{path, entity}: toggle the entity in the node's selection (one undoable edit)."""
     body = req.json or {}
     path, entity = body.get('path'), body.get('entity')
     if not isinstance(path, list) or not path or not isinstance(entity, str) or not entity:
@@ -999,7 +998,7 @@ def _post_field(app, req):
     """{the GET /api/results/field query of the field results.js shows (physics, component, plane, snapshot, kept,
     unfold, live, dft, ...), colormap, symmetric, color_range (FieldStyle), sweep_value: [parameter, value] | null}:
     read that field as the Field tab does (app.read_results_field: its reads and refusals) and show it in the canvas
-    field view, its geometry at the sweep value of the results (gui ResultsPanel._show_results_sweep_value)."""
+    field view, its geometry at the sweep value of the results."""
     body = req.json if isinstance(req.json, dict) else {}
     style = _field_style(body)   # bad values refused before the worker read
     with app.doc_lock:   # a New / Open during the read clears the shown field: this read is then not shown
@@ -1098,7 +1097,7 @@ def field_image_reply(app, req, key, field, cells, style, color_range=None):
             'extent': [float(v) for v in cells.extent],
             'lut': _array_ref(app, colormap_lut(name)), 'colormap': name, 'low': scale.low, 'high': scale.high,
             'log': scale.log, 'auto_low': scale.auto_low, 'auto_high': scale.auto_high,
-            'auto_texts': [f'{value:.4g}' for value in (scale.auto_low, scale.auto_high)],   # the Qt placeholders
+            'auto_texts': [f'{value:.4g}' for value in (scale.auto_low, scale.auto_high)],   # placeholders
             'limits_invalid': scale.limits_invalid, 'ticks': colorbar_ticks(scale.low, scale.high, scale.log),
             'title': _field_image_title(app, field, reduction), 'axes': list(field.axes),
             'field': f'{field.physics}.{field.component}', 'plane': None if field.plane is None else list(field.plane),
@@ -1106,8 +1105,8 @@ def field_image_reply(app, req, key, field, cells, style, color_range=None):
 
 
 def _post_build_mesh(app, req):
-    """Build mesh at the shown sweep values (gui.canvas_sweep._build_sweep_mesh) of the canvas view in the query: its
-    active mesh (the shown field's in the field view) -> {refusal: '' when started}."""
+    """Build mesh at the shown sweep values of the canvas view in the query: its active mesh (the shown field's in the
+    field view) -> {refusal: '' when started}."""
     store = getattr(app, 'mesh_store', None)
     if store is None:
         raise ValueError('no mesh store (mesh_api not registered)')

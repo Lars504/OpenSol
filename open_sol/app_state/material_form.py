@@ -1,6 +1,6 @@
-"""Qt-free rules of the material forms both GUIs share (gui.material_form aliases them, web.forms_schema describes its
-material form with them): property groups and placeholders, dispersion pole and crystal data texts, and the material
-edits as document.mutate apply functions (section 'materials', each looks its material up by name)."""
+"""Rules of the material forms (web.forms_schema describes its material form with them): property groups and
+placeholders, dispersion pole and crystal data texts, and the material edits as document.mutate apply functions (section
+'materials', each looks its material up by name)."""
 import numbers
 from dataclasses import replace
 

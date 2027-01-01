@@ -1,15 +1,13 @@
 """App layout (AppSpec.layout) and input controls (AppInputSpec.widget / choices): the one parse of the layout JSON
-into a tree of LayoutNodes that both app renderers walk (viz.app_page through layout_plain, gui.app_form directly),
-its problems (model.app.app_issues reports them as Issues at ('app',) with the item's location in the text), the
-default area of unplaced inputs / outputs, the JSON form of a tree (round trip, the form's layout editor), the
-editor's moves, and the resolved control of each input. Light (model.spec only): the GUI thread calls it.
+into a tree of LayoutNodes, which the app page draws (layout_plain -> viz.app_page), its problems (model.app.app_issues
+reports them as Issues at ('app',) with the item's location in the text), the default area of unplaced inputs /
+outputs, and the control of each input with its checks. Light (model.spec only).
 
 Layout JSON: a list of items, each an object with exactly one kind key:
   {"input": "<parameter>"}, {"output": "<output name>"}, {"text": "plain text"}, {"markdown": "**text**"},
   {"group": "<title>", "items": [...]}, {"section": "<title>", "items": [...], "collapsed": false},
   {"tabs": [{"title": "<tab title>", "items": [...]}, ...]}, {"row": [...]}, {"column": [...]},
   {"grid": [...], "columns": 2}; items of a grid (outputs, text, markdown only) may add "span": <columns covered>."""
-import copy
 import math
 import numbers
 from dataclasses import dataclass, field
@@ -29,7 +27,6 @@ MAX_SLIDER_STEPS = 10000
 DEFAULT_INPUTS_TITLE = 'More inputs'      # default area: the inputs the layout does not place
 DEFAULT_OUTPUTS_TITLE = 'More outputs'    # and the outputs
 DEFAULT_AREA = 'default area'             # LayoutNode.where of the default area's nodes
-EDIT_OPERATIONS = ('up', 'down', 'into', 'out', 'remove')
 _EXTRA_KEYS = {'input': ('span',), 'output': ('span',), 'text': ('span',), 'markdown': ('span',),
                'group': ('items',), 'section': ('items', 'collapsed'), 'tabs': (), 'row': (), 'column': (),
                'grid': ('columns',)}
@@ -38,11 +35,11 @@ _STEP_TOLERANCE = 1e-6            # slider: (max - min) / step this close to a w
 _CHOICE_TOLERANCE = 1e-9          # relative: a value equal to a combo choice
 
 LAYOUT_HELP = (
-    'AppSpec.layout null = the flat app (inputs left, outputs right in the GUI form; inputs, values table and images '
-    'on the HTML page). A layout is a list of items, each an object with exactly one kind key: {"input": '
-    '"<parameter>"}, {"output": "<output name>"}, {"text": "<plain text>"}, {"markdown": "<Markdown>"}, {"group": '
-    '"<title>", "items": [...]} (a titled box), {"section": "<title>", "items": [...], "collapsed": false} (a '
-    'collapsible box), {"tabs": [{"title": "<title>", "items": [...]}, ...]}, {"row": [...]} (side by side), '
+    'AppSpec.layout null = the flat app (inputs, values table and images on the HTML page). A layout is a list of '
+    'items, each an object with exactly one kind key: {"input": "<parameter>"}, {"output": "<output name>"}, '
+    '{"text": "<plain text>"}, {"markdown": "<Markdown>"}, {"group": "<title>", "items": [...]} (a titled box), '
+    '{"section": "<title>", "items": [...], "collapsed": false} (a collapsible box), '
+    '{"tabs": [{"title": "<title>", "items": [...]}, ...]}, {"row": [...]} (side by side), '
     '{"column": [...]} (stacked), {"grid": [...], "columns": 2} (an output grid).',
     f'Rules (errors at node app, the message naming the item as app.layout[i].items[j] ...): every input and output '
     f'is placed at most once; the ones not placed go to a default area at the end ({DEFAULT_INPUTS_TITLE!r}, '
@@ -50,19 +47,14 @@ LAYOUT_HELP = (
     f'outputs, text and markdown only, with columns 1..{MAX_GRID_COLUMNS} (default {DEFAULT_GRID_COLUMNS}) and an '
     f'optional "span" per item (1..columns; span is refused outside a grid); a section and a tab need a title; '
     f'nesting deeper than {MAX_LAYOUT_DEPTH} containers is refused.',
-    'Markdown blocks are rendered as safe HTML on the page (source escaped first; links only http(s) / mailto) and '
-    'by Qt in the GUI form (QTextDocument Markdown, GitHub dialect, raw HTML shown as text); text blocks are shown '
-    'as typed.',
-    "Input controls (AppInputSpec.widget, '' = automatic: 'combo' with choices, else 'number'): 'number' (spin box, "
-    "optional min / max), 'slider' (needs min, max and step, (max - min) / step a whole number <= "
+    'Markdown blocks are rendered as safe HTML (source escaped first; links only http(s) / mailto); text blocks are '
+    'shown as typed.',
+    "Input controls (AppInputSpec.widget, '' = automatic: 'combo' with choices, else 'number'): 'number' (optional "
+    "min / max), 'slider' (needs min, max and step, (max - min) / step a whole number <= "
     f"{MAX_SLIDER_STEPS}), 'combo' (needs choices; the value must be one of them), 'checkbox' (the value is 0 or 1; "
     "min / max / step null or 0 / 1 / 1). A 0..1 input is never made a checkbox automatically. On the HTML page "
     "'number' and 'slider' are both sliders over the --points grid (a page holds precomputed runs only); combo and "
     'checkbox inputs run each of their values.',
-    'python -m open_sol.gui --app MODEL.json: Edit layout moves items up / down, into the container above, out of '
-    'their container, removes them (inputs / outputs then go to the default area) or places unplaced ones, and saves '
-    'the layout into the model file (without a layout it starts from a group of the inputs and a grid of the '
-    'outputs).',
 )
 
 
@@ -78,10 +70,6 @@ class LayoutNode:
     columns: int = 0              # grid
     collapsed: bool = False       # section: starts closed
     children: list = field(default_factory=list)   # LayoutNodes (tabs: TAB nodes)
-
-    @property
-    def is_container(self) -> bool:
-        return self.kind in CONTAINER_KINDS or self.kind == TAB
 
 
 @dataclass(eq=False)
@@ -279,35 +267,7 @@ def app_layout(app):
     return layout
 
 
-# ---- JSON forms ----
-def _node_json(node) -> dict:
-    if node.kind == TAB:
-        return {'title': node.title, 'items': layout_json(node.children)}
-    if node.kind in ('input', 'output'):
-        data = {node.kind: node.name}
-    elif node.kind in ('text', 'markdown'):
-        data = {node.kind: node.text}
-    elif node.kind in ('group', 'section'):
-        data = {node.kind: node.title, 'items': layout_json(node.children)}
-        if node.collapsed:
-            data['collapsed'] = True
-    elif node.kind == 'tabs':
-        data = {'tabs': [_node_json(tab) for tab in node.children]}
-    elif node.kind == 'grid':
-        data = {'grid': layout_json(node.children), 'columns': node.columns}
-    else:
-        data = {node.kind: layout_json(node.children)}
-    if node.span != 1:
-        data['span'] = node.span
-    return data
-
-
-def layout_json(items) -> list:
-    """AppSpec.layout of a tree (span 1 and collapsed false left out, grid columns always given); for a parsed layout
-    of the model this is the model's layout in that normal form."""
-    return [_node_json(node) for node in items]
-
-
+# ---- page form ----
 def layout_plain(layout, markdown) -> list:
     """Page form (viz.app_page) of layout.all_items(): [{'kind', 'name', 'title', 'text', 'span', 'columns',
     'collapsed', 'children'}] plus 'html' = markdown(text) for markdown nodes (markdown: callable text -> safe HTML,
@@ -322,111 +282,7 @@ def layout_plain(layout, markdown) -> list:
     return [plain(node) for node in layout.all_items()]
 
 
-def starter_layout(app) -> list:
-    """Layout JSON the editor starts from for an app without one: a group 'Inputs' of every input, then a grid of
-    every output (each part only when it has items)."""
-    inputs, outputs = _names(app)
-    layout = []
-    if inputs:
-        layout.append({'group': 'Inputs', 'items': [{'input': name} for name in inputs]})
-    if outputs:
-        layout.append({'grid': [{'output': name} for name in outputs], 'columns': DEFAULT_GRID_COLUMNS})
-    return layout
-
-
-# ---- editing (gui.app_form layout editor; checked by re-parsing the result) ----
-def _sibling_list(items, address):
-    """(list holding the node at address, its index)."""
-    if not address:
-        raise ValueError('no layout item selected')
-    siblings = items
-    for index in address[:-1]:
-        if not 0 <= index < len(siblings):
-            raise ValueError(f'no layout item at {address}')
-        siblings = siblings[index].children
-    if not 0 <= address[-1] < len(siblings):
-        raise ValueError(f'no layout item at {address}')
-    return siblings, address[-1]
-
-
-def node_at(items, address):
-    siblings, index = _sibling_list(items, address)
-    return siblings[index]
-
-
-def edit_layout(layout_items, address, operation):
-    """(new root items, address of the moved node or None) after one editor operation on a copy of the tree:
-    'up' / 'down' within its container, 'into' the container just above it (tabs: its last tab), 'out' of its
-    container (placed right after it; out of a tab: after the tabs), 'remove' (an input / output goes to the default
-    area, text is dropped, a container is replaced by its items, tabs by all their tabs' items). ValueError when the
-    operation does not apply; the caller re-validates the result (layout_problems), which refuses e.g. an input moved
-    into a grid or a container left empty."""
-    if operation not in EDIT_OPERATIONS:
-        raise ValueError(f"edit operation must be one of {', '.join(EDIT_OPERATIONS)}, got {operation!r}")
-    items = copy.deepcopy(layout_items)
-    address = tuple(address)
-    siblings, index = _sibling_list(items, address)
-    node = siblings[index]
-    if operation in ('into', 'out') and node.kind == TAB:
-        raise ValueError('a tab moves only up / down within its tabs')
-    if operation == 'up':
-        if index == 0:
-            raise ValueError('the item is already the first of its container')
-        siblings[index - 1], siblings[index] = node, siblings[index - 1]
-        return items, address[:-1] + (index - 1,)
-    if operation == 'down':
-        if index == len(siblings) - 1:
-            raise ValueError('the item is already the last of its container')
-        siblings[index + 1], siblings[index] = node, siblings[index + 1]
-        return items, address[:-1] + (index + 1,)
-    if operation == 'into':
-        if index == 0 or not siblings[index - 1].is_container:
-            raise ValueError('the item just above is no container to move into')
-        target, target_address = siblings[index - 1], address[:-1] + (index - 1,)
-        if target.kind == 'tabs':
-            target_address += (len(target.children) - 1,)
-            target = target.children[-1]
-        del siblings[index]
-        target.children.append(node)
-        return items, target_address + (len(target.children) - 1,)
-    if operation == 'out':
-        if len(address) == 1:
-            raise ValueError('the item is already at the top level')
-        parent_address = address[:-1]
-        if node_at(items, parent_address).kind == TAB:   # out of the tab and its tabs
-            parent_address = parent_address[:-1]
-        outer, parent_index = _sibling_list(items, parent_address)
-        del siblings[index]
-        outer.insert(parent_index + 1, node)
-        return items, parent_address[:-1] + (parent_index + 1,)
-    # remove
-    del siblings[index]
-    if node.kind == 'tabs':
-        siblings[index:index] = [child for tab in node.children for child in tab.children]
-    elif node.is_container:
-        siblings[index:index] = node.children
-    return items, None
-
-
-def place_node(layout_items, kind, name):
-    """(new root items, address) with an unplaced input / output appended at the top level."""
-    if kind not in ('input', 'output'):
-        raise ValueError(f"only inputs and outputs are placed, got {kind!r}")
-    items = copy.deepcopy(layout_items)
-    items.append(LayoutNode(kind, 'app.layout', name=name))
-    return items, (len(items) - 1,)
-
-
 # ---- input controls ----
-@dataclass(frozen=True)
-class InputControl:
-    """Resolved control of one app input (input_control)."""
-    kind: str                     # WIDGET_KINDS
-    values: tuple = ()            # combo: the choices; checkbox: (0.0, 1.0); else ()
-    labels: tuple = ()            # combo: shown text per choice ('' = the number)
-    n_steps: int = 0              # slider: steps between min and max
-
-
 def input_widget(app_input) -> str:
     """Control kind of an input: AppInputSpec.widget, else 'combo' with choices, else 'number'."""
     if app_input.widget:
@@ -508,22 +364,11 @@ def _choice_index(values, value):
     return None
 
 
-def input_control(app_input, default) -> InputControl:
-    """The InputControl of an input (ValueError listing its widget errors)."""
+def check_input(app_input, default):
+    """ValueError listing the widget errors of an input (default: the value of its parameter)."""
     errors = [text for level, text in widget_problems(app_input, default) if level == 'error']
     if errors:
         raise ValueError(f'app input {app_input.parameter}: ' + '; '.join(errors))
-    kind = input_widget(app_input)
-    if kind == 'combo':
-        values = tuple(float(choice) for choice in app_input.choices)
-        labels = tuple(app_input.choice_labels) or ('',) * len(values)
-        return InputControl(kind, values, labels)
-    if kind == 'checkbox':
-        return InputControl(kind, (0.0, 1.0))
-    if kind == 'slider':
-        steps = round((float(app_input.max) - float(app_input.min)) / float(app_input.step))
-        return InputControl(kind, n_steps=int(steps))
-    return InputControl(kind)
 
 
 def discrete_values(app_input):

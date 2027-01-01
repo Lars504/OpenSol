@@ -1,6 +1,6 @@
 """Open_sol - GPU 2D / 3D multiphysics (FDTD / FDFD electromagnetics, modes, heat, currents / electrostatics,
 semiconductors, mechanics, acoustics, fluid): ModelSpec -> validate -> build -> run_study. Headless API open_sol.api +
-CLI python -m open_sol; GUI open_sol.gui."""
+CLI python -m open_sol; GUI python -m open_sol.web."""
 import time as _time
 
 IMPORT_STARTED = _time.perf_counter()   # the CLI run prints the time of the whole program with it: before every import

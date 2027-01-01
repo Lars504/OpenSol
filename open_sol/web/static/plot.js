@@ -1,4 +1,4 @@
-/* open_sol web GUI: self-contained canvas-2D curve plot (no CDN), the browser's gui.plot_view.ResultPlotView.
+/* open_sol GUI: self-contained canvas-2D curve plot (no CDN).
    API (other modules code against it; keep it):
      await OSPlot.load();   the definitions (GET /api/plot/controls: PlotStyle defaults, settings box tables, series
                             colours) before create / createControls / computeTicks (they fail loudly without)
@@ -13,7 +13,7 @@
      readout: false: no value box at the pointer, the owner writes the values ('pointer' event, setCursor).
      minleft, minright: least margins beside the axes in px (stacked plots keep their axes in line: margins()).
      polar: a fixed square view of +-1.25 with rings / spokes instead of axes; series are (r cos a, r sin a)
-     (the far-field pattern, gui.results_spectra._draw_polar). dash: solid | dash | dot | dashdot | dashdotdot | none.
+     (the far-field pattern). dash: solid | dash | dot | dashdot | dashdotdot | none.
      plot.setSeries([{name, label?, x, y, color?, width?, dash?, marker?, markerSize?, axis?: 'left'|'right'}]);
        name identifies a series (legend toggles, setVisible, viewState); label = its legend text (default name)
      plot.setOptions({...same keys as create...});
@@ -42,14 +42,14 @@
      plot.resetView();  plot.destroy();
    Units: widths, marker sizes in CSS px (96 per inch); style sizes in pt (viz.curve_figure.PlotStyle names, so
    viewState().style goes to the export as is). Ranges are data units; log axes keep log10 view coordinates inside.
-   A redraw (setSeries) keeps a user zoom per axis (the Qt rule); resetView / double click returns to the data.
+   A redraw (setSeries) keeps a user zoom per axis; resetView / double click returns to the data.
    Mouse: wheel zoom (over an axis: that axis only), drag pan, shift+drag box zoom, double click reset, legend click
    toggles a series (kept by name across setSeries), hover shows the nearest point.
    Screen colours: the theme's, unless style.foreground / background differ from the PlotStyle defaults
    (OSPlot.ownColors(style), also the canvas').
    Export: POST /api/plot/export {view_state: plot.viewState(), series: [{name, x, y}], path, format}
    (web/plot_export.py -> viz.curve_figure.save_curve_figure, WYSIWYG); x / y as OSPlot.encodeArray (binary).
-   Settings box: OSPlot.createControls(container, options) (the Qt PlotPanel tabs Axes / Curves / Labels / Exports;
+   Settings box: OSPlot.createControls(container, options) (tabs Axes / Curves / Labels / Exports;
    mode 'scene': the canvas Figure box; API at its definition). Axis ticks for another drawing (canvas.js):
    OSPlot.computeTicks(lo, hi, px, log, scale, text, minorTicks, fixedStep) and OSPlot.tickJson(ticks, log) (the
    export's / viewState's tick dict). */
@@ -63,22 +63,22 @@
   const SI_PREFIXES = ['y', 'z', 'a', 'f', 'p', 'n', 'µ', 'm', '', 'k', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'];
   const SUPERSCRIPTS = {'0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸',
                         '9': '⁹', '-': '⁻'};
-  const MARKERS = ['o', 's', 't', 't1', 't2', 't3', 'd', '+', 'x', 'star'];   // pyqtgraph symbol names (plot_export maps)
+  const MARKERS = ['o', 's', 't', 't1', 't2', 't3', 'd', '+', 'x', 'star'];   // names mapped by plot_export
   const DASHES = {solid: [], dash: [4, 2], dot: [1, 2], dashdot: [4, 2, 1, 2], dashdotdot: [4, 2, 1, 2, 1, 2],
                   opendash: [4, 5], opendot: [1, 4],   // over another curve, which stays seen (the curve page)
-                  none: null};   // x line width; dashed lines get square caps (each dash one width longer, as Qt's default pen)
-  const POLAR_RINGS = [0.25, 0.5, 0.75, 1.0];   // polar mode grid (gui.results_spectra._draw_polar): rings at r,
+                  none: null};   // x line width; dashed lines get square caps (each dash one width longer)
+  const POLAR_RINGS = [0.25, 0.5, 0.75, 1.0];   // polar mode grid: rings at r,
   const POLAR_SPOKE_DEG = 30;                    // spokes every 30 deg, labels at 80 deg / 1.13, view +-1.25
   const POLAR_RANGE = 1.25;
   const CORNERS = ['upper right', 'upper left', 'lower left', 'lower right'];
-  const BEST_SAMPLES = 400;   // 'best' legend: points sampled along a shorter curve (gui _BEST_SAMPLES)
+  const BEST_SAMPLES = 400;   // 'best' legend: points sampled along a shorter curve
   const OPTION_KEYS = ['xlabel', 'ylabel', 'y2label', 'xunit', 'yunit', 'y2unit', 'xlog', 'ylog', 'title', 'style',
                        'legend', 'polar', 'xinteger', 'readout', 'minleft', 'minright'];
   const BOOLEAN_OPTIONS = ['xlog', 'ylog', 'legend', 'polar', 'xinteger', 'readout'];
   const NUMBER_OPTIONS = ['minleft', 'minright'];
   const SERIES_KEYS = ['name', 'label', 'x', 'y', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis'];
-  const TEXT_FILL_LIMITS = [[0, 0.8], [2, 0.6], [4, 0.4], [6, 0.2]];   // pyqtgraph: [texts drawn, fill]
-  const LINE_HEIGHT = 1.17;   // Qt font line height per pixel size (ascent + descent)
+  const TEXT_FILL_LIMITS = [[0, 0.8], [2, 0.6], [4, 0.4], [6, 0.2]];   // [texts drawn, fill]
+  const LINE_HEIGHT = 1.17;   // font line height per pixel size (ascent + descent)
   const PAD = 8;                 // px around the drawing
   const HOVER_RADIUS = 40;       // px: nearest point search radius of the readout
   const MAX_MARKERS = 20000;     // markers drawn per series and frame (strided above)
@@ -112,10 +112,10 @@
     return DEFS;
   }
 
-  // the stored style of a settings key as the shared editable object of every box / plot using it (the Qt
-  // _SharedPlotStyle): {style (null until load), load(), set(changes), reset(names), on(fn) -> off}; an edit is stored
-  // first (POST /api/settings merges per field, null = default), then every listener follows. report(text) shows a
-  // failed store (the promise rejects too).
+  // the stored style of a settings key as the shared editable object of every box / plot using it:
+  // {style (null until load), load(), set(changes), reset(names), on(fn) -> off}; an edit is stored first (POST
+  // /api/settings merges per field, null = default), then every listener follows. report(text) shows a failed store
+  // (the promise rejects too).
   const stores = new Map();
   function styleStore(key, report) {
     if (stores.has(key)) return stores.get(key);
@@ -210,7 +210,7 @@
 
   function superscript(n) { return String(n).split('').map(c => SUPERSCRIPTS[c] || c).join(''); }
 
-  function siScale(value) {   // pyqtgraph functions.siScale: (factor data -> shown, prefix)
+  function siScale(value) {   // (factor data -> shown, prefix)
     if (!(value > 0) || !Number.isFinite(value)) return [1, ''];
     const p = Math.max(-8, Math.min(8, Math.floor(Math.log10(value) / 3)));
     return [Math.pow(10, -3 * p), SI_PREFIXES[p + 8]];
@@ -234,8 +234,8 @@
     return trimNumber(abs !== 0 && (abs < 1e-3 || abs >= 1e6) ? value.toExponential(5) : value.toPrecision(6));
   }
 
-  // Tick texts: app_state.results_plots.axis_tick_strings (pyqtgraph's rule, the Qt plots'); plot_export writes the
-  // Python texts and refuses an export whose drawn labels differ, so change both together
+  // Tick texts: app_state.results_plots.axis_tick_strings; plot_export writes the Python texts and refuses an export
+  // whose drawn labels differ, so change both together
   function gFormat(value) {   // Python '%g' (6 significant digits)
     if (value === 0) return '0';
     const [mant, exp] = value.toExponential(5).split('e');
@@ -273,9 +273,8 @@
     return mantissa === 1 ? decade : `${mantissa}·${decade}`;
   }
 
-  /* pyqtgraph 0.14 AxisItem.tickSpacing (tick density 1, maxTickLevel 2): spacings [major, minor, extra?] of a view
-     range `span` drawn over px pixels */
-  function pgSpacings(span, px) {
+  /* automatic tick spacings [major, minor, extra?] (1-2-5 steps) of a view range `span` drawn over px pixels */
+  function autoSpacings(span, px) {
     const majorMax = span / Math.max(2.25, 2.25 * Math.sqrt(px / 300));
     const exp2 = Math.floor(Math.log2(majorMax)) + 1;   // frexp's exponent
     let unit = Math.pow(10, Math.floor((exp2 - 1) / 3.32192809488736) - 1), factor = 10;
@@ -296,7 +295,7 @@
     return step * (lead === 2 ? 2.5 : 2);
   }
 
-  /* gui _ArticleAxis._uncrowded_levels: an automatic linear major step raised along 1-2-5 until its labels sit
+  /* an automatic linear major step raised along 1-2-5 until its labels sit
      apart (label width, or the line height on a vertical axis, plus 0.6 line heights); raised -> [step, step / 4|5] */
   function uncrowded(spacings, lo, hi, px, scale, text) {
     let step = spacings[0], raised = false;
@@ -319,9 +318,9 @@
     return [step, step / (lead === 2 ? 4 : 5)];
   }
 
-  /* Ticks of an axis as the Qt plots draw them (pyqtgraph AxisItem + gui _ArticleAxis): view range lo..hi (log10 on
+  /* Ticks of an axis: view range lo..hi (log10 on
      a log axis) over px pixels; text = {width(text) px, line: line height px, vertical}. Levels: the user's step
-     and a fifth of it (at most max_fixed_ticks major ticks), else pgSpacings (linear: uncrowded); each level
+     and a fifth of it (at most max_fixed_ticks major ticks), else autoSpacings (linear: uncrowded); each level
      without the values of coarser ones; a log axis keeps the levels of whole decades and, under three of them, adds
      1..9 per decade. Without minor ticks only the first level. Labels per level with that level's step while the
      text drawn so far fills less of the axis than TEXT_FILL_LIMITS allow (the first level always). Level 0 is
@@ -333,11 +332,11 @@
     let spacings;
     if (!log && fixedStep > 0 && span <= defs().max_fixed_ticks * fixedStep) spacings = [fixedStep, fixedStep / 5];
     else {
-      spacings = pgSpacings(span, px);
+      spacings = autoSpacings(span, px);
       if (!log) spacings = uncrowded(spacings, lo, hi, px, scale, text);
     }
     let levels = [];
-    for (const spacing of spacings) {   // pyqtgraph tickValues: without values within spacing / 100 of coarser ones
+    for (const spacing of spacings) {   // without values within spacing / 100 of coarser ones
       const values = [];
       for (let k = Math.ceil(lo / spacing); k * spacing <= hi; k++) {
         const v = k * spacing;
@@ -345,7 +344,7 @@
       }
       levels.push([spacing, values]);
     }
-    if (log) {   // pyqtgraph logTickValues
+    if (log) {
       levels = levels.filter(([spacing]) => spacing >= 1);
       if (levels.length < 3) {
         const values = [];
@@ -359,7 +358,7 @@
     if (!levels.length) return ticks;
     const texts = [];
     let fill = 0, drawnCount = 0;
-    for (let i = 0; i < Math.min(levels.length, 3); i++) {   // pyqtgraph generateDrawSpecs (maxTextLevel 2)
+    for (let i = 0; i < Math.min(levels.length, 3); i++) {   // which levels get texts (TEXT_FILL_LIMITS)
       const [spacing, values] = levels[i];
       const strings = log ? values.map(logLabel) : values.map(v => linearLabel(v * scale, spacing * scale));
       if (!strings.length) continue;
@@ -397,7 +396,7 @@
             minor_labels: ticks.minorLabels.slice(), step: ticks.step, minor_steps: ticks.minorSteps.slice()};
   }
 
-  /* auto range: the data plus pyqtgraph's ViewBox.suggestPadding per side (1 / sqrt(view px), within 2..10 %) over
+  /* auto range: the data plus a padding per side (1 / sqrt(view px), within 2..10 %) over
      px pixels; a point gets a tenth of its value (a unit at 0, a decade on a log axis) around it */
   function padded(bounds, log, px) {
     if (!bounds) return [0, 1];   // no data: one unit (one decade on a log axis)
@@ -592,18 +591,18 @@
       }
     }
 
-    function axisInfo(axis) {   // shown text and data -> shown factor of an axis (pyqtgraph autoSIPrefix rule)
+    function axisInfo(axis) {   // shown text and data -> shown factor of an axis
       const label = (axis === 'x' && style.x_label) || (axis === 'y' && style.y_label) || opts[`${axis}label`];
       const unit = opts[`${axis}unit`];
       const log = axis === 'x' ? opts.xlog : opts.ylog;
       const range = view[axis];
       let scale = 1, prefix = '';
       if (!log && style.si_prefix) {
-        // pyqtgraph getSIPrefixEnableRanges: unitless axes are scaled only at most 1 or from 1e9
+        // unitless axes are scaled only at most 1 or from 1e9
         const largest = Math.max(Math.abs(range[0]), Math.abs(range[1]));
         if (unit || largest <= 1 || largest >= 1e9) [scale, prefix] = siScale(largest);
       }
-      let suffix = '';   // pyqtgraph AxisItem.labelString: '(µV/m)', unitless '(x0.001)'
+      let suffix = '';   // '(µV/m)', unitless '(x0.001)'
       if (unit) suffix = `${prefix}${unit}`;
       else if (scale !== 1) suffix = `x${gFormat(1 / scale)}`;
       const text = suffix ? (label ? `${label} (${suffix})` : suffix) : label;
@@ -760,7 +759,7 @@
       }
       const legend = legendSize(legendPx);
       drawn.legendHits = [];
-      const square = rect;   // the legend goes in a corner of the whole area, off the rings (the Qt plot's)
+      const square = rect;   // the legend goes in a corner of the whole area, off the rings
       rect = {left: PAD, top: top0, w: cssW - 2 * PAD, h: cssH - top0 - PAD};
       drawn.legend = legend ? drawLegend(legend, legendPx, visible, X, {left: Y}) : 'none';
       rect = square;
@@ -797,8 +796,8 @@
         ctx.beginPath();
         const count = i1 - i0 + 1;
         if (xs.monotone && count > 2 * rect.w * dpr) {
-          // min / max per device pixel column (pyqtgraph clipToView + 'peak' downsampling): the tight loop compares
-          // raw values against the column's end x; pixels are computed once per column (first, min, max, last)
+          // min / max per device pixel column: the tight loop compares raw values against the column's end x; pixels
+          // are computed once per column (first, min, max, last)
           const perPixel = (xa.range[1] - xa.range[0]) / rect.w;   // data units per CSS px
           let open = false, end = -Infinity, firstI = 0, lastI = 0, mn = 0, mx = 0, pen = false;
           const flush = () => {
@@ -855,7 +854,7 @@
       const {left, top, w, h} = rect;
       const right = left + w, bottom = top + h;
       const inward = style.tick_direction === 'in' ? 1 : -1;
-      const levelLen = level => tickLen / (level * 0.5 + 1);   // pyqtgraph: level 1 2/3 (curve_figure minor), 2 1/2
+      const levelLen = level => tickLen / (level * 0.5 + 1);   // level 1 2/3 (curve_figure minor), 2 1/2
       ctx.strokeStyle = theme.fg; ctx.lineWidth = Math.max(1, style.axis_width * PX_PER_PT); ctx.setLineDash([]);
       ctx.beginPath();
       const sides = {bottom: true, left: true, top: style.boxed, right: style.boxed || !!y2a};
@@ -926,7 +925,7 @@
     }
 
     function legendOrigin(corner, size) {
-      const gap = 10;   // gui plot_controls _LEGEND_GAP
+      const gap = 10;
       const x = corner.endsWith('left') ? rect.left + gap : rect.left + rect.w - gap - size.w;
       const y = corner.startsWith('upper') ? rect.top + gap : rect.top + rect.h - gap - size.h;
       return [x, y];
@@ -945,7 +944,7 @@
 
     function bestCorner(size, visible, X, Ys) {
       // the corner whose legend box plus gap, from the plot edge, covers the fewest points sampled along the visible
-      // curves (gui plot_controls._best_corner: a long segment through a corner counts too; ties keep CORNERS order)
+      // curves (a long segment through a corner counts too; ties keep CORNERS order);
       // every finite point counts (a curve of fewer than BEST_SAMPLES points: BEST_SAMPLES interpolated along its
       // index), tested in place: no point arrays (a 1e6-point probe)
       const gap = 10, bw = size.w + gap, bh = size.h + gap;
@@ -971,7 +970,7 @@
         for (let i = 0; i < xv.length; i++) {
           if (Number.isFinite(xv[i]) && Number.isFinite(yv[i])) { px.push(X(xv[i])); py.push(Y(yv[i])); }
         }
-        for (let k = 0; k < BEST_SAMPLES; k++) {   // linspace(0, n - 1, BEST_SAMPLES) along the index (gui)
+        for (let k = 0; k < BEST_SAMPLES; k++) {   // linspace(0, n - 1, BEST_SAMPLES) along the index
           const at = k * (n - 1) / (BEST_SAMPLES - 1), i = Math.min(n - 2, Math.floor(at)), f = at - i;
           count(px[i] + f * (px[i + 1] - px[i]), py[i] + f * (py[i + 1] - py[i]));
         }
@@ -1318,7 +1317,7 @@
         const axis = item.axis || 'left';
         if (axis !== 'left' && axis !== 'right') fail(`series '${name}': axis must be 'left' or 'right'`);
         const width = item.width === undefined ? 2 : +item.width;
-        const markerSize = item.markerSize === undefined ? 5 : +item.markerSize;   // gui POINT_OPTIONS symbolSize
+        const markerSize = item.markerSize === undefined ? 5 : +item.markerSize;
         if (!(width > 0) || !(markerSize > 0)) fail(`series '${name}': width and markerSize must be > 0`);
         const label = item.label === undefined || item.label === null ? name : String(item.label);
         // the same arrays again (a redraw, a style edit): their view arrays, bounds and monotone test are kept
@@ -1428,7 +1427,7 @@
   }
 
   /* ======================================================================================== settings box (controls)
-     The Qt PlotPanel's tabs under a plot (gui.plot_controls): Axes (Log x / y, lowest / highest, tick step, Auto;
+     The tabs under a plot: Axes (Log x / y, lowest / highest, tick step, Auto;
      axis style), Curves (per curve show, legend text, colour, line, width, marker, size, reset; legend style),
      Labels (texts, sizes, colours) and Exports (Export plot…, export file + Choose…, dpi, transparent). The style
      forms edit ONE shared PlotStyle (options.store, one per settings key); limits, steps and curve settings belong
@@ -1436,7 +1435,7 @@
      app_state.plot_style_form's: await OSPlot.load() before creating a box.
        const controls = OSPlot.createControls(container, {
          store,              // OSPlot.styleStore(key): {style, set(changes), reset(names), on(fn) -> off}
-         mode: 'curves',     // 'scene': the model canvas Figure box (the Qt canvas PlotPanel): Axes = the axis style
+         mode: 'curves',     // 'scene': the model canvas Figure box: Axes = the axis style
                              //   and Scale bar groups (no limits / steps / Log rows), Labels, Exports; no Curves tab
          logAxes: true,      // false hides the Log boxes
          onLog(),            // the user toggled a Log box: redraw with controls.logModes()
@@ -1449,7 +1448,7 @@
                                                // `context` (e.g. the shown plot), the style, limits / steps, visibility
        controls.logModes() -> {x, y};  controls.setLogModes(x, y)   (a model's own log axes; no onLog)
        controls.exportPath() -> '' | path;  controls.setExportPath(path);  controls.destroy()
-     Series widths / marker sizes follow the Curves tab (pt; Qt PlotPanel._style_curves): one width for every curve. */
+     Series widths / marker sizes follow the Curves tab (pt): one width for every curve. */
   const BAD = 'osp-bad';
   const CONTROL_MODES = ['curves', 'scene'];
   let controlsCss = false;
@@ -1722,7 +1721,7 @@
       }
     }
 
-    function decorated(series) {   // the Curves tab settings over the owner's looks (Qt _style_curves)
+    function decorated(series) {   // the Curves tab settings over the owner's looks
       return series.map(entry => {
         if (!entry.name) return Object.assign({}, entry, {width: D.curve_defaults.line_width * PX_PER_PT});
         const settings = settingsOf(entry.name);

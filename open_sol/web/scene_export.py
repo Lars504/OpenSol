@@ -1,5 +1,4 @@
-"""Model canvas Export plot and the 3D preview of the browser (gui.plot_controls' scene export of the canvas,
-gui.preview_3d.Preview3DPanel), both drawn with matplotlib (Agg) on the server.
+"""Model canvas Export plot and the 3D preview of the browser, both drawn with matplotlib (Agg) on the server.
 
 Routes (registered by scene_api):
   POST /api/scene/export       {path, format, size {width, height} [CSS px], range {x: [u0, u1], y: [v0, v1]} [m],
@@ -7,7 +6,7 @@ Routes (registered by scene_api):
                                null: with the scale bar), equal_aspect, scale_bar: {x: [m, text], y: [m, text] |
                                null, content: [x0, x1, y0, y1] [m] of the drawn images (the bar's corner) | null} |
                                null, colorbar: bool (+ the field_image colour query low / high / log), items}
-                               -> {ok, path}: the canvas as drawn (WYSIWYG, as gui.plot_controls.PlotPanel.export):
+                               -> {ok, path}: the canvas as drawn (WYSIWYG):
                                items in drawing order, coordinates [m]: {type: 'lines', points [[x, y] | null (a
                                break)], color, width [px], dash: solid | dash | dashdot} | {type: 'marker', x, y,
                                symbol: circle | star | plus | diamond, size [px], fill, stroke, width [px]} | {type:
@@ -22,7 +21,7 @@ Routes (registered by scene_api):
                                note, image: uint8 PNG bytes array ref, view [elev, azim]}; a 2D model: {available
                                false, note}
   POST /api/scene/preview3d_export {path, elev, azim, zoom, width, height, stretch, planes} -> {ok, path} (png /
-                               pdf / svg, 200 dpi as the Qt panel)
+                               pdf / svg, 200 dpi)
 Scenes and cut planes are cached per document state / shown field; one render at a time (_RENDER_LOCK)."""
 import base64
 import io
@@ -149,7 +148,7 @@ def _scene_items(items):
         elif kind == 'image':
             images.append(ImageLayer(rgba=_png_rgba(item['png']), extent=_extent(item['extent'], 'extent'),
                                      zorder=zorder))
-        else:   # rect: a one-pixel image (gui.plot_controls._scene_layers' QGraphicsRectItem)
+        else:   # rect: a one-pixel image
             images.append(ImageLayer(rgba=np.array([[_css_color(item['color'])]], dtype=np.float64),
                                      extent=_extent(item['extent'], 'extent'), zorder=zorder))
     return curves, images, texts
@@ -254,8 +253,7 @@ def _preview_scene(app):
 
 def _preview_planes(app):
     """([FieldData] of the shown field on the x / y / z cuts, title, note, FieldStyle): read on the worker, cached per
-    shown field (gui.results.fetch_cut_planes; colours: the Results panel's, gui.results.cut_plane_colors); labelled
-    and titled by canvas_texts.cut_planes_title."""
+    shown field (colours: the Results panel's); labelled and titled by canvas_texts.cut_planes_title."""
     field_key, field, _, style, _ = app.scene_field.snapshot()
     with app.doc_lock:   # the snapshot: none of an old model's session after a New / Open
         generation, bridge = app.document_generation, app.results_bridge()
@@ -280,7 +278,7 @@ def _preview_planes(app):
 
     try:
         planes, note = app.worker_call(read), ''
-    except Exception as exc:   # noqa: BLE001 - any worker failure is the note (gui.preview_3d._on_planes_failed)
+    except Exception as exc:   # noqa: BLE001 - any worker failure is the note
         planes, note = [], cut_planes_failed_text(error_message(exc))
     with cache.lock:
         cache.planes_key, cache.planes = key, (planes, note)

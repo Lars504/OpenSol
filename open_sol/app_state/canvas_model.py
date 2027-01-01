@@ -1,9 +1,8 @@
-"""Evaluated model of the model canvas, shared by both GUIs (Qt `gui.canvas.ModelCanvas`, browser `web.scene_api`):
-the CPU evaluation of the document (or of its sweep-value estimates) for one view (3D: Top layer, Front / Side cut, a
-field's cut plane), the view rules (cut positions and steps, layer choices, node views) and the drawing data of the
-geometry and mesh views (absorbing rings, mesh lines per view with their density shade, polar mesh lines, element mesh
-cut planes, fit boxes) as
-plain numbers / numpy arrays; texts: `canvas_texts`. Qt-free: the front ends only draw what these return."""
+"""Evaluated model of the model canvas (`web.scene_api`): the CPU evaluation of the document (or of its sweep-value
+estimates) for one view (3D: Top layer, Front / Side cut, a field's cut plane), the view rules (cut positions and steps,
+layer choices, node views) and the drawing data of the geometry and mesh views (absorbing rings, mesh lines per view
+with their density shade, polar mesh lines, element mesh cut planes, fit boxes) as plain numbers / numpy arrays; texts:
+`canvas_texts`. The browser only draws what these return."""
 import math
 from dataclasses import dataclass, field, replace
 
@@ -23,7 +22,7 @@ from .document import COMPUTED_RESULTS_NODE, MESHES_NODE
 from .mesh_texts import several_meshes
 
 # tree node (first path element) -> the view selecting it shows; ('geometry',) / ('mesh',) match their objects /
-# ('mesh', name) nodes too. Only these switch the canvas view (both GUIs); every other node keeps the shown view.
+# ('mesh', name) nodes too. Only these switch the canvas view; every other node keeps the shown view.
 NODE_VIEWS = {('geometry',): 'geometry', MESHES_NODE: 'mesh', ('mesh',): 'mesh', COMPUTED_RESULTS_NODE: 'field'}
 MODES = ('geometry', 'mesh', 'field')
 
@@ -517,19 +516,6 @@ def shown_axes(model, mode, field_data):
     return model.scene_axes
 
 
-def view_is_stale(model, mode, view, active_mesh, sweep_value, field_data):
-    """True when the model was evaluated for another mesh than the active one or another sweep value, or (3D) for
-    another view than the mode shows (the field view: the view and cut of the shown field's plane)."""
-    if model.mesh_name != active_mesh or model.sweep_value != sweep_value:
-        return True
-    if model.size_z is None:
-        return False
-    if mode != 'field':   # a field top view's model holds the field's layer, not the edited one
-        return model.view != view or (model.view == 'xy' and model.cut is not None)
-    plane = getattr(field_data, 'plane', None)
-    return model.view != field_view(field_data) or (plane is not None and model.cut != float(plane[1]))
-
-
 # ---- drawing data (geometry / mesh views) ----
 def section_glyph(model, feature_type, shape):
     """Side views: glyph of one feature on the object's section like canvas_scene.glyph_geometry ({polylines,
@@ -570,7 +556,7 @@ def tetrahedra_plane_extent(model):
 
 def absorbing_layer(model):
     """(rings: [(u0, u1, v0, v1)] [m], kind 'cells' | 'triangles' | 'tetrahedra' | None) of the grey absorbing ring of
-    the shown plane from the mesh estimate (gui: _draw_pml); ([], None) without one."""
+    the shown plane from the mesh estimate; ([], None) without one."""
     mesh = model.mesh
     if mesh is not None and mesh.kind == TRIANGLE_MESH:
         rings = outer_rings((0.0, model.size_x, 0.0, model.size_y), tuple(float(value) for value in mesh.extent))
@@ -794,10 +780,9 @@ def element_window_extent(drawing, scene_axes):
 
 
 def fit_state(model, mode, field_extent, stretch_z):
-    """(plane_key, mode_detail, boxes) of a fit decision (gui: _reset_view_if_needed): plane_key changes (view plane,
-    domain size, scale, stretch) refit; mode_detail (None in the field view: (PML cell counts, element ring extent))
-    refits when it changes on the fitted plane; boxes = [(u0, u1, v0, v1)] [m] to fit (plane, ring, full grid outside
-    the field view, the field)."""
+    """(plane_key, mode_detail, boxes) of a fit decision: plane_key changes (view plane, domain size, scale, stretch)
+    refit; mode_detail (None in the field view: (PML cell counts, element ring extent)) refits when it changes on the
+    fitted plane; boxes = [(u0, u1, v0, v1)] [m] to fit (plane, ring, full grid outside the field view, the field)."""
     field_mode = mode == 'field'
     plane_extent = model.plane_extent() if model.size_x is not None else None
     stretched = model.view != 'xy' and bool(stretch_z)

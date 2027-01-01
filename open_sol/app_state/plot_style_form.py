@@ -1,7 +1,6 @@
-"""Settings box of a plot (the Qt PlotPanel tabs Axes / Curves / Labels / Exports and the browser's
-OSPlot.createControls): the PlotStyle editor groups with labels, ranges and tooltips, the choice labels, the per-curve
-choices and defaults of the Curves tab and the box's tips. Both GUIs build their editors from these tables; the
-browser gets them from `controls_definitions()` (GET /api/plot/controls). Qt-free."""
+"""Settings box of a plot (tabs Axes / Curves / Labels / Exports, plot.js OSPlot.createControls): the PlotStyle editor
+groups with labels, ranges and tooltips, the choice labels, the per-curve choices and defaults of the Curves tab and the
+box's tips. The browser builds the box from `controls_definitions()` (GET /api/plot/controls)."""
 from ..viz.curve_figure import LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, PlotStyle
 from .results_plots import SERIES_COLORS
 
@@ -83,7 +82,7 @@ LEGEND_STYLE_GROUPS = (
 )
 STYLE_GROUPS = {'labels': LABEL_STYLE_GROUPS, 'axes': AXIS_STYLE_GROUPS, 'scale_bar': SCALE_BAR_STYLE_GROUPS,
                 'exports': EXPORT_STYLE_GROUPS, 'legend': LEGEND_STYLE_GROUPS}
-# browser only: its screen keeps the theme colours while both colours are the PlotStyle defaults (plot.js readTheme)
+# the screen keeps the theme colours while both colours are the PlotStyle defaults (plot.js readTheme)
 BROWSER_COLOR_TIPS = {'foreground': 'On screen the theme colours are kept while both colours are the defaults.'}
 # per-curve choices of the Curves table: (key, label); '' = automatic (as the owner plotted it)
 LINE_CHOICES = (('', 'Auto'), ('solid', 'Solid'), ('dash', 'Dashed'), ('dot', 'Dotted'), ('dashdot', 'Dash-dot'),
@@ -94,7 +93,7 @@ CURVE_COLUMNS = ('Curve', 'Legend text', 'Colour', 'Line', 'Width (pt)', 'Marker
 DEFAULT_CURVE_SETTINGS = {'visible': True, 'label': '', 'color': '', 'line': '', 'line_width': 1.5, 'marker': '',
                           'marker_size': 4.0}
 SIZE_EDITORS = {'line_width': ((0.1, 10.0), 0.25), 'marker_size': ((1.0, 20.0), 0.5)}   # (range, step) in pt
-# font names offered by the browser's Font field (Qt lists QFontDatabase.families()); any name may be typed
+# font names offered by the Font field; any name may be typed
 FONT_SUGGESTIONS = ('DejaVu Sans', 'DejaVu Serif', 'Liberation Sans', 'Liberation Serif', 'Arial', 'Helvetica',
                     'Times New Roman', 'Computer Modern', 'STIXGeneral')
 CURVES_TIP = ('Untick a curve to hide it on screen and in the export (clicking its legend sample does the same). '

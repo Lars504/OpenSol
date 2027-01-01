@@ -1,7 +1,6 @@
 """Small teaching pictures of the solve flow (MethodStep.diagram / SolveMethod.diagram): a toy mesh, a stencil, a
 matrix pattern, an iteration. Each is an SVG string drawn from its parameters and the model's own numbers, so the
-picture shows this model's case ('5 x 5 of your 100 x 10 cells', 'bandwidth 10'). Browser only (the Qt solve flow
-shows the texts and equations without pictures). Qt-free, pure Python.
+picture shows this model's case ('5 x 5 of your 100 x 10 cells', 'bandwidth 10'). Pure Python.
 
 Contract of a diagram function (registered with @diagram(name, description)):
 - called as fn(params, context): params = the 'key=value' pairs of the spec (strings), context = the model's numbers

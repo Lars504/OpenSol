@@ -1,7 +1,6 @@
-"""Qt-free text and parse rules of the settings-form editors both GUIs share (gui.forms' editors re-export them,
-web.forms_schema describes its fields with them): editor texts of values, lists and tables and their parsing, number
-and quantity texts, Param labels / tooltips, FormContext (evaluated parameters, a value's problem and readback) and
-the entries a selection may hold."""
+"""Text and parse rules of the settings-form editors (web.forms_schema describes its fields with them): editor texts of
+values, lists and tables and their parsing, number and quantity texts, Param labels / tooltips, FormContext (evaluated
+parameters, a value's problem and readback) and the entries a selection may hold."""
 import math
 import numbers
 from dataclasses import replace
@@ -21,7 +20,7 @@ SELECTION_KIND_LABELS = (('domain', 'Domain'), ('boundary', 'Boundary'), ('point
 SI_PREFIXES = ((1e12, 'T'), (1e9, 'G'), (1e6, 'M'), (1e3, 'k'), (1.0, ''), (1e-3, 'm'), (1e-6, 'µ'), (1e-9, 'n'),
                (1e-12, 'p'), (1e-15, 'f'), (1e-18, 'a'))
 PREFIXED_UNITS = frozenset({'m', 's', 'Hz', 'W', 'V', 'A'})   # editor readback with an SI prefix (K: no 'kK')
-EMPTY_SELECTION_HINTS = {   # selection picker without entries (gui.forms.SelectionPicker, forms_core.selection_field)
+EMPTY_SELECTION_HINTS = {   # selection picker without entries (forms_core.selection_field)
     'domain': 'No objects to select yet: draw one on the canvas, or right-click Geometry in the model tree.',
     'boundary': 'No edges to select yet: add a geometry object first.',
     'point': 'No point objects: add one with the canvas Point tool or the model tree.',
@@ -387,7 +386,7 @@ def selection_entries(spec, kind, allow_outer_faces=True, allow_interior=True, o
     return entries
 
 
-# ---- stored cut planes and derived-curve inputs (gui.forms StoredCutsEdit / CurveInputsEdit, web forms) ----
+# ---- stored cut planes and derived-curve inputs ----
 def stored_cuts_text(value):
     """Editor text 'axis, position; ...' of a StudySpec.stored_cuts value."""
     if not isinstance(value, (list, tuple)):
