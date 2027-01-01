@@ -174,8 +174,9 @@ _PHOTOREFRACTIVE_TEXT = (
     'the photoconductivity, which make a lit film charge up and shift its index. What was measured: a '
     'photoconductivity per intensity of 8.6e-19 m/(ohm W) (+- 1.4e-19) in undoped congruent bulk crystal at '
     '514 nm (Bazzan et al., Crystals 10, 461 (2020)), and a decay with four time constants from 21 ms to 6.8 s '
-    '(pump at 771 nm) and 26 ms to 28 s (1549 nm) in a 400 nm z-cut film (Jiang et al., Opt. Lett. 42, 3267 (2017)); another film took hours '
-    '(arXiv:2409.12354). They change by orders of magnitude with iron content and film process: measure your own. ')
+    '(pump at 771 nm) and 26 ms to 28 s (1549 nm) in a 400 nm z-cut film (Jiang et al., Opt. Lett. 42, 3267 (2017)); '
+    'another film took hours (arXiv:2409.12354). They change by orders of magnitude with '
+    'iron content and film process: measure your own. ')
 
 LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION = Material(
     name='lithium_niobate_z_cut_cross_section',
@@ -196,7 +197,8 @@ LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION = Material(
                 f'optic axis along x lithium_niobate_x_cut. {_FORMULA_TEXT}{_ONE_WAVELENGTH_TEXT}'
                 f'{_BULK_ABSORPTION_TEXT}Films absorb more until annealed (values at '
                 'lithium_niobate_x_cut_as_sliced). Thermal, elastic and clamped static data are those of '
-                'lithium_niobate_z_cut turned to this axis (dndT_yy is dn_e/dT, alpha_yy the c-axis expansion). Pockels coefficients as tensor entries of a field along y: '
+                'lithium_niobate_z_cut turned to this axis (dndT_yy is dn_e/dT, alpha_yy the c-axis '
+                'expansion). Pockels coefficients as tensor entries of a field along y: '
                 'pockels_r22 = r33, pockels_r12 = pockels_r32 = r13, clamped, whatever the field_component of '
                 'electrostatics_em_pockels; a field along x or z acts through r22 and r51, not included. '
                 'pyroelectric_y is the coefficient of a free crystal (constant stress), negative because the '
