@@ -184,10 +184,11 @@ def photoconducts(properties, parameters) -> bool:
     return bool(_non_zero(properties, (PHOTOCONDUCTIVITY_ARRAY,), parameters))
 
 
-def photovoltaic_issues(vctx, physics_spec) -> list:
+def photovoltaic_issues(vctx, physics_spec, trapped=()) -> list:
     """Warnings on the light's material values: on a tensor mesh, without light, out of the plane of a 2D model only,
     normal to a mirror plane; a photovoltaic coefficient without a photoconductivity and the reverse; light while no
-    material sets either."""
+    material sets either. trapped: names of the materials with charge traps, where a photoconductivity alone moves
+    charge."""
     path = ('physics', physics_spec.name)
     lights = ([feature.name for feature in _features_of(physics_spec, LIGHT_INTENSITY_FEATURE)]
               + [coupling.name for coupling in _light_couplings(vctx.spec, physics_spec)])
@@ -218,6 +219,8 @@ def photovoltaic_issues(vctx, physics_spec) -> list:
             issues.append(Issue('warning', path, f"material '{material.name}' sets only {vector[0]}: a current out of "
                                                  'the plane has no effect in a 2D model (give the in-plane components, '
                                                  'the polar axis in the model axes)'))
+        elif material.name in trapped:
+            pass
         elif not vector and not any(properties.get(name) is not None for name in PHOTOVOLTAIC_ARRAYS):
             issues.append(Issue('warning', path, f"material '{material.name}' sets photoconductivity but no "
                                                  'photovoltaic_x / _y / _z: the light drives no current there and '

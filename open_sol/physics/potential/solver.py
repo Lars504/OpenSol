@@ -26,6 +26,7 @@ from .electrolyte import (ELECTROLYTE_MODELS, MAX_BOLTZMANN_EXPONENT, boltzmann_
 from .fields import PotentialFields2D
 from .mhd import MOTIONAL_DRIVE_SLOT, MotionalCurrents
 from .piezoresistive import PIEZORESISTIVE_ARRAYS
+from .charge_traps import TRAP_ARRAYS
 from .photovoltaic import LIGHT_ARRAYS
 from .pyroelectric import PYROELECTRIC_ARRAYS
 from .renderer import CurrentsRenderer, ElectrostaticsRenderer
@@ -101,6 +102,7 @@ POTENTIAL_PROPERTY_ARRAYS = {
     SEEBECK_ARRAY: (SEEBECK_ARRAY,),
     **{name: (name,) for name in PIEZORESISTIVE_ARRAYS},   # read by solid_currents_piezoresistive (piezoresistive.py)
     **{name: (name,) for name in PYROELECTRIC_ARRAYS},   # P = p dT on element meshes (pyroelectric.py)
+    **{name: (name,) for name in TRAP_ARRAYS},   # charge traps of the transient currents (charge_traps.py)
     **{name: (name,) for name in LIGHT_ARRAYS},   # light on element meshes (photovoltaic.py)
 }
 

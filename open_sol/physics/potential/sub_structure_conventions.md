@@ -234,6 +234,22 @@ sigma_dc(|E|) of the three currents types, eps_dc(|E|) of electrostatics and ele
 - I is the intensity inside the material, n eps0 c |E|^2 / 2 (absorbed power density = alpha I), because photovoltaic
   and absorption coefficients are measured with plane waves.
 
+## Charge traps, surface compensation (charge_traps.py, definition_charge_traps.py)
+- Crystals whose free carriers live much shorter than the space charge: the carriers are eliminated. Traps with real
+  carriers (semiconductors) belong to drift_diffusion.
+- The unknown stays phi. The trap charge of a corner is what the charge rows leave over (`ChargeTraps.relation`), so a
+  term missing in the operator matrix or the right-hand side of a step is booked as trapped charge: every new current
+  of the transient joins them before `_trap_solve`.
+- All material values are those at neutral filling; only ratios of fillings enter. sigma_dc is the conductivity of other
+  carriers and fills no trap. No defaults and no library values: they differ by orders of magnitude between crystals.
+- In trap elements the light coefficients of `ImpressedCurrents` read 0 (`_light_material`); the traps take them.
+- The Newton matrix is unsymmetric and reaches two elements wide: its own LU factor, never a kept-factor re-solve (an
+  error of 1e-7 in phi is 10 % in the trapped charge of a fine mesh, its second difference).
+- Edge fluxes are exponentially fitted per corner (`_corner_rate`). Averages over an element give negative fillings.
+- Linear elements suffice: the trapped charge is linear per element at any order.
+- Surface compensation is rows of C over its time constant in G: whatever leaves G for a conduction current subtracts
+  `host.leak` (`_finish`). It makes every factor of the host unsymmetric.
+
 ## Pyroelectric effect and electrostriction (pyroelectric.py, electrostriction.py)
 - The temperature change is host float64: float32 T cannot resolve mK.
 - The field `P` stays the ferroelectric part. Held charges and terminal currents include p dT.

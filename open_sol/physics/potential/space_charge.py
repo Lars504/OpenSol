@@ -289,9 +289,9 @@ def _joined_nodes(count, ties) -> np.ndarray:
     return np.unique(label, return_index=True)[1][label].astype(np.int64)
 
 
-def _corner_integrals(dofs, elements, axisymmetric) -> tuple:
-    """(measure (m,), int lambda_a (m, d + 1), int grad lambda_a (m, d + 1, d)) of the corner hats, x r when
-    axisymmetric."""
+def basis_integrals(dofs, elements, axisymmetric) -> tuple:
+    """(measure (m,), int N_n (m, n), int grad N_n (m, n, d), hats (d + 1, n): lambda_a = sum hats_an N_n the corner
+    hats) of the map's basis, x r when axisymmetric."""
     d = dofs.mesh.points.shape[1]
     if d == 3:
         from ...fem.assembly3d import element_basis_integrals_3d
@@ -302,11 +302,18 @@ def _corner_integrals(dofs, elements, axisymmetric) -> tuple:
         measure, values = (array[rows] for array in element_basis_integrals(dofs, degree, axisymmetric))
         gradients = element_gradient_integrals(dofs, degree, axisymmetric)[rows]
     if dofs.order == 1:
-        return measure, values, gradients
+        return measure, values, gradients, np.eye(d + 1)
     hats = np.zeros((d + 1, dofs.n_local))
     hats[:, :d + 1] = np.eye(d + 1)
     for index, edge in enumerate(LOCAL_EDGES if d == 3 else _LOCAL_EDGES_2D):
         hats[list(edge), d + 1 + index] = 0.5
+    return measure, values, gradients, hats
+
+
+def _corner_integrals(dofs, elements, axisymmetric) -> tuple:
+    """(measure (m,), int lambda_a (m, d + 1), int grad lambda_a (m, d + 1, d)) of the corner hats, x r when
+    axisymmetric."""
+    measure, values, gradients, hats = basis_integrals(dofs, elements, axisymmetric)
     return measure, values @ hats.T, np.einsum('an,mnc->mac', hats, gradients)
 
 

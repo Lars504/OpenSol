@@ -1,0 +1,247 @@
+{
+ "title": "Photorefractive grating: diffusion field limited by the traps (electric currents, transient, analytic)",
+ "description": "Two light beams that cross in a crystal write a pattern of bright and dark stripes. Light frees electrons, they spread into the dark stripes and stay there in defects: a grating of charge and field that grows until the diffusion or the number of defects stops it, checked against the closed form.\n\n### Model\n- `electric_currents_transient` on planar triangles (linear elements), `n_periods` stripes between two shorted faces (`left`, `right` at 0 V); top and bottom insulated, so the problem is 1D.\n- `beams`: intensity `I0` (1 + `m` sin(K x)), on from the start. No wave is solved.\n- Material: `trap_density`, `trap_filled_density`, `trap_temperature` and `photoconductivity`, with the setting `trap_carrier` = electrons. No photovoltaic current and no dark conductivity. Round made-up values; real crystals differ by orders of magnitude.\n\n### Analytic\n- Weak modulation m, one trap level, short-lived carriers (Kukhtarev and co-workers): E(x, t) = -E_sc cos(K x) (1 - exp(-t / tau)).\n- E_sc = m E_D / (1 + E_D / E_q), with the diffusion field E_D = K k T / e and the trap-limited field E_q = e N_filled N_empty / (N eps0 eps K).\n- tau = eps0 eps / (s I0) / (1 + E_D / E_q).\n\n### Probes tab\n`bright_to_dark` is the field E_x where it is largest, halfway between a bright and a dark stripe, with the dashed `grating_exact`.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `E_check` | field after one tau [V/m] | 1e-2 (mesh and time step) |\n| `E_end` | field shortly before the end [V/m] | 1e-2 (24 elements per stripe; falls with the square of the size) |\n\n### Notes\nRuns in some seconds on the cpu. Things to try: more traps (`N_traps` = 1e24: the diffusion field alone), a voltage on `right` (the grating shifts along x), `photovoltaic_x`, or `trap_carrier` = holes (the field changes its sign).",
+ "version": 1,
+ "parameters": [
+  {
+   "name": "period",
+   "expression": "5*um",
+   "description": "distance of two bright stripes [m]"
+  },
+  {
+   "name": "n_periods",
+   "expression": 5,
+   "description": "number of stripes between the faces"
+  },
+  {
+   "name": "m",
+   "expression": 0.01,
+   "description": "modulation of the light; the closed form needs m << 1"
+  },
+  {
+   "name": "I0",
+   "expression": 10000.0,
+   "description": "mean light intensity in the crystal [W/m^2]"
+  },
+  {
+   "name": "s",
+   "expression": 1e-15,
+   "description": "photoconductivity per intensity at neutral filling [S m/W]"
+  },
+  {
+   "name": "eps_r",
+   "expression": 28.0,
+   "description": "static relative permittivity"
+  },
+  {
+   "name": "N_traps",
+   "expression": 5e+20,
+   "description": "trap density [1/m^3]; low, so that the traps limit the field"
+  },
+  {
+   "name": "N_filled",
+   "expression": 1e+20,
+   "description": "traps that hold an electron in the uncharged crystal [1/m^3]"
+  },
+  {
+   "name": "T0",
+   "expression": 293.15,
+   "description": "temperature [K]"
+  },
+  {
+   "name": "K",
+   "expression": "2*pi/period",
+   "description": "wave number of the grating [1/m]; derived"
+  },
+  {
+   "name": "E_D",
+   "expression": "K*kB_const*T0/e_const",
+   "description": "diffusion field [V/m]; derived"
+  },
+  {
+   "name": "E_q",
+   "expression": "e_const*N_filled*(N_traps - N_filled)/N_traps/(eps0_const*eps_r*K)",
+   "description": "trap-limited field [V/m]; derived"
+  },
+  {
+   "name": "E_sc",
+   "expression": "m*E_D/(1 + E_D/E_q)",
+   "description": "amplitude of the field at the end [V/m]; derived"
+  },
+  {
+   "name": "tau",
+   "expression": "eps0_const*eps_r/(s*I0)/(1 + E_D/E_q)",
+   "description": "time in which the grating builds up [s]; derived"
+  },
+  {
+   "name": "L",
+   "expression": "n_periods*period",
+   "description": "length of the crystal [m]"
+  },
+  {
+   "name": "t_end",
+   "expression": "8*tau",
+   "description": "study duration [s]"
+  },
+  {
+   "name": "t_last",
+   "expression": "7.9*tau",
+   "description": "time of the derived value E_end, inside the sampled range [s]"
+  }
+ ],
+ "domain": {
+  "size_x": "L",
+  "size_y": "period/12"
+ },
+ "geometry": [
+  {
+   "name": "crystal",
+   "kind": "rectangle",
+   "params": {
+    "x0": 0.0,
+    "y0": 0.0,
+    "x1": "L",
+    "y1": "period/12"
+   }
+  },
+  {
+   "name": "between",
+   "kind": "point",
+   "params": {
+    "x": "2*period",
+    "y": "period/24"
+   }
+  }
+ ],
+ "selections": [],
+ "materials": [
+  {
+   "name": "crystal",
+   "library": null,
+   "properties": {
+    "eps_dc": "eps_r",
+    "photoconductivity": "s",
+    "trap_density": "N_traps",
+    "trap_filled_density": "N_filled",
+    "trap_temperature": "T0"
+   },
+   "dispersion": null,
+   "selection": [
+    "crystal"
+   ]
+  }
+ ],
+ "physics": [
+  {
+   "name": "currents",
+   "type": "electric_currents_transient",
+   "settings": {
+    "time_step": "tau/20",
+    "time_scheme": "bdf2",
+    "discretization": "linear",
+    "trap_carrier": "electrons"
+   },
+   "features": [
+    {
+     "name": "left",
+     "type": "ground",
+     "selection": [
+      "x_lo"
+     ],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "right",
+     "type": "terminal",
+     "selection": [
+      "x_hi"
+     ],
+     "params": {
+      "drive": "voltage",
+      "voltage": 0.0
+     },
+     "enabled": true
+    },
+    {
+     "name": "beams",
+     "type": "light_intensity",
+     "selection": [
+      "crystal"
+     ],
+     "params": {
+      "intensity": "I0*(1 + m*sin(K*x))"
+     },
+     "enabled": true
+    },
+    {
+     "name": "bright_to_dark",
+     "type": "probe",
+     "selection": [
+      "between"
+     ],
+     "params": {
+      "component": "E_x"
+     },
+     "enabled": true
+    }
+   ],
+   "every": 1,
+   "solvers": {}
+  }
+ ],
+ "couplings": [],
+ "meshes": [
+  {
+   "name": "triangles",
+   "kind": "triangles",
+   "mode": "uniform",
+   "dx": "period/24"
+  }
+ ],
+ "solvers": [],
+ "solver_defaults": {
+  "backend": "cpu"
+ },
+ "study": {
+  "type": "time_dependent",
+  "settings": {
+   "duration": "t_end",
+   "output_interval": "t_end/6"
+  },
+  "stored_fields": [
+   "currents.E_x",
+   "currents.trap_charge"
+  ],
+  "sweep": null
+ },
+ "derived_values": [
+  {
+   "name": "E_check",
+   "expression": "values",
+   "selection": [],
+   "operation": "at",
+   "source": "currents.bright_to_dark",
+   "at": "tau",
+   "reference": "-E_sc*(1 - exp(-1))",
+   "tolerance": 0.015
+  },
+  {
+   "name": "E_end",
+   "expression": "values",
+   "selection": [],
+   "operation": "at",
+   "source": "currents.bright_to_dark",
+   "at": "t_last",
+   "reference": "-E_sc*(1 - exp(-t_last/tau))",
+   "tolerance": 0.015
+  }
+ ],
+ "analytic_curves": [
+  {
+   "name": "grating_exact",
+   "target": "currents.bright_to_dark",
+   "expression": "-E_sc*(1 - exp(-t/tau))"
+  }
+ ]
+}

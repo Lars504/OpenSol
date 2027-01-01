@@ -31,6 +31,13 @@ TRANSIENT_TERMINAL_UNITS = ('V', 'A', 'A', 'A')
 # per boundary current density: the area mean of the potential, the injected current, the power int V J_n dS (> 0 in)
 TRANSIENT_SOURCE_KEYS = ('voltage', 'current', 'power')
 TRANSIENT_SOURCE_UNITS = ('V', 'A', 'W')
+# per surface compensation: the current the surroundings bring into the domain, its time integral
+TRANSIENT_LEAK_KEYS = ('current', 'charge')
+TRANSIENT_LEAK_UNITS = ('A', 'C')
+# with charge traps (charge_traps.py): the trapped charge of the whole device [C], the largest share of the filled or
+# empty traps it uses up (1: the trap-limited field)
+TRAP_SCALARS = ('trapped_charge', 'trap_used_share')
+TRAP_SCALAR_UNITS = ('C', '1')
 EXTERIOR_CURRENT_SCALAR = 'exterior_current'   # infinite elements: the current to infinity [A] (> 0 out)
 # ferroelectric hysteresis (electric Jiles-Atherton, ferroelectric.py): material arrays Ps [C/m^2], a [V/m], k [V/m],
 # c [1], alpha [m/F], optional (allocated together when a material sets one; ferro_ps > 0 marks a hysteretic element)
@@ -133,3 +140,11 @@ def _infos(axes):
 
 CURRENTS_TRANSIENT_FIELD_INFOS = _infos('xy')       # 2D runs (triangles)
 CURRENTS_TRANSIENT_3D_FIELD_INFOS = _infos('xyz')   # 3D runs (tetrahedra)
+
+# Charge traps (charge_traps.py), computed when read: output fields, no state() entries
+TRAP_FIELD_INFOS = {
+    'trap_charge': FieldInfo('trap_charge', 'Charge held in traps', unit='C/m^3', signed=True, cmap='RdBu_r',
+                             parity='scalar'),
+    'trap_filling': FieldInfo('trap_filling', 'Share of the traps that hold an electron', unit='1', cmap='viridis'),
+    'trap_conductivity': FieldInfo('trap_conductivity', 'Conductivity of the carriers released by traps', unit='S/m',
+                                   cmap='cividis')}
