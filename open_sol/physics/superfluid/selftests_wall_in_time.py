@@ -58,7 +58,7 @@ class _TurningDisk:
         self.inertia = float(self.stepper.wall.mass[0, 0]) * self.unit ** 2
 
     def run(self, look):
-        """look() after every step, as an array."""
+        """look() after every step, as an array; closes the session."""
         found = []
         for number in range(self.steps):
             self.stepper.step(self.film, number * self.step, self.step)
@@ -173,7 +173,7 @@ def _check_normal(checks):
     superfluid turns normal, and superfluid and disk keep their angular momentum and energy."""
     disk, momenta, mobile = _TurningDisk([_vortex('one', _PLACE), _heat(temperature_change=0.6, delay=1.5e-6)], 6,
                                          5e-7, 0.05 * _HELIUM, rate=2e4, temperature=1.3), [], []
-    stepper, wall = disk.stepper, disk.stepper.wall
+    stepper, wall, missed = disk.stepper, disk.stepper.wall, []
     stepper.start_energy = stepper._energies()['total']
 
     def look():
@@ -181,10 +181,11 @@ def _check_normal(checks):
         momenta.append(float((wall.mass @ wall.rate + wall.stretched.T @ now.phi
                               + wall._push(now.mobile[..., None] * stepper._flow(now)))[0]))
         mobile.append(float(stepper.space.integral(now.mobile)))
+        missed.append(stepper.conservation_records()[0]['residual'])
     disk.run(look)
     checks.add_bound('superfluid_left', min(mobile) / mobile[-1], 0.7)
     checks.add_error('momentum_of_normal_helium', float(np.ptp(momenta) / abs(momenta[0])), 1e-7)
-    checks.add_error('energy_of_normal_helium', stepper.conservation_records()[0]['residual'], 1e-10)
+    checks.add_error('energy_of_normal_helium', missed[-1], 1e-10)
 
 
 def _stretching(points, inertia):
