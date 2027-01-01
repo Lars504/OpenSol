@@ -436,6 +436,11 @@ def _check_ended_runs(_results_by_name):
             compare(f'{label}_loaded', loaded, ('KeyError',), wanted)
             checks.add(f'{label}_warnings', results.warnings == loaded.warnings == loaded.summary()['warnings'],
                        [results.warnings, loaded.warnings])
+        with api.run(film('swirl', 'vortex', positions=[[22e-6, 22e-6]], quantum_number=10000), backend='cpu',
+                     raise_on_failure=False) as results:   # no out_dir: the failed study returns all the same
+            summary = results.summary()
+            checks.add('failed_returns', results.status == 'failed' and 'around a vortex' in summary['message']
+                       and 'Traceback' in summary['traceback'], summary['message'])
         try:   # a run that cannot start: nothing is built
             api.run(spec, out_dir=folder, backend='cpu', parameters={'unknown': '1'})
             raised = None
@@ -469,6 +474,7 @@ PROGRESS_SELFTEST_CASES = (
                     'time_dependent study gives: result_names() is the same list live, closed and loaded, each entry '
                     'readable. A film between a disk and a post of a material without the data of a solid: check warns, '
                     'the exception of a run that fails in its study or its build repeats it, and the remedy silences it. '
+                    'The failed study returns its Results without out_dir too (raise_on_failure False). '
                     'A run that cannot start raises a RunError with its errors and Results, also with out_dir. '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,

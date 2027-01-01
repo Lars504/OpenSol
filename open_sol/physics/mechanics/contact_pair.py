@@ -39,7 +39,7 @@ import numpy as np
 
 from ...fem.elasticity import COMPONENTS, RING, vector_dofs
 from ...fem.fixed_pattern import scatter_add
-from .contact import CONTACT_METHODS, ContactSearchStale, coulomb_return, edge_basis, edge_weights
+from .contact import CONTACT_METHODS, ContactCrowded, ContactSearchStale, coulomb_return, edge_basis, edge_weights
 from .contact_search import candidate_pairs, chord_normals, edge_boxes, oriented_edges
 
 MAX_MASTERS_PER_NODE = 45        # candidate master edges of one slave node (row width W ~ 192 dofs P2, 98 P1)
@@ -217,9 +217,10 @@ class MortarContactPair:
         node_masters = np.unique(pair_nodes * n_masters + pair_master[:, None])
         most = int(np.bincount(node_masters // n_masters, minlength=n_nodes).max())
         if most > MAX_MASTERS_PER_NODE:
-            raise ValueError(f"contact pair '{self.name}': a slave node has {most} candidate master edges (at most "
-                             f'{MAX_MASTERS_PER_NODE}); set a smaller search_distance (now {self.margin:.4g} m) or a '
-                             'coarser mesh on the master side')
+            raise ContactCrowded(
+                f"contact pair '{self.name}': a slave node has {most} candidate master edges (at most "
+                f'{MAX_MASTERS_PER_NODE}); set a smaller search_distance (now {self.margin:.4g} m) or a coarser mesh '
+                'on the master side')
         keys = (pair_nodes[:, :, None] * self.n_vector + pair_dofs[:, None, :]).ravel()    # (n_p r L,) (node, dof)
         row_keys, entry = np.unique(keys, return_inverse=True)
         row_node, row_dof = np.divmod(row_keys, self.n_vector)

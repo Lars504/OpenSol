@@ -115,10 +115,12 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     A run that fails completely (invalid model, failed build, failed study: status 'failed') raises RunError, with
     out_dir after the report is written, with .errors and the closed .results. Every other run returns: look at
     Results.status before its values ('completed'; 'partial': values of a sweep failed; 'timeout', 'cancelled':
-    stopped). raise_on_failure sets when it raises: None (default) for 'failed'; True for 'partial' too; False never:
-    with out_dir a failed run returns its Results with status 'failed'. Without out_dir there is no report to look at:
-    whatever raise_on_failure is, an invalid model or a failed build raises its own exception (ValueError, KeyError of
-    an unknown parameter, ModelError, no GPU budget: RuntimeError) and a failed study RunError. When only the memory
+    stopped). raise_on_failure sets when it raises: None (default) for 'failed'; True for 'partial' too; False never for
+    a study that failed: the Results come back with status 'failed', summary()['message'] and ['traceback'], and what
+    was computed until then (a result that is not there says why when it is read), with and without out_dir. An invalid
+    model or a failed build computes nothing: with out_dir False returns the report of it (status 'failed', 'issues'),
+    without out_dir it raises its own exception whatever raise_on_failure is (ValueError, KeyError of an unknown
+    parameter, ModelError, no GPU budget: RuntimeError). When only the memory
     free at that moment was too small, every one of them is a NotEnoughMemoryError as well (ModelMemoryError,
     RunMemoryError; open_sol.NotEnoughMemoryError) with where, needed_bytes, available_bytes and total_bytes, and the
     summary has them as 'memory_shortage': a script that runs designs side by side can try such a one again later."""
@@ -189,7 +191,8 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
         else:
             status, message, traceback_text = 'failed', setup_failure, ''
         wall_time = time.perf_counter() - wall_start
-        if out_dir is None and status == 'failed':
+        never_built = collector.built_summary is None
+        if out_dir is None and status == 'failed' and (never_built or raise_on_failure is not False):
             _add_to_history(source, {'status': status, 'run_times': getattr(collector.final_event, 'run_times', None)},
                             input_spec)
             _raise_failure(session, collector, recorder, message, traceback_text)
@@ -202,7 +205,8 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
                               _model_file(spec), wall_time, final.run_times if isinstance(final, StudyFailed) else None,
                               final.memory_shortage if isinstance(final, StudyFailed) else None)
         collector.new_stage('figures and files')
-        _post_run(results, outcome, collector, figures, save_arrays, written_files, html)
+        _post_run(results, outcome, collector, figures, save_arrays, written_files, html,
+                  raises=out_dir is None and raise_on_failure is not False)
         _add_to_history(source, results._data.summary, input_spec)
     except KeyboardInterrupt as exc:
         gpu_memory.drop_exception_frames(exc)
@@ -614,9 +618,9 @@ def _log_device(collector, backend='gpu'):
 
 
 # ---- post-run stage: summary, host cache, figures, save ----
-def _post_run(results, outcome, collector, figures, save_arrays, written_files, html=False):
-    """Summary + host cache, figures, web page and save. With out_dir a failure here becomes a minimal summary.json +
-    log.txt; without, it propagates after the session was closed."""
+def _post_run(results, outcome, collector, figures, save_arrays, written_files, html=False, raises=False):
+    """Summary + host cache, figures, web page and save. A failure here becomes a minimal summary (with out_dir its
+    summary.json + log.txt) of status 'failed'; raises: it propagates after the session was closed."""
     out_dir = results.out_dir
     stage_exception, failure_text, failure_traceback, shortage = None, None, '', None
     try:
@@ -630,7 +634,7 @@ def _post_run(results, outcome, collector, figures, save_arrays, written_files, 
         if out_dir is not None:
             results._save(out_dir, save_arrays, written_files)
     except Exception as exc:
-        if out_dir is None:
+        if raises:
             gpu_memory.drop_exception_frames(exc)
             stage_exception = exc
         else:   # text only: the session stays usable for the returned Results
@@ -1133,13 +1137,16 @@ def _write_web_page(results, collector, html):
 def _write_fallback_report(out_dir, status, message, errors, traceback_text, written_files, figure_files,
                            log_lines, shortage=None):
     """Minimal summary.json (plain values only) + log.txt after a post-run failure or an interrupt, returned; 'files'
-    lists only what save_results wrote in this run. Never raises: an unwritable out_dir is noted in errors, files None."""
+    lists only what save_results wrote in this run. Never raises: an unwritable out_dir is noted in errors, files None.
+    out_dir None: nothing is written."""
     files = {'summary': SUMMARY_FILE, 'log': LOG_FILE, 'arrays': written_files.get('arrays'),
              'meshes': written_files.get('meshes'), 'model': written_files.get('model'), 'figures': list(figure_files),
              'pages': []}
     summary = {'open_sol_version': __version__, 'status': status, 'message': message, 'errors': list(errors),
                'traceback': traceback_text, 'memory_shortage': None if shortage is None else shortage.record(),
-               'files': files}
+               'files': None if out_dir is None else files}
+    if out_dir is None:
+        return summary
     try:   # log.txt first: summary.json names it
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / LOG_FILE).write_text(''.join(f'{line}\n' for line in log_lines), encoding='utf-8', newline='\n')

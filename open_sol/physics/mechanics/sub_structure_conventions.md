@@ -842,6 +842,8 @@ discretisations are in the module headers and are not repeated here.
 - `LoadPathFollowing` asks its problem for start, tolerance, max_iterations, scales_nothing, show and finish beside the
   PathProblem; shell and frame give them through `NewtonPathProblem`, the solids through `SolidPathProblem`.
 - `arc_length.follow_path` never adds an update itself: it calls `advance`, so that rotation vectors stay composed.
+  It compares states by `difference`. Its tests against jumps (header "Jumps to a neighbouring branch") assume a path
+  with a continuous tangent; a kink (a stop that closes) has to be smoothed over a small travel.
 - The constant part goes through the ordinary static solve and its refusal of unstable states. After `show` the next
   static solve starts from the unloaded structure.
 - A moment on a space frame makes the tangent unsymmetric: unstable_motions is then only the sign of det K, so two
