@@ -750,10 +750,14 @@ def _cpml_psi_bytes(mesh, settings_values, value_bytes=FLOAT32_BYTES):
     return total
 
 
-def _pole_regions(context):
-    """[(box cells, n_drude, n_lorentz)] of the material regions with poles."""
-    return [(region.box_cells, region.n_drude, region.n_lorentz) for region in context.material_regions
-            if region.n_drude or region.n_lorentz]
+def _pole_regions(context, axes):
+    """[(box cells, recorded poles, drude components, lorentz components)] of the material regions with poles for a
+    solver with E components along `axes`: a pole of every axis has the states of all of them, one of a single axis
+    (AxisPole) those of its own."""
+    regions = [(region.box_cells, region.poles_on('drude', axes) + region.poles_on('lorentz', axes),
+                region.pole_components('drude', axes), region.pole_components('lorentz', axes))
+               for region in context.material_regions]
+    return [region for region in regions if region[1]]
 
 
 # features that rewrite sigma_e at run time (the FDTD engines then keep a per-cell ca)
@@ -785,8 +789,8 @@ def fdtd_memory_estimate(polarization):
         n_cells = int(mesh.n_cells)
         double = resolved_stepper_precision(context.solvers) == 'double'
         real_bytes, real_name = (FLOAT64_BYTES, 'float64') if double else (FLOAT32_BYTES, 'float32')
-        regions = _pole_regions(context)
-        any_drude = any(n_drude for _, n_drude, _ in regions)
+        regions = _pole_regions(context, 'z' if polarization == 'ez' else 'xy')
+        any_drude = any(drude for _, _, drude, _ in regions)
         q_accum = bool(settings_values.get('track_absorption')) or _q_accum_referenced(
             context.spec, context.physics_spec.name, context.registry)
         # C5 nonlinear_medium (its own arrays: the feature estimator): hz keeps its own cell mask and (accumulating)
@@ -806,12 +810,12 @@ def fdtd_memory_estimate(polarization):
             items.append((f'absorption accumulator (float32 + {power_totals} x {real_name})',
                           (FLOAT32_BYTES + power_totals * real_bytes) * n_cells))
         pole_bytes = 0
-        for box_cells, n_drude, n_lorentz in regions:
-            masks = (n_drude + n_lorentz) * BOOL_BYTES * box_cells   # dispersive_regions cropped masks
+        for box_cells, n_poles, drude, lorentz in regions:   # pole x component pairs
+            masks = n_poles * BOOL_BYTES * box_cells   # dispersive_regions cropped masks
             if polarization == 'ez':   # drive + j per Drude, drive + p + dp per Lorentz, on the box
-                pole_bytes += masks + (2 * n_drude + 3 * n_lorentz) * real_bytes * box_cells
+                pole_bytes += masks + (2 * drude + 3 * lorentz) * real_bytes * box_cells
             else:   # two face sets: shared weights, j per Drude, p + dp per Lorentz
-                pole_bytes += masks + 2 * (1 + n_drude + 2 * n_lorentz) * real_bytes * box_cells
+                pole_bytes += masks + (2 + drude + 2 * lorentz) * real_bytes * box_cells
         # ez jz_total: on the union bounding box of the Drude regions (fdtd_ez_2d _drude_box)
         jz_total_cells = _drude_box_cells(context, n_cells) if polarization == 'ez' and any_drude else 0
         pole_bytes += real_bytes * jz_total_cells
@@ -821,8 +825,8 @@ def fdtd_memory_estimate(polarization):
         if polarization == 'hz' and nonlinear:   # the medium's own cell mask of the loss split (add_nonlinear)
             items.append(('nonlinear medium cell mask (bool, loss split)', BOOL_BYTES * n_cells))
         if bloch_active_axes(settings_values):   # Bloch k != 0: imaginary fields, CPML psi and pole buffers
-            imaginary_pole_bytes = sum((1 if polarization == 'ez' else 2) * (n_drude + 2 * n_lorentz) * real_bytes
-                                       * box_cells for box_cells, n_drude, n_lorentz in regions)
+            imaginary_pole_bytes = sum((drude + 2 * lorentz) * real_bytes * box_cells
+                                       for box_cells, _, drude, lorentz in regions)
             imaginary_pole_bytes += real_bytes * jz_total_cells   # imaginary jz_total
             items.append((FDTD_BLOCH_ITEM, 3 * real_bytes * n_cells
                           + _cpml_psi_bytes(mesh, settings_values, real_bytes) + imaginary_pole_bytes))
@@ -910,7 +914,7 @@ def _property_box_cells(context, property_name, n_cells, with_poles=False):
     regions = {region.name: region for region in context.material_regions}
     if with_poles:
         for region in context.material_regions:
-            if region.n_drude or region.n_lorentz:
+            if region.has_poles:
                 if not region.box_bounds:
                     return n_cells
                 bounds = _union_bounds(bounds, region.box_bounds)
@@ -934,7 +938,7 @@ def _drude_box_cells(context, n_cells):
     box does not resolve; 0 without such a region)."""
     bounds = None
     for region in context.material_regions:
-        if region.n_drude:
+        if region.pole_components('drude', 'z'):   # E_z
             if not region.box_bounds:
                 return n_cells
             bounds = _union_bounds(bounds, region.box_bounds)
@@ -971,8 +975,9 @@ def fdfd_memory_estimate(polarization):
         n_loss_arrays = FDFD_LOSS_ARRAYS[polarization]
         n_system_arrays = (4 if polarization == 'ez' else 7) - n_host_arrays
         items = [('state re / im / q_abs (3 x float32)', 3 * FLOAT32_BYTES * n_cells),
-                 ('dispersive pole masks', sum((n_drude + n_lorentz) * BOOL_BYTES * box_cells
-                                               for box_cells, n_drude, n_lorentz in _pole_regions(context)))]
+                 ('dispersive pole masks', sum(
+                     n_poles * BOOL_BYTES * box_cells for box_cells, n_poles, _, _ in _pole_regions(
+                         context, 'z' if polarization == 'ez' else 'xy')))]
         solution_bytes = 3 * COMPLEX128_BYTES * n_cells
         solution_item = ('solution and face fields (3 x complex128)', solution_bytes)
         run_items = [solution_item]
@@ -2284,11 +2289,12 @@ def fdtd_bor_memory_estimate(settings_values, mesh, context):
     device, host = stepper_bytes(shape, order, z_pml_rows, radial_rows, lossy_e=context.material_sets('sigma_e'),
                                  lossy_h=context.material_sets('sigma_m'))
     items = [(f'stepper fields, coefficients, CPML psi and curl products ({n_members} stepper(s))', n_members * device)]
-    pole_bytes = mask_bytes = 0   # per pole ~3 E points per box cell: J (+ dP), drive, correction float32, int32 index
-    for box_cells, n_drude, n_lorentz in _pole_regions(context):
-        pole_bytes += 3 * box_cells * (n_drude * (3 * FLOAT32_BYTES + INT32_BYTES)
-                                       + n_lorentz * (4 * FLOAT32_BYTES + INT32_BYTES))
-        mask_bytes += (n_drude + n_lorentz) * BOOL_BYTES * box_cells   # dispersive_regions cropped masks
+    # per pole and component ~1 E point per box cell: J (+ dP), drive, correction float32, int32 index
+    pole_bytes = mask_bytes = 0
+    for box_cells, n_poles, drude, lorentz in _pole_regions(context, 'xyz'):
+        pole_bytes += box_cells * (drude * (3 * FLOAT32_BYTES + INT32_BYTES)
+                                   + lorentz * (4 * FLOAT32_BYTES + INT32_BYTES))
+        mask_bytes += n_poles * BOOL_BYTES * box_cells   # dispersive_regions cropped masks
     if pole_bytes:
         items.append((f'dispersive poles ({n_members} stepper(s), E points of their cells; region masks)',
                       n_members * pole_bytes + mask_bytes))

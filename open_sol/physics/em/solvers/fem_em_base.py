@@ -17,7 +17,7 @@ from ....solvers.direct_estimates import runtime_size_issue
 from ....solvers.sparse_direct import scipy_available
 from ..fem_modes import size_issue_for_unknowns
 from ..harmonic import cell_permeability, cell_permittivity, write_float32
-from ..materials import (DrudePole, LorentzPole, material_solution_state, register_em_arrays,
+from ..materials import (check_pole, material_solution_state, register_em_arrays,
                          restore_material_solution)
 from .fdtd_2d_base import add_pec_cells
 
@@ -343,8 +343,7 @@ class TriangleEMPhysics(OutlineFieldsMixin, PhysicsSolver):
     def add_dispersive(self, pole, mask):
         """Record a Drude / Lorentz pole on a run-backend bool per-element mask (None = everywhere): its chi(omega) joins
         every solve; the permittivity arrays stay the background."""
-        if not isinstance(pole, (DrudePole, LorentzPole)):
-            raise TypeError(f'add_dispersive needs a DrudePole or LorentzPole, got {type(pole).__name__}')
+        check_pole(pole)
         if mask is None:
             self.dispersive_regions.append((pole, None, None))
         else:

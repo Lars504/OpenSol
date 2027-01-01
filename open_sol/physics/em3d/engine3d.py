@@ -54,13 +54,13 @@ from ...core.monitors import FieldProbe, FieldProbeRows
 from ...core.run_times import step_part
 from ...core.step_graphs import StepGraphCache
 from ..em.solvers.fdtd_conformal_kernels import sparse_launch
-from ..em.materials import DrudePole, LorentzPole, loss_is_stepped
+from ..em.materials import POLE_AXES, AxisPole, DrudePole, LorentzPole, loss_is_stepped
 from ..em.yee_grid import face_shares
 from .boundaries3d import AXES, MIRROR_TYPES_3D, along, cpml_slabs, mirror_planes, pec_wall_layers
 from .design_index3d import DesignIndex3D
 from .interface_tensor3d import InterfaceAveraging3D
-from .kernels3d import (box_face_cb_3d, field_kernels, launch, pole_correct_3d, pole_drive_3d, pole_face_weights,
-                        pole_work_half)
+from .kernels3d import (box_face_cb_3d, field_kernels, launch, pole_correct_3d, pole_correct_axis_3d, pole_drive_3d,
+                        pole_drive_axis_3d, pole_face_weights, pole_work_half)
 from .material_index3d import build_material_index
 from .tensor_update3d import TensorUpdate3D
 
@@ -210,7 +210,31 @@ class _PoleRegion:
         self.lorentz = []           # [(damping, restoring, drive, [p...], [dp...])]
         self.imag_drude = []        # Bloch k != 0: [j_x, j_y, j_z] of the imaginary field set per drude entry
         self.imag_lorentz = []      # likewise ([p...], [dp...]) per lorentz entry
+        self.axis_poles = []        # _AxisPoleState of every pole acting along one axis
         self.work = None            # 3 float32 box arrays of face work [J/m^3] since the last deposit (accumulating)
+
+
+class _AxisPoleState:
+    """One Drude / Lorentz pole acting on E along one axis (materials.AxisPole): the float32 box arrays of that
+    component alone, per field set (real, then imaginary under Bloch k != 0) the Drude (J, J) or the Lorentz (P, dP)."""
+
+    def __init__(self, pole, dt, shape, n_sets, xp):
+        plain = pole.pole
+        self.component = POLE_AXES.index(pole.axis)
+        self.lorentz = isinstance(plain, LorentzPole)
+        coefficients = tuple(DTYPE(value) for value in plain.ade_coefficients(dt))
+        self.damping, self.drive = coefficients[0], coefficients[-1]
+        self.restoring = coefficients[1] if self.lorentz else DTYPE(0.0)
+        # what the correction and the work read: dP / dt and dP / 2, or J and J dt / 2
+        self.correct_scale = DTYPE(1.0 / dt) if self.lorentz else DTYPE(1.0)
+        self.work_scale = DTYPE(0.5) if self.lorentz else DTYPE(0.5 * dt)
+        self.states = []
+        for _ in range(n_sets):
+            state = xp.zeros(shape, dtype=DTYPE)
+            self.states.append((state, xp.zeros(shape, dtype=DTYPE) if self.lorentz else state))
+
+    def arrays(self):
+        return [array for state, step in self.states for array in ((state, step) if self.lorentz else (state,))]
 
 
 class FDTDEngine3D:
@@ -594,7 +618,8 @@ class FDTDEngine3D:
 
     # ---- dispersive poles ----
     def add_pole(self, pole, window, mask):
-        """Drude / Lorentz pole on the cropped bool mask of a region window (box + face weights shared per mask)."""
+        """Drude / Lorentz pole (AxisPole: of one component, in its own kernels) on the cropped bool mask of a region
+        window (box + face weights shared per mask)."""
         if self.precision != 'single':
             raise ValueError(f'dispersive poles need single precision fields (the pole kernels read float32 E), the '
                              f'engine stores {self.precision}')
@@ -609,6 +634,10 @@ class FDTDEngine3D:
 
         def box_arrays():
             return [xp.zeros(box_shape, dtype=DTYPE) for _ in range(3)]
+        if isinstance(pole, AxisPole):
+            region.axis_poles.append(_AxisPoleState(pole, float(self.dt), box_shape, 2 if bloch else 1, xp))
+            self._allocate_pole_work(region)
+            return
         coefficients = tuple(DTYPE(value) for value in pole.ade_coefficients(self.dt))
         if isinstance(pole, DrudePole):
             region.drude.append((*coefficients, box_arrays()))
@@ -619,9 +648,12 @@ class FDTDEngine3D:
             if bloch:
                 region.imag_lorentz.append((box_arrays(), box_arrays()))
         else:
-            raise TypeError(f'add_pole needs a DrudePole or LorentzPole, got {type(pole).__name__}')
+            raise TypeError(f'add_pole needs a DrudePole, LorentzPole or AxisPole, got {type(pole).__name__}')
+        self._allocate_pole_work(region)
+
+    def _allocate_pole_work(self, region):
         if self._enable_q_accum and region.work is None:
-            region.work = box_arrays()
+            region.work = [self.xp.zeros(region.shape, dtype=DTYPE) for _ in range(3)]
             self._fit_q_box()
 
     def _pole_region(self, window, mask):
@@ -870,6 +902,13 @@ class FDTDEngine3D:
             for damping, restoring, drive, polarisations, steps in lorentz:
                 pole_drive_3d(grid, block, (*polarisations, *steps, *e_fields, *geometry, damping, restoring, drive,
                                             np.int32(1)))
+        for pole in region.axis_poles:
+            component = pole.component
+            for field_set, arrays in zip((self.fields, self.fields.imag), pole.states):
+                pole_drive_axis_3d(grid, block, (
+                    *arrays, (field_set.ex, field_set.ey, field_set.ez)[component], region.membership,
+                    *self.shares[component], *region.box_ints, self._ints[1], self._ints[2], pole.damping,
+                    pole.restoring, pole.drive, np.int32(pole.lorentz), np.int32(component)))
 
     def pole_correct_arguments(self, region):
         """Material, share and box arguments of pole_correct_3d for a _PoleRegion (between its states and scale)."""
@@ -889,6 +928,11 @@ class FDTDEngine3D:
                 pole_correct_3d(grid, block, (*e_fields, *currents, *materials, DTYPE(1.0)))
             for _, _, _, _, steps in lorentz:
                 pole_correct_3d(grid, block, (*e_fields, *steps, *materials, inverse_dt))
+        for pole in region.axis_poles:
+            component = pole.component
+            for field_set, (_, step) in zip((self.fields, self.fields.imag), pole.states):
+                pole_correct_axis_3d(grid, block, ((field_set.ex, field_set.ey, field_set.ez)[component], step,
+                                                   *materials, pole.correct_scale, np.int32(component)))
 
     # ---- loss accounting (EM loss protocol) ----
     @property
@@ -1037,6 +1081,8 @@ class FDTDEngine3D:
         for _, _, _, _, steps in region.lorentz:
             for work, step, e in zip(region.work, steps, views):
                 pole_work_half(DTYPE(0.5), step, e, work)
+        for pole in region.axis_poles:
+            pole_work_half(pole.work_scale, pole.states[0][1], views[pole.component], region.work[pole.component])
 
     def _accumulate_e_new(self):
         """End of a step while accumulating: E^{n+1} pole work halves, the ohmic loss of the conducting box, dt."""
@@ -1161,8 +1207,8 @@ class FDTDEngine3D:
     # ---- checks ----
     def stability_issue(self, pole_terms):
         """Error text when eps mu < (C0 dt)^2 (1/dx^2 + 1/dy^2 + 1/dz^2) (finest physical widths: a sector's innermost
-        arc) + mu P anywhere (P = the region's pole term on its cells, pole_terms = [(region, P)]), else None (host
-        syncs)."""
+        arc) + mu P anywhere (P = the region's pole term on its cells, pole_terms = [(region, P)]; P of each
+        component with its own eps when it is a triple, AxisPole), else None (host syncs)."""
         requirement = (C0 * self.dt) ** 2 * sum(1.0 / width ** 2 for width in self._finest_widths)
         xp = self.xp
         table_eps = xp.minimum(xp.minimum(self.table_eps_x, self.table_eps_y), self.table_eps_z)   # PEC stays -1
@@ -1184,11 +1230,15 @@ class FDTDEngine3D:
                 worst = margin / requirement
                 text = (f'the averaged permittivity x mu_r across the interface of a cell = {margin:.4g} is below '
                         f'(C0 dt)^2 sum(1/d^2) = {requirement:.4g}')
-        for region, pole_term in pole_terms:
+        component_tables = (self.table_eps_x, self.table_eps_y, self.table_eps_z)
+        bounds = [bound for region, term in pole_terms for bound in (
+            [(region, value, eps_table, (axis,)) for axis, (value, eps_table) in enumerate(zip(term, component_tables))]
+            if isinstance(term, tuple) else [(region, term, table_eps, (0, 1, 2))])]
+        for region, pole_term, eps_table, axes in bounds:
             ids = self.material_id[region.box]
             weights = self.pole_weights(region)
-            covered = (weights[0] + weights[1] + weights[2]) > 0
-            eps, mu = table_eps[ids], self.table_mu[ids]
+            covered = sum(weights[axis] for axis in axes) > 0
+            eps, mu = eps_table[ids], self.table_mu[ids]
             ratio = xp.where(covered & (eps > 0), eps * mu / (requirement + mu * DTYPE(pole_term)), np.inf)
             region_worst = float(ratio.min())
             if region_worst < 1.0 - 1e-6 and region_worst < worst:

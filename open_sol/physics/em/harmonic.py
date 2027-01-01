@@ -25,14 +25,16 @@ from ...core.backend import array_module_of, cp
 
 from ...core.constants import DTYPE, EPS0, MU0
 from .dispersion import complex_permittivity
+from .materials import PERMITTIVITY_ARRAY_AXES, poles_along
 from .yee_grid import lower_face_partner
 
 
 def cell_permittivity(materials, array_name, dispersive_regions, omega, xp=cp):
     """complex128 (nx, ny) eps(omega) of MaterialGrid array `array_name`: background - j sigma_e/(omega eps0) + chi_k on
-    each region of EMPhysics.dispersive_regions [(pole, box slices | None, cropped bool mask | None)]."""
+    each region of EMPhysics.dispersive_regions [(pole, box slices | None, cropped bool mask | None)] whose pole acts
+    on that array's axis (materials.poles_along)."""
     permittivity = complex_permittivity(getattr(materials, array_name), materials.sigma_e, (), omega, xp=xp)
-    for pole, box, cropped_mask in dispersive_regions:
+    for pole, box, cropped_mask in poles_along(dispersive_regions, PERMITTIVITY_ARRAY_AXES[array_name]):
         susceptibility = complex(pole.susceptibility(omega))
         region = permittivity if box is None else permittivity[box]   # a view: += writes into permittivity
         if cropped_mask is None:

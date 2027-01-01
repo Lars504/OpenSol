@@ -10,6 +10,7 @@ from ....core.kernels import twin
 
 from ....core.constants import C0, DTYPE, EPS0, HBAR
 from ..fields import collocate_to_centres
+from ..materials import AxisPole, poles_along
 from ..yee_grid import face_average
 from .fdtd_2d_base import _bounding_box
 
@@ -298,18 +299,17 @@ class NonlinearMedia:
         self._dispersive_regions = list(regions)
         self._fill_pole_offsets()
 
-    def _fill_pole_offsets(self):
-        """eps_offset of every component: per medium cell Re chi of the poles at that medium's pump (later media win),
-        face_average on hz faces (as the coefficients); build time: full-grid temporaries, one host sync per
-        component."""
+    def _pole_offset(self, regions):
+        """Full-grid Re chi of the poles of `regions` (dispersive_regions entries, plain poles) per medium cell at that
+        medium's pump, later media win."""
         engine = self._engine
         xp = engine.xp
         shape = (engine.nx, engine.ny)
         offset = xp.zeros(shape, dtype=DTYPE)
-        if self._dispersive_regions:
+        if regions:
             for box, cropped_mask, coefficients, _ in self._regions:
                 chi = xp.zeros(shape, dtype=DTYPE)
-                for pole, pole_box, pole_mask in self._dispersive_regions:
+                for pole, pole_box, pole_mask in regions:
                     value = DTYPE(complex(pole.susceptibility(coefficients['omega_pump'])).real)
                     if pole_box is None:
                         chi += value
@@ -317,8 +317,19 @@ class NonlinearMedia:
                         chi[pole_box] += value * pole_mask
                 xp.copyto(offset[box], chi[box], where=cropped_mask)
                 del chi
+        return offset
+
+    def _fill_pole_offsets(self):
+        """eps_offset of every component: _pole_offset of the poles acting on it (one for all without an AxisPole),
+        face_average on hz faces (as the coefficients); build time: full-grid temporaries, one host sync per
+        component."""
+        xp = self._engine.xp
+        by_axis = any(isinstance(region[0], AxisPole) for region in self._dispersive_regions)
+        offset = None if by_axis else self._pole_offset(self._dispersive_regions)
         for component in self.components:
             axis = component['axis']
+            if by_axis:
+                offset = self._pole_offset(poles_along(self._dispersive_regions, component['name'][1]))
             values = offset if axis is None else face_average(offset, axis, component['periodic'], component['widths'],
                                                               xp=xp)
             xp.copyto(component['eps_offset'], values[component['box']])

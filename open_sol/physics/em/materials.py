@@ -1,5 +1,5 @@
-"""EM MaterialGrid arrays per polarisation (register_em_arrays), the DrudePole / LorentzPole dispersion poles and the
-TFSF box outline warnings."""
+"""EM MaterialGrid arrays per polarisation (register_em_arrays), the DrudePole / LorentzPole dispersion poles (AxisPole:
+one acting on a single permittivity entry) and the TFSF box outline warnings."""
 import math
 from collections.abc import Mapping
 
@@ -280,6 +280,57 @@ class LorentzPole:
         return _python_complex_for_scalar(delta_eps * omega_0 ** 2 / (omega_0 ** 2 - omega ** 2 + 1j * gamma * omega))
 
 
+# model axis -> the axis of E whose permittivity entry a MaterialGrid array holds: eps_r is eps_zz wherever a type has
+# components (the E_z types have no other; axisymmetric types: the azimuthal entry) and the whole eps of an
+# isotropic one
+PERMITTIVITY_ARRAY_AXES = {'eps_xx': 'x', 'eps_yy': 'y', 'eps_r': 'z'}
+POLE_AXES = ('x', 'y', 'z')
+
+
+class AxisPole:
+    """A Drude / Lorentz `pole` that acts on E along one model `axis` only ('x' | 'y' | 'z': the entry eps_xx, eps_yy or
+    eps_zz). Without susceptibility, gamma or step coefficients on purpose: a solver takes the poles of a component from
+    poles_along, and code that forgets the axis fails instead of adding the pole to every component."""
+    __slots__ = ('pole', 'axis')
+
+    def __init__(self, pole, axis):
+        if axis not in POLE_AXES:
+            raise ValueError(f"the axis of a pole must be one of {', '.join(POLE_AXES)}, got {axis!r}")
+        self.pole = check_pole(pole, axes=False)
+        self.axis = axis
+
+
+def check_pole(pole, axes=True):
+    """`pole` itself; TypeError unless it is a DrudePole, a LorentzPole or (axes) an AxisPole."""
+    if isinstance(pole, (DrudePole, LorentzPole)) or (axes and isinstance(pole, AxisPole)):
+        return pole
+    if isinstance(pole, AxisPole):
+        raise TypeError(f"a pole of axis '{pole.axis}' needs a solver with the permittivity of each axis; this one is "
+                        'isotropic')
+    raise TypeError(f"a dispersive pole is a DrudePole or LorentzPole{' (or an AxisPole of one)' if axes else ''}, got "
+                    f'{type(pole).__name__}')
+
+
+def poles_along(entries, axis):
+    """The entries (pole, ...) whose pole acts on E along `axis`, in order, an AxisPole replaced by its plain pole;
+    `entries` itself when none is an AxisPole."""
+    if not any(isinstance(entry[0], AxisPole) for entry in entries):
+        return entries
+    return [(entry[0].pole, *entry[1:]) if isinstance(entry[0], AxisPole) else entry for entry in entries
+            if not isinstance(entry[0], AxisPole) or entry[0].axis == axis]
+
+
+def pole_of_arrays(pole, permittivity_arrays):
+    """`pole` as a solver with these permittivity arrays takes it: an AxisPole of an entry it does not have is None (as
+    that eps component, no field of the solver sees it), of its only entry the plain pole; any other pole unchanged."""
+    if not isinstance(pole, AxisPole):
+        return pole
+    axes = {PERMITTIVITY_ARRAY_AXES[array] for array in permittivity_arrays}
+    if pole.axis not in axes:
+        return None
+    return pole.pole if len(axes) == 1 else pole
+
+
 def _pole_step_term(pole, dt) -> float:
     """Pole term of the leap-frog bound (z = -1 mode, independent of gamma and sigma_e): Drude (omega_p dt)^2 / 4,
     Lorentz delta_eps (omega_0 dt)^2 / (4 - (omega_0 dt)^2); ValueError when omega_0 dt >= 2. Shared by the 2D, BOR and
@@ -294,6 +345,8 @@ def _pole_step_term(pole, dt) -> float:
 
 
 def _pole_label(pole) -> str:
+    if isinstance(pole, AxisPole):
+        return f'{_pole_label(pole.pole)} along {pole.axis}'
     if isinstance(pole, DrudePole):
         return f'Drude pole omega_p = {float(pole.omega_p):.4g} rad/s'
     return f'Lorentz pole delta_eps = {float(pole.delta_eps):.4g}, omega_0 = {float(pole.omega_0):.4g} rad/s'

@@ -1,10 +1,8 @@
 """Library materials LITHIUM_NIOBATE_Z_CUT / _X_CUT: uniaxial lithium niobate films at 1.55 um (n_o / n_e along the
 optic axis), thermal, elastic and DC data, clamped Pockels coefficients (z cut: for a field along z, 3D models)
 and the absorption of the bulk crystal; _X_CUT_ANNEALED and _X_CUT_AS_SLICED: the x cut with that of thin films;
-_Z_CUT_CROSS_SECTION: the z cut with its optic axis along y, for cross-sections; *_775NM: the cuts at 775 nm;
-LITHIUM_NIOBATE_ORDINARY_INDEX / _EXTRAORDINARY_INDEX: the Zelmon 1997 dispersion formulas."""
-from dataclasses import replace
-
+_Z_CUT_CROSS_SECTION: the z cut with its optic axis along y, for cross-sections (the *_dispersive entries of each cut:
+dispersive.py); LITHIUM_NIOBATE_ORDINARY_INDEX / _EXTRAORDINARY_INDEX: the Zelmon 1997 dispersion formulas."""
 from ._base import (Material, NonlinearData, SecondOrderData, absorption_conductivity, decibel_per_metre,
                     quality_factor_absorption, variant)
 from .index_formulas import IndexFormula, sellmeier, sellmeier_text
@@ -36,15 +34,14 @@ _BULK_ABSORPTION_TEXT = ('sigma_e: at most 0.053 1/m (0.23 dB/m) at 1.55 um, the
 # 43, 2788 (2026)) that was not opened: unverified whether it changes Table 1. The formulas lie within 8e-4 of the
 # independent Edwards and Lawrence indices at 0.852, 1.064 and 1.313 um (_INDEX_REFERENCES of selftests_material_fit).
 # The MgO-doped crystal (Table 2) is not entered: the paper prints its n_o and n_e interchanged.
-_ORDINARY_TERMS = ((2.6734, 0.01764), (1.2290, 0.05914), (12.614, 474.60))
-_EXTRAORDINARY_TERMS = ((2.9804, 0.02047), (0.5981, 0.0666), (8.9543, 416.08))
+LITHIUM_NIOBATE_ORDINARY_TERMS = ((2.6734, 0.01764), (1.2290, 0.05914), (12.614, 474.60))
+LITHIUM_NIOBATE_EXTRAORDINARY_TERMS = ((2.9804, 0.02047), (0.5981, 0.0666), (8.9543, 416.08))
 LITHIUM_NIOBATE_ORDINARY_INDEX = IndexFormula(
-    sellmeier(1.0, _ORDINARY_TERMS), 0.4, 5.0,
+    sellmeier(1.0, LITHIUM_NIOBATE_ORDINARY_TERMS), 0.4, 5.0,
     'Zelmon, Small and Jundt, J. Opt. Soc. Am. B 14, 3319 (1997), ordinary, congruent, 21 C')
 LITHIUM_NIOBATE_EXTRAORDINARY_INDEX = IndexFormula(
-    sellmeier(1.0, _EXTRAORDINARY_TERMS), 0.4, 5.0,
+    sellmeier(1.0, LITHIUM_NIOBATE_EXTRAORDINARY_TERMS), 0.4, 5.0,
     'Zelmon, Small and Jundt, J. Opt. Soc. Am. B 14, 3319 (1997), extraordinary, congruent, 21 C')
-LITHIUM_NIOBATE_HARMONIC_WAVELENGTH = 0.775e-6   # [m]: wavelength of the *_775nm optical dicts
 
 LITHIUM_NIOBATE_Z_CUT = Material(
     name='lithium_niobate_z_cut',
@@ -62,11 +59,12 @@ LITHIUM_NIOBATE_Z_CUT = Material(
                 'n_e^2 (n_e = 2.138) is seen by E_z (em_fdtd_ez, em_fdfd_ez), and the isotropic xy plane has eps_r = '
                 'n_o^2 (n_o = 2.211), seen by E_x / E_y (em_fdtd_hz, em_fdfd_hz). An eps_r override therefore does '
                 f'not change E_z: set eps_zz. {_BULK_ABSORPTION_TEXT}Films sliced from the crystal absorb more until '
-                'annealed (values at lithium_niobate_x_cut_as_sliced). Non-dispersive. dndT_zz is dn_e/dT, dndT_xx = '
+                'annealed (values at lithium_niobate_x_cut_as_sliced). Non-dispersive: for another wavelength, a group '
+                'index or frequency conversion use lithium_niobate_z_cut_dispersive. dndT_zz is dn_e/dT, dndT_xx = '
                 'dndT_yy '
                 'dn_o/dT (approximate). For an x-cut film (optic axis along x) use lithium_niobate_x_cut, for the '
                 'cross-section of a z-cut waveguide (em_modes: film normal and optic axis along y) '
-                'lithium_niobate_z_cut_cross_section, at 775 nm lithium_niobate_z_cut_775nm. k and '
+                'lithium_niobate_z_cut_cross_section. k and '
                 'alpha are a-axis values, alpha_zz the c-axis expansion (solid_mechanics only); '
                 'alpha is the free crystal (a film bonded to Si follows the substrate: set alpha and alpha_zz to '
                 '2.6e-6; an alpha override alone keeps the library alpha_zz). eps_dc = '
@@ -100,7 +98,8 @@ LITHIUM_NIOBATE_X_CUT = Material(
     description='X-cut lithium niobate film at 1.55 um and room temperature in top view, optic axis (crystal z) along '
                 'model x: eps_xx = n_e^2 is seen by E_x (em_fdtd_hz, em_fdfd_hz, em_modes), eps_r = n_o^2 by E_y '
                 f'and E_z. {_BULK_ABSORPTION_TEXT}Thin films: lithium_niobate_x_cut_annealed and _as_sliced hold '
-                'their measured absorption. Non-dispersive: at 775 nm use lithium_niobate_x_cut_775nm. dndT_xx is '
+                'their measured absorption. Non-dispersive: for another wavelength, a group index or '
+                'frequency conversion use lithium_niobate_x_cut_dispersive. dndT_xx is '
                 'dn_e/dT, dndT_yy = dndT_zz dn_o/dT '
                 '(approximate); k and alpha are a-axis values, alpha_xx the c-axis expansion along x, both the free '
                 'crystal (a film bonded to Si follows the substrate: set alpha and alpha_xx; an alpha override alone '
@@ -149,27 +148,35 @@ LITHIUM_NIOBATE_X_CUT_AS_SLICED = variant(
     optical=dict(sigma_e=absorption_conductivity(decibel_per_metre(1.5), LITHIUM_NIOBATE_X_CUT.optical['eps_r'])),
 )
 
-# ---- the z cut in a cross-section, and both cuts at the second harmonic of 1.55 um ----
+# ---- the z cut in a cross-section, and the texts of the dispersive entries (dispersive.py) ----
 # Absorption of undoped congruent bulk crystal at its local minimum near 820 nm, "around 4e-4 1/cm": M. Leidinger et
 # al., Opt. Express 23, 21690 (2015). No number is stated at 775 nm (plotted only), none for films.
 LITHIUM_NIOBATE_820NM_ABSORPTION = 0.04   # [1/m]
-_ABSORPTION_WAVELENGTH_820NM = 0.82e-6    # [m]
+LITHIUM_NIOBATE_820NM_ABSORPTION_TEXT = (
+    'Near the second harmonic: about 0.04 1/m (0.17 dB/m, sigma_e = '
+    + format(absorption_conductivity(LITHIUM_NIOBATE_820NM_ABSORPTION,
+                                     LITHIUM_NIOBATE_ORDINARY_INDEX.permittivity(0.82e-6)), '.3g')
+    + ' S/m) is the absorption of undoped congruent bulk crystal at its local minimum near 820 nm (Leidinger et al., '
+    'Opt. Express 23, 21690 (2015); methods differ up to twofold, polarisation not stated). No value at 775 nm and '
+    'none of a film was found: films absorb more than bulk at 1.55 um, so take it as a lower bound. ')
 
 # Pyroelectric coefficient along +Z at constant stress (free crystal), dP_s/dT < 0: measured value of Lang as tabulated
 # by arXiv:1011.4335, Table III (its primary, constant-strain part: -9.58e-5). The original was not opened.
 LITHIUM_NIOBATE_PYROELECTRIC = -8.3e-5    # [C/(m^2 K)]
 
-_FORMULA_TEXT = (
+LITHIUM_NIOBATE_FORMULA_TEXT = (
     'n_o and n_e from the Zelmon et al. 1997 formulas of the congruent crystal (0.4-5.0 um, 21 C; within 8e-4 of '
     'independent indices at 0.85-1.31 um; an erratum of 2026 was not opened). No table (an nk_fit entry would drop the '
-    'extraordinary value). At another wavelength, with a parameter lam_um in um: n_o^2 = '
-    f'{sellmeier_text(1.0, _ORDINARY_TERMS)}, n_e^2 = {sellmeier_text(1.0, _EXTRAORDINARY_TERMS)}. Crystal doped with '
-    '5 % MgO has an n_e lower by about 0.009: not in the library. ')
+    'extraordinary value). Crystal doped with 5 % MgO has an n_e lower by about 0.009: not in the library. ')
+_FORMULA_EXPRESSIONS = (
+    'With a parameter lam_um in um: n_o^2 = '
+    f'{sellmeier_text(1.0, LITHIUM_NIOBATE_ORDINARY_TERMS)}, '
+    f'n_e^2 = {sellmeier_text(1.0, LITHIUM_NIOBATE_EXTRAORDINARY_TERMS)}. ')
 _ONE_WAVELENGTH_TEXT = (
-    'The values hold at one wavelength: shg_overlap of em_modes solves pump and harmonic with the same material, so '
-    'its phase mismatch and poling period are wrong with any lithium niobate entry. Solve 1.55 um and 775 nm as two '
-    'runs with their own entries and take the mismatch from the two n_eff. ')
-_PHOTOREFRACTIVE_TEXT = (
+    'The values hold at one wavelength: a run that solves pump and harmonic with this entry (shg_overlap of em_modes, '
+    'em_fdfd_nonlinear) gets a wrong phase mismatch and poling period. Use '
+    'lithium_niobate_z_cut_cross_section_dispersive there. ')
+LITHIUM_NIOBATE_PHOTOREFRACTIVE_TEXT = (
     'Not included, because no solver reads them and no value was found at 775 or 1550 nm: the photovoltaic current and '
     'the photoconductivity, which make a lit film charge up and shift its index. What was measured: a '
     'photoconductivity per intensity of 8.6e-19 m/(ohm W) (+- 1.4e-19) in undoped congruent bulk crystal at '
@@ -194,7 +201,8 @@ LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION = Material(
                 'normal and the optic axis (crystal +Z) along model y. eps_yy = n_e^2 is seen by E_y (TM-like modes of '
                 'em_modes), eps_r = n_o^2 by E_x (TE-like modes) and by E_z along the guide. Axisymmetric models with '
                 'the axis along y read it the same way. Top views use lithium_niobate_z_cut, an x-cut film with its '
-                f'optic axis along x lithium_niobate_x_cut. {_FORMULA_TEXT}{_ONE_WAVELENGTH_TEXT}'
+                f'optic axis along x lithium_niobate_x_cut. {LITHIUM_NIOBATE_FORMULA_TEXT}{_FORMULA_EXPRESSIONS}'
+                f'{_ONE_WAVELENGTH_TEXT}'
                 f'{_BULK_ABSORPTION_TEXT}Films absorb more until annealed (values at '
                 'lithium_niobate_x_cut_as_sliced). Thermal, elastic and clamped static data are those of '
                 'lithium_niobate_z_cut turned to this axis (dndT_yy is dn_e/dT, alpha_yy the c-axis '
@@ -205,7 +213,7 @@ LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION = Material(
                 'polarisation along +Z falls on heating; a rigidly held crystal has a 15 % larger primary one. From a '
                 'table quoting Lang, no uncertainty given, original not opened. Read on element meshes with a '
                 'temperature change; set it to 0 where it is not wanted. For an x-cut film set pyroelectric_x to it. '
-                f'{_PHOTOREFRACTIVE_TEXT}',
+                f'{LITHIUM_NIOBATE_PHOTOREFRACTIVE_TEXT}',
     summary='Z-cut lithium niobate film at 1550 nm, drawn as the cross-section of a waveguide with the film normal '
             'along y: refractive index 2.138 for the electric field along y (vertical), 2.211 along x and along the '
             'guide, with the small absorption of the bulk crystal.\n\n'
@@ -213,42 +221,3 @@ LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION = Material(
             'sets free (pyroelectric).',
     nonlinear=_nonlinear('y'),
 )
-
-
-def _at_harmonic(parent, axis, geometry, field):
-    """The entry of `parent` at LITHIUM_NIOBATE_HARMONIC_WAVELENGTH, optic axis along model `axis`: index and absorption
-    of their own, no dndT (none found there) and no d coefficients (those of the library belong to longer pumps).
-    geometry, field: the words of the description and the summary for the cut and for the light that sees n_e."""
-    ordinary = LITHIUM_NIOBATE_ORDINARY_INDEX.permittivity(LITHIUM_NIOBATE_HARMONIC_WAVELENGTH)
-    extraordinary = LITHIUM_NIOBATE_EXTRAORDINARY_INDEX.permittivity(LITHIUM_NIOBATE_HARMONIC_WAVELENGTH)
-    component = f'eps_{axis}{axis}'
-    pump = LITHIUM_NIOBATE_EXTRAORDINARY_INDEX.permittivity()
-    pair = ('' if parent.optical[component] == pump else
-            f'For a phase mismatch against 1.55 um set {component} = {pump} on {parent.name}, the value of this '
-            'formula: its own n_e is 4e-4 higher. ')
-    return replace(
-        parent, name=f'{parent.name}_775nm', variant_of=parent.variant_of or parent.name,
-        variant=f'{geometry}, at 775 nm',
-        optical={'eps_r': ordinary, component: extraordinary,
-                 'sigma_e': absorption_conductivity(LITHIUM_NIOBATE_820NM_ABSORPTION, ordinary)},
-        thermal={key: value for key, value in parent.thermal.items() if not key.startswith('dndT')},
-        nonlinear=None, absorption_wavelength=_ABSORPTION_WAVELENGTH_820NM,
-        description=f'Lithium niobate film at 775 nm, the second harmonic of 1.55 um, {geometry}: {component} = n_e^2, '
-                    f'eps_r = n_o^2. {_FORMULA_TEXT}{pair}{_ONE_WAVELENGTH_TEXT}sigma_e: about 0.04 1/m (0.17 dB/m), '
-                    'the absorption of undoped congruent bulk crystal at its local minimum near 820 nm (Leidinger et '
-                    'al., Opt. Express 23, 21690 (2015); methods differ up to twofold, polarisation not stated), the '
-                    'same along every axis. No value at 775 nm and none of a film was found: films absorb more than '
-                    'bulk at 1.55 um, so take this as a lower bound. No dndT (none found at this wavelength: a '
-                    'thermo-optic coupling changes nothing until you set it) and no second-order coefficients (those '
-                    f'of the pump stand in {parent.name}). {_PHOTOREFRACTIVE_TEXT}All other data are those of '
-                    f'{parent.name}.',
-        summary=f'Lithium niobate film at 775 nm, {geometry}: refractive index 2.178 for the electric field {field}, '
-                '2.259 across it, with the small absorption of the bulk crystal.\n\n'
-                'Use it to solve the frequency-doubled light of a 1550 nm pump, in a run of its own.')
-
-
-LITHIUM_NIOBATE_X_CUT_775NM = _at_harmonic(LITHIUM_NIOBATE_X_CUT, 'x', 'optic axis along x', 'along x')
-LITHIUM_NIOBATE_Z_CUT_775NM = _at_harmonic(LITHIUM_NIOBATE_Z_CUT, 'z', 'optic axis along z (out of the plane)',
-                                           'along z')
-LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION_775NM = _at_harmonic(
-    LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION, 'y', 'optic axis along y (waveguide cross-section)', 'along y')

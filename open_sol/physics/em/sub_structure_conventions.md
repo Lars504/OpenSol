@@ -145,6 +145,11 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
   and glasses): `definition_common._faint_loss_issues` warns below 6e-7 where the run is long enough to lose 1e-3 of its
   energy. q_accum takes sigma_e itself and stays right. FDTD code that knows lossless cells only asks
   `materials.loss_is_stepped` (3D: `engine.table_conducts`), not sigma_e > 0, or it refuses library glasses.
+- A pole dict with `axis` becomes `materials.AxisPole`, which has no susceptibility on purpose: a reader that forgets
+  it fails. Read a pole list through `poles_along(entries, axis)` (the same list object without axis poles, so the
+  isotropic path costs nothing) or `pole_of_arrays`, pole dicts through `definition_common.array_poles`; estimates
+  through `MaterialRegionInfo.pole_components`. The axis of an array is `PERMITTIVITY_ARRAY_AXES`. A solver of an
+  isotropic permittivity sets `isotropic_permittivity` or calls `check_pole(pole, axes=False)` and so refuses them.
 - A missing absorption is a warning in every study (`em_unset_values`), so is a library value used off its wavelength.
   A typed 0 is quiet. Self-tests of lossless closed forms set `sigma_e: 0` on their library materials.
 - J.E accounting runs only while `engine.enable_q_accum` (`definition_common._q_accum_referenced`). Without

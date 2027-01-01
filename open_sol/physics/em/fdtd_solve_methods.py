@@ -451,8 +451,8 @@ def _poles_diagram(context) -> str:
     """dispersion_poles spec with the kinds of pole the model's material regions carry (MemoryContext
     material_regions, as the estimators count the pole buffers)."""
     regions = tuple(getattr(context, 'material_regions', ()) or ())
-    drude = int(any(region.n_drude for region in regions))
-    lorentz = int(any(region.n_lorentz for region in regions))
+    drude = int(any(region.poles_on('drude', 'xyz') for region in regions))
+    lorentz = int(any(region.poles_on('lorentz', 'xyz') for region in regions))
     return f'dispersion_poles:drude={drude},lorentz={lorentz}' if drude or lorentz else 'dispersion_poles'
 
 

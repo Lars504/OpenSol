@@ -9,9 +9,9 @@ from ...core.constants import C0, DTYPE, ETA0
 from ...core.model_check import model_check_of
 from ...core.solver_base import PhysicsSolver
 from .fields import Fields2D_Ez, Fields2D_Hz
-from .materials import (DIVERGENCE_CHECK_STEPS, DrudePole, LorentzPole, _pole_label, _pole_step_term,
-                        material_solution_state, register_em_arrays, restore_material_solution, stop_if_diverged,
-                        tfsf_outline_warnings)
+from .materials import (DIVERGENCE_CHECK_STEPS, PERMITTIVITY_ARRAY_AXES, AxisPole, DrudePole, LorentzPole, _pole_label,
+                        _pole_step_term, check_pole, material_solution_state, pole_of_arrays, poles_along,
+                        register_em_arrays, restore_material_solution, stop_if_diverged, tfsf_outline_warnings)
 from .boundaries import BCType, BoundaryConfig, BoundaryManager, CPMLSided, solver_boundary_config
 from .sources import (
     GaussianPulse, ContinuousWave, RickerWavelet,
@@ -323,21 +323,30 @@ class EMPhysics(PhysicsSolver):
     def _check_courant_stability(self):
         """Overridable refusal (watch_divergence from then on; ValueError for eps * mu_r <= 0) of eps * mu_r < (C0 dt)^2
         (1/dx_i^2 + 1/dy_j^2) + mu_r * pole term in any cell, PML included (one host sync); eps = eps_r (ez) or
-        min(eps_xx, eps_yy) (hz), pole term from _pole_stability_term; a parked array is a scalar when uniform, else a
-        device copy (fdtd_2d_base.material_values)."""
+        min(eps_xx, eps_yy) (hz; each on its own beside an AxisPole), pole term from _pole_stability_term; a parked
+        array is a scalar when uniform, else a device copy (fdtd_2d_base.material_values)."""
+        materials = self.domain.materials
+        if any(isinstance(region[0], AxisPole) for region in self._pole_stability_regions):
+            for array in self.permittivity_arrays:
+                self._check_component_courant(material_values(materials, array), array, array)
+        elif self.polarization == 'ez':
+            self._check_component_courant(material_values(materials, 'eps_r'), 'eps_r')
+        else:
+            self._check_component_courant(self._in_plane_minimum_permittivity(), 'min(eps_xx, eps_yy)')
+
+    def _check_component_courant(self, permittivity, permittivity_label, array=None):
+        """_check_courant_stability of one cell permittivity; array: the permittivity array it is, whose axis picks the
+        poles (None: every component, no AxisPole)."""
         dt = float(self.engine.dt)
         dx_cells, dy_cells = self.domain.cell_widths()
         light_step_squared = (C0 * dt) ** 2
         xp = self.xp
         required_x = xp.asarray((light_step_squared / dx_cells ** 2).astype(DTYPE))
         required_y = xp.asarray((light_step_squared / dy_cells ** 2).astype(DTYPE))
-        materials = self.domain.materials
-        if self.polarization == 'ez':
-            permittivity, permittivity_label = material_values(materials, 'eps_r'), 'eps_r'
-        else:
-            permittivity, permittivity_label = self._in_plane_minimum_permittivity(), 'min(eps_xx, eps_yy)'
-        cell_mu_r = material_values(materials, 'mu_r')
-        pole_term = self._pole_stability_term(dt)
+        cell_mu_r = material_values(self.domain.materials, 'mu_r')
+        stability_regions = (self._pole_stability_regions if array is None
+                             else poles_along(self._pole_stability_regions, PERMITTIVITY_ARRAY_AXES[array]))
+        pole_term = self._pole_stability_term(dt, stability_regions)
         light_requirement = required_x[:, None] + required_y[None, :]
         requirement = light_requirement
         if pole_term is not None:
@@ -349,7 +358,7 @@ class EMPhysics(PhysicsSolver):
         stability_ratio /= requirement
         worst_ratio = float(stability_ratio.min())
         if worst_ratio >= 1.0 - 1e-6:
-            self._check_smoothed_courant(light_requirement, pole_term)
+            self._check_smoothed_courant(light_requirement, pole_term, array)
             return
         ix, iy = np.unravel_index(int(xp.argmin(stability_ratio)), stability_ratio.shape)
         x_centers, y_centers = self.domain.cell_centers()
@@ -358,7 +367,7 @@ class EMPhysics(PhysicsSolver):
         required = light_step_squared * (1.0 / dx_cells[ix] ** 2 + 1.0 / dy_cells[iy] ** 2)
         pole_text = ''
         if pole_term is not None and float(pole_term[ix, iy]) > 0.0:
-            pole_labels = ', '.join(_pole_label(pole) for pole, box, cropped_weight in self._pole_stability_regions
+            pole_labels = ', '.join(_pole_label(pole) for pole, box, cropped_weight in stability_regions
                                     if _region_contains(box, cropped_weight, ix, iy))
             pole_text = (f' + mu_r * pole term {mu_r * float(pole_term[ix, iy]):.4g} of {pole_labels} (the leap-frog '
                          f'pole update adds mu_r (omega_p dt)^2 / 4 per Drude pole)')
@@ -373,16 +382,16 @@ class EMPhysics(PhysicsSolver):
             f'unstable; lower courant_factor to <= {stable_factor:.3f}, or raise '
             f'{" / ".join(self.permittivity_arrays)} / mu_r', _COURANT_CONSEQUENCE, key=(self.name, 'courant'))
         self.watch_divergence = True
-        self._check_smoothed_courant(light_requirement, pole_term)
+        self._check_smoothed_courant(light_requirement, pole_term, array)
 
-    def _check_smoothed_courant(self, light_requirement, pole_term):
+    def _check_smoothed_courant(self, light_requirement, pole_term, array=None):
         """Overridable refusal of a subpixel-averaged eps that fails the check of _check_courant_stability at its
         interface location (SubpixelSmoothing.courant_ratios: a Kottke mean below a pole cell's eps_inf with the
-        face-mean pole weight)."""
+        face-mean pole weight); array: of this permittivity array only."""
         smoothing = self.subpixel_smoothing
         if smoothing is None:
             return
-        for kind, ratio in smoothing.courant_ratios(self.domain.materials, light_requirement, pole_term):
+        for kind, ratio in smoothing.courant_ratios(self.domain.materials, light_requirement, pole_term, array):
             worst_ratio = float(ratio.min())
             if worst_ratio >= 1.0 - 1e-6:
                 continue
@@ -409,15 +418,15 @@ class EMPhysics(PhysicsSolver):
             return DTYPE(minimum.flat[0])
         return self.xp.asarray(minimum)
 
-    def _pole_stability_term(self, dt):
-        """Per-cell sum of _pole_step_term x the region weight over _pole_stability_regions (run-backend DTYPE (nx, ny);
-        None without poles), 0 on PEC cells; hz uses cell weights (a face's averaged pole weight over its face-mean eps
-        never exceeds a cell's; subpixel-averaged faces: _check_smoothed_courant)."""
-        if not self._pole_stability_regions:
+    def _pole_stability_term(self, dt, regions):
+        """Per-cell sum of _pole_step_term x the region weight over `regions` of _pole_stability_regions (run-backend
+        DTYPE (nx, ny); None without poles), 0 on PEC cells; hz uses cell weights (a face's averaged pole weight over
+        its face-mean eps never exceeds a cell's; subpixel-averaged faces: _check_smoothed_courant)."""
+        if not regions:
             return None
         grid = self.domain.grid
         pole_term = self.xp.zeros((grid.nx, grid.ny), dtype=DTYPE)
-        for pole, box, cropped_weight in self._pole_stability_regions:
+        for pole, box, cropped_weight in regions:
             step_term = DTYPE(_pole_step_term(pole, dt))
             if box is None:
                 pole_term += step_term
@@ -470,15 +479,18 @@ class EMPhysics(PhysicsSolver):
 
     def add_dispersive(self, pole, mask, weights=None):
         """Dispersive pole on `mask` with the permittivity arrays kept as the background permittivity; weights = the
-        region's conformal_poles.ConformalPoleWeights (cut-cell pole shares; dispersive_regions keeps the mask)."""
+        region's conformal_poles.ConformalPoleWeights (cut-cell pole shares; dispersive_regions keeps the mask). An
+        AxisPole is stepped on its component alone (none without that component: materials.pole_of_arrays)."""
+        pole = pole_of_arrays(check_pole(pole), self.permittivity_arrays)
+        if pole is None:
+            return
+        plain, axis = (pole.pole, {'axis': pole.axis}) if isinstance(pole, AxisPole) else (pole, {})
         engine_weight = None if weights is None else (
             weights.cell if self.polarization == 'ez' else (weights.face_x, weights.face_y))
-        if isinstance(pole, DrudePole):
-            self.engine.add_drude(pole, mask, set_background=False, weight=engine_weight)
-        elif isinstance(pole, LorentzPole):
-            self.engine.add_lorentz(pole, mask, weight=engine_weight)
+        if isinstance(plain, DrudePole):
+            self.engine.add_drude(plain, mask, set_background=False, weight=engine_weight, **axis)
         else:
-            raise TypeError(f"add_dispersive needs a DrudePole or LorentzPole, got {type(pole).__name__}")
+            self.engine.add_lorentz(plain, mask, weight=engine_weight, **axis)
         record_dispersive_region(self.dispersive_regions, pole, mask)
         if weights is None:
             record_dispersive_region(self._pole_stability_regions, pole, mask)

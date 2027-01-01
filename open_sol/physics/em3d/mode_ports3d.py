@@ -35,6 +35,7 @@ from ...core.constants import C0, DTYPE, EPS0, MU0
 from ..em.boundaries import BCType
 from ..em.cross_section_modes import CrossSectionMaterials, mode_overlap, solve_cross_section_modes
 from ..em.eigenfrequency import PML_WARN_FRACTION
+from ..em.materials import POLE_AXES, poles_along
 from ..em.mode_ports import _quadrature_warnings
 from ..em.results import _normalizing_spectrum, _per_cw, shared_waveform_spectrum
 from .boundaries3d import AXES
@@ -206,7 +207,7 @@ def port_materials(physics, normal_axis, layer, omega):
     permittivities = []
     for axis in (u, v, normal_axis):
         permittivity = layer_values(tables[axis], axis_permittivity(materials, axis)).astype(np.complex128) - 1j * loss
-        for pole, window, mask in physics.dispersive_regions:
+        for pole, window, mask in poles_along(physics.dispersive_regions, POLE_AXES[axis]):
             start = window[normal_axis].start or 0
             if not start <= layer < window[normal_axis].stop:
                 continue

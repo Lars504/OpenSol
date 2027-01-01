@@ -35,6 +35,7 @@ def reset_engine(engine) -> None:
         arrays += [array for entry in region.lorentz for group in entry[-2:] for array in group]
         arrays += [array for currents in region.imag_drude for array in currents]
         arrays += [array for groups in region.imag_lorentz for group in groups for array in group]
+        arrays += [array for pole in region.axis_poles for array in pole.arrays()]
         arrays += list(region.work or ())
         for array in arrays:
             array.fill(0)

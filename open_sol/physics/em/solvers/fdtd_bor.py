@@ -19,8 +19,9 @@ from ..fdtd_bor import BOROrderSum, BORTimeStepper, leapfrog_susceptibility, poi
 from ..fdtd_bor_ports import (BORFDTDModeMonitor, BORFDTDModeSource, fdtd_bor_mode_monitor_result,
                               stepped_frequency)
 from ..harmonic_fdtd import HarmonicAccumulatorBase, harmonic_frequencies, inverse_spectrum, shared_pulse
-from ..materials import (DIVERGENCE_CHECK_STEPS, DrudePole, LorentzPole, material_solution_state, material_state,
-                         register_em_arrays, restore_material_solution, stop_if_diverged)
+from ..materials import (DIVERGENCE_CHECK_STEPS, PERMITTIVITY_ARRAY_AXES, check_pole, material_solution_state,
+                         material_state, poles_along, register_em_arrays, restore_material_solution,
+                         stop_if_diverged)
 from ..placement import port_cells, window_cell
 from ..renderer_fdtd_bor import BORFDTDRenderer
 from ..sources import _carrier_angular_frequency
@@ -238,14 +239,15 @@ class BORFDTDPhysics(PhysicsSolver):
         dt = self.engine.dt
         tilde, centring = stepped_frequency(omega, dt), math.cos(0.5 * float(omega) * dt)
         materials, sigma_e, sigma_m = self._host_materials()
-        extra = -1j * sigma_e * centring / (tilde * EPS0)
-        for pole, share in self._host_poles():
-            extra = extra + leapfrog_susceptibility(pole, omega, dt) * share
+        extra, poles = -1j * sigma_e * centring / (tilde * EPS0), self._host_poles()
+        extra = {component: sum((leapfrog_susceptibility(pole, omega, dt) * share
+                                 for pole, share in poles_along(poles, PERMITTIVITY_ARRAY_AXES[array])), extra)
+                 for component, array in (('r', 'eps_xx'), ('phi', 'eps_r'), ('z', 'eps_yy'))}
         mu = materials.mu.astype(np.complex128)
         if sigma_m is not None:
             mu = mu - 1j * sigma_m * centring / (tilde * MU0)
-        return BORMaterials(eps=materials.component('phi') + extra, mu=mu, pec=materials.pec,
-                            eps_rr=materials.component('r') + extra, eps_zz=materials.component('z') + extra)
+        return BORMaterials(eps=materials.component('phi') + extra['phi'], mu=mu, pec=materials.pec,
+                            eps_rr=materials.component('r') + extra['r'], eps_zz=materials.component('z') + extra['z'])
 
     def centre_samples(self):
         """Full-grid float32 instantaneous fields er, ephi, ez, hr, hphi, hz at the cell centres (Yee points averaged;
@@ -260,10 +262,9 @@ class BORFDTDPhysics(PhysicsSolver):
 
     def add_dispersive(self, pole, mask):
         """Drude / Lorentz pole on a run-backend bool cell mask (None = everywhere), before finalize: stepped on every
-        E point its cells touch (all three components; fdtd_bor module header); the permittivity arrays stay the
-        background (eps_inf)."""
-        if not isinstance(pole, (DrudePole, LorentzPole)):
-            raise TypeError(f'add_dispersive needs a DrudePole or LorentzPole, got {type(pole).__name__}')
+        E point its cells touch (all three components, those of its axis for an AxisPole; fdtd_bor module header); the
+        permittivity arrays stay the background (eps_inf)."""
+        check_pole(pole)
         if mask is not None:
             check_backend_array(mask, (self.domain.grid.nx, self.domain.grid.ny), np.bool_, 'Pole mask',
                                 xp=self.xp)

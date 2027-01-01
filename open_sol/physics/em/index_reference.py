@@ -7,6 +7,7 @@ from ...core.backend import array_module_of, cp
 from ...core.kernels import twin
 
 from ...core.constants import DTYPE
+from .materials import PERMITTIVITY_ARRAY_AXES
 from .undamped_poles import undamped_chi_grid, undamped_regions
 
 # Permittivity array -> reference-index array (eps_r holds eps_zz for the E_z types and em_modes).
@@ -58,7 +59,10 @@ def record_dispersive_reference_index(solver, eps_name, background, omega):
     before any coupling; cells where that is not positive (an undamped Drude metal) keep sqrt(max(background, 0))."""
     materials = solver.domain.materials
     xp = array_module_of(background)
-    total = undamped_chi_grid(solver.dispersive_regions, omega, background.shape, xp=xp, dtype=DTYPE)
+    total = undamped_chi_grid(solver.dispersive_regions, PERMITTIVITY_ARRAY_AXES[eps_name], omega, background.shape,
+                              xp=xp, dtype=DTYPE)
+    if total is None:   # the undamped poles act along the other axes only
+        total = xp.zeros(background.shape, dtype=DTYPE)
     total += background
     getattr(materials, REFERENCE_INDEX_ARRAYS[eps_name])[:] = xp.sqrt(
         xp.where(total > 0.0, total, xp.maximum(background, DTYPE(0.0))))

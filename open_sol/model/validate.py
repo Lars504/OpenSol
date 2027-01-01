@@ -13,7 +13,7 @@ from ..core.memory_shortage import gpu_shortage, host_shortage
 from ..core.metric import ring_angle
 from ..core.model_check import ERROR, STRICT, reported_elsewhere
 from ..fem.domain3d import SAMPLES_PER_LONGEST_SIDE
-from ..materials import REGISTRY as MATERIAL_LIBRARY, TABLE_KINDS, crystal_entries
+from ..materials import REGISTRY as MATERIAL_LIBRARY, TABLE_KINDS, crystal_axis_conflict, crystal_entries
 from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESULT_KINDS, CURVE_VARIABLES,
                        DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, FOLLOWED_ROW,
                        RATIO_SERIES, RESULT_SAMPLE_NAMES, ROW_DERIVED_OPERATIONS, SEGMENT_SAMPLINGS, complex_fit_series,
@@ -743,6 +743,8 @@ class _Validator:
                                  f'{short_repr(material.dispersion)}')
             elif crystal_entries(material.dispersion):
                 self._check_crystal_entries(path, crystal_entries(material.dispersion))
+                if crystal_axis_conflict(material.dispersion):
+                    self.error(path, crystal_axis_conflict(material.dispersion))
             for key, raw in properties.items():
                 param = property_params.get(key)
                 if param is None:

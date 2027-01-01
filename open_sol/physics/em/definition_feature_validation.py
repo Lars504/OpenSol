@@ -867,7 +867,8 @@ def triangle_port_issues(vctx, physics_spec, feature_spec, values):
     size = vctx.domain_size
     wavelengths = resolved_solved_wavelengths(vctx, physics_spec, vctx.registry.physics_type(physics_spec.type))
     indices = [_refractive_index(material, vctx.parameters,
-                                 [vctx.registry.physics_type(physics_spec.type).material_properties])
+                                 [vctx.registry.physics_type(physics_spec.type).material_properties],
+                                 max(wavelengths) if wavelengths else None)
                for material in vctx.spec.materials]
     width = 0.0   # narrowest strip the line can have at the longest wavelength; 0 = unknown
     if wavelengths and not any(math.isnan(index) for index in indices):
@@ -930,8 +931,9 @@ def make_validate_focused_beam(polarization):
     return validate_focused_beam
 
 
-def _line_medium_index(vctx, along_axis, position, span, physics_type):
-    """Static index of the material the preview finds at the middle of a line (vacuum 1), NaN when unknown."""
+def _line_medium_index(vctx, along_axis, position, span, physics_type, wavelengths=()):
+    """Static index (wavelengths: as _refractive_index at the longest) of the material the preview finds at the middle
+    of a line (vacuum 1), NaN when unknown."""
     material_map = vctx.material_map()
     if material_map is None:
         return math.nan
@@ -944,7 +946,8 @@ def _line_medium_index(vctx, along_axis, position, span, physics_type):
     index = int(image[pixel])
     if index == 0:
         return 1.0
-    return _refractive_index(vctx.spec.materials[index - 1], vctx.parameters, [physics_type.material_properties])
+    return _refractive_index(vctx.spec.materials[index - 1], vctx.parameters, [physics_type.material_properties],
+                             max(wavelengths, default=None))
 
 
 _FOCUSED_BEAM_REFUSED_PROPERTIES = ('eps_xy', 'gyration_z')   # off-diagonal media the beam's plane waves ignore
@@ -1113,7 +1116,7 @@ def _focused_beam_end_messages(vctx, along_axis, position, span, focus, sign, va
     sides in mirror_ends exempt; no line-end warning after the aperture error (or with an unknown line index)."""
     start, end = span
     focus_along, focus_normal = focus['xy'.index(along_axis)], focus[1 - 'xy'.index(along_axis)]
-    index = _line_medium_index(vctx, along_axis, position, span, physics_type)
+    index = _line_medium_index(vctx, along_axis, position, span, physics_type, wavelengths)
     aperture = values['numerical_aperture']
     aperture_error = None
     messages = []
