@@ -1,0 +1,71 @@
+{
+  "title": "Phononic crystal nanobeam, band diagram and mode shapes (3D eigenfrequency, Bloch wave vector)",
+  "description": "A silicon beam with wings carries no vibration between 2.9 and 3.4 GHz: its band diagram from one cell, with every vibration as a moving shape.\n\n### Model\n- One cell, length `a`, of an endless beam that hangs free: a square `core` and a wider `wing` over the middle half of the cell, both as thick as the film (`d_film`).\n- Silicon as an isotropic solid. All surfaces are free.\n- Along x the cell repeats (`periodic_x`): from cell to cell a wave changes only by the phase `bloch_kx` `a` (Bloch's theorem). `k_fraction` sweeps the wave number from 0 (Gamma: all cells move alike) to half of 2 pi / a (X: neighbours move oppositely).\n- Tetrahedra with quadratic elements, `a` / 8; 8 bands per wave number.\n\n### What to look at\n- Four bands start at zero frequency: two kinds of bending (they rise as k^2, as in any beam), twisting and stretching (they rise as k, as sound). At Gamma these are free motions of the whole beam; the table leaves them out and starts at band 5.\n- Between bands 6 and 7 no wave exists at any wave number: a band gap. A longer piece of such a beam holds a resonator without letting its vibration leak into the chip.\n- The wings make the gap: they are heavy, the necks between them soft.\n- The log also names a narrow gap between bands 5 and 6. It is not real: the two bands cross at `k_fraction` = 0.35, between two solved values.\n\n### Sweep tab\nResult `solid.bands`, frequency over `k_fraction`: the band diagram.\n\n### Curves & tables tab\n`solid.shapes` plays each vibration as a moving 3D surface.\n\n### Derived values tab\nThere is no closed form for this shape.\n\n| Value | Meaning | Result |\n|---|---|---|\n| `f_6` | band 6, the lower edge of the gap where it is highest (Gamma) | 2.87 GHz |\n| `f_7` | band 7, the upper edge where it is lowest (Gamma) | 3.36 GHz |\n\n### Notes\n- Run time about 10 s on the cpu. The frequencies lie at most 2 % above those of elements half as large, which take many times longer.\n- Keep `dx` a whole fraction of a / 4, so that the faces of the wing fall between elements.",
+  "version": 2,
+  "parameters": [
+    {"name": "a", "expression": "0.5*um", "description": "length of a cell, the distance from wing to wing [m]"},
+    {"name": "w_core", "expression": "0.5*a", "description": "width of the core (the necks between the wings) [m]"},
+    {"name": "w_wing", "expression": "1.5*a", "description": "width of the wings [m]"},
+    {"name": "d_film", "expression": "0.5*a", "description": "thickness of the silicon film [m]"},
+    {"name": "k_fraction", "expression": 0.5,
+     "description": "wave number along the beam in units of 2 pi / a: 0 Gamma, 0.5 X; swept"}
+  ],
+  "domain": {"size_x": "a", "size_y": "w_wing", "size_z": "d_film", "coordinates": "cartesian", "radius_min": 0.0,
+    "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [
+    {"name": "core", "kind": "box",
+     "params": {"x0": 0.0, "y0": "0.5*(w_wing - w_core)", "z0": 0.0, "x1": "a", "y1": "0.5*(w_wing + w_core)",
+       "z1": "d_film"}},
+    {"name": "wing", "kind": "box",
+     "params": {"x0": "0.25*a", "y0": 0.0, "z0": 0.0, "x1": "0.75*a", "y1": "w_wing", "z1": "d_film"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": null,
+     "properties": {"youngs_modulus": 169000000000.0, "poisson_ratio": 0.28, "rho": 2329.0,
+       "mechanical_loss_factor": 0.0},
+     "dispersion": null, "selection": ["core", "wing"]}
+  ],
+  "physics": [
+    {
+      "name": "solid",
+      "type": "solid_mechanics_3d",
+      "settings": {"discretization": "quadratic", "periodic_x": true, "bloch_kx": "k_fraction*2*pi/a",
+        "target_frequency": "1*GHz"},
+      "features": [
+        {"name": "bands", "type": "resonance_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "shapes", "type": "mode_shapes", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "tetrahedra", "kind": "tetrahedra", "mode": "uniform", "dx": "a/8", "max_ratio": null,
+     "wavelength_min": null, "points_per_wavelength": null, "refinements": [], "outer_dx": null, "outer_ratio": null,
+     "axes": [], "h_min": null, "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0,
+     "geometry_order": 1, "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 8}, "stored_fields": ["solid.u_abs"],
+    "sweep": {"parameter": "k_fraction", "values": [0.0, 0.1, 0.2, 0.3, 0.4, 0.5], "keep_fields": true,
+      "spacing": "list", "lower": null, "upper": null, "count": 5, "reuse_build": true, "continue_previous": false,
+      "peak_value": "", "peak_kind": "max", "peak_shape": "line", "peak_tolerance": 0.01, "peak_runs": 20},
+    "stored_cuts": [], "adaptation": null, "estimation": null, "solved_physics": [], "parameter_study": null},
+  "derived_values": [
+    {"name": "f_6", "expression": "where(band == 6, frequency, 0)", "selection": [], "operation": "max",
+     "source": "solid.bands", "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "f_7", "expression": "where(band == 7, frequency, 0)", "selection": [], "operation": "max",
+     "source": "solid.bands", "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}
