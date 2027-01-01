@@ -1,11 +1,12 @@
 """Self-tests of magnetic_fields_h_transient (h_formulation.py): the transport AC loss of a round superconducting wire
 (E-J power law) against an independent 1D power-law solution of the same wire, Norris's critical-state value and the
 energy balance; the magnetisation AC loss of a long superconducting cylinder in an axial field (axisymmetric, a half
-model on a symmetry plane) against an independent 1D power-law solution in r (Bean's closed form reported); a uniform
-applied field over a saturating window (planar bh_curve table, axisymmetric J_s curve) relaxing to B = B(H0) with the
-stored energy (H0 B(H0) - W(H0)) V. External circuit: a wire driven by a voltage source through a resistor reaching
-its DC end state V / (R + R_wire), the field's input energy matching the circuit's V I. Periodic condition: a field
-step on a copper strip one cell of a periodic row (x_lo -> x_hi) against the slab flux-diffusion series of
+model on a symmetry plane) against an independent 1D power-law solution in r (Bean's closed form reported); a
+homogenised winding of tapes in a uniform field against the closed form of its law (elliptic Kim, current sharing); a
+uniform applied field over a saturating window (planar bh_curve table, axisymmetric J_s curve) relaxing to B = B(H0)
+with the stored energy (H0 B(H0) - W(H0)) V. External circuit: a wire driven by a voltage source through a resistor
+reaching its DC end state V / (R + R_wire), the field's input energy matching the circuit's V I. Periodic condition: a
+field step on a copper strip one cell of a periodic row (x_lo -> x_hi) against the slab flux-diffusion series of
 selftests_transient3d (the tied edge circulations and the cell count of the totals); an applied field along the cut
 (the eddy loss of a row of plates) and a half-turn sector against its full model. A permeability changing at constant H
 (the loss of dB/dt). Linear permanent
@@ -132,6 +133,73 @@ def _check_wire(results_by_name):
     checks.add_error('energy_balance', abs(float(derived['balance_error'])) / abs(float(derived['E_loss'])),
                      _BALANCE_TOLERANCE)
     return checks.result(critical_current_A=_CRITICAL_CURRENT)
+
+
+# ---- magnetic_h_superconductor_winding ----
+_TAPE = (4e-3, 1e-6, 2)                          # m, m: tape width and thickness; tapes in parallel per turn
+_TAPE_CRITICAL, _TAPE_INDEX, _TAPE_NORMAL = 2.5e10, 10.0, 2e-9   # J_c0 [A/m^2], n, normal_resistivity [Ohm m]
+_TAPE_KIM = (1.0, 4.0, 0.7)                      # elliptic Kim law: B across, along the tape face [T], exponent
+_TAPE_FIELD, _TAPE_ANGLE = 2.0, 60.0             # T, deg from the tape face (x)
+_TAPE_WEAK = 0.5                                 # critical_current_factor of the second block
+_TAPE_LOAD = 0.9                                 # turn current / I_c(B) of the sound turns (1.8 in the weak block)
+_TAPE_STEP, _TAPE_STEPS = 0.2, 5                 # s, steps (the first is the ramp; then the screening currents decay)
+_TAPE_TOLERANCE = 5e-3     # the rest of the screening currents, self field (a few mT in 2 T)
+
+
+def _tape_critical_current() -> float:
+    """I_c(B) of a sound turn [A] in the applied field."""
+    across, along = (_TAPE_FIELD * part(math.radians(_TAPE_ANGLE)) for part in (math.sin, math.cos))
+    width, thickness, tapes = _TAPE
+    return (_TAPE_CRITICAL * (1.0 + math.hypot(across / _TAPE_KIM[0], along / _TAPE_KIM[1])) ** -_TAPE_KIM[2]
+            * width * thickness * tapes)
+
+
+def _tape_winding_spec():
+    """Two rectangles of two turns each, homogenised, at rest in a uniform field with a constant current."""
+    blocks = {'sound': 2e-3, 'weak': 5e-3}
+    width, thickness, tapes = _TAPE
+    drive = {'waveform': 'constant', 'ramp_time': _TAPE_STEP}
+    features = [FeatureSpec('coil', 'winding', list(blocks), {
+                    'current': _TAPE_LOAD * _tape_critical_current(), 'turns_y': 2, 'conductor_width': width,
+                    'conductor_thickness': thickness, 'tapes_parallel': tapes,
+                    'critical_current_factor': f'where(turn > 2, {_TAPE_WEAK}, 1)', **drive}),
+                FeatureSpec('tape', 'superconductor', list(blocks), {
+                    'critical_current_density': _TAPE_CRITICAL, 'power_index': _TAPE_INDEX,
+                    'critical_field': _CRITICAL_FIELD, 'normal_resistivity': _TAPE_NORMAL,
+                    'field_dependence': 'elliptic_kim', 'kim_field': _TAPE_KIM[0], 'kim_field_along': _TAPE_KIM[1],
+                    'kim_exponent': _TAPE_KIM[2]}),
+                FeatureSpec('applied', 'external_field', ['all'], {
+                    'B_x': _TAPE_FIELD * math.cos(math.radians(_TAPE_ANGLE)),
+                    'B_y': _TAPE_FIELD * math.sin(math.radians(_TAPE_ANGLE)), **drive})]
+    return ModelSpec(
+        title='Homogenised winding of superconducting tapes in a uniform field (H formulation)',
+        domain=DomainSpec(size_x=12e-3, size_y=8e-3),
+        geometry=[GeometrySpec(name, 'rectangle', {'x0': 4e-3, 'x1': 4e-3 + width, 'y0': low, 'y1': low + 1e-3})
+                  for name, low in blocks.items()],
+        materials=[],
+        physics=[PhysicsSpec(_PHYSICS, H_TYPE_NAME, settings={'time_step': _TAPE_STEP, 'thickness': 1.0,
+                                                              'air_resistivity': 0.5}, features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=2e-3,
+                         refinements=[RefinementSpec(name, 0.5e-3) for name in blocks])],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _TAPE_STEPS * _TAPE_STEP}))
+
+
+def _check_tape_winding(results_by_name):
+    """Per turn the current of J_c(B) (E / E_c)^(1/n) + E / rho_n at E = its voltage per length; the totals."""
+    table = results_by_name['run'].result(_PHYSICS, 'coil')
+    critical = _tape_critical_current()
+    section = math.prod(_TAPE)
+    checks = SubChecks()
+    for row in table['rows']:
+        turn = dict(zip(table['columns'], row))
+        factor = _TAPE_WEAK if turn['domain'] == 'weak' else 1.0
+        current = (factor * critical * (turn['voltage'] / _CRITICAL_FIELD) ** (1.0 / _TAPE_INDEX)
+                   + section * turn['voltage'] / _TAPE_NORMAL)
+        checks.add_relative(f"turn_{turn['turn']}_current", current, _TAPE_LOAD * critical, _TAPE_TOLERANCE)
+    checks.add('turns', len(table['rows']) == 4, len(table['rows']))
+    checks.add_relative('series_voltage', table['voltage'], math.fsum(row[7] for row in table['rows']), 1e-9)
+    return checks.result(critical_current_A=critical)
 
 
 # ---- magnetic_h_bean_cylinder_axial ----
@@ -983,6 +1051,19 @@ H_FORMULATION_SELFTEST_CASES = (
                      '/ J_c per length is only reported (below E_c the current creeps under J_c and the loss lies '
                      f'above it); |energy_balance_error| / loss_energy <= {_BALANCE_TOLERANCE:g}.'),
         specs=lambda: {'run': _rod_spec()}, check=_check_rod, heavy=True),
+    SelfTestCase(
+        name='magnetic_h_superconductor_winding',
+        label='Magnetic fields, H formulation: turns of a homogenised tape winding at J_c(B, angle) with current '
+              'sharing',
+        description=(f'Two blocks of two turns ({_TAPE[2]} tapes of {_TAPE[0] * 1e3:g} mm x {_TAPE[1] * 1e6:g} um per '
+                     f'turn, J_c {_TAPE_CRITICAL:g} A/m^2, n {_TAPE_INDEX:g}, elliptic Kim fields {_TAPE_KIM[0]:g} / '
+                     f'{_TAPE_KIM[1]:g} T, exponent {_TAPE_KIM[2]:g}, normal_resistivity {_TAPE_NORMAL:g} Ohm m; '
+                     f'critical_current_factor {_TAPE_WEAK:g} in the second block) in {_TAPE_FIELD:g} T at '
+                     f'{_TAPE_ANGLE:g} deg with a constant {_TAPE_LOAD:g} I_c(B) per turn, {_TAPE_STEPS} steps of '
+                     f'{_TAPE_STEP:g} s. Per turn the closed form I = factor I_c(B) (E / E_c)^(1/n) + S E / rho_n at '
+                     f'the E of its voltage (relative {_TAPE_TOLERANCE:g}: screening currents left, self field); the '
+                     'winding voltage is the sum of the turns.'),
+        specs=lambda: {'run': _tape_winding_spec()}, check=_check_tape_winding),
     SelfTestCase(
         name='magnetic_h_saturable_uniform_field',
         label='Magnetic fields, H formulation: a saturating material in a uniform applied field (planar table, '

@@ -35,12 +35,15 @@ class StateLossHeatSource:
 class TransientLossHeatSource:
     """CouplingTerm transform (a per-element state field of the source giving shape and backend: q_eddy, q_loss or
     q_joule; the source; heat) -> the mean loss [W/m^3] since the previous transfer (source.take_loss_power, which
-    restarts the window); None (the slot keeps its last value) when the source did not step since."""
+    restarts the window); None (the slot keeps its last value) when the source did not step since. watch(), when given,
+    is called at every transfer (definition_superconductor.TemperatureWatch)."""
 
-    def __init__(self):
-        self.buffer = None
+    def __init__(self, watch=None):
+        self.buffer, self.watch = None, watch
 
     def __call__(self, q_eddy, magnetic, heat):
         if self.buffer is None:
             self.buffer = array_module_of(q_eddy).zeros(q_eddy.shape, dtype=DTYPE)
+        if self.watch is not None:
+            self.watch()
         return self.buffer if magnetic.take_loss_power(self.buffer) else None

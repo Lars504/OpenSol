@@ -131,7 +131,9 @@ class _SharedBuild:
         self.warnings = []
         self.sim = None
         self.solver_records = {}         # physics name -> {role: BuiltSolver} (solver stage, before physics create)
-        self.time_updates = []           # TimeDependentUpdate of feature values of t (follow_time), attached after them
+        # TimeDependentUpdate of feature values of t (follow_time) and FieldLawInputs of features that read other
+        # physics' state, attached after the features
+        self.time_updates = []
         self.range_checks = []           # per dynamic material update: host check of its running range (study end)
         self.live_parameters = frozenset()   # reused sweep build: the swept parameter and those depending on it
         self.parameter_followers = []    # sweep_reuse.ParameterFollower (Session.set_parameter_values)
@@ -987,6 +989,9 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
             ctx.log('warning', f"physics '{name}': {message}")
         for note in getattr(sim.runner.physics[name], 'finalize_notes', ()):   # optional: e.g. assembly timings
             ctx.log('info', f"physics '{name}': {note}")
+    for update in ctx.time_updates:
+        if update.source_fields:   # a feature value of other physics' state: known before the first step
+            update.apply_now(sim.runner.physics)
     for update in updates + ctx.time_updates:   # time updates: feature values of t, re-set before their physics' steps
         sim.add_coupling(update)
 

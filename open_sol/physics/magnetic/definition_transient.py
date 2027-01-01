@@ -48,11 +48,12 @@ from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_motion2d import (lu_factor_scale, lu_not_estimated, motion_term_features,
                                  moving_conductor_feature_2d, moving_memory_items, moving_scalar_names,
                                  moving_time_items)
-from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTOR_SCALARS_HELP, ja_initial_issues,
-                                 library_curve_note, magnet_material_issues, superconductor_feature,
-                                 superconductor_scalar_names)
+from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
+                                 magnet_material_issues)
 from .definition_periodic import (is_periodic_study, periodic_circuit_size, periodic_cudss_items, periodic_issues,
                                   periodic_memory_items)
+from .definition_superconductor import (SUPERCONDUCTOR_SCALARS_HELP, superconductor_feature,
+                                        superconductor_scalar_names)
 from .definition_transient_homogenization import (HOMOGENIZATION_SCALARS_HELP, LITZ_COIL_DESCRIPTION,
                                                   LITZ_COIL_PARAMS, homogenization_issues,
                                                   homogenization_memory_items, homogenization_scalar_names,

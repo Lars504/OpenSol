@@ -40,13 +40,14 @@ from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES, winding_may_rea
 from .definition_ac3d import MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES
 from .definition_curie import IGNORED_CURIE
 from .definition_h import (H_BH_CURVE_HELP, H_CHOOSE_PARITY, H_FACE_FEATURES, H_MAGNET_SETTINGS, H_REMANENCE_HELP,
-                           H_SATURATION_HELP, add_h_bh_curves, enabled_features, h_circuit_ports, h_hysteresis_issues,
-                           h_hysteresis_memory_items, h_hysteresis_method, h_hysteresis_param, h_hysteresis_time_items,
-                           h_ignored_ja_initial, h_ja_properties, h_magnet_issues, h_magnet_memory_items,
-                           h_magnet_method, h_magnet_missing, h_optional_schema, h_saturable_fraction, h_saturates,
-                           h_saturation_issues)
+                           H_SATURATION_HELP, STEP_RECORD_TEXT, add_h_bh_curves, enabled_features, h_circuit_ports,
+                           h_conductor_result, h_hysteresis_issues, h_hysteresis_memory_items, h_hysteresis_method,
+                           h_hysteresis_param, h_hysteresis_time_items, h_ignored_ja_initial, h_ja_properties,
+                           h_magnet_issues, h_magnet_memory_items, h_magnet_method, h_magnet_missing, h_optional_schema,
+                           h_saturable_fraction, h_saturates, h_saturation_issues)
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
-from .definition_magnets import IGNORED_MAGNET_LAW_LINEAR_REMANENCE, JA_INITIAL_3D_PARAMS, superconductor_feature
+from .definition_magnets import IGNORED_MAGNET_LAW_LINEAR_REMANENCE, JA_INITIAL_3D_PARAMS
+from .definition_superconductor import superconductor_feature
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
 from .infinite_elements import INFINITE_ELEMENTS_H_3D, has_infinite_elements
 from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
@@ -216,18 +217,6 @@ def _validate_conductor(vctx, physics_spec, feature_spec, values):
     if values.get('drive', 'current') in ('current', 'voltage'):
         issues = issues + waveform_issues(vctx, physics_spec, feature_spec, values)
     return issues + ring_voltage_issues(vctx, physics_spec, feature_spec, values)
-
-
-_CONDUCTOR_COLUMNS = ('current', 'voltage', 'loss', 'cycle_loss')
-_CONDUCTOR_UNITS = ('A', 'V', 'W', 'J')
-
-
-def _conductor_result(session, solver, conductor, feature_spec, options):
-    """One table row [feature, current, voltage, loss, cycle_loss] at the latest step (with the mirror images)."""
-    scalars = solver.scalars()
-    row = tuple(scalars.get(f'{conductor.name}_{key}', 0.0) for key in _CONDUCTOR_COLUMNS)
-    return {'kind': 'table', 'columns': ['feature', *_CONDUCTOR_COLUMNS], 'units': ['', *_CONDUCTOR_UNITS],
-            'rows': [[conductor.name, *row]], 'time': solver.time, **dict(zip(_CONDUCTOR_COLUMNS, row))}
 
 
 def h3d_apply_probe(ctx, solver, feature_spec, values, selection):
@@ -798,18 +787,18 @@ _CONDUCTOR_DESCRIPTION = (
     "circuit current (not a ring's), and its voltage below is the device voltage of the circuit. Reports "
     '<feature>_current [A] (of the joined conductor), _voltage [V] (its share of the boundary work per ampere: V I is '
     'the power its drive feeds in, resistive and inductive), _loss [W], _energy [J], _cycle_loss [J] (AC loss of the '
-    'last whole drive period), _magnetization_x / _y / _z [A/m], and a table row per step.')
+    'last whole drive period), _magnetization_x / _y / _z [A/m], and ' + STEP_RECORD_TEXT + '.')
 _SC_DESCRIPTION = (
     'E-J power-law superconductor over the selected domains, isotropic on |J|: E = E_c (|J| / J_c)^n J / |J| per '
     'element (H formulation: J = curl H constant per element, the tangent rho I + (n - 1) rho J J^T / |J|^2; no '
-    'regularisation needed). Kim model J_c(B) = J_c0 / (1 + |B| / B_0) with B the element-mean B of the step start '
-    '(one step lag) when kim_field > 0. Its materials need sigma_dc = 0 (a stabiliser is its own domain; join both in '
-    'one conductor feature to share a transport current); not over another superconductor. A transport current comes '
+    'regularisation needed). Its materials need sigma_dc = 0 (a stabiliser drawn beside it is its own domain; join '
+    'both in one conductor feature to share a transport current; one spread over the cross-section is '
+    'normal_resistivity); not over another superconductor. A transport current comes '
     'from a conductor feature over it, otherwise it carries magnetisation (screening) currents only. Scalars '
     '<feature>_loss [W] (latest step), _energy [J], _cycle_loss [J] (the last whole drive period, 0 before one; x 2 per '
     'mirror plane it reaches), _magnetization_x / _y / _z [A/m] ((1/2) int (r - r_c) x J dV / V about its centroid, of '
-    'the region joined with its images); field J_ratio = |J| / J_c. Large n: small steps where the front moves (a '
-    'failed Newton step is retaken shorter).')
+    'the region joined with its images); field J_ratio = |J| / J_c (1e6 at most: where J_c is 0). Large n: small steps '
+    'where the front moves (a failed Newton step is retaken shorter).')
 _PROBE_DESCRIPTION = 'An element value (B, H, J, E, q_loss or J_ratio) at the point after every step.'
 _SCALARS_HELP = (
     'Energy bookkeeping (cumulative, J; with model mirror planes x 2 per plane: the images count): input_energy = sum dt '
@@ -929,7 +918,7 @@ _FEATURES = (
                         *waveform_params((('drive', ('current', 'voltage')),))),
                 summary='Drives a net current through selected domains that cross the window or close to a ring, and '
                         'reports their voltage and AC loss.',
-                description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=_conductor_result,
+                description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=h_conductor_result,
                 validate=_validate_conductor, grids=H3D_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=_PROBE_COMPONENTS,

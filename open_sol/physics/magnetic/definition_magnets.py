@@ -1,12 +1,11 @@
-"""Model-layer vocabulary of the nonlinear magnet law (magnet_law.py), the initial Jiles-Atherton magnetisation and the
-'superconductor' feature (superconductor.py): the material Params shared by magnetostatics (triangles),
-magnetostatics_3d (tetrahedra), magnetic_fields_transient and magnetic_fields_transient_3d (one Param object per name,
-so the types agree), their material rules and the feature. Imports no cupy."""
+"""Model-layer vocabulary of the nonlinear magnet law (magnet_law.py) and the initial Jiles-Atherton magnetisation: the
+material Params shared by magnetostatics (triangles), magnetostatics_3d (tetrahedra), magnetic_fields_transient and
+magnetic_fields_transient_3d (one Param object per name, so the types agree) and their material rules. Imports no
+cupy."""
 from ...model.definition_helpers import evaluates_to
-from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...model.schema import Issue, Param
 from .magnet_law import KNEE_FRACTION, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION
 from .materials import BH_CURVE_PROPERTY, JA_INITIAL_3D_ARRAYS, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY
-from .superconductor import REGULARISATION, SUPERCONDUCTOR_FEATURE, SUPERCONDUCTOR_SCALAR_KEYS
 
 _TEMPERATURE_TEXT = (
     ' Temperature: write it (and remanence_*, mu_dc) as an expression of a parameter or of heat_T (a heat physics on '
@@ -151,74 +150,3 @@ def magnet_refusal_issues(materials, parameters, type_label, reason):
                   f'({reason}); remove it or use a type and mesh with the law ({_MAGNET_LAW_TYPES})'
                   f'{library_magnet_note(material, properties)}')
             for material, properties in materials if _positive(properties, MAGNET_COERCIVITY, parameters)]
-
-
-# ---- superconductor feature (magnetic_fields_transient) ----
-_SUPERCONDUCTOR_DESCRIPTION = (
-    'E-J power-law superconductor over the selected domains: J = J_c sign(E) (|E| / E_c)^(1/n) replaces sigma E there '
-    '(A formulation: E = -dA/dt, the field and current along z; like an eddy region it carries no imposed net current, '
-    'so a symmetric drive leaves it at 0). Below E_0 = '
-    f'{REGULARISATION:g} E_c a C1 cubic keeps dJ/dE finite (Newton). Kim model J_c(B) = J_c0 / (1 + |B| / B_0) with B '
-    'the element-mean B of the step start (one step lag) when kim_field > 0. Its materials need sigma_dc = 0 '
-    "(else refused; with the solver setting model_check 'warning' sigma_dc conducts in parallel); not in a "
-    'coil, solid conductor, moving band or another superconductor. J(E) is integrated at a degree-4 rule. The loss int '
-    'J . E dV joins eddy_energy / eddy_loss and q_eddy (so magnetic_heat hands it to a heat physics) and J_z shows the '
-    'current. Scalars <feature>_loss [W] (latest step), _energy [J] (cumulative) and _cycle_loss [J]: the energy '
-    'dissipated over the last whole common drive period (the AC loss per cycle; 0 before one period or without a '
-    'periodic drive). Use small steps where the field front moves: J(E) is steep for large n. Planar and axisymmetric '
-    '(A_phi, E_phi).')
-_SUPERCONDUCTOR_PARAMS = (
-    Param('critical_current_density', 'float', 1e8, label='Critical current density', unit='A/m^2', min=0.0,
-          min_exclusive=True, help='J_c0 at B = 0 (at E = E_c). Typical: YBCO tapes 1e9 - 1e10 (77 K, self field), '
-                                   'NbTi 1e9 - 3e9 (4.2 K, 5 T), MgB2 1e8 - 1e9.',
-          tip='Current density the superconductor carries at the critical electric field.'),
-    Param('power_index', 'float', 25.0, label='Power-law index', unit='1', min=1.0,
-          help='n of E = E_c (J / J_c)^n: 1 is ohmic, ~20 - 50 for HTS tapes; large n approaches the Bean critical '
-               'state (steeper J(E): smaller steps).',
-          tip='How sharply the resistance rises above the critical current; large values mimic an ideal '
-              'superconductor.'),
-    Param('critical_field', 'float', 1e-4, label='Critical electric field', unit='V/m', min=0.0, min_exclusive=True,
-          help='E_c of the power law (the 1 uV/cm criterion: 1e-4 V/m).',
-          tip='Electric field that defines the critical current.'),
-    Param('kim_field', 'float', 0.0, label='Kim field', unit='T', min=0.0,
-          help='B_0 of the Kim model J_c(B) = J_c0 / (1 + |B| / B_0); 0: J_c independent of B.',
-          tip='Field at which the critical current halves; 0 means no field dependence.'),
-)
-
-
-def _apply_superconductor(ctx, solver, feature_spec, values, selection):
-    return solver.add_superconductor(feature_spec.name, ctx.domain_mask(selection.entities),
-                                     values['critical_current_density'], values['power_index'],
-                                     values['critical_field'], values['kim_field'])
-
-
-def _validate_superconductor(vctx, physics_spec, feature_spec, values):
-    """Warning for a power_index below 5 (barely superconducting: nearly ohmic)."""
-    index = values.get('power_index')
-    if isinstance(index, (int, float)) and index < 5.0:
-        return [Issue('warning', feature_path(physics_spec, feature_spec),
-                      f'power_index {index:g} < 5: the power law is nearly ohmic (no critical-state behaviour)')]
-    return []
-
-
-def superconductor_feature(grids, description=None) -> FeatureType:
-    """The 'superconductor' FeatureType (solver.add_superconductor(name, mask, J_c, n, E_c, kim_field)); description
-    None: the A-formulation text (magnetic_fields_transient)."""
-    return FeatureType(SUPERCONDUCTOR_FEATURE, 'Superconductor (E-J power law)', 'domain_condition', 'domain',
-                       params=_SUPERCONDUCTOR_PARAMS,
-                       summary='Makes the selected domains superconducting with the E-J power law (optional Kim '
-                               'field dependence) and reports their AC loss per cycle.',
-                       description=_SUPERCONDUCTOR_DESCRIPTION if description is None else description,
-                       apply=_apply_superconductor,
-                       validate=_validate_superconductor, grids=tuple(grids))
-
-
-def superconductor_scalar_names(physics_spec) -> list:
-    """<feature>_loss / _energy / _cycle_loss per enabled superconductor feature."""
-    return [f'{feature.name}_{key}' for feature in physics_spec.features
-            if feature.enabled and feature.type == SUPERCONDUCTOR_FEATURE for key in SUPERCONDUCTOR_SCALAR_KEYS]
-
-
-SUPERCONDUCTOR_SCALARS_HELP = (
-    'per enabled superconductor <feature>_loss [W] (int J . E dV of the latest step), <feature>_energy [J] '
-    '(cumulative) and <feature>_cycle_loss [J] (the loss over the last whole drive period, 0 before one)')

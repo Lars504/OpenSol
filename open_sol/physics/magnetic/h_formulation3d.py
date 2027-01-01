@@ -232,13 +232,14 @@ from .h_formulation import (ALPHA_MAX, CLOSURE_TOLERANCE, CONDUCTOR_DRIVES, DEFA
                             LINE_SEARCH_TOLERANCE, refuse_hidden_surfaces)
 from .h_hysteresis import HYSTERESIS_MODELS
 from .h_saturation import SaturableMass, saturating_elements
+from .h_winding import StepRecord
 from .materials import MAGNETIC_AC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY, check_vacuum_layer
 from .mirror_fields import check_external_field
 from .operator_cache import scale_key
 from .renderer import MAGNETIC_H_3D_FIELD_INFOS
 from .ring_sections3d import element_path, loop_area, ring_section
-from .superconductor import SuperconductorRegion, cycle_energy
-from .waveforms import as_waveform, common_period, waveform_value
+from .superconductor import SuperconductorRegion, current_ratio, cycle_energy, parallel_law
+from .waveforms import as_waveform, waveform_value
 
 H3_FIELD_NAMES = ('B_abs', 'B_x', 'B_y', 'B_z', 'H_abs', 'H_x', 'H_y', 'H_z', 'J_abs', 'J_x', 'J_y', 'J_z', 'E_x',
                   'E_y', 'E_z', 'q_loss', 'J_ratio')
@@ -319,8 +320,7 @@ class TransportConductor3D:
     voltage: float = 0.0             # V [V] of the latest step
     loss: float = 0.0                # int E . J dV of the latest step [W]
     energy: float = 0.0
-    times: list = field(default_factory=list)
-    energies: list = field(default_factory=list)
+    history: StepRecord = field(default_factory=StepRecord)   # every accepted step
 
     @property
     def driven(self) -> bool:
@@ -344,17 +344,23 @@ class TransportConductor3D:
     def clear(self) -> None:
         self.current = self.voltage = self.loss = self.energy = 0.0
         self.circuit_current = 0j
-        self.times.clear()
-        self.energies.clear()
+        self.history = StepRecord()
 
     def record(self, time, loss, energy_step) -> None:
+        """An accepted step, its current and voltage set before."""
         self.loss = loss
         self.energy += energy_step
-        self.times.append(time)
-        self.energies.append(self.energy)
+        self.history.append(time, self.current, self.voltage, loss, self.energy)
+
+    def saved(self) -> tuple:
+        return self.current, self.voltage, self.circuit_current, self.loss, self.energy, self.history.copy()
+
+    def restore(self, state) -> None:
+        self.current, self.voltage, self.circuit_current, self.loss, self.energy, history = state
+        self.history = history.copy()
 
     def cycle_loss(self, period) -> float:
-        return cycle_energy(self.times, self.energies, period)
+        return self.history.cycle_loss(period)
 
 
 class MagneticHTransientFEMPhysics3D(HTransientBase):
@@ -620,7 +626,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         values = {name: window * value for name, value in self._energies.items()}
         values['energy_balance_error'] = (values['input_energy'] - values['magnetic_energy'] - values['loss_energy']
                                           - values[HYSTERESIS_ENERGY] - values['numerical_dissipation'])
-        period = common_period(self._drive_waveforms())
+        period = self.drive_period()
         values['cycle_loss'] = window * cycle_energy(self._loss_times, self._loss_totals, period)
         moment = self._unfolded_moment(np.arange(self.elements.size), self._window_centre, self.mirror_faces)
         values.update({f'magnetic_moment_{axis}': float(moment[index]) for index, axis in enumerate('xyz')})
@@ -640,6 +646,12 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             values[f'{conductor.name}_voltage'] = conductor.voltage
         return values
 
+    def region_scale(self, region) -> float:
+        """Loss [W] and energy [J] per value a superconductor or conductor holds (its drawn part): x 2 per mirror plane
+        it reaches x the copies of a periodic cut it reaches."""
+        number = [*self.superconductors, *self.conductors].index(region)
+        return touch_factor(self.mirror_faces, self._region_faces[number]) * self._region_copies[number]
+
     def solution_state(self, materials=False) -> dict:
         state = {'values': self.values.copy(), 'time': self.time, 'n_steps': self.n_steps, 'peak': self._peak,
                  'lift_factor': self._lift_factor, 'flux': self._flux.copy(),
@@ -650,10 +662,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                  'loss_window': (self._loss_energy.copy(), self._loss_time),
                  'mean_flux': self._mean_flux.copy(), 'element_current': self._element_current.copy(),
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
-                 'regions': [(region.loss, region.energy, list(region.times), list(region.energies))
-                             for region in (*self.superconductors, *self.conductors)],
-                 'conductors': [(conductor.current, conductor.voltage, conductor.circuit_current)
-                                for conductor in self.conductors],
+                 'regions': [region.saved() for region in (*self.superconductors, *self.conductors)],
                  'circuit': None if self.circuit is None else self.circuit.snapshot()}
         if materials:
             state['materials'] = {name: np.asarray(to_host(getattr(self.domain.materials, name))).copy()
@@ -679,10 +688,8 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         self._mean_flux = state['mean_flux'].copy()
         self._element_current = state['element_current'].copy()
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
-        for region, (loss, energy, times, energies) in zip(regions, state['regions']):
-            region.loss, region.energy, region.times, region.energies = loss, energy, list(times), list(energies)
-        for conductor, (current, voltage, circuit_current) in zip(self.conductors, state['conductors']):
-            conductor.current, conductor.voltage, conductor.circuit_current = current, voltage, circuit_current
+        for region, saved in zip(regions, state['regions']):
+            region.restore(saved)
         circuit = state.get('circuit')
         if (circuit is None) != (self.circuit is None):
             raise ValueError(f'{self._label()}: the saved state and this run differ in their external circuit')
@@ -853,16 +860,16 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         return self.external
 
     def add_superconductor(self, name, mask, critical_current, power_index=25.0, critical_field=1e-4,
-                           kim_field=0.0) -> SuperconductorRegion:
+                           kim_field=0.0, **law) -> SuperconductorRegion:
         """E = E_c (|J| / J_c)^n J / |J| over the masked window elements (J_c0 [A/m^2], n, E_c [V/m], Kim B_0 [T], 0:
-        J_c independent of B); their materials need sigma_dc = 0, no other superconductor there."""
+        J_c independent of B; law: more SuperconductorRegion fields); their materials need sigma_dc = 0, no other
+        superconductor there."""
         if self.n_steps:
             raise ValueError(f'{self._label()}: superconductors are added before the first step')
         mask = np.asarray(to_host(mask), dtype=bool).reshape(-1)
         if mask.shape != self.window.shape or not (mask & self.window).any():
             raise ValueError(f"{self._label()}: superconductor '{name}' selects no window element")
-        region = SuperconductorRegion(name, mask, float(critical_current), float(power_index), float(critical_field),
-                                      float(kim_field))
+        region = SuperconductorRegion(name, mask, critical_current, power_index, critical_field, kim_field, **law)
         self.superconductors.append(region)
         self._built = False
         return region
@@ -977,7 +984,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                 'and field it adds depend on that setting (vary it to see how much)')
         superconducting = np.zeros(self.elements.size, dtype=bool)
         for region in self.superconductors:
-            region.positions = np.flatnonzero(region.mask[self.elements])
+            region.bind(np.flatnonzero(region.mask[self.elements]), self.elements)
             if superconducting[region.positions].any():
                 raise ValueError(f"{self._label()}: superconductor '{region.name}' overlaps another superconductor")
             if conducting[region.positions].any():
@@ -996,8 +1003,8 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         self._sc_positions = np.concatenate(positions) if positions else np.zeros(0, dtype=np.int64)
         self._superconducting = bool(self._sc_positions.size)
         self._nonlinear = self._superconducting or self._saturable is not None
-        self._sc_index = np.concatenate([np.full(p.size, r.power_index) for p, r in
-                                         zip(positions, self.superconductors)]) if positions else np.zeros(0)
+        self._sc_owner = np.repeat(np.arange(len(positions)), [p.size for p in positions])   # the region of each
+        self._sc_index, self._sc_normal = np.zeros(0), None   # n and rho_n of the step (_critical)
         self._sc_field = np.concatenate([np.full(p.size, r.critical_field) for p, r in
                                          zip(positions, self.superconductors)]) if positions else np.zeros(0)
         self._sc_curls = self._curls[self._sc_positions]
@@ -1766,15 +1773,15 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
 
     # --- time stepping --------------------------------------------------------
     def _sc_law(self, current, critical) -> tuple:
-        """(E (s, 3), rho (s,), spread (s,)) of the superconducting elements at their J (s, 3): E = rho J, rho = (E_c /
-        J_c) (|J| / J_c)^(n - 1), dE/dJ = rho I + spread J J^T with spread = (n - 1) rho / |J|^2 (0 at J = 0); overflow
-        gives inf (the caller rejects it)."""
+        """(E (s, 3), rho (s,), spread (s,)) of the superconducting elements at their J (s, 3): E = rho J with rho and
+        the slope dE/d|J| of superconductor.parallel_law, dE/dJ = rho I + spread J J^T with spread = (slope - rho) /
+        |J|^2 (0 at J = 0); overflow gives inf (the caller rejects it)."""
         with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
             squared = np.einsum('sc,sc->s', current, current)
-            ratio = np.sqrt(squared) / critical
-            resistivity = self._sc_field / critical * ratio ** (self._sc_index - 1.0)
-            spread = np.where(squared > 0.0, (self._sc_index - 1.0) * resistivity
-                              / np.maximum(squared, np.finfo(np.float64).tiny), 0.0)
+            resistivity, slope = parallel_law(np.sqrt(squared), critical, self._sc_index, self._sc_field,
+                                              self._sc_normal)
+            spread = np.where(squared > 0.0, (slope - resistivity) / np.maximum(squared, np.finfo(np.float64).tiny),
+                              0.0)
         return resistivity[:, None] * current, resistivity, spread
 
     def _law(self, current, critical) -> tuple:
@@ -1853,7 +1860,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         reduction = self._reduction
         if reduction is not None:
             rows = reduction.restrict(rows)
-        solution = np.real(to_host(self._factor.solve(matrix, rows, revision, reference=reference)))
+        solution = np.real(to_host(self._factor_solve(matrix, rows, revision, reference)))
         return solution if reduction is None else reduction.prolong(solution)
 
     def _attempt(self, time, dt, dt_previous, coefficients=None) -> _HStep3:
@@ -1906,7 +1913,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             if conductor.ring and conductor.drive == 'voltage':
                 edges, signs = conductor.section
                 mass_history[edges] += conductor.emf(time) * signs
-        critical = self._critical()
+        critical = self._critical(time)
         values = self.values.copy()
         if len(self._history) >= 2 and self._nonlinear:   # linear predictor from the last two committed states
             (t_now, h_now, *_), (t_before, h_before, *_) = self._history[:2]
@@ -1952,9 +1959,13 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
                     # onto the new currents along the inductive (K-orthogonal) correction
                     values = values + self._saddle(np.zeros(values.size), defect, target)[0]
                     current = self._current(values, offset)
+                    before = resistivity
                     electric, resistivity, spread = self._law(current, critical)
                     magnetic = self._magnetic(values)
                     residual = self._residual(values, scale, mass_history, electric, magnetic)
+                    if self._stiffened(before, resistivity):   # a start above J_c: the tangent at the new J
+                        matrix, revision = self._operator(scale, current, resistivity, spread, magnetic)
+                        self._step_operator = (matrix, revision)
             free_residual = residual[self._free_index]
             # a kept-factor re-solve is judged against the state (max |h|: the convergence test's scale)
             reference = float(np.abs(values).max(initial=0.0))
@@ -2084,7 +2095,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         multipliers = np.zeros(len(self._constrained))
         if multipliers.size:
             responses, schur = self._ring_responses()
-            multipliers = np.linalg.solve(schur, self._sections @ step - constraint)
+            multipliers = self._solve_multipliers(schur, self._sections @ step - constraint)
             step[self._free_index] -= multipliers @ responses
         return step, multipliers
 
@@ -2194,7 +2205,8 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
     def _static_search(self, values, update, residual, magnetic) -> float:
         """_line_search of a static curl-free update (no current; scale 1: h_common._static_field)."""
         idle = np.zeros((self.elements.size, 3))
-        return self._line_search(update, update, residual, idle, idle, 1.0, self._critical(), self.time, magnetic)
+        return self._line_search(update, update, residual, idle, idle, 1.0, self._critical(self.time), self.time,
+                                 magnetic)
 
     def _accept(self, step) -> tuple:
         """Commit the step: the external circuit (returns its switches flipped at the step end, () without one), h,
@@ -2276,7 +2288,8 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         ratio = np.zeros(self.elements.size)
         if self._superconducting:
             sc_current = step.current[self._sc_positions]
-            ratio[self._sc_positions] = np.sqrt(np.einsum('sc,sc->s', sc_current, sc_current)) / step.critical
+            ratio[self._sc_positions] = current_ratio(np.sqrt(np.einsum('sc,sc->s', sc_current, sc_current)),
+                                                      step.critical)
         columns = {'B_abs': np.sqrt(np.einsum('mc,mc->m', flux, flux)),
                    'H_abs': np.sqrt(np.einsum('mc,mc->m', mean_field, mean_field)),
                    'J_abs': np.sqrt(np.einsum('mc,mc->m', current, current)),

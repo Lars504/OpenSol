@@ -550,6 +550,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self._magnet_rows = np.zeros((0, 1), dtype=np.int64)   # (m, q) law rows of the magnet points
         self._magnet_block = None
         self.superconductors = []    # superconductor.SuperconductorRegion per feature
+        self._applied_centre = None  # reference point of a planar external field held on the window edge
         self._sc = None              # superconductor.SuperconductorTerms of the build, else None
         # laminated cores (add_lamination) and litz windings (add_coil winding 'litz'), transient_homogenization: the
         # lamination features, the DispersiveRegions of the build (their elements take curve index DISPERSIVE), the
@@ -654,6 +655,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                                                  'raise proximity_poles or narrow the band')
             for coil in self.coils if coil.winding_model == 'litz' and not self.periodic_study
             and not coil.proximity_error <= FIT_TOLERANCE] + list(self._motion_warnings)
+        self.finalize_warnings += self._net_current_warnings()
 
     def materials_changed(self, names) -> None:
         names = set(names)
@@ -1526,19 +1528,22 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         return True
 
     def add_superconductor(self, name, mask, critical_current, power_index=25.0, critical_field=1e-4,
-                           kim_field=0.0) -> SuperconductorRegion:
+                           kim_field=0.0, **law) -> SuperconductorRegion:
         """An E-J power-law superconductor over the masked elements (superconductor.py): J_c0 [A/m^2], n, E_c [V/m],
-        Kim field B_0 [T] (0: J_c independent of B); its elements need sigma_dc = 0, no coil, solid conductor, other
-        superconductor or moving band."""
+        Kim field B_0 [T] (0: J_c independent of B), law: more SuperconductorRegion fields; its elements need sigma_dc
+        = 0, no coil, solid conductor, other superconductor or moving band."""
         if self.n_steps:
             raise ValueError(f'{self._label()}: superconductors are added before the first step')
-        region = SuperconductorRegion(name, np.asarray(to_host(mask), dtype=bool).reshape(-1), float(critical_current),
-                                      float(power_index), float(critical_field), float(kim_field))
+        region = SuperconductorRegion(name, np.asarray(to_host(mask), dtype=bool).reshape(-1), critical_current,
+                                      power_index, critical_field, kim_field, **law)
         if region.mask.shape != self.window.shape or not (region.mask & self.window).any():
             raise ValueError(f"{self._label()}: superconductor '{name}' selects no window element")
         self.superconductors.append(region)
         self._linear_dirty = True
         return region
+
+    def field_law_inputs_changed(self) -> None:
+        """State fields of other physics a superconductor's law reads were re-set: each step reads them anew."""
 
     def add_probe_at(self, point, component='B_abs', name=None) -> FieldProbe:
         """Record a TRANSIENT_PROBE_COMPONENTS value at (x, y) [m] after every step (name: its harmonic-analysis
@@ -2218,6 +2223,28 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             if coil.skin is not None:
                 coil.skin.end_step()
 
+    def _net_current_warnings(self) -> list:
+        """A planar superconductor whose mean potential of the applied field is not 0 (it lies off the reference point
+        of external_field): E = -dA/dt drives a net current through it that no isolated tape carries."""
+        if self.axisymmetric or self.external is None or self._applied_centre is None:
+            return []
+        mesh, (B_x, B_y), texts = self.dofs.mesh, self.external.flux, []
+        for region in self.superconductors:
+            corners = mesh.points[mesh.triangles[self.elements[region.positions]]].astype(np.float64)
+            sides = corners[:, 1:] - corners[:, :1]
+            area = 0.5 * np.abs(sides[:, 0, 0] * sides[:, 1, 1] - sides[:, 0, 1] * sides[:, 1, 0])
+            centres = corners.mean(axis=1) - self._applied_centre
+            potential = B_x * centres[:, 1] - B_y * centres[:, 0]
+            mean = float(area @ potential / area.sum())
+            if abs(mean) > 0.02 * float(np.abs(potential - mean).max()):
+                x, y = self._applied_centre
+                texts.append(f"{self._label()}: superconductor '{region.name}' is not centred on the reference point "
+                             f"({x:.4g}, {y:.4g}) m of external_field '{self.external.name}', so the changing field "
+                             'drives a net current through it (as through a circuit closed far away), which can raise '
+                             'its loss many times. For an isolated tape use magnetic_fields_h_transient (without a '
+                             'conductor feature it carries none)')
+        return texts
+
     def _bind_superconductors(self, winding) -> None:
         """The superconducting FEM elements and their degree-4 rule (weights x r axisymmetric, per depth); each
         feature off the windings, the solid conductors, the band and the other superconductors, with sigma_dc = 0
@@ -2239,7 +2266,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             if (mask & taken).any():
                 raise ValueError(f'{self._label()}: {label} overlaps another superconductor')
             taken |= mask
-            region.positions = np.searchsorted(self.elements, np.flatnonzero(mask))
+            region.bind(np.searchsorted(self.elements, np.flatnonzero(mask)), self.elements)
             if (self._sigma_eddy[region.positions] > 0.0).any():
                 model_check_of(self.domain).refuse(
                     f'{self._label()}: {label} has elements with sigma_dc > 0: the power law J(E) replaces sigma E '
@@ -2640,6 +2667,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             else:
                 x0, y0, x1, y1 = (float(value) for value in self.dofs.mesh.window[:4])
                 centre = reference_point(self.mirror_faces, ((x0, x1), (y0, y1)), (x0, y0))
+                self._applied_centre = centre
                 profile = B_x * (points[:, 1] - centre[1]) - B_y * (points[:, 0] - centre[0])
             if self.axisymmetric:   # the axis stays at A_phi = 0 (r = 0 there anyway)
                 keep = ~np.isin(ids, self.dofs.edge_dofs(self._face_edges['x_lo']))
@@ -3457,8 +3485,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             self._displacement_load = displacement_load(self._permittivity_mass, scale, dt, history, rates)
         self._begin_dispersive(scale, dt, weight, weight_previous, history)
         currents = [coil.circuit_current for coil in self.coils]
-        if self._sc is not None:   # J_c (Kim) at the step-start B: a one-step lag
-            self._sc.set_step(scale, history / dt, self._last_mean_B)
+        if self._sc is not None:   # J_c, n at the step-start B: a one-step lag
+            self._sc.set_step(scale, history / dt, self._last_mean_B, time)
         band = self.band
         if self._lift_unit is not None:   # external field at infinity: the layer or BEM exterior reads A - g(time)
             self._trial_lift = self.external.factor(time) * self._lift_unit

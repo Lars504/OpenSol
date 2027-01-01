@@ -208,7 +208,7 @@ class MagneticHACFEMPhysics(HarmonicHFormulation, MagneticHTransientFEMPhysics):
         """Least-squares multiplier per conductor of a converged residual: residual_free = -C lambda."""
         if not self._columns.shape[0]:
             return np.zeros(0)
-        return -(self._columns @ np.where(self._free, residual, 0.0)) / self._counts
+        return -self._gram_inverse @ (self._columns @ np.where(self._free, residual, 0.0))
 
     # external circuit (h_harmonic_common; circuit_ports: the transient's)
     def _reactions(self, residual) -> tuple:

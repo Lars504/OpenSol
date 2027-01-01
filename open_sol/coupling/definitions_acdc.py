@@ -72,13 +72,19 @@ def _create_magnetic_3d_induction(ctx, coupling_spec, values, every):
     return _term(ctx, coupling_spec, every, 'q_eddy', StateLossHeatSource(('q_magnetic',), surface_losses=True))
 
 
+def _transient_loss_source(ctx, coupling_spec):
+    """TransientLossHeatSource that also watches the temperature of superconductors whose law ignores it."""
+    from ..physics.magnetic.definition_superconductor import TemperatureWatch
+    return TransientLossHeatSource(TemperatureWatch(ctx, coupling_spec.source, coupling_spec.target))
+
+
 def _create_transient_loss(ctx, coupling_spec, values, every):
-    return _term(ctx, coupling_spec, every, 'q_eddy', TransientLossHeatSource())
+    return _term(ctx, coupling_spec, every, 'q_eddy', _transient_loss_source(ctx, coupling_spec))
 
 
 def _create_h_loss(ctx, coupling_spec, values, every):
     """The window-averaged E . J loss of an H-formulation type (its take_loss_power port; q_loss gives the shape)."""
-    return _term(ctx, coupling_spec, every, 'q_loss', TransientLossHeatSource())
+    return _term(ctx, coupling_spec, every, 'q_loss', _transient_loss_source(ctx, coupling_spec))
 
 
 def _create_h_ac_loss(ctx, coupling_spec, values, every):
@@ -263,8 +269,9 @@ _H_WINDOW_TEXT = (
     'per cycle) or the stretch of interest. Each transfer restarts the window: one such coupling per magnetic physics '
     '(validation error). No step since the last transfer: the heat keeps its last source. Two-way: a sigma_dc (or '
     'mu_dc) expression of heat_T is re-read when the temperature changes, and each change rebuilds the H operators and '
-    "refactorises (not priced by the run-time estimate); a superconductor's critical_current_density and power_index "
-    'are feature values and do not follow the temperature.')
+    "refactorises (not priced by the run-time estimate). A superconductor quenches when its critical_current_density "
+    '(or its table temperature) is an expression of heat_T and it has a normal_resistivity; with a law that ignores '
+    'the temperature it stays superconducting however hot it gets (a warning says so at a rise of 1 K).')
 
 MAGNETIC_H_TRANSIENT_HEAT_LOSS = CouplingType(
     H_LOSS_NAME, 'Conductor and superconductor loss (magnetic fields H formulation -> heat)', MAGNETIC_H_TYPE_NAME,
