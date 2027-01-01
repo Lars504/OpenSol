@@ -26,8 +26,20 @@ unstable motions at every point. Knows no element, mesh or physics. Host numpy."
 # Steps: Ds grows or shrinks with sqrt(DESIRED_ITERATIONS / iterations used), at most to twice and at least to half, and
 # keeps the predicted change of lambda below largest_load_step. A step is repeated with half the arc when the Newton
 # iteration fails, lambda moved by more than LOAD_OVERSHOOT times that, the path direction turned by more than
-# acos(MIN_COSINE), or the chord goes the other way than both end slopes (two limit points skipped). Not guarded: a jump
-# to another branch within one step that passes all these tests (then: a smaller largest_load_step).
+# acos(MIN_COSINE), or the chord goes the other way than both end slopes (two limit points skipped).
+# Jumps to a neighbouring branch: the curve from one point to the next has its chord over its length as the mean of its
+# unit tangents. Where it turns steadily from t0 to t1, that mean lies within |t1 - t0| / 2 of (t0 + t1) / 2; a step
+# that lands on another branch at the distance d adds d / Ds to it. So a step whose |Du / Ds - (t0 + t1) / 2| exceeds
+# that by CHORD_SLACK is repeated with half the arc. And a step in which the number of unstable motions changes without
+# a limit point to explain it is repeated until its arc is BRANCH_SHARE of the one at which that was first seen: a
+# neighbouring branch (a small imperfection away) is then told from the path itself, and a change that stays is
+# reported as a crossed branch point. Not guarded: a branch closer than about CHORD_SLACK Ds on which the count is the
+# expected one (equal parts in series whose limit loads differ by next to nothing); closer than that times BRANCH_SHARE
+# where the count tells. Then: a smaller largest_load_step.
+# Return to an earlier point: where a step passes close to an earlier point k (load factor, then distance of the
+# states, then the cubic between both ends), the equilibrium as far along the step as k is solved; if it is k, the path
+# ends there. A path on one smooth curve can only come back to its start, in the same direction (a closed curve of
+# equilibria); any other return tells of a jump or a crossed branch point before it.
 # Not here: branch switching. An unsymmetric K (moments with a fixed axis on finite rotations) works; `negative` is then
 # the problem's to define.
 import math
@@ -44,12 +56,20 @@ LIMIT_SOLVES = 4            # equilibria solved per limit point at most
 ROUND_OFF = 1e-13           # residual / largest force that counts as zero
 UPDATE_FLOOR = 1e-9         # Newton update / arc length that counts as converged (the error left is of its square)
 STALLED_ITERATIONS = 5      # iterations without a smaller residual before a step counts as failed
+CHORD_SLACK = 0.02          # of a step's chord from the mean of its end tangents / its arc, beyond their turning
+BRANCH_SHARE = 1.0 / 16.0   # arc / the one at which an unexplained change of the unstable motions was first seen
+NEAR_RETURN = 0.1           # distance of an earlier point from the cubic of a step / its arc that is looked into
+SAME_STATE = 1e-3           # distance of two states / arc of the step that makes them one
 LIMIT_KIND, LANDED_KIND = 'limit point', 'end of the load range'
 
 
 class StepFailed(Exception):
     """The Newton iteration found no equilibrium; raised by a PathProblem too (a singular tangent, an element turned
     inside out): the step is repeated with half the arc length."""
+
+
+class _BranchDoubt(StepFailed):
+    """The number of unstable motions changes within a step that is still too long to tell why."""
 
 
 class PathProblem:
@@ -80,6 +100,10 @@ class PathProblem:
         object as the state: the continuation only passes it on. The arc then measures the sum of the updates, which
         affects the step size, not the equilibrium."""
         return state + increment
+
+    def difference(self, state, other) -> np.ndarray:
+        """(n,) displacement from a state to another one close to it (arrays: other - state)."""
+        return other - state
 
 
 @dataclass(frozen=True)
@@ -143,6 +167,7 @@ class EquilibriumPath:
     warnings: list
     n_cuts: int
     n_iterations: int       # Newton iterations, those of failed steps included
+    returned_to: int | None = None   # index of the earlier point at which the path ended, None otherwise
 
 
 def _hermite(low, high, s) -> float:
@@ -150,6 +175,13 @@ def _hermite(low, high, s) -> float:
     length = high.arc - low.arc
     return ((1.0 + 2.0 * s) * (1.0 - s) ** 2 * low.load_factor + s * (1.0 - s) ** 2 * length * low.slope
             + s * s * (3.0 - 2.0 * s) * high.load_factor - s * s * (1.0 - s) * length * high.slope)
+
+
+def _explained(last, new) -> bool:
+    """Whether the numbers of unstable motions of two neighbouring points fit the limit point between them, or none."""
+    if last.negative is None or new.negative is None:
+        return True
+    return abs(new.negative - last.negative) == int(last.slope * new.slope < 0.0)
 
 
 def _between(low, high, spans, s) -> np.ndarray:
@@ -178,6 +210,8 @@ class _Continuation:
         self.weight = np.asarray(problem.weight, dtype=np.float64)
         self.points, self.limits, self.warnings = [], [], []
         self.n_cuts = self.n_iterations = 0
+        self.returned_to = None
+        self._doubt = None   # arc length at which an unexplained change of the unstable motions was first seen
 
     def _dot(self, a, b) -> float:
         return float(np.dot(self.weight * a, b))
@@ -261,7 +295,69 @@ class _Continuation:
             raise StepFailed('the path turns sharply')
         if change * last.slope < 0.0 and change * new.slope < 0.0:
             raise StepFailed('two limit points within one step')
+        turning = new.direction - last.direction
+        off = increment / radius - last.direction - 0.5 * turning
+        if math.sqrt(self._dot(off, off)) > 0.5 * math.sqrt(self._dot(turning, turning)) + CHORD_SLACK:
+            raise StepFailed('the step lands beside the path, on a neighbouring branch')
+        if not _explained(last, new):
+            if self._doubt is None:
+                self._doubt, self._doubt_end = radius, last.arc + radius
+            if radius > BRANCH_SHARE * self._doubt:
+                raise _BranchDoubt('the number of unstable motions changes without a limit point')
         return new, increment
+
+    def _return(self, last, new, increment):
+        """(index of the earlier point that the step last -> new passes, the PathPoint solved there, its displacement
+        from `last`), or None."""
+        count, arc = len(self.points) - 1, new.arc - last.arc   # earlier points: those before `last`
+        ends = [last.load_factor, new.load_factor]
+        if last.slope * new.slope < 0.0:
+            ends.append(_hermite(last, new, _extremum(last, new)))
+        loads = np.fromiter((point.load_factor for point in self.points[:count]), np.float64, count)
+        margin = NEAR_RETURN * (max(ends) - min(ends)) + LIMIT_TOLERANCE * self._load_scale(new.load_factor)
+        found = []
+        for index in np.flatnonzero((loads >= min(ends) - margin) & (loads <= max(ends) + margin)).tolist():
+            offset = self.problem.difference(last.state, self.points[index].state)
+            distance, left = math.sqrt(self._dot(offset, offset)), increment - offset
+            if distance > (1.0 + SAME_STATE) * arc or self._dot(left, left) > ((1.0 + NEAR_RETURN) * arc) ** 2:
+                continue
+            guess = _between(last, new, (np.zeros_like(increment), increment), min(distance / arc, 1.0))
+            off = guess - offset
+            if self._dot(off, off) <= (NEAR_RETURN * arc) ** 2:
+                found.append((distance, index, offset, guess))
+        for distance, index, offset, guess in sorted(found, key=lambda entry: entry[:2]):
+            if distance <= SAME_STATE * arc:   # `last` itself, which the step before came short of
+                continue
+            try:
+                point, span = self._point(last, self._newton(last.state, guess, float(loads[index]), distance),
+                                          radius=distance)
+            except StepFailed:
+                continue
+            off = span - offset
+            if self._dot(off, off) <= (SAME_STATE * arc) ** 2:
+                return index, point, span
+        return None
+
+    def _note_return(self, index, point):
+        """End the path at the earlier point `index`, which `point` is again."""
+        earlier = self.points[index]
+        onward = self.problem.difference(earlier.state, self.points[index + 1].state)
+        same = self._dot(onward, point.direction) > 0.0
+        self.returned_to = index
+        where = f'point {index + 1} (load factor {earlier.load_factor:.6g})'
+        if same and index == 0:
+            text = ': the path is a closed curve of equilibria, which never reaches the end of the load range'
+        elif same:
+            text = (' and would go round a closed loop from there. One curve of equilibria can only come back to its '
+                    'start, so the path has changed to another branch, at a branch point or in a step between two '
+                    'branches that lie close together')
+        else:
+            text = (' in the opposite direction and would run back from there. It has passed from one branch of '
+                    'equilibria to another before, at a branch point or in a step between two branches that lie close '
+                    'together')
+        self.warnings.append(f'the path returned to {where}{text}' + ('' if same and index == 0 else (
+            '. Reduce the largest load step, or make nearly equal parts differ a little more')))
+        return f'the path returned to {where}'
 
     def _limit(self, last, new, increment) -> tuple:
         """(limiting lambda, the PathPoint solved there or None) between two points of slopes of unlike sign."""
@@ -322,11 +418,9 @@ class _Continuation:
 
     def _note_branch(self, last, new):
         """Warn of a change in the number of unstable motions that a limit point between does not explain."""
-        if last.negative is None or new.negative is None:
+        if _explained(last, new):
             return
         turned = last.slope * new.slope < 0.0
-        if abs(new.negative - last.negative) == int(turned):
-            return
         self.warnings.append(
             f'a branch (bifurcation) point lies between the load factors {last.load_factor:.6g} and '
             f'{new.load_factor:.6g}: {last.negative} -> {new.negative} unstable motion(s)'
@@ -354,6 +448,10 @@ class _Continuation:
             radius = min(radius, options.largest_load_step / abs(last.slope))
             try:
                 new, increment = self._step(last, radius)
+            except _BranchDoubt:   # not counted among the halvings: a few at most (BRANCH_SHARE)
+                self.n_cuts += 1
+                radius *= 0.5
+                continue
             except StepFailed as exc:
                 self.n_cuts += 1
                 cuts += 1
@@ -361,12 +459,20 @@ class _Continuation:
                 if cuts > options.max_cuts:
                     ended, complete = f'no further point after {options.max_cuts} halvings of the step ({exc})', False
                 continue
-            radius *= min(max(math.sqrt(DESIRED_ITERATIONS / max(new.iterations, 1)), 0.5), LARGEST_GROWTH)
             cuts = 0
+            if self._doubt is not None and (not _explained(last, new) or new.arc > self._doubt_end):
+                self._doubt = None
+            if self._doubt is None:
+                radius *= min(max(math.sqrt(DESIRED_ITERATIONS / max(new.iterations, 1)), 0.5), LARGEST_GROWTH)
+            earlier = self._return(last, new, increment)
+            if earlier is not None:
+                index, new, increment = earlier
             crossed, new = self._pass(last, new, increment)
             self._note_branch(last, new)
             self._keep(new)
-            if crossed:
+            if earlier is not None:
+                ended = self._note_return(index, new)
+            elif crossed:
                 ended = f'load factor {new.load_factor:.6g} reached'
             elif self.stop is not None:
                 ended = self.stop(new) or ''
@@ -378,7 +484,7 @@ class _Continuation:
                 raise ValueError(f'load path: {text}')
             self.warnings.append(text)
         return EquilibriumPath(self.points, self.limits, ended, complete, self.warnings, self.n_cuts,
-                               self.n_iterations)
+                               self.n_iterations, self.returned_to)
 
     def _pass(self, last, new, increment) -> tuple:
         """(whether the load range ends within this step, the step's last point): a limit point between is kept, and a

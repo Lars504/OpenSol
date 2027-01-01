@@ -37,8 +37,24 @@ def _shell_spec(title, size, cells, thickness, features, study, settings=None, p
 # E A (H / L)^3 at H - w = +- H / sqrt 3, and d = w + P / k turns back (snap-back) for k < E A H^2 / L^3, the largest
 # downward slope of P. The sideways stiffness 2 (E A / L^3) (b^2 + ((H - w)^2 - H^2) / 2) reaches zero before the limit
 # point when H^2 > 3 b^2: there the path crosses a branch point. Unknowns (v, w, d), E A = L^3, so lambda has that unit.
-class _TwoBar:
-    """arc_length.PathProblem of the truss (its methods; the class itself needs no base)."""
+class _DensePath:
+    """Methods of arc_length.PathProblem on plain vectors (the class itself needs no base)."""
+
+    @staticmethod
+    def measure(force):
+        return float(np.linalg.norm(force))
+
+    @staticmethod
+    def advance(state, increment):
+        return state + increment
+
+    @staticmethod
+    def difference(state, other):
+        return other - state
+
+
+class _TwoBar(_DensePath):
+    """The truss."""
     weight = np.array([1.0, 1.0, 1.0])
 
     def __init__(self, half_span, height, spring, dead=0.0):
@@ -66,13 +82,36 @@ class _TwoBar:
         tangent[1:, 1:] += self.spring * np.array([[1.0, -1.0], [-1.0, 1.0]])
         return _DenseFactor(tangent)
 
-    @staticmethod
-    def measure(force):
-        return float(np.linalg.norm(force))
 
-    @staticmethod
-    def advance(state, increment):
-        return state + increment
+class _Series(_DensePath):
+    """Parts in series under one force lambda = a_i (u^3 - 4.5 u^2 + 6 u) of the travel u of each: the part i has its
+    limit points at u = 1 (2.5 a_i) and u = 2 (2 a_i). With rising a_i the one path from the unloaded state passes them
+    part by part, 2.5 a_1, 2 a_1, 2.5 a_2, ...; nearly equal parts have closed curves of equilibria close beside it."""
+
+    def __init__(self, strengths):
+        self.strengths = np.asarray(strengths)
+        self.weight = np.full(self.strengths.size, 1.0 / self.strengths.size)
+        self.state = None
+
+    def equilibrium(self, u, load_factor):
+        self.state = u
+        internal = self.strengths * ((u - 4.5) * u + 6.0) * u
+        return load_factor - internal, np.ones_like(u), float(np.abs(internal).max())
+
+    def factorize(self):
+        return _DenseFactor(np.diag(self.strengths * ((3.0 * self.state - 9.0) * self.state + 6.0)))
+
+
+class _Ring(_DensePath):
+    """A closed curve of equilibria: the unit circle u_0^2 + u_1^2 = 1, lambda = u_1."""
+    weight = np.ones(2)
+
+    def equilibrium(self, u, load_factor):
+        self.state = u
+        return np.array([1.0 - u @ u, load_factor - u[1]]), np.array([0.0, 1.0]), 1.0
+
+    def factorize(self):
+        return _DenseFactor(np.array([[2.0 * self.state[0], 2.0 * self.state[1]], [0.0, 1.0]]))
 
 
 class _DenseFactor:
@@ -133,6 +172,20 @@ def _check_two_bar(results_by_name):
     checks.add('branch point bracketed', path.points[first - 1].load_factor < branch < path.points[first].load_factor,
                (path.points[first - 1].load_factor, branch, path.points[first].load_factor))
     checks.add('branch points reported', sum('branch' in text for text in path.warnings) == 2, len(path.warnings))
+    strengths = (1.0, 1.001, 1.002)
+    path = follow_path(_Series(strengths), np.zeros(3),
+                       PathOptions(load_max=4.0, load_min=-1.0, first_load_step=0.05, largest_load_step=0.2,
+                                   max_points=300, tolerance=1e-10))
+    found, expected = [limit.load_factor for limit in path.limits], [c * a for a in strengths for c in (2.5, 2.0)]
+    checks.add('nearly equal parts: the limit points of its own branch',
+               len(found) == 6 and np.allclose(found, expected, rtol=2.0 * LIMIT_TOLERANCE, atol=0.0), found)
+    checks.add('nearly equal parts: to the end', path.points[-1].load_factor == 4.0 and not path.warnings, path.ended)
+    path = follow_path(_Ring(), np.array([1.0, 0.0]),
+                       PathOptions(load_max=2.0, load_min=-2.0, first_load_step=0.1, largest_load_step=0.2,
+                                   max_points=200, tolerance=1e-12))
+    checks.add('closed curve: ends at its start', path.returned_to == 0 and len(path.limits) == 2, path.ended)
+    checks.add_error('closed curve: the same state', float(np.abs(path.points[-1].state - (1.0, 0.0)).max()),
+                     _CORE_TOLERANCE)
     return checks.result()
 
 
@@ -471,7 +524,8 @@ LOAD_PATH_CASES = (
         description=('The arc-length core alone on three unknowns: limit loads +- 2 / (3 sqrt 3) E A (H / L)^3, points '
                      f'on the closed-form curve ({_CORE_TOLERANCE:g}), snap-back behind a soft spring only, a dead '
                      'load, one unstable motion between the limit points, and a reported branch point of a narrow '
-                     'truss. error = number of failed sub-checks, tolerance 0.'),
+                     'truss; three parts in series whose strengths differ by 0.1 % snap one after the other, and a '
+                     'closed curve of equilibria ends at its start. error = number of failed sub-checks, tolerance 0.'),
         specs=no_runs, check=_check_two_bar),
     SelfTestCase(
         name='load_path_truss',

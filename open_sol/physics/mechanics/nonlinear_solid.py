@@ -37,7 +37,7 @@ reactions)."""
 # motion is resolved. After a shock the smallest elements ring in modes with omega dt >> 1, whose a0 = -omega^2 u is
 # not resolved: dt^2 / 2 a0 is then many times their size and turns them inside out, at every halving until dt < 1 /
 # omega. Newton from u0 finds the same step without trouble, so the prediction is dropped where its residual is above
-# that at u0 (or has none).
+# that at u0 (or has none, or the contact search at it finds surfaces thrown across each other).
 # beta_K K0 is a damping of the undeformed shape: it brakes bodies that turn far, measured by turning_loss.py.
 # Reactions: the end-of-step residual at the held dofs (inertia and damping included).
 # Contacts follow the protocol of contact.py: rounds of Newton solves (Uzawa updates, frozen friction bounds) run while
@@ -91,7 +91,7 @@ from .material_points import ROTATION_LIMIT, MaterialGroup, MaterialPoints, Temp
 from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
 from .final_temperature import FinalTemperature
 from .materials import EXPANSION_ARRAYS, STIFFNESS_TENSOR_ARRAYS
-from .contact import CONTACT_TOLERANCE, ContactSearchStale, RigidPlaneContact
+from .contact import CONTACT_TOLERANCE, ContactCrowded, ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
 from .continued_solid import ContinuedSolid, SnapAhead
 from .nonlinear_state import INITIAL_STATES, INITIAL_VALUES, STATIC_EQUILIBRIUM, NonlinearState
@@ -784,12 +784,19 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
                 'it to 0 and damp the vibrations with time_integration generalized_alpha (rho_infinity below 1); '
                 'rayleigh_alpha is no remedy, it brakes every motion']
 
-    def _refresh_contacts(self, predicted) -> None:
+    def _refresh_contacts(self, predicted, failure=_NotConverged) -> None:
         """Contact candidate search at the start of an increment (predicted displacement); a changed candidate set
-        rebuilds the tangent pattern and the constant matrices on it (elastic stiffness; dynamics: mass, damping)."""
+        rebuilds the tangent pattern and the constant matrices on it (elastic stiffness; dynamics: mass, damping). Too
+        many candidates at the predicted state alone: the increment fails (`failure`)."""
         changed = False
-        for contact in self.contacts:
-            changed = contact.refresh_candidates(predicted) or changed
+        try:
+            for contact in self.contacts:
+                changed = contact.refresh_candidates(predicted) or changed
+        except ContactCrowded:
+            for contact in self.contacts:   # the last converged state; raises where that is crowded too
+                contact.refresh_candidates(self._u)
+            self._contacts_rebound()
+            raise failure('the predicted displacement throws contact surfaces across each other') from None
         if changed:
             self._assembler.set_extra_groups(self._contact_groups())
             self._elastic_stiffness()
@@ -967,6 +974,7 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
             self._refresh_contacts(self._with_held(self._u))
             self._initial_state(start)
             self._tell_sudden_start(start, end)
+            self._tell_velocity_jump()
         self._set_held(end)
         dt = end - start
         try:
@@ -980,7 +988,7 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         dt = end - start
         alpha_m, alpha_f, gamma, beta = self._alpha_m, self._alpha_f, self._gamma, self._beta
         u0, v0, a0 = self._u, self._v, self._a
-        self._refresh_contacts(guess)   # before the pattern data below
+        self._refresh_contacts(guess, _PoorStart if predicted else _NotConverged)   # before the pattern data below
         mass_data, mass = self._mass
         damping_data, damping = self._damping if self._damping is not None else (None, None)
         committed = alpha_f * (self._internal0 - self._contact0 - self._external0)
