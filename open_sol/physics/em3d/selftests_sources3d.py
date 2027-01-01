@@ -76,7 +76,7 @@ _WG_DURATION = 55e-15                 # s: pulse 2 t0 ~32 fs plus the group dela
 _WG_TOLERANCE = 0.02
 
 # ---- dipole far field and flux box (one run: the far field shares the flux box's DFT box) ----
-_FF_MOMENT = 1e-12                    # A m (= selftests._MOMENT, dipole_vacuum_spec)
+_FF_MOMENT = 1e-12                    # A m (= selftests._MOMENT, dipole_selftest_spec)
 _FF_ANGLES = 36
 _FF_MIN_PATTERN = 0.25                # compare only where cos^2(angle) >= this (away from the nulls along z)
 _HALF_STORAGE_VARIANT = 'half_storage'
