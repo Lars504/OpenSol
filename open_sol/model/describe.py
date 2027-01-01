@@ -54,6 +54,7 @@ _LISTED_TEXT_CHARS = 400       # a description or help text longer than this is 
 _LISTED_SENTENCE_CHARS = 250   # and a sentence longer than this as its parts between semicolons (_listed_text)
 ABBREVIATIONS = ('al cf eq incl resp vs Ref Acoust Am Appl Chem Compos Conf Electron Eng Int J Lett Mater Nat Opt Phys '
                  'Pol Proc Rep Rev Sci Ser Soc Struct Syst Technol Vac Vib').split()   # their dot ends no sentence
+_REPEATED_HELP_MIN_CHARS = 60   # a param help this long is printed once per list
 _SHARED_TEXT_MIN_CHARS = 150   # full reference: a physics / coupling / study text this long seen twice is shared
 _PARAM_LEGEND = (   # spec notes 'Param lines'; every topic view with param lines starts with _LEGEND_LINE
     'Param lines read "- `name` [unit] (facts) - Label", the help indented below ([1] = dimensionless). '
@@ -62,7 +63,7 @@ _PARAM_LEGEND = (   # spec notes 'Param lines'; every topic view with param line
     'expression may use beyond parameters (expressions: Names available where); visible when ... = used and '
     'checked only then; writes = the material arrays set. Material properties may use x, y and physics fields and '
     'write the array of their own name unless marked "no x, y", "no fields" or "writes ...". Consecutive params '
-    'differing only in name and label share one line.')
+    'differing only in name and label share one line; "Help: as `x`" = the help text printed at x above.')
 _LEGEND_LINE = ('Param lines: `name` [unit] (kind unless float; default or required; range; marks) - Label. Marks: '
                 'describe spec.param_lines.')
 _PARAM_SECTIONS = ('geometry', 'materials', 'mesh', 'solvers', 'shared_features', 'physics_types', 'coupling_types',
@@ -163,8 +164,8 @@ _SPEC_FIELD_HELP = {
         'force of one period, torque NaN), physics that disagree on a mirror plane or azimuthal order, a measured '
         'curve beyond the model curve it is fitted to, an applied field of the H formulation that no face or periodic '
         'cut can carry as drawn. error stops at the check, the build or the read; warning runs the model and reports, '
-        "once per build in the log and summary()['warnings'], what is computed instead and what may be wrong with the "
-        'result. '
+        "once per run (of a sweep too) in the log and summary()['warnings'], what is computed instead and what may be "
+        'wrong with the result. '
         "A param listed with 'refused unless ... with model_check' has such a soft range inside its limits. "
         'Everything else validation refuses, such as a missing reference or a value beyond its limits, stays an '
         'error.'),
@@ -207,7 +208,8 @@ _SPEC_FIELD_HELP = {
     'ModelSpec.study': 'What to compute (StudySpec): study type, its settings, stored fields and an optional sweep.',
     'ModelSpec.derived_values': 'Scalars evaluated at the end of the run (DerivedValueSpec), reported in '
                                 'summary.json derived (with derived_reference / derived_error when they have a '
-                                'reference).',
+                                'reference); those without a source also at every output time or wavelength, as '
+                                'curves in summary.json derived_series.',
     'ModelSpec.analytic_curves': 'Analytic curves (AnalyticCurveSpec) the GUI draws dashed over a simulated curve '
                                  '(a feature result, the sweep plot or a line profile); figures=True draws them '
                                  'into the feature result figures and adds figures/curve_<name>.png per line curve '
@@ -314,7 +316,8 @@ _SPEC_FIELD_HELP = {
                                'overriding the library values (see materials).',
     'MaterialSpec.dispersion': 'EM dispersion poles [{"model": "drude" | "lorentz" | "nk_fit", ...}], plus at most '
                                'one {"model": "crystal", ...} entry (elastic / piezoelectric crystal data, not a '
-                               'pole); null, [] and a list: see materials.',
+                               'pole); a drude / lorentz pole with "axis": "x" | "y" | "z" acts on that permittivity '
+                               'entry alone; null, [] and a list: see materials.',
     'MaterialSpec.selection': 'Domain entities the material covers (all = a background material, PML included: see '
                               'materials); an empty list assigns it nowhere (warning).',
     'PhysicsSpec.name': 'Instance name (identifier) used in field names <name>_<field>, stored fields '
@@ -385,7 +388,7 @@ _SPEC_FIELD_HELP = {
                            'the whole face plane (the plane an element face). [] = none.',
     'MeshFaceSizeSpec.entity': "Outer face ('x_lo' ... 'z_hi') or a domain object (its bounding-box faces, clipped to "
                                'the window).',
-    'MeshFaceSizeSpec.size': 'Element size in m at the face (> 0); applies only below dx, floored at h_min.',
+    'MeshFaceSizeSpec.size': 'Element size in m at the face (> 0; not below a set h_min); applies only below dx.',
     'MeshFaceSizeSpec.face': "Objects: one bounding-box face ('x_lo' ... 'z_hi'), '' = all six; outer faces: ''.",
     'MeshFaceSizeSpec.distance': 'Half-thickness in m (>= 0) of the band held at size; beyond it the size grows by '
                                  'max_ratio up to dx.',
@@ -624,7 +627,10 @@ _SPEC_FIELD_HELP = {
                                    'outputs and t (no fields, x, y, z or selection), e.g. c_eff = "sqrt(N_int / '
                                    'rho_int)". With a source: an expression of the result sample names and '
                                    'parameters per sample, e.g. "power" or "1 - fraction_positive" (see Derived '
-                                   'values). All may use the derived values listed before this one (evaluated in '
+                                   'values). A weighted average: T*w(x, y) and w(x, y), e.g. '
+                                   'exp(-(x**2 + y**2)/w0**2), each with operation integral, then their ratio with '
+                                   'operation expression; also at every output time (derived_series). '
+                                   'All may use the derived values listed before this one (evaluated in '
                                    'float64 in list order; NaN when they failed). Examples: stored electric energy '
                                    'W_E = integral of eps0_const*em_eps_r*em_e_intensity/4 (J/m in 2D); V = '
                                    'mode_volume of em_eps_r*em_e_intensity; Purcell F = 3/(4*pi**2)*(lam/n)**3*Q/V '
@@ -1023,12 +1029,18 @@ _MATERIAL_NOTES = (
     'eps_yy, em_modes all three.',
     'Library optical values (eps_r, sigma_e) are for 1.55 um; without dispersion poles the index is the same at '
     'every wavelength, so group index, ring free spectral range and broadband spectra miss the material dispersion: '
-    'use the library entries silicon_dispersive, silica_dispersive and silicon_nitride_dispersive (lossless poles) '
-    'or an nk_fit entry for them. Thermal data use the model property names (cp = specific heat). sigma_dc / eps_dc '
+    'use a library entry *_dispersive (lossless poles: silicon, silica, silicon nitride and, with both indices of the '
+    'crystal, lithium_niobate_x_cut / _z_cut / _z_cut_cross_section, lithium_tantalate_x_cut / _z_cut, '
+    'aluminum_nitride_z_cut, kdp_z_cut, zinc_germanium_phosphide_z_cut, gallium_selenide_z_cut) or an nk_fit entry. A run at the pump and harmonic of a frequency conversion needs them '
+    'too; validation warns where a one-wavelength library index is more than 0.3 % off at the wavelength of a run. Thermal data use the model property names (cp = specific heat). sigma_dc / eps_dc '
     'are static values for electric_currents / electrostatics, distinct from the optical sigma_e / eps_r.',
     'Dispersion poles are dicts {"model": "drude" | "lorentz", ...} with the params below (EM only); for a Drude '
     'material that sets no permittivity property for an array (eps_r or that component) the first Drude eps_inf is '
-    'the background permittivity of that array.',
+    'the background permittivity of that array. A Sellmeier formula n^2 = A + sum B lambda^2 / (lambda^2 - C) [um] is '
+    'eps_r = A and one {"model": "lorentz", "delta_eps": B, "omega_0": 1.8836516e15 / sqrt(C) in rad/s, "gamma": 0} '
+    'per term. A birefringent crystal takes one set per axis ("axis": "x" | "y" | "z", model axes), e.g. n_e of x-cut '
+    'lithium niobate: {"model": "lorentz", "delta_eps": 2.9804, "omega_0": 1.3165e16, "gamma": 0, "axis": "x"} and its '
+    'further terms.',
     'An {"model": "nk_fit", ...} entry (one per material; library materials with tabulated n, k only: their '
     'description names the data set) is replaced by eps_inf (>= 1) + an optional Drude pole + Lorentz poles fitted '
     'to the table over [wavelength_start, wavelength_stop] (passive: all pole values >= 0); the library optical '
@@ -1417,7 +1429,8 @@ _RESULTS_NOTES = (
         'values with a reference; a failed value keeps its reference), results [{"physics.feature": digest} per '
         'sweep value], failed [{index, value, message, memory_shortage} per value whose build or run failed], '
         'converged [true | false '
-        '| null per sweep value: fixed_point.converged, null for a failed value or no fixed point], curve_error '
+        '| null per sweep value: fixed_point.converged and nonlinear_solve converged, null for a failed value or '
+        'without such an iteration], curve_error '
         '{name: [curve_error record per sweep value]} of the analytic curves on a feature result, derived_series '
         '[derived_series record or null per sweep value], builds (model builds of the sweep: 1 with '
         'SweepSpec.reuse_build, else one per value), with SweepSpec.keep_fields also snapshot_times [[s] per '
@@ -1461,7 +1474,8 @@ _RESULTS_NOTES = (
         'tolerance, max_basis, exact_solves, reduced_solves, rejected_tries, restarts, deflated, basis_size, '
         'worst_accepted_residual, acceptance}} (frequency_domain with sweep_method reduced); n_channels (channel snapshots), nonlinear_solve {physics: {mode, order, '
         'channel_solves, sweeps, converged, residual, tolerance, residual_history, continuation_steps, method, '
-        'gmres_iterations, backtracks, power_sweep (with a power_sweep feature)}} and feedback (solution-feedback record or absent) (nonlinear_frequency_domain).',
+        'gmres_iterations, backtracks, stop_reason, power_sweep (with a power_sweep feature)}} and feedback '
+        '(solution-feedback record or absent) (nonlinear_frequency_domain).',
         'convergence (StudySpec.adaptation; also convergence.json, Results.convergence()) {target, method, tolerance, '
         'max_levels, growth, max_cells, anisotropic, meshes [refined], levels [{level, cells {mesh: cells incl. '
         'padding}, window_cells {mesh: n}, n_cells, refined_cells (window cells of the refined meshes), value (target), '
@@ -1810,7 +1824,11 @@ _RESULTS_NOTES = (
         'physics: active_triangles/<mask> (bool (k,), or one True for all), <mask> = metadata '
         'fields[key].active_triangles (null or missing: not known), is True where the field is '
         '(Results.field(key).active_triangles). At a material outline a node value is the '
-        'mean of both sides where the field jumps; values keeps the sides apart.',
+        'mean of both sides where the field jumps; values keeps the sides apart. Per element of the window that holds '
+        'the field: field/<physics>.<component>/element_values (float32 (m,), its mean there; (1,) where all are '
+        'equal) at elements/<set>/centroids (float64 (m, 2) m) with elements/<set>/areas (m^2), <set> = metadata '
+        'fields[key].elements (null or missing: no triangle mesh, or an older save); shorter: '
+        'Results.field(key).elements. Snapshots alike.',
         'result/<physics>.<feature>/<key> for every numeric array value of >= 1 dimension, and '
         'result/<physics>.<feature>/<key>/<name> for every such array inside a dict value (one level, e.g. the xy '
         'series/<name>; loading rebuilds the dict, whose other entries stay in the metadata); a dft_fields result '
@@ -1829,7 +1847,8 @@ _RESULTS_NOTES = (
         "metadata: 0-d unicode JSON string (json.loads(str(npz['metadata']))) {format (open_sol.results), version "
         '(2; 1 in older files, which hold images of polar / spherical fields), fields {key: '
         '{physics, component, info {name, label, unit, signed, cmap, primary}, time, time_label, '
-        'plane, mesh, triangulation, active_triangles, shapes, mapped {grid, max_pixels, display (reduction mode)}}}, '
+        'plane, mesh, triangulation, active_triangles, elements, shapes, mapped {grid, max_pixels, display (reduction '
+        'mode)}}}, '
         'mapped_grids {<grid>: the domain (kind, size_x, size_y, radius_min, angle_min, angle_wrap, line)}, '
         'results {key: non-array entries (table rows included)}, sweep_results [...], '
         'sector_results [...], sector_combined_results {key: ...} (arrays under sector_combined/<key>/), '
@@ -2175,7 +2194,11 @@ _RESULTS_NOTES = (
         "('x', 'z') / ('x', 'y')), live only; default and saved fields the mid-height z cut; "
         'samples=N (tetrahedra, live only): N points along the longest window side instead of 96. Triangle meshes, '
         'native '
-        'or not: values is an image over the window (NaN outside the mesh); the numbers on the mesh, live and saved: '
+        'or not: values is an image over the window (NaN outside the mesh). The numbers per element, live and saved, '
+        'are .elements: values (m,), centroids (m, 2) m, areas (m,) m^2 of the elements that hold the field, '
+        'integrate(w) and mean(w) with a weight w(x, y), e.g. field.elements.mean(lambda x, y: '
+        'np.exp(-(x**2 + y**2) / w0**2)); the same at every output time is a derived value with that weight '
+        '(describe derived_values). At the nodes: '
         "nodes, triangles, node_values = Results.load(DIR).field('heat.T').triangulation ((n, 2) m, (k, 3), (n,); None "
         "for a field constant per element); integrate only the triangles of .active_triangles (bool (k,): False in walls "
         "and holes of the physics, None not known). Polar / spherical domains: a containing-cell image over the "
@@ -2285,7 +2308,8 @@ _RESULTS_NOTES = (
         'cells (x_centers / '
         'y_centers set, graded meshes included) up to 250,000 window cells, else the cell under each pixel centre '
         'of a uniform grid over extent (x_centers None, native_shape set, reduction mode "nearest"; its display '
-        'image, the peak per pixel, in FieldData.display: see Snapshots); 3D: plane None = the mid-height z cut, '
+        'image, the peak per pixel, in FieldData.display: see Snapshots); triangle meshes: an image, the numbers in '
+        '.elements and .triangulation as in Results.field; 3D: plane None = the mid-height z cut, '
         '(axis, position '
         "[m]) = the StudySpec.stored_cuts plane on that axis nearest position, an int = that stored cut; "
         "native=True: the (r, angle) cells of a polar / spherical domain as in Results.field, up to 1,000,000 cells "
@@ -3075,7 +3099,8 @@ def _mesh_section(physics_types):
          'Mesh kind triangles (2D Cartesian models): free triangles following curved boundaries, for the types '
          f"that declare them ({', '.join(on_triangles) or 'none registered'}; some only in one study, validation "
          'names the limits). dx = maximum element size, max_ratio = growth rate (null: 1.3), refinements = '
-         'maximum sizes in / along / at their objects, h_min (null: dx / 100), curvature_factor along circle '
+         'maximum sizes in / along / at their objects, h_min (null: dx / 100, lower with a '
+         'finer refinement or size point), curvature_factor along circle '
          'and ellipse edges; auto: the wavelength rule with points_per_wavelength (null: 5), else the '
          'physics-controlled rule; the absorbing ring has pml_layers structured layers.'),
         ((TETRAHEDRON_MESH,),
@@ -3090,8 +3115,9 @@ def _mesh_section(physics_types):
          'selections, fields of physics on other meshes).'),
         ((TENSOR_MESH,),
          'No physics boundary configuration -> no PML. EM CPML cells (pml_cells per cpml face; dx wide on a '
-         'uniform grid, on a graded one growing by max_ratio from the window edge cell up to the base size) are '
-         'added outside the domain, so the physical domain keeps its size and the grid grows.'),
+         'uniform grid, on a graded one growing by max_ratio from the window edge cell up to the base size, never '
+         'below the edge cell) are added outside the domain, so the physical domain keeps its size and the grid '
+         'grows.'),
         (MESH_KINDS,
          'Several physics may define the boundary configuration when they agree (equal face types, CPML and Bloch '
          'settings), else a validation error.'),
@@ -3828,10 +3854,16 @@ def _notes_blocks(notes):
 
 def _params_lines(params, shared=None, material=False):
     """Lines of a param list ('none' when empty); consecutive params with help that differ only in name and label
-    share one entry (e.g. the four bc_* faces); a help text in shared ({text: key}) becomes a pointer on the param
-    line. material: material properties (x, y and fields implied, own-name array not printed; _PARAM_LEGEND)."""
-    return [line for group in _param_groups(params, material)
-            for line in _param_lines(group, shared or {}, material)] or ['none']
+    share one entry (e.g. the four bc_* faces); a long help shown before becomes 'Help: as `<first name>`', one in
+    shared ({text: key}) a pointer to it. material: material properties (x, y and fields implied, own-name array not
+    printed; _PARAM_LEGEND)."""
+    lines, told = [], {}   # help text -> the param that shows it: further ones (d11, d14, ...) refer to that one
+    for group in _param_groups(params, material):
+        help_text = group[0]['help']
+        lines += _param_lines(group, shared or {}, material, told.get(help_text))
+        if len(help_text) >= _REPEATED_HELP_MIN_CHARS:
+            told.setdefault(help_text, group[0]['name'])
+    return lines or ['none']
 
 
 def _params_block(lead, params, shared=None):
@@ -3864,9 +3896,10 @@ _DEPENDENCE_NAMES = (('field_dependent', 'x, y'), ('state_dependent', 'fields'),
 _MATERIAL_IMPLIED = ('field_dependent', 'state_dependent')   # flags every material property line leaves unsaid
 
 
-def _param_lines(group, shared, material=False):
+def _param_lines(group, shared, material=False, told_by=None):
     """'- `name`, ... [unit] (facts) - Label / ...' and the indented help line of params sharing every fact but name
-    and label (notation: _PARAM_LEGEND); a shared help becomes '. Help: shared `<key>`' on the param line."""
+    and label (notation: _PARAM_LEGEND); a shared help becomes '. Help: shared `<key>`' on the param line, one that
+    the param told_by of the same list shows '. Help: as `<told_by>`'."""
     entry = group[0]
     kind = _kind_text(entry['kind'], entry['ref_kind'])
     facts = [] if kind == 'float' or (kind == 'choice' and entry['choices']) else [kind]
@@ -3911,6 +3944,8 @@ def _param_lines(group, shared, material=False):
     key = shared.get(entry['help']) if entry['help'] else None
     if key is not None:
         return [f'{line}. Help: shared `{key}`']
+    if told_by is not None:
+        return [f'{line}. Help: as `{told_by}`']
     return [line] + _text_lines(entry['help'], shared, '  ')
 
 

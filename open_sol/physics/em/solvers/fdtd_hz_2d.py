@@ -501,14 +501,15 @@ class FDTDEngine2D_Hz(_YeeEngine2DBase):
 
     # --- EM-specific API ------------------------------------------------------
 
-    def add_drude(self, drude_pole, mask=None, set_background=True, weight=None):
+    def add_drude(self, drude_pole, mask=None, set_background=True, weight=None, axis=None):
         """Drude pole on the run-backend bool (nx, ny) cell `mask` (None = all cells); set_background writes eps_xx = eps_yy =
         eps_inf under the mask; weight = host (E_x, E_y) float (nx, ny) face weights instead of the mask's face_average
-        (conformal_poles)."""
+        (conformal_poles); axis 'x' | 'y': on the faces of that E component alone (None: both)."""
         cell_mask = self._pole_cell_mask(mask)
         damping, drive = drude_pole.ade_coefficients(float(self.dt))
         faces = [{**region_face, 'j': self._set_buffers(region_face['weight'].shape)}
-                 for region_face in self._pole_region_faces(cell_mask, weight)]
+                 for region_face in self._pole_region_faces(cell_mask, weight)
+                 if axis is None or region_face['component'] == f'e{axis}']
         for face in faces:
             self._attach_face_views(face)
         # power_factor = -damping: the dissipation density (-d / D_f) Jbar^2 [W/m^3] (fdtd_hz_2d_kernels)
@@ -521,14 +522,15 @@ class FDTDEngine2D_Hz(_YeeEngine2DBase):
                 self.materials.assign(array, cell_mask, drude_pole.eps_inf)
             self._rebuild_e_coefficients()
 
-    def add_lorentz(self, lorentz_pole, mask=None, weight=None):
+    def add_lorentz(self, lorentz_pole, mask=None, weight=None, axis=None):
         """Lorentz pole on the run-backend bool (nx, ny) cell `mask` (None = all cells); eps_xx / eps_yy act as eps_inf;
-        weight = host (E_x, E_y) face weights as add_drude."""
+        weight = host (E_x, E_y) face weights and axis as add_drude."""
         cell_mask = self._pole_cell_mask(mask)
         damping, restoring, drive = lorentz_pole.ade_coefficients(float(self.dt))
         faces = [{**region_face, 'p': self._set_buffers(region_face['weight'].shape),
                   'dp': self._set_buffers(region_face['weight'].shape)}
-                 for region_face in self._pole_region_faces(cell_mask, weight)]
+                 for region_face in self._pole_region_faces(cell_mask, weight)
+                 if axis is None or region_face['component'] == f'e{axis}']
         for face in faces:
             self._attach_face_views(face)
         real = self._real

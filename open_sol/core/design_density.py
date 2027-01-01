@@ -379,22 +379,39 @@ class DesignMap:
         return self._filter_transposed(filtered_gradient)
 
 
+def _checked_loss(loss, eps_min, eps_max, penalty) -> tuple:
+    """(sigma_e at density 0, at density 1) of a DesignRegion as floats; ValueError for values its map cannot follow."""
+    lower, upper = (float(value) for value in loss)
+    if not (math.isfinite(lower) and math.isfinite(upper) and lower >= 0.0 and upper >= 0.0):
+        raise ValueError(f'design region sigma_e_min / sigma_e_max must be finite and >= 0, got {loss!r}')
+    if eps_min == eps_max:
+        raise ValueError('design region: sigma_e_min / sigma_e_max need eps_min and eps_max to differ')
+    if penalty != 1.0:
+        raise ValueError('design region: a loss that follows the density needs penalty 1')
+    return lower, upper
+
+
 class DesignRegion:
     """One design_region of an FDFDPhysics / EMEPhysics / NLFD or diffusion physics: window cells of a mask, its
     DesignMap, the densities (host float64) written as values into `array_names`, and the per-iteration history the
     optimization study records; bound_names name the map bounds in the result (EM: eps_min, eps_max); cell_volumes a
-    physical-window array of cell volumes (None: planar areas; an (r, z) physics passes its ring volumes)."""
+    physical-window array of cell volumes (None: planar areas; an (r, z) physics passes its ring volumes); loss =
+    (sigma_e at density 0, at density 1) [S/m] makes the region write the loss of its cells too (None: as painted)."""
 
     has_outline = False   # True: the variables are outline parameters (core.shape_map), not densities
     plane = (0, 1)        # grid axes (first, second) of the planar layout; 3D: across the extruded axis
+    loss = None           # (sigma_e at density 0, at density 1) [S/m] of a region that varies the loss with eps
     lengths_refusal = ''  # why the study's minimum width / gap cannot act on this kind of region ('': they can)
 
     def __init__(self, domain, mask, array_names, eps_min, eps_max, initial_density=0.5, filter_radius=0.0,
                  projection_beta=0.0, projection_eta=0.5, objective_unit='W/m', penalty=1.0,
-                 bound_names=('eps_min', 'eps_max'), material_cost=0.0, cell_volumes=None):
+                 bound_names=('eps_min', 'eps_max'), material_cost=0.0, cell_volumes=None, loss=None):
         initial_density = float(initial_density)
         if not 0.0 <= initial_density <= 1.0:
             raise ValueError(f'design region initial_density must be in [0, 1], got {initial_density!r}')
+        if loss is not None:
+            self.loss = _checked_loss(loss, eps_min, eps_max, penalty)
+            domain.materials.loss_designed = True
         self._xp = domain.xp
         window = domain.physical_window()
         window_mask = np.zeros(mask.shape, dtype=bool)
@@ -412,7 +429,7 @@ class DesignRegion:
             raise ValueError(f'design region material_cost must be finite and >= 0, got {material_cost!r}')
         # J charge per unit fill fraction (objective_unit): the optimization study maximises J - cost x fill
         self.material_cost = material_cost
-        self.array_names = tuple(array_names)
+        self.array_names = tuple(array_names) + (() if self.loss is None else ('sigma_e',))
         self.n_cells = int(cell_i.size)
         x_centres, y_centres = domain.cell_centers()
         x_widths, y_widths = domain.cell_widths()
@@ -472,11 +489,33 @@ class DesignRegion:
         return self._xp.asarray(box_values)
 
     def write(self):
-        """Write eps of the current densities into every array of array_names on the design cells (the caller calls
-        materials_changed)."""
-        box_values = self._box_values(self.map.permittivity(self.density))
-        for name in self.array_names:
+        """Write eps (and the loss) of the current densities into the arrays of array_names on the design cells (the
+        caller calls materials_changed)."""
+        values = self.map.permittivity(self.density)
+        box_values = self._box_values(values)
+        for name in self.array_names if self.loss is None else self.array_names[:-1]:
             self._materials.assign_window(name, self.box, self.box_mask, box_values)
+        if self.loss is not None:   # linear in the share of the density 1 material, as eps
+            conductivity = self.loss[0] + (values - self.map.eps_min) * self._loss_slope
+            self._materials.assign_window('sigma_e', self.box, self.box_mask, self._box_values(conductivity))
+
+    @property
+    def _loss_slope(self) -> float:
+        """d sigma_e / d eps [S/m] of a region that varies the loss."""
+        return (self.loss[1] - self.loss[0]) / (self.map.eps_max - self.map.eps_min)
+
+    def gather_gradient(self, cell_gradients):
+        """Host dJ/d value per design cell of the cell_gradients of one sensitivity: the arrays of array_names, sigma_e
+        times its slope with eps; ValueError when the region varies the loss and the solver has no dJ/d sigma_e."""
+        if self.loss is not None and cell_gradients and 'sigma_e' not in cell_gradients:
+            raise ValueError('a design region varies sigma_e (sigma_e_min / sigma_e_max), but another physics of this '
+                             'optimization on its mesh has no gradient for it: leave both empty')
+        total = np.zeros(self.n_cells)
+        for name, values in cell_gradients.items():
+            if name in self.array_names:
+                follows = self.loss is not None and name == 'sigma_e'
+                total += self.gather(values) * (self._loss_slope if follows else 1.0)
+        return total
 
     def set_density(self, density):
         """Store densities rho (copied, n_variables) and write their eps."""

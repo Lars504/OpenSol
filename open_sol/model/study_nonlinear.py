@@ -107,7 +107,8 @@ def _solve_channels(session, solved, emit, control, service, log_details=True, s
             step_text = (f'continuation step {step}/{settings.continuation_steps}, '
                          if settings.continuation_steps > 1 else '')
             emit(LogEvent('info', f'{name}: {step_text}{iteration_word} {sweep}: largest relative channel change '
-                                  f'{residual:.3e} (tolerance {settings.tolerance:.1e})'))
+                                  f'{residual:.3e} (tolerance {settings.tolerance:.1e}), {done} channel solve(s), '
+                                  f'{run_clock() - wall_start:.1f} s'))
 
         power_sweep = solver.power_sweep
 
@@ -137,15 +138,13 @@ def _solve_channels(session, solved, emit, control, service, log_details=True, s
         elif pump_depleted:
             work = (f'{cascade.sweeps} Newton step(s), {cascade.gmres_iterations} GMRES product(s), '
                     f'{cascade.channel_solves} channel solves' if newton else f'{cascade.sweeps} sweep(s)')
-            remedy = ('continuation_steps > 1 or more iterations' if newton
-                      else "relaxation < 1, continuation_steps > 1, iteration_method 'newton' or more iterations")
             if cascade.converged:
                 emit(LogEvent('info', f'{name}: pump-depleted solve converged after {work} (residual '
                                       f'{cascade.residual:.2e})'))
             else:
-                emit(LogEvent('warning', f'{name}: pump-depleted solve did not converge in {work} (residual '
-                                         f'{cascade.residual:.2e} > tolerance {settings.tolerance:.1e}); the last '
-                                         f'iterate is stored (snapshot labels say so): set {remedy}'))
+                emit(LogEvent('warning', f'{name}: {cascade.unconverged_text()} ({work}); the fields and values of '
+                                         'this run are its last iterate, no solution (snapshot labels say so): '
+                                         f'{cascade.remedy()}'))
         solver_warnings.check()
         if log_details:
             _log_solve_summaries({name: solver}, emit, '')
@@ -219,8 +218,9 @@ _DESCRIPTION = (
     'one wavelength after the other as in frequency_domain. Undepleted: each channel one FDFD solve in rank order '
     '(inputs, then the channels generated from them, each driven by the nonlinear polarisation of the lower ranks); '
     'pump_depleted: sweeps (picard) or Newton steps (newton) over all channels until self-consistent (a log line per '
-    'sweep / step with its residual; not converged within max_iterations: a warning, the last iterate is stored and '
-    'the snapshot labels end in "(not converged)"); cancel between channel solves. Background physics iterate to a '
+    'sweep / step with its residual; not converged within max_iterations, or newton stalled: a warning with the '
+    'reason, the last iterate is stored, the snapshot labels end in "(not converged)" and a sweep or parameter '
+    'study marks the value as not converged); cancel between channel solves. Background physics iterate to a '
     'stationary fixed point, then their couplings into the nonlinear physics apply once. Solution feedback: a '
     'coupling from a nonlinear physics into a background physics (em_heat_joule into heat: linear, two-photon and '
     'free-carrier absorption of every channel) alternates background and nonlinear solves (pump_depleted '
@@ -234,7 +234,8 @@ _DESCRIPTION = (
     'points are kept). ticks = n_channels; summary nonlinear_solve = {physics: {mode, order (channel names in solve '
     "order), channel_solves, sweeps, converged, residual, tolerance, residual_history, continuation_steps, "
     "method ('picard' | "
-    "'newton', '' undepleted), gmres_iterations, backtracks, with a power sweep power_sweep {channel, method, end, "
+    "'newton', '' undepleted), gmres_iterations, backtracks, stop_reason ('' when converged), "
+    "with a power sweep power_sweep {channel, method, end, "
     'power, converged, jumped, behind_fold (a value per point), fold_powers, warnings} and the counts of all points}}. '
     'Spectra (a QPM tuning curve, SHG versus pump wavelength) and power curves without memory of the previous power: '
     'parameter sweeps over the poling period, input wavelength or source amplitude, with derived values of '

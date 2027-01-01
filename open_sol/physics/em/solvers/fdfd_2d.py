@@ -40,7 +40,7 @@ from ..focused_beam import DriveFields, FocusedBeamDrive, focused_beam_line
 from ..harmonic import (HarmonicSystem, absorbed_power_ez, absorbed_power_hz, cell_permeability, cell_permittivity,
                         face_mean_at_centres, off_diagonal_entries)
 from ..index_reference import OFF_DIAGONAL_ARRAY
-from ..materials import (GYRATION_Z, DrudePole, LorentzPole, material_solution_state, register_em_arrays,
+from ..materials import (GYRATION_Z, check_pole, material_solution_state, register_em_arrays,
                          restore_material_solution, tfsf_outline_warnings)
 from ..operators import (EDifference, KeptYeeOperators, active_coupling_faces, bloch_wrap_phases,
                          helmholtz_operator, off_diagonal_face_couplings, pin_image_cells, stretched_cell_areas,
@@ -1546,8 +1546,7 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
     def add_dispersive(self, pole, mask):
         """Record a Drude / Lorentz pole on a bool cell mask of the run backend (None = everywhere) for the assembly (no
         ADE); the permittivity arrays stay the background."""
-        if not isinstance(pole, (DrudePole, LorentzPole)):
-            raise TypeError(f"add_dispersive needs a DrudePole or LorentzPole, got {type(pole).__name__}")
+        check_pole(pole)
         if mask is not None:
             check_backend_array(mask, self._field_re.shape, self.xp.bool_, 'Pole mask', xp=self.xp)
         record_dispersive_region(self.dispersive_regions, pole, mask)
@@ -2038,15 +2037,15 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
     # --- design regions (design_density.py, optimization study) ---
 
     def add_design_region(self, mask, eps_min, eps_max, initial_density=0.5, filter_radius=0.0, projection_beta=0.0,
-                          projection_eta=0.5):
+                          projection_eta=0.5, loss=None):
         """Density design region on the window cells of a bool (nx, ny) mask of the run backend; writes eps_min + rho_bar
         (eps_max - eps_min) of initial_density into the permittivity arrays (ValueError when it overlaps an earlier
-        region)."""
+        region); loss = (sigma_e at density 0, at density 1) [S/m] does the same in sigma_e."""
         self._require_cartesian('add_design_region')
         check_backend_array(mask, self._field_re.shape, self.xp.bool_, 'Design region mask', xp=self.xp)
         return self._add_region(DesignRegion(
             self.domain, mask, self.permittivity_arrays, eps_min, eps_max, initial_density, filter_radius,
-            projection_beta, projection_eta, objective_unit=self.objective_unit))
+            projection_beta, projection_eta, objective_unit=self.objective_unit, loss=loss))
 
     def add_shape_region(self, mask, outline, eps_min, eps_max):
         """Design region whose variables are the parameters of a core.shape_map.ShapeOutline on the window cells of a
@@ -2063,7 +2062,7 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
             raise ValueError('design regions of one physics must not share cells')
         self.design_regions.append(region)
         region.write()
-        self.materials_changed(self.permittivity_arrays)
+        self.materials_changed(region.array_names)
         return region
 
     def design_density(self):

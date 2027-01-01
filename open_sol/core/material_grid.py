@@ -22,6 +22,7 @@ class MaterialGrid:
         self.shape = (nx,) if ny is None else (nx, ny) if nz is None else (nx, ny, nz)
         self._arrays = {}
         self._parked = set()
+        self.loss_designed = False   # a design region varies sigma_e: sensitivities include dJ/d sigma_e
         self.backend = get_backend(backend or default_backend_name())
 
     def use_backend(self, name: str) -> None:

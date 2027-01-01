@@ -155,6 +155,10 @@ def _model_index(name, properties, poles, wavelengths):
     permittivity -= 1j * float(properties.get('sigma_e', 0.0)) / (omega * EPS0)
     for pole in poles:
         model = pole.get('model') if isinstance(pole, dict) else None
+        if isinstance(pole, dict) and pole.get('axis') is not None:
+            raise ValueError(f"library material '{name}' is anisotropic (a pole acts along {pole['axis']} only): the "
+                             'thin-film solver is isotropic; pass the index of the polarisation you need as a number '
+                             "or a function of the wavelength (the IndexFormula of the material's module: .index)")
         if model == 'drude':
             omega_p, gamma = float(pole['omega_p']), float(pole['gamma'])
             permittivity -= omega_p ** 2 / (omega ** 2 - 1j * gamma * omega)

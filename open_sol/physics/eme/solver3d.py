@@ -30,7 +30,8 @@ from ..em.adjoint import EpsSensitivity
 from ..em.boundaries import BoundaryConfig
 from ..em.cross_section_modes import (CrossSectionMaterials, factor_operator, mode_point_materials,
                                       prepare_cross_section_modes, solve_cross_section_modes)
-from ..em.materials import DrudePole, LorentzPole, register_em_arrays
+from ..em.materials import (PERMITTIVITY_ARRAY_AXES, POLE_AXES, AxisPole, check_pole, poles_along,
+                            register_em_arrays)
 from .adjoint import (PeriodicAdjointFields, amplitude_pairs, cross_section_gradient, objective_cotangents,
                       point_products_to_cells, section_amplitude_pairs)
 from .mode_sets import (_PML_MODE_FRACTION, cross_section_fields, cross_section_mode_set, gauss_mean, gauss_positions,
@@ -156,8 +157,7 @@ class EMEPhysics3D(EMEBase):
 
     def add_dispersive(self, pole, window, mask):
         """Record a Drude / Lorentz pole on a run-backend bool mask cropped to the 3D cell box `window` (3 slices)."""
-        if not isinstance(pole, (DrudePole, LorentzPole)):
-            raise TypeError(f'add_dispersive needs a DrudePole or LorentzPole, got {type(pole).__name__}')
+        check_pole(pole)
         self.dispersive_regions.append((pole, _check_box_mask(window, mask, 'pole', self.domain.xp), mask))
         self._dirty = True
 
@@ -300,10 +300,11 @@ class EMEPhysics3D(EMEBase):
                 pec[cut[0]] |= to_host(cut[1])
         return pec
 
-    def _layer_poles(self, layer, omega):
-        """[(chi(omega), xy slices, host bool mask)] of the pole regions crossing z layer `layer`."""
+    def _layer_poles(self, layer, omega, axis):
+        """[(chi(omega), xy slices, host bool mask)] of the pole regions crossing z layer `layer` whose pole acts on E
+        along `axis`."""
         poles = []
-        for pole, window, mask in self.dispersive_regions:
+        for pole, window, mask in poles_along(self.dispersive_regions, axis):
             cut = self._box_layer(window, mask, layer)
             if cut is not None:
                 poles.append((complex(pole.susceptibility(float(omega))), cut[0], to_host(cut[1])))
@@ -317,11 +318,13 @@ class EMEPhysics3D(EMEBase):
         the pole chi(omega) on their masks, mu_r - j sigma_m / (omega mu0), the PEC cells."""
         omega = float(omega)
         loss = self._host_layer('sigma_e', layer) / (omega * EPS0)
-        poles = self._layer_poles(layer, omega)
+        by_axis = any(isinstance(region[0], AxisPole) for region in self.dispersive_regions)
+        poles = None if by_axis else self._layer_poles(layer, omega, 'z')   # the same for every component
         permittivities = {}
         for name in ('eps_xx', 'eps_yy', 'eps_r'):
             permittivity = self._host_layer(name, layer).astype(np.complex128) - 1j * loss
-            for chi, cells, mask in poles:
+            for chi, cells, mask in (self._layer_poles(layer, omega, PERMITTIVITY_ARRAY_AXES[name]) if by_axis
+                                     else poles):
                 permittivity[cells] += chi * mask
             permittivities[name] = permittivity
         mu = self._host_layer('mu_r', layer).astype(np.complex128) - 1j * self._host_layer('sigma_m', layer) / (
@@ -330,12 +333,17 @@ class EMEPhysics3D(EMEBase):
                                      eps_zz=permittivities['eps_r'], mu=mu, pec=self._layer_pec(layer))
 
     def _layer_loss(self, layer, omega):
-        """Host float64 (nx, ny) -Im eps_c(omega) of z layer `layer` (sigma_e and poles; 0 on PEC cells)."""
-        loss = self._host_layer('sigma_e', layer) / (float(omega) * EPS0)
-        for chi, cells, mask in self._layer_poles(layer, omega):
-            loss[cells] -= chi.imag * mask
-        loss[self._layer_pec(layer)] = 0.0
-        return loss
+        """Host float64 (c, nx * ny) -Im eps_c(omega) of z layer `layer` (sigma_e and poles; 0 on PEC cells): one row
+        for every component of E, or with an AxisPole the three of x, y, z."""
+        by_axis = any(isinstance(region[0], AxisPole) for region in self.dispersive_regions)
+        rows = []
+        for axis in POLE_AXES if by_axis else ('z',):
+            loss = self._host_layer('sigma_e', layer) / (float(omega) * EPS0)
+            for chi, cells, mask in self._layer_poles(layer, omega, axis):
+                loss[cells] -= chi.imag * mask
+            loss[self._layer_pec(layer)] = 0.0
+            rows.append(loss.ravel())
+        return np.stack(rows)
 
     def _stretched_areas(self, omega):
         if self._area_stretch[0] != omega:
@@ -399,7 +407,7 @@ class EMEPhysics3D(EMEBase):
             forward, backward = cascade.section_amplitudes(index, face, incident)
             widths = self._dz_cells[section.first_slice:section.first_slice + section.n_slices]
             offsets = np.concatenate(([0.0], np.cumsum(widths)))
-            loss = self._layer_loss(section.first_slice, omega).ravel()
+            loss = self._layer_loss(section.first_slice, omega)
             lossy = bool(np.any(loss != 0.0))
             block_size = FIELD_BLOCK_SLICES // 3 if lossy else FIELD_BLOCK_SLICES
             for block in range(0, section.n_slices, block_size):
@@ -415,8 +423,12 @@ class EMEPhysics3D(EMEBase):
                     self.field_arrays[name][:, :, layers] = centre[:, component, :].reshape(n_block, nx, ny).transpose(
                         1, 2, 0)
                 if lossy:
-                    mean = gauss_mean(np.sum(np.abs(fields) ** 2, axis=1))
-                    power = (0.5 * float(omega) * EPS0) * loss[None, :] * mean
+                    squared = np.abs(fields) ** 2
+                    if len(loss) == 1:
+                        power = (0.5 * float(omega) * EPS0) * loss * gauss_mean(np.sum(squared, axis=1))
+                    else:
+                        power = (0.5 * float(omega) * EPS0) * sum(
+                            row * gauss_mean(squared[:, component, :]) for component, row in enumerate(loss))
                     self.q_abs[:, :, layers] = xp.asarray(np.ascontiguousarray(
                         power.reshape(n_block, nx, ny).transpose(1, 2, 0), dtype=np.float32))
 

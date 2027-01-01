@@ -8,11 +8,13 @@ ZINC_GERMANIUM_PHOSPHIDE_WAVELENGTH = 4.0e-6   # [m]: wavelength of the optical 
 # D. E. Zelmon, E. A. Hanning and P. G. Schunemann, "Refractive-index measurements and Sellmeier coefficients for zinc
 # germanium phosphide from 2 to 9 um", J. Opt. Soc. Am. B 18, 1307 (2001), 21-22 C; coefficients as quoted by
 # refractiveindex.info
+ZINC_GERMANIUM_PHOSPHIDE_ORDINARY_TERMS = (8.0409, ((1.68625, 0.40824), (1.2880, 611.05)))   # arguments of sellmeier
+ZINC_GERMANIUM_PHOSPHIDE_EXTRAORDINARY_TERMS = (8.0929, ((1.8649, 0.41468), (0.84052, 452.05)))
 ZINC_GERMANIUM_PHOSPHIDE_ORDINARY_INDEX = IndexFormula(
-    sellmeier(8.0409, ((1.68625, 0.40824), (1.2880, 611.05))), 2.0, 9.0,
+    sellmeier(*ZINC_GERMANIUM_PHOSPHIDE_ORDINARY_TERMS), 2.0, 9.0,
     'Zelmon et al., J. Opt. Soc. Am. B 18, 1307 (2001), ordinary, 21-22 C')
 ZINC_GERMANIUM_PHOSPHIDE_EXTRAORDINARY_INDEX = IndexFormula(
-    sellmeier(8.0929, ((1.8649, 0.41468), (0.84052, 452.05))), 2.0, 9.0,
+    sellmeier(*ZINC_GERMANIUM_PHOSPHIDE_EXTRAORDINARY_TERMS), 2.0, 9.0,
     'Zelmon et al., J. Opt. Soc. Am. B 18, 1307 (2001), extraordinary, 21-22 C')
 
 ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_4UM = Material(
@@ -25,10 +27,10 @@ ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_4UM = Material(
                 'n_e^2 is seen by E_z, eps_r = n_o^2 by E_x / E_y. No measured absorption was found (set sigma_e for '
                 'your sample); real crystals absorb noticeably below '
                 'about 2 um (defects) and above about 8 um (multi-phonon): set sigma_e there. n_o and n_e from the '
-                'Zelmon et al. 2001 formulas (2-9 um; coefficients as quoted by refractiveindex.info). At another '
-                'wavelength set eps_r / eps_zz from materials.zinc_germanium_phosphide '
-                '.ZINC_GERMANIUM_PHOSPHIDE_ORDINARY_INDEX / _EXTRAORDINARY_INDEX .permittivity(lambda). No table (an '
-                'nk_fit entry would drop eps_zz). Optical data only.',
+                'Zelmon et al. 2001 formulas (2-9 um; coefficients as quoted by refractiveindex.info). Non-dispersive: '
+                'for another wavelength, a group index or frequency conversion use '
+                'zinc_germanium_phosphide_z_cut_dispersive. No table (an nk_fit entry would drop eps_zz). Optical '
+                'data only.',
     summary='Zinc germanium phosphide crystal for the mid infrared, at 4 micrometres, with its crystal axis along z: '
             'refractive index 3.120 for the electric field in the plane, 3.159 along z, its absorption not known '
             'here.\n\n'

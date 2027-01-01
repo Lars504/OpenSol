@@ -36,6 +36,25 @@ def quasi_static_step(t, dt, re_solve: bool, solve, record_probes) -> None:
         record_probes(t, t > 0.0)
 
 
+def drop_attributes(holders) -> None:
+    """Empty the objects of this package among holders, and the solvers and the parts marked `one_session = True` that
+    they hold, which breaks the reference cycles through them: a closed session then frees its arrays at once, not at
+    the next collection of Python, which counts objects, not bytes. Only for objects that one session owns and nobody
+    reads again (never a mesh, a spec or a result)."""
+    pending = list(holders)
+    while pending:
+        holder = pending.pop()
+        attributes = getattr(holder, '__dict__', None)
+        if not attributes or not type(holder).__module__.startswith('open_sol.'):   # empty: done before
+            continue
+        for value in attributes.values():
+            entries = (value.values() if isinstance(value, dict)
+                       else value if isinstance(value, (list, tuple)) else (value,))
+            pending.extend(entry for entry in entries
+                           if isinstance(entry, PhysicsSolver) or getattr(type(entry), 'one_session', False))
+        attributes.clear()
+
+
 class PhysicsSolver(ABC):
 
     name: str = "unnamed"

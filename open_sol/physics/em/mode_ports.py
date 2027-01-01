@@ -20,6 +20,7 @@ from ...core.sources import WaveformSpectrumCache
 from ...core.step_tables import half_step_times
 from .boundaries import MIRROR_TYPES, PINNED_FACE_TYPES, WALL_SIGNS, BCType, cpml_axis_profiles
 from .dispersion import complex_permittivity
+from .materials import PERMITTIVITY_ARRAY_AXES, poles_along
 from .monitors import _check_frequencies, _LineSpectra
 from .operators import pml_stretch
 from .slab_modes import (SlabLine, align_phase, group_index, mode_amplitudes, mode_overlap, solve_slab_modes,
@@ -368,8 +369,10 @@ class PortLine:
         cells = slice(*self.solve_range)
         face_index = self._face_index
         mu = self._mu_row - 1j * self._sigma_m_row / (float(omega) * MU0)   # complex128, magnetic loss Im < 0
-        permittivity = [complex_permittivity(row, self._sigma_row, self._pole_rows, omega)
-                        for row in self._permittivity_rows]
+        names = _MATERIAL_ROWS[(self.polarization, self.axis)]
+        permittivity = [complex_permittivity(row, self._sigma_row,
+                                             poles_along(self._pole_rows, PERMITTIVITY_ARRAY_AXES[name]), omega)
+                        for name, row in zip(names, self._permittivity_rows)]
         permittivity[0] = permittivity[0] + self._smoothing_rows[0]
         if self.polarization == 'ez':
             cell_weight = mu[cells]

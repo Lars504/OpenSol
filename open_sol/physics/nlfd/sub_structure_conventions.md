@@ -90,6 +90,9 @@ modules.
 - Sheets never follow a density (warning on design_region).
 
 ## Iteration (iteration.py, solve_method.py)
+- A run that stalls ends before max_iterations (`_StallTest`; Newton also after several line searches in a row without
+  a smaller residual) and sets `CascadeRecord.stop_reason`. Report an unconverged solve with `unconverged_text()` and
+  `remedy()` only. Before you tighten the test, run strong depletion: its residual falls slowly but does converge.
 - `solve_pump_depleted` and `solve_newton_krylov` have a second caller, em3d `fem_mixing3d`, with its own channels,
   store and linearisation: an attribute the loops newly read is added there too (em3d sub file "Coupled nonlinear
   mixing").

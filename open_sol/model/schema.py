@@ -154,7 +154,8 @@ class Param:
     choices: tuple = ()
     help: str = ''                   # full text for agents (describe)
     tip: str = ''                    # GUI tooltip: '\n\n' between paragraphs, '- ' list lines; '' -> help
-    choice_labels: tuple = ()        # ((choice, GUI drop-down text), ...); a missing choice shows str(choice)
+    choice_labels: tuple = ()        # ((choice, GUI drop-down text), ...); a missing choice shows str(choice);
+    #                                 None as choice: the text of an optional Param left empty
     field_dependent: bool = False    # float may reference x, y (z in 3D models)
     state_dependent: bool = False    # float may also reference physics state fields and time t
     # float may reference time t [s] (with parameters only, no x / y): the feature re-evaluates it at the start of
@@ -211,7 +212,8 @@ class Param:
         if self.increasing and self.kind != 'table':
             raise ValueError(f"Param '{self.name}': increasing applies to kind 'table' only")
         for entry in self.choice_labels:
-            if not (isinstance(entry, tuple) and len(entry) == 2 and entry[0] in self.choices
+            if not (isinstance(entry, tuple) and len(entry) == 2
+                    and (entry[0] in self.choices or self.optional and entry[0] is None)
                     and isinstance(entry[1], str)):
                 raise ValueError(f"Param '{self.name}': choice_labels entries must be (choice, text) of its choices")
         for entry in self.visible_if:
@@ -362,6 +364,8 @@ class UnsetValue:
     # concerns(vctx, material_spec, merged properties, poles) -> bool: whether the gap means anything for this material
     # (no loss for vacuum, no stiffness for air); None = every material
     concerns: Callable | None = None
+    # supplied(poles, array) -> bool: a dispersion pole stands for the value of this array
+    supplied: Callable | None = None
     # misused(vctx, physics_spec, physics_type, settings_values, [(material_spec, merged properties, poles)]) -> text or
     # '': a warning on values that are set but do not hold in this run (a library value measured at another wavelength)
     misused: Callable | None = None
@@ -2140,9 +2144,10 @@ MESH_PARAMS = (
     Param('h_min', 'float', None, label='Minimum element size', unit='m', min=0.0, min_exclusive=True,
           visible_if=(('kind', FREE_MESH_KINDS),), optional=True,
           tip='Smallest element size the mesher may make, for example at sharp corners or tight curves. Empty: a '
-              'hundredth of the maximum element size.',
-          help='Triangles / tetrahedra: smallest element size (> 0, <= the maximum size); null = the maximum size '
-               '(dx, or the auto size) / 100.'),
+              'hundredth of the maximum element size, or the smallest size you give below, whichever is smaller.',
+          help='Triangles / tetrahedra: smallest element size (> 0, <= the maximum size and every size of the '
+               'refinements, size_points and face_sizes: error otherwise); null = the maximum size (dx, or the auto '
+               'size) / 100, or the smallest of those sizes where one is smaller.'),
     Param('curvature_factor', 'float', 0.3, label='Curvature factor', unit='1', min=0.0, min_exclusive=True,
           visible_if=(('kind', FREE_MESH_KINDS),),
           tip='Element edges along a curved boundary are at most this fraction of its radius of curvature: '

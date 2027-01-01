@@ -112,9 +112,11 @@ A new accepted sync joins this list.
 - Near a snap node, neighbour ratios can exceed max_ratio by about 3 / n^2 in a segment of n cells. An object that is
   not a whole number of target cells gets dx_min up to 0.7 / n (relative) below the target, so a self-test that pins
   dx_min sizes its box in whole target cells.
-- dx_base matters only inside `outer_core(axis)`, but PML cells still grade towards it.
+- dx_base matters only inside `outer_core(axis)`, but PML cells still grow up to it; an edge cell coarser than it (outer
+  grading, custom edges) sets the width of its layer.
 - Exact edges come from `window_edges(axis)`: sums of the float32 widths drift by 1e-7.
-- The sigma grading of the CPML assumes dx_base cells: beside a finely meshed window edge the PML absorbs less.
+- The sigma grading of the CPML takes one cell size for all sides (`yee_grid.cpml_grading_cell_size`: dx_base or the
+  coarsest outermost PML cell): beside a finely meshed window edge the PML absorbs less.
 - `ghost_faces` (EM mirrors) copy the width of the edge cell exactly: a mirror image needs equal widths.
 
 ## Grid transfers (`grid_transfer`)

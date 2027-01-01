@@ -287,7 +287,7 @@ def _host_field_record(session, physics, component):
                        x_edges=x_edges, y_edges=y_edges,
                        info=field_data.info, time=field_data.time, time_label=field_data.time_label,
                        plane=field_data.plane, mesh=field_data.mesh, triangulation=field_data.triangulation,
-                       active_triangles=field_data.active_triangles)
+                       active_triangles=field_data.active_triangles, elements=field_data.elements)
 
 
 def _dft_max_intensity(session, physics, feature, n_frequencies):

@@ -49,6 +49,7 @@ _N2 = 8.4e-14                       # m^2/W, fictitious: (3/4) chi3 |E|^2 ~ 0.05
 _TPA_BETA = 1.4e-7                  # m/W, fictitious: Im chi3 ~ -0.2 Re chi3
 _CARRIER_LIFETIME = 1e-10           # s
 _EXPONENT = 3.0
+_LOSS = {'sigma_e_min': 0.0, 'sigma_e_max': 500.0}   # S/m, fictitious: the loss follows the density
 _NEWTON = {'coupling_mode': 'pump_depleted', 'iteration_method': 'newton', 'tolerance': 1e-9, 'max_iterations': 60}
 _UNDEPLETED_WEIGHTS = {'sh': 1.0, 'p': 1e-9}
 _DEPLETED_WEIGHTS = {'sh': 1.0, 'p': 0.5}
@@ -71,9 +72,10 @@ _GRADIENT_CASES = {   # case -> (channel polarisations, settings, objective weig
     'chi2_undepleted': ({'p': 'hz', 'sh': 'hz'}, {}, _UNDEPLETED_WEIGHTS, (
         _chi2('chi2', crystal_class='general', d22=_D, orientation='z_cut', design_response='solid',
               design_exponent=_EXPONENT),
-        _density_region(filter_radius=30e-9, projection_beta=2.0, projection_eta=0.45))),
+        _density_region(filter_radius=30e-9, projection_beta=2.0, projection_eta=0.45, **_LOSS))),
     'chi2_depleted_void': ({'p': 'ez', 'sh': 'ez'}, _NEWTON, _DEPLETED_WEIGHTS, (
-        _chi2('chi2', **_EZ_CHI2, d33=_DEPLETED_D, design_response='void'), _density_region(filter_radius=0.0))),
+        _chi2('chi2', **_EZ_CHI2, d33=_DEPLETED_D, design_response='void'),
+        _density_region(filter_radius=0.0, **_LOSS))),
     'chi3_carriers': ({'p': 'ez'}, _NEWTON, {'p': 1.0}, (
         FeatureSpec('chi3', 'chi3_medium', ['slab'], {
             'tensor': 'isotropic', 'strength': 'n2_beta', 'n2': _N2, 'tpa_beta': _TPA_BETA, 'free_carriers': True,
@@ -155,11 +157,7 @@ def _check_case(case, seed, checks):
         sensitivity = solver.eps_sensitivity()
         gradients = []
         for region in regions:   # as the optimization study chains them
-            eps_gradient = np.zeros(region.n_cells)
-            for name in region.array_names:
-                if name in sensitivity.cell_gradients:
-                    eps_gradient += region.gather(sensitivity.cell_gradients[name])
-            gradients.append(region.density_gradient(eps_gradient))
+            gradients.append(region.density_gradient(region.gather_gradient(sensitivity.cell_gradients)))
         gradient = np.concatenate(gradients)
         scalars = solver.scalars()
         medium = solver.media[0]

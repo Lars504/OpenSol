@@ -75,7 +75,7 @@ from ...core.sources import sampled_waveform_spectrum
 from ...solvers.arpack_shift_invert import arpack_start
 from .body_of_revolution import BOR_SOURCE_COMPONENTS, BORAssembly, _regular_axis, axis_class, mirrored_yee
 from .boundaries import cpml_axis_profiles
-from .materials import DIVERGENCE_CHECK_STEPS, DrudePole, LorentzPole, _pole_step_term
+from .materials import DIVERGENCE_CHECK_STEPS, AxisPole, DrudePole, LorentzPole, _pole_step_term
 
 _EIGEN_TOLERANCE = 1e-6          # eigsh tolerance of the largest operator eigenvalue (its Ritz value lies below it)
 _STABILITY_MARGIN = 1e-5         # omega_max x (1 + this) covers that tolerance
@@ -965,9 +965,9 @@ class BORTimeStepper:
         of the leap-frog limit, cell conductivities sigma_e [S/m] / sigma_m [Ohm/m] (None: 0); assembly = the
         stretched_assembly of the same grid and PEC to share (None: built here), time_step [s] replaces courant x the
         order's limit (an order sum's lockstep dt: the caller keeps it at or below time_step_limit [s], the order's
-        limit, None: assumed equal); poles = [(DrudePole | LorentzPole, float64 (nr, nz) cell share 0..1)], fixed;
-        own_batch False = a member whose _LockstepBatch the caller builds (BOROrderSum): no device state until then;
-        model_check = the core.model_check policy of the time-step bound (refresh_coefficients)."""
+        limit, None: assumed equal); poles = [(DrudePole | LorentzPole | AxisPole, float64 (nr, nz) cell share 0..1)],
+        fixed; own_batch False = a member whose _LockstepBatch the caller builds (BOROrderSum): no device state until
+        then; model_check = the core.model_check policy of the time-step bound (refresh_coefficients)."""
         import scipy.sparse
         axis_class(azimuthal_order)
         courant = float(courant)
@@ -1091,7 +1091,11 @@ class BORTimeStepper:
         share = np.asarray(share, dtype=np.float64)
         if share.shape != self.shape:
             raise ValueError(f'BOR FDTD pole cell share shape {share.shape} does not match the {self.shape} cells')
-        weights = np.asarray(self.assembly.e_point_means(share, share, share), dtype=np.float64) * self.e_active
+        shares = (share, share, share)   # r, phi, z (model x, z, y)
+        if isinstance(pole, AxisPole):
+            shares = tuple(share if axis == pole.axis else np.zeros(self.shape) for axis in ('x', 'z', 'y'))
+            pole = pole.pole
+        weights = np.asarray(self.assembly.e_point_means(*shares), dtype=np.float64) * self.e_active
         indices = np.flatnonzero(weights > 0.0)
         return _PolePoints(pole, indices, weights[indices], self.dt) if indices.size else None
 

@@ -11,6 +11,7 @@ pump-depleted Newton-Krylov solve (stage 3b)."""
 # system), J v = v - dG_J(x)[v] exact (sources.NewtonLinearization: one solve per channel with a tangent source), per
 # channel scaled by 1 / ||G_k|| of the step's first evaluation (re-weighted once a channel 0 there has grown: generated
 # channels from x = 0); Eisenstat-Walker forcing, Armijo backtracking on the scaled ||F||. Kerr stays in the rhs (no lagged operator term): every solve reuses the channel factor.
+import bisect
 import math
 from dataclasses import dataclass
 
@@ -47,6 +48,13 @@ GMRES_SINGLE_MIN_TOLERANCE = 1e-6
 _FORCING_INITIAL, _FORCING_MAX, _FORCING_GAMMA = 0.1, 0.5, 0.9   # Eisenstat-Walker choice 2 (eta_0, eta_max, gamma)
 _ARMIJO = 1e-4               # sufficient decrease of the scaled ||F|| per unit step length
 _MAX_BACKTRACKS = 8          # step halvings before a step is taken anyway
+# The Newton loop gives up (per continuation step; CascadeRecord.stop_reason) when over _STALL_STEPS steps
+# (_FAILED_SEARCHES if no halving made the last ones better) and _STALL_MAPS evaluations or Jacobian products neither
+# the largest channel change nor the scaled ||F|| fell below _STALL_SHARE of its best earlier value. The work counts
+# because a Newton solve near a fold (a Kerr cavity just above its turning power) can rest 15 cheap steps before it
+# leaves for the other branch; a stalled one takes up to 70 maps per step.
+_STALL_STEPS, _STALL_MAPS, _STALL_SHARE = 8, 200, 0.9
+_FAILED_SEARCHES = 3
 
 
 @dataclass(frozen=True)
@@ -64,6 +72,19 @@ class CascadeRecord:
     method: str = ''          # pump_depleted: 'picard' | 'newton' ('' undepleted)
     gmres_iterations: int = 0     # newton: Jacobian products summed over the steps
     backtracks: int = 0           # newton: step halvings of the line search
+    stop_reason: str = ''         # not converged: why the iteration ended
+
+    def unconverged_text(self) -> str:
+        """What an unconverged solve says of itself, with the reason."""
+        return (f'the pump-depleted solve did NOT converge (residual {self.residual:.2e} > tolerance '
+                f'{self.tolerance:.1e}): {self.stop_reason}')
+
+    def remedy(self) -> str:
+        """What to try after an unconverged solve."""
+        ramp = f'continuation_steps > {self.continuation_steps} (raises the sources gradually)'
+        if self.method == 'newton':
+            return f'try {ramp} or a lower drive (source amplitudes)'
+        return f"try relaxation < 1, {ramp}, iteration_method 'newton', more max_iterations or a lower drive"
 
 
 @dataclass(frozen=True)
@@ -331,7 +352,12 @@ def solve_pump_depleted(channel_physics, channels, order, store, kerr_terms, set
     return CascadeRecord(mode='pump_depleted', order=tuple(channels[index].name for index in order),
                          channel_solves=solves, sweeps=sweeps, converged=converged, residual=float(residual),
                          tolerance=float(settings.tolerance), residual_history=tuple(float(value) for value in history),
-                         continuation_steps=steps, method='picard')
+                         continuation_steps=steps, method='picard',
+                         stop_reason='' if converged else _limit_text('sweeps', settings.max_iterations))
+
+
+def _limit_text(unit, limit):
+    return f'the limit of {limit} {unit} (max_iterations) was reached'
 
 
 def _real_dot(first, second):
@@ -439,6 +465,33 @@ def _forcing(previous, norm, previous_norm, tolerance):
     return min(_FORCING_MAX, max(eta, 0.5 * tolerance / norm)) if norm > 0.0 else eta
 
 
+class _StallTest:
+    """Gives up on a Newton iteration that gets nowhere (_STALL_STEPS): reason(residual, maps) before each step, maps =
+    evaluations + Jacobian products so far -> '' or why; taken(ratio, improved) after it: ratio = scaled ||F_k+1|| /
+    ||F_k|| in one set of weights."""
+
+    def __init__(self):
+        self.residuals, self.norms = [], [1.0]   # ||F_k|| / ||F_0|| from the ratios: free of the re-weighting
+        self.maps, self.failed_searches = [], 0
+
+    def taken(self, ratio, improved):
+        self.norms.append(self.norms[-1] * ratio)
+        self.failed_searches = 0 if improved else self.failed_searches + 1
+
+    def reason(self, residual, maps):
+        self.residuals.append(residual)
+        self.maps.append(maps)
+        failing = self.failed_searches >= _FAILED_SEARCHES
+        earlier = min(bisect.bisect_right(self.maps, maps - _STALL_MAPS),   # entries of at least _STALL_MAPS ago
+                      len(self.residuals) - (_FAILED_SEARCHES if failing else _STALL_STEPS))
+        if earlier < 1 or any(min(values[earlier:]) <= _STALL_SHARE * min(values[:earlier])
+                              for values in (self.residuals, self.norms)):
+            return ''
+        recent = f'over the last {len(self.residuals) - earlier} Newton steps'
+        return f'the residual has not fallen {recent}' + (
+            f', the last {self.failed_searches} of them even halved {_MAX_BACKTRACKS} times' if failing else '')
+
+
 class ChannelMap:
     """The block-Jacobi map G_J of the channels (all solved from one stored x) and its exact Jacobian products, shared
     by solve_newton_krylov and the source power sweeps (continuation.py); solves = channel solves so far.
@@ -497,9 +550,11 @@ class ChannelMap:
 def solve_newton_krylov(channel_physics, channels, order, store, linearization, settings, nonlinear_types,
                         before_channel=None, after_sweep=None):
     """Newton-Krylov root of x = G_J(x) per continuation step (warm-started): GMRES on J d = G_J(x) - x preconditioned
-    by the channel factors, Armijo backtracking; stops when max over channels ||G_k - x_k|| / ||G_k|| <= tolerance,
-    then the store takes G_J(x) (store and channel solutions agree) and the monitors record once. before_channel /
-    after_sweep(step, newton step, residual) as solve_pump_depleted -> CascadeRecord; RuntimeError when non-finite."""
+    by the channel factors, Armijo backtracking; stops when max over channels ||G_k - x_k|| / ||G_k|| <= tolerance, or
+    unconverged after max_iterations steps or a stall (_StallTest; the next continuation step still tries: it may lie
+    beyond a fold), then the store takes G_J(x) (store and channel solutions agree) and the monitors record once.
+    before_channel / after_sweep(step, newton step, residual) as solve_pump_depleted -> CascadeRecord; RuntimeError
+    when non-finite."""
     originals = [list(physics.sources) for physics in channel_physics]
     blocks = store.blocks
     channel_map = ChannelMap(channel_physics, channels, order, store, linearization, before_channel)
@@ -520,7 +575,7 @@ def solve_newton_krylov(channel_physics, channels, order, store, linearization, 
             weights = block_weights(norms)
             zero_channels = [size == 0.0 for size in norms]
             norm, previous_norm, eta = _weighted_norm(update_norms, weights), None, _FORCING_INITIAL
-            converged = False
+            converged, stop_reason, stall = False, '', _StallTest()
             for newton_step in range(1, settings.max_iterations + 1):
                 sweeps += 1
                 history.append(residual)
@@ -530,8 +585,13 @@ def solve_newton_krylov(channel_physics, channels, order, store, linearization, 
                     raise RuntimeError(f'Newton-Krylov iteration: the channel fields became non-finite in Newton step '
                                        f'{newton_step} of continuation step {step}; lower the source amplitudes or use '
                                        'continuation_steps > 1')
-                if residual <= settings.tolerance or newton_step == settings.max_iterations:
-                    converged = residual <= settings.tolerance
+                converged = residual <= settings.tolerance
+                if converged:
+                    break
+                stop_reason = stall.reason(residual, sweeps + backtracks + products)
+                if not stop_reason and newton_step == settings.max_iterations:
+                    stop_reason = _limit_text('Newton steps', settings.max_iterations)
+                if stop_reason:
                     break
                 if any(zero and size > 0.0 for zero, size in zip(zero_channels, norms)):
                     # a channel 0 at the first evaluation (a generated channel from x = 0) has grown: re-weight by the
@@ -568,6 +628,7 @@ def solve_newton_krylov(channel_physics, channels, order, store, linearization, 
                     backtracks += 1
                     length *= 0.5
                     del trial, trial_update
+                stall.taken(trial_norm / norm, trial_norm <= (1.0 - _ARMIJO * length) * norm)
                 previous_norm, norm = norm, trial_norm
                 x, update = trial, trial_update   # noqa: F821 (the accepted attempt breaks before the del)
                 # the accepted evaluation's norms are the next step's residual (values holds G_J(trial))
@@ -586,4 +647,4 @@ def solve_newton_krylov(channel_physics, channels, order, store, linearization, 
                          channel_solves=channel_map.solves, sweeps=sweeps, converged=converged,
                          residual=float(residual), tolerance=float(settings.tolerance),
                          residual_history=tuple(float(value) for value in history), continuation_steps=steps,
-                         method='newton', gmres_iterations=products, backtracks=backtracks)
+                         method='newton', gmres_iterations=products, backtracks=backtracks, stop_reason=stop_reason)

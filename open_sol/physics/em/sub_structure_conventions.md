@@ -145,6 +145,11 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
   and glasses): `definition_common._faint_loss_issues` warns below 6e-7 where the run is long enough to lose 1e-3 of its
   energy. q_accum takes sigma_e itself and stays right. FDTD code that knows lossless cells only asks
   `materials.loss_is_stepped` (3D: `engine.table_conducts`), not sigma_e > 0, or it refuses library glasses.
+- A pole dict with `axis` becomes `materials.AxisPole`, which has no susceptibility on purpose: a reader that forgets
+  it fails. Read a pole list through `poles_along(entries, axis)` (the same list object without axis poles, so the
+  isotropic path costs nothing) or `pole_of_arrays`, pole dicts through `definition_common.array_poles`; estimates
+  through `MaterialRegionInfo.pole_components`. The axis of an array is `PERMITTIVITY_ARRAY_AXES`. A solver of an
+  isotropic permittivity sets `isotropic_permittivity` or calls `check_pole(pole, axes=False)` and so refuses them.
 - A missing absorption is a warning in every study (`em_unset_values`), so is a library value used off its wavelength.
   A typed 0 is quiet. Self-tests of lossless closed forms set `sigma_e: 0` on their library materials.
 - J.E accounting runs only while `engine.enable_q_accum` (`definition_common._q_accum_referenced`). Without
@@ -445,6 +450,11 @@ Maps, filters, widenings and polish: its header.
   step of `definition_bloch_bands.band_sweep_steps` (selftest `solve_flow_teaching`).
 
 ### Adjoint, design regions (`adjoint`, `core/design_density`)
+- A design_region with sigma_e_min / sigma_e_max varies sigma_e with eps (`DesignRegion.loss`): the region sets
+  `materials.loss_designed`, the 2D FDFD adjoints then add `cell_gradients['sigma_e']`, and
+  `DesignRegion.gather_gradient` chains both (never sum `cell_gradients` by hand). Other
+  solvers keep the painted loss in every design cell: their design features warn or refuse (`painted_loss_issues`).
+  Poles are never designed.
 - `eps_sensitivity()` is cached until the next `_solve` starts and is zero while a resonance is shown. `solve_adjoint`
   refuses a system reassembled since the last driven solve.
 - Cell gradients stay float64: L-BFGS-B takes differences of them.

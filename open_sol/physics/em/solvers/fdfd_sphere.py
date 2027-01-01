@@ -19,7 +19,7 @@ from ....solvers.sparse_direct import SparseDirectSolver, scipy_available
 from ..eigenfrequency import q_text, resolved_q_factor, resonance_table_result, unknown_accuracy_warning
 from ..fdfd_monitors import _ascending_wavelength
 from ..harmonic import cell_permeability, cell_permittivity, write_float32
-from ..materials import (DrudePole, LorentzPole, material_solution_state, outer_medium_value, register_em_arrays,
+from ..materials import (check_pole, material_solution_state, outer_medium_value, register_em_arrays,
                          restore_material_solution)
 from ..renderer_sphere import SphereRenderer
 from ..spherical_multipoles import (COMPONENT_UNITS, DIPOLE_ORIENTATIONS, FAMILY_TEXTS, INNER_FACES, OUTER_FACES,
@@ -358,6 +358,7 @@ class SpherePhysics(PhysicsSolver):
     order l) a radial solve on the host, driven (plane wave, dipoles) or for resonances; shown fields = the sphere-RMS
     sum over every solved term and source class."""
 
+    isotropic_permittivity = True   # one eps_r per shell: a pole of a single axis is refused
     counts_undamped_poles = True   # index couplings: n0 with chi(omega) of the undamped poles (em.index_reference)
     # Source classes of a driven solve, solved apart (their m sets are orthogonal or, plane wave vs dipoles, refused
     # together): the plane wave (m = +-1), radial dipoles (m = 0, 'er' only), tangential dipoles (m = +-1). One factor
@@ -609,8 +610,7 @@ class SpherePhysics(PhysicsSolver):
 
     def add_dispersive(self, pole, mask):
         """Drude / Lorentz pole on a run-backend bool (nx, 1) cell mask (None = everywhere)."""
-        if not isinstance(pole, (DrudePole, LorentzPole)):
-            raise TypeError(f'add_dispersive needs a DrudePole or LorentzPole, got {type(pole).__name__}')
+        check_pole(pole, axes=False)
         if mask is not None:
             check_backend_array(mask, self.fields['e_intensity'].shape, self.xp.bool_, 'Pole mask', xp=self.xp)
         record_dispersive_region(self.dispersive_regions, pole, mask)

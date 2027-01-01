@@ -10,7 +10,7 @@ import numpy as np
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import pool_used_bytes
 from ..core.model_check import model_check_of
-from ..core.solver_base import ResultNotApplicable, ResultNotSolved
+from ..core.solver_base import ResultNotApplicable, ResultNotSolved, drop_attributes
 from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, derived_names, is_curve_source, result_value, split_key
 from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export
 from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar
@@ -284,13 +284,18 @@ class Session:
         for snapshot in self.snapshots:   # kept solutions need the solvers (and free their host copies)
             snapshot.solutions = {}
         self.live_selections.clear()
-        context = self.context
+        # objects that refer to themselves (a solver through its sources, ports and design regions, a domain through its
+        # point store, a context through its masks) or to this session (mesh views, which share its snapshots)
+        context, owned = self.context, [*self.physics.values(), *self.domains.values(), *self._mesh_views.values()]
         if context is not None:
-            for mesh_context in [context, *context.other_meshes.values()]:
+            mesh_contexts = [context, *context.other_meshes.values()]
+            owned += mesh_contexts
+            for mesh_context in mesh_contexts:
                 if mesh_context.domain is not None:
                     mesh_context.release_caches()
                 mesh_context.material_regions = []
                 mesh_context.sim = mesh_context.domain = None
+            owned += [built.runtime for records in context.solver_records.values() for built in records.values()]
             context.release_shared()   # solver runtimes, grid transfers, time updates hold device data
             context.other_meshes = {}
         if self.sim is not None:
@@ -301,6 +306,7 @@ class Session:
         self._access = None
         self._mesh_views.clear()
         self._window_transfers.clear()
+        drop_attributes(owned)
         self.domains = {}
         self.domain = self.sim = self.runner = self.context = None
         self.closed = True

@@ -305,7 +305,7 @@ def _order_count(values, mesh, context) -> int:
                                   context.physics_spec.settings or {}, context.parameters)
         shortest = min(study_wavelengths(settings, context))
         material_params = context.registry.physics_type(context.physics_spec.type).material_properties
-        indices = [_refractive_index(material, context.parameters, [material_params])
+        indices = [_refractive_index(material, context.parameters, [material_params], shortest)
                    for material in context.spec.materials if material.selection]
     except (KeyError, ValueError, TypeError, AttributeError):   # reported by validate
         return 1

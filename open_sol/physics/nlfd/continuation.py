@@ -525,8 +525,8 @@ class _SweepRun:
         record = self._newton(s, self.settings, guard=False)
         if not record.converged:
             raise RuntimeError(f'power sweep: the first point (power {self.sweep.powers[0]:.6g}) did not converge '
-                               f'(residual {record.residual:.2e} > tolerance {record.tolerance:.1e}); start at a lower '
-                               'power, or set continuation_steps > 1 or more max_iterations')
+                               f'(residual {record.residual:.2e} > tolerance {record.tolerance:.1e}): '
+                               f'{record.stop_reason}; start at a lower power, or set continuation_steps > 1')
         self.x, self.s = self.store.vector().copy(), s
         self._add_point(self.sweep.powers[0], fraction, residual=record.residual)
 

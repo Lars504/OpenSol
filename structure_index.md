@@ -34,22 +34,22 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/membrane/: lines 1708-1744
 - open_sol/physics/migration/: lines 1746-1754
 - open_sol/physics/moisture/: lines 1756-1764
-- open_sol/physics/nlfd/: lines 1766-1799
-- open_sol/physics/particles/: lines 1801-1809
-- open_sol/physics/pde/: lines 1811-1823
-- open_sol/physics/potential/: lines 1825-1918
-- open_sol/physics/semiconductor/: lines 1920-1992
-- open_sol/physics/species/: lines 1994-2003
-- open_sol/physics/superfluid/: lines 2005-2135
-- open_sol/plane_wave/: lines 2137-2143
-- open_sol/quantum/: lines 2145-2162
-- open_sol/quantum_well/: lines 2164-2171
-- open_sol/rcwa/: lines 2173-2182
-- open_sol/solvers/: lines 2184-2214
-- open_sol/thin_film/: lines 2216-2222
-- open_sol/times_report/: lines 2224-2232
-- open_sol/viz/: lines 2234-2253
-- open_sol/web/: lines 2255-2294
+- open_sol/physics/nlfd/: lines 1766-1800
+- open_sol/physics/particles/: lines 1802-1810
+- open_sol/physics/pde/: lines 1812-1824
+- open_sol/physics/potential/: lines 1826-1919
+- open_sol/physics/semiconductor/: lines 1921-1993
+- open_sol/physics/species/: lines 1995-2004
+- open_sol/physics/superfluid/: lines 2006-2136
+- open_sol/plane_wave/: lines 2138-2144
+- open_sol/quantum/: lines 2146-2163
+- open_sol/quantum_well/: lines 2165-2172
+- open_sol/rcwa/: lines 2174-2183
+- open_sol/solvers/: lines 2185-2215
+- open_sol/thin_film/: lines 2217-2223
+- open_sol/times_report/: lines 2225-2233
+- open_sol/viz/: lines 2235-2254
+- open_sol/web/: lines 2256-2295
 
 ## open_sol/
 
@@ -509,7 +509,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `copper.py`: Library material COPPER: annealed copper at 20 C (100 % IACS conductivity), thermal and elastic data for coils, bus bars and eddy-current conductors.
 - `cryogenic_solids.py`: Low-temperature laws of substrate solids as functions of temperature (specific heat of crystalline silicon, thermal conductivity and specific heat of silica glass), for models near 1 K, where the room-temperature values of the library ...
 - `crystal_tensors.py`: Crystal tensors (numpy only, GUI-thread safe): c^E, e, eps^S, photoelastic p and clamped Pockels r per crystal in its standard axes, Bond rotations into model axes by SAW Euler angles, and the sagittal (2D) or full (3D) expansion of a ...
-- `dispersive.py`: Library materials SILICON_DISPERSIVE, SILICA_DISPERSIVE and SILICON_NITRIDE_DISPERSIVE: the published index formula of each as undamped poles, with the sigma_e of the plain entry as absorption, so EM solves get the right index at every ...
+- `dispersive.py`: Library materials *_DISPERSIVE (silicon, silica, silicon nitride; per cut lithium niobate, lithium tantalate, aluminium nitride, KDP, ZnGeP2 and GaSe, with poles per crystal axis): the published index formula of each as undamped poles, ...
 - `electrical_steel_m111_30p_rd.py`: Library material ELECTRICAL_STEEL_M111_30P_RD: grain-oriented 0.30 mm high-permeability electrical steel of grade M111-30P (EN 10107), its rolling-direction B-H table, conductivity, initial permeability and thermal data.
 - `electrical_steel_m270_35a.py`: Library material ELECTRICAL_STEEL_M270_35A: non-oriented 0.35 mm electrical steel of grade M270-35A (EN 10106) with a representative B-H table, conductivity, initial permeability, thermal and elastic data.
 - `electrical_steel_m400_50a.py`: Library material ELECTRICAL_STEEL_M400_50A: non-oriented 0.50 mm electrical steel of grade M400-50A (EN 10106) with a representative B-H table, conductivity, initial permeability, thermal and elastic data.
@@ -921,7 +921,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `index_reference.py`: Shared reference index n0 of the E13 'index' slots: n0 per permittivity component in the MaterialGrid, the slot -> (permittivity array, n0 array) map and the eps = (n0 + dn)^2 kernels
 - `library_nonlinear.py`: Nonlinear data of the material library for the nonlinear media ('from the material'): the library entry under a feature's selection, its d_il / n2 / tpa_beta written into the resolved feature values, and what validation and build say about ...
 - `material_fit.py`: Multi-pole Drude-Lorentz fit of tabulated n, k (A7; host numpy + scipy least squares, validation / build time) in the exp(+j omega t) convention of dispersion.py: eps = (n - j k)^2, poles with the DrudePole / LorentzPole chi.
-- `materials.py`: EM MaterialGrid arrays per polarisation (register_em_arrays), the DrudePole / LorentzPole dispersion poles and the TFSF box outline warnings.
+- `materials.py`: EM MaterialGrid arrays per polarisation (register_em_arrays), the DrudePole / LorentzPole dispersion poles (AxisPole: one acting on a single permittivity entry) and the TFSF box outline warnings.
 - `memory_estimates.py`: CPU memory estimators (E8) of the EM physics types and their allocating features, counted from the engines' allocations: fields, coefficients, CPML psi slabs, poles on their boxes, loss accumulators, DFT / line spectra, point traces, ...
 - `mode_dispersion.py`: Group-velocity dispersion of cross-section modes (em_modes setting 'dispersion'): the five-point frequency stencil omega (1 + s h), s = -2..2, of each mode followed by overlap, the coefficients n_group, beta2, D and beta3 it gives, the ...
 - `mode_methods.py`: Solve methods (core.solve_method) of the cross-section mode and conical physics: em_modes on tensor and triangle meshes (mode_analysis, frequency_domain) and em_fdfd_conical (driven solves, resonance search), built by their memory ...
@@ -1773,6 +1773,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition.py`: Model definition of the NLFD-chi physics type 'em_fdfd_nonlinear' (registry-discovered): harmonic channels, chi(2) / chi(3) media, the em_fdfd_ez / _hz sources and monitors re-registered per channel, validation, memory estimate, register.
 - `definition_continuation.py`: Model feature power_sweep of the NLFD-chi physics: the sources of one channel swept through a list of powers or along the solution curve (continuation.py); its params, validation, result and the estimate factors (imported by definition.py).
 - `definition_design.py`: Model side of the design variables of the nonlinear media (design.py): the design_response params of chi2_medium / chi3_medium with their checks and estimates, the design_region checks of nonlinear sheets on design cells, and the feature ...
+- `definition_goals.py`: What to combine for nonlinear optics: the goal table of second-harmonic generation and of the heating of a ring by its own light (describe goals).
 - `definition_raman.py`: Raman response of the chi3_medium feature of em_fdfd_nonlinear: its params, the split of the given chi(3) into an instantaneous and a delayed part, and its validation (imported by definition.py; the physics is in raman.py).
 - `definition_sheets.py`: Model features of the NLFD-chi nonlinear sheets: surface_chi2 (isotropic-surface chi_s(2) on the interface of a domain selection) and sheet_nonlinearity (2D-material chi_s(2) / sigma(3) on an axis-aligned line), their validation, memory ...
 - `design.py`: Design variables of the nonlinear media (optimization study): chi(2) / chi(3) media whose strength follows the density of the design regions on their cells, and poling regions whose density is the domain sign of chi(2) media.

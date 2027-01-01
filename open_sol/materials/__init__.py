@@ -14,12 +14,15 @@ from .aluminum import ALUMINUM
 from .silicon import SILICON
 from .silica import SILICA, SILICA_THERMAL_OXIDE
 from .silicon_nitride import SILICON_NITRIDE, SILICON_NITRIDE_ANNEALED, SILICON_NITRIDE_PARTIALLY_ANNEALED
-from .dispersive import DISPERSIVE_FORMULAS, SILICA_DISPERSIVE, SILICON_DISPERSIVE, SILICON_NITRIDE_DISPERSIVE
-from .lithium_niobate import (LITHIUM_NIOBATE_EXTRAORDINARY_INDEX, LITHIUM_NIOBATE_HARMONIC_WAVELENGTH,
-                              LITHIUM_NIOBATE_ORDINARY_INDEX, LITHIUM_NIOBATE_X_CUT, LITHIUM_NIOBATE_X_CUT_775NM,
-                              LITHIUM_NIOBATE_X_CUT_ANNEALED, LITHIUM_NIOBATE_X_CUT_AS_SLICED, LITHIUM_NIOBATE_Z_CUT,
-                              LITHIUM_NIOBATE_Z_CUT_775NM, LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION,
-                              LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION_775NM)
+from .dispersive import (ALUMINUM_NITRIDE_Z_CUT_DISPERSIVE, DISPERSIVE_FORMULAS, GALLIUM_SELENIDE_Z_CUT_DISPERSIVE,
+                         KDP_Z_CUT_DISPERSIVE, LITHIUM_NIOBATE_X_CUT_DISPERSIVE,
+                         LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION_DISPERSIVE, LITHIUM_NIOBATE_Z_CUT_DISPERSIVE,
+                         LITHIUM_TANTALATE_X_CUT_DISPERSIVE, LITHIUM_TANTALATE_Z_CUT_DISPERSIVE, ONE_WAVELENGTH_NAME,
+                         SILICA_DISPERSIVE, SILICON_DISPERSIVE, SILICON_NITRIDE_DISPERSIVE,
+                         ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_DISPERSIVE)
+from .lithium_niobate import (LITHIUM_NIOBATE_EXTRAORDINARY_INDEX, LITHIUM_NIOBATE_ORDINARY_INDEX,
+                              LITHIUM_NIOBATE_X_CUT, LITHIUM_NIOBATE_X_CUT_ANNEALED, LITHIUM_NIOBATE_X_CUT_AS_SLICED,
+                              LITHIUM_NIOBATE_Z_CUT, LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION)
 from .lithium_tantalate import (LITHIUM_TANTALATE_EXTRAORDINARY_INDEX, LITHIUM_TANTALATE_ORDINARY_INDEX,
                                 LITHIUM_TANTALATE_X_CUT, LITHIUM_TANTALATE_Z_CUT)
 from .air import AIR
@@ -116,9 +119,12 @@ REGISTRY = {
                         # variants with the absorption of one process or product (function variant)
                         SILICON_NITRIDE_ANNEALED, SILICON_NITRIDE_PARTIALLY_ANNEALED, SILICA_THERMAL_OXIDE,
                         PMMA_MITSUBISHI, LITHIUM_NIOBATE_X_CUT_ANNEALED, LITHIUM_NIOBATE_X_CUT_AS_SLICED,
-                        # lithium niobate with the optic axis along y, and at the second harmonic of 1.55 um
-                        LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION, LITHIUM_NIOBATE_X_CUT_775NM,
-                        LITHIUM_NIOBATE_Z_CUT_775NM, LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION_775NM)
+                        LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION,   # the optic axis along y
+                        # uniaxial crystals with their dispersion, poles per axis
+                        LITHIUM_NIOBATE_X_CUT_DISPERSIVE, LITHIUM_NIOBATE_Z_CUT_DISPERSIVE,
+                        LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION_DISPERSIVE, LITHIUM_TANTALATE_X_CUT_DISPERSIVE,
+                        LITHIUM_TANTALATE_Z_CUT_DISPERSIVE, ALUMINUM_NITRIDE_Z_CUT_DISPERSIVE, KDP_Z_CUT_DISPERSIVE,
+                        ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_DISPERSIVE, GALLIUM_SELENIDE_Z_CUT_DISPERSIVE)
 }
 for _entry in REGISTRY.values():   # one level: a variant's parent is an entry and no variant itself
     if _entry.variant_of and (_entry.variant_of not in REGISTRY or REGISTRY[_entry.variant_of].variant_of):
@@ -141,15 +147,6 @@ INDEX_FORMULAS = {
     # the plain lithium niobate entries hold rounded 1.55 um values that predate these formulas
     'lithium_niobate_z_cut_cross_section': (REFERENCE_WAVELENGTH, {'eps_r': LITHIUM_NIOBATE_ORDINARY_INDEX,
                                                                    'eps_yy': LITHIUM_NIOBATE_EXTRAORDINARY_INDEX}),
-    'lithium_niobate_x_cut_775nm': (LITHIUM_NIOBATE_HARMONIC_WAVELENGTH,
-                                    {'eps_r': LITHIUM_NIOBATE_ORDINARY_INDEX,
-                                     'eps_xx': LITHIUM_NIOBATE_EXTRAORDINARY_INDEX}),
-    'lithium_niobate_z_cut_775nm': (LITHIUM_NIOBATE_HARMONIC_WAVELENGTH,
-                                    {'eps_r': LITHIUM_NIOBATE_ORDINARY_INDEX,
-                                     'eps_zz': LITHIUM_NIOBATE_EXTRAORDINARY_INDEX}),
-    'lithium_niobate_z_cut_cross_section_775nm': (LITHIUM_NIOBATE_HARMONIC_WAVELENGTH,
-                                                  {'eps_r': LITHIUM_NIOBATE_ORDINARY_INDEX,
-                                                   'eps_yy': LITHIUM_NIOBATE_EXTRAORDINARY_INDEX}),
     'lithium_tantalate_z_cut': (REFERENCE_WAVELENGTH, {'eps_r': LITHIUM_TANTALATE_ORDINARY_INDEX,
                                                        'eps_zz': LITHIUM_TANTALATE_EXTRAORDINARY_INDEX}),
     'lithium_tantalate_x_cut': (REFERENCE_WAVELENGTH, {'eps_r': LITHIUM_TANTALATE_ORDINARY_INDEX,
@@ -178,6 +175,41 @@ def base_entry(library):
     whether a material is 'air' or 'helium_4', so that a variant of it counts too."""
     entry = REGISTRY.get(library) if isinstance(library, str) else None
     return entry.variant_of or library if entry is not None else library
+
+
+def dispersive_entry(library) -> str:
+    """The *_dispersive entry of a library entry's crystal cut or glass (an entry with DISPERSIVE_FORMULAS), the entry
+    itself included; '' without one."""
+    for name in (library, *(f"{ONE_WAVELENGTH_NAME.sub('', entry)}_dispersive"
+                            for entry in (library, base_entry(library)))):
+        if name in DISPERSIVE_FORMULAS:
+            return name
+    return ''
+
+
+def permittivity_source(library, prop):
+    """(function: vacuum wavelength [m] -> permittivity, shortest, longest wavelength [m]) of the source of an entry's
+    eps_r / eps_xx / eps_yy / eps_zz, i.e. its formula in INDEX_FORMULAS (or that of the parent with the same value),
+    the one of its dispersive entry, or its nk_table. None when the library has only the one value; the function raises
+    ValueError outside the range."""
+    def of_formula(formula):
+        return formula.permittivity, formula.wavelength_min_um * 1e-6, formula.wavelength_max_um * 1e-6
+    material, parent = REGISTRY[library], REGISTRY[base_entry(library)]
+    same = material.optical.get(prop) == (parent.optical or {}).get(prop)
+    for name in (library, *((parent.name,) if same else ())):
+        formula = INDEX_FORMULAS.get(name, (None, {}))[1].get(prop)
+        if formula is not None:
+            return of_formula(formula)
+    formula = DISPERSIVE_FORMULAS.get(dispersive_entry(library)) if same else None
+    if isinstance(formula, dict):   # eps_r is what the axes without a value of their own see
+        formula = formula[prop[-1]] if prop != 'eps_r' else next(
+            formula[axis] for axis in 'xyz' if f'eps_{axis}{axis}' not in material.optical)
+    if formula is not None:
+        return of_formula(formula)
+    table = material.nk_table
+    if table is not None:
+        return lambda wavelength: table.optical(wavelength)['eps_r'], table.wavelengths[0], table.wavelengths[-1]
+    return None
 
 
 def library_order() -> list:
@@ -250,6 +282,9 @@ def effective_material_data(library, properties, dispersion):
     overrides = {}
     if entries:
         from .crystal_tensors import crystal_properties   # lazy: only crystal models load the tensor data
+        conflict = crystal_axis_conflict(poles)
+        if conflict:
+            raise ValueError(conflict)
         poles = [pole for pole in poles if not _is_crystal_entry(pole)]
         overrides.update(crystal_properties(entries[0]))
     overrides.update({name: value for name, value in properties.items()
@@ -264,6 +299,16 @@ def crystal_entry(dispersion):
     """The 'crystal' dict of a MaterialSpec.dispersion list, None without one (or when dispersion is no list)."""
     entries = crystal_entries(dispersion)
     return entries[0] if entries else None
+
+
+def crystal_axis_conflict(dispersion) -> str:
+    """Error text of a dispersion list holding a crystal entry beside poles of one axis, '' otherwise."""
+    if not crystal_entries(dispersion) or not any(
+            isinstance(pole, dict) and pole.get('axis') is not None for pole in dispersion):
+        return ''
+    return ("a crystal entry and poles with an 'axis' cannot stand in one material: the entry sets the permittivity of "
+            'every axis, at one wavelength and turned by its angles, and the poles would add to it; keep the crystal '
+            'entry or the poles')
 
 
 def crystal_entries(dispersion):
@@ -364,9 +409,12 @@ __all__ = [
     'SOLDER_SN63PB37', 'SOLDER_AU80SN20', 'UNDERFILL_CAPILLARY', 'MOLD_COMPOUND', 'POLYIMIDE', 'BCB', 'SU8',
     'FR4_BOARD_Z', 'FR4_BOARD_Y', 'SILICON_NITRIDE_ANNEALED', 'SILICON_NITRIDE_PARTIALLY_ANNEALED',
     'SILICA_THERMAL_OXIDE', 'PMMA_MITSUBISHI', 'LITHIUM_NIOBATE_X_CUT_ANNEALED', 'LITHIUM_NIOBATE_X_CUT_AS_SLICED',
-    'LITHIUM_NIOBATE_X_CUT_775NM', 'LITHIUM_NIOBATE_Z_CUT_775NM', 'LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION',
-    'LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION_775NM',
+    'LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION', 'LITHIUM_NIOBATE_X_CUT_DISPERSIVE', 'LITHIUM_NIOBATE_Z_CUT_DISPERSIVE',
+    'LITHIUM_NIOBATE_Z_CUT_CROSS_SECTION_DISPERSIVE', 'LITHIUM_TANTALATE_X_CUT_DISPERSIVE',
+    'LITHIUM_TANTALATE_Z_CUT_DISPERSIVE', 'ALUMINUM_NITRIDE_Z_CUT_DISPERSIVE', 'KDP_Z_CUT_DISPERSIVE',
+    'ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_DISPERSIVE', 'GALLIUM_SELENIDE_Z_CUT_DISPERSIVE',
     'REGISTRY', 'get', 'effective_material_data', 'crystal_entry', 'crystal_entries', 'TABLE_OPT_OUTS',
     'dropped_library_tables', 'library_properties', 'base_entry', 'library_order', 'variants_with',
+    'dispersive_entry', 'permittivity_source',
     'table_without_absorption', 'absorption_gap_text', 'absorption_range_text', 'ABSORPTION_WAVELENGTH_TOLERANCE',
 ]

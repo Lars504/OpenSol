@@ -258,11 +258,12 @@ def gauss_mean(values):
     return sum(weight * values[k * n_cells:(k + 1) * n_cells] for k, weight in enumerate(_GAUSS_MEAN_WEIGHTS))
 
 
-def section_fields(line, modes, forward, backward, centres, length, omega, face_scale=None):
+def section_fields(line, modes, forward, backward, centres, length, omega, face_scale=None, split=False):
     """(u, in-plane |field|^2) (n, m) at distances centres [m] into a 2D section of `length` from its forward
     amplitudes (at its lo end) and backward ones (at its hi end): u = sum (a e^{-jks} + b e^{-jk(L - s)}) u_n; the
     in-plane part = |t|^2 of the transverse partner plus the face mean of the component along the propagation axis
-    |F| / (face_scale omega X0) (ez: |H|^2, hz: |E|^2; face_scale (m + 1,) = the bend's r / R at the line faces)."""
+    |F| / (face_scale omega X0) (ez: |H|^2, hz: |E|^2; face_scale (m + 1,) = the bend's r / R at the line faces);
+    split: (u, |t|^2, the longitudinal part) instead."""
     forward_terms, backward_terms = _propagation_terms(modes, forward, backward, centres, length)
     u = (forward_terms + backward_terms) @ modes.profiles
     transverse = (forward_terms - backward_terms) @ modes.h
@@ -271,6 +272,8 @@ def section_fields(line, modes, forward, backward, centres, length, omega, face_
         flux = flux / np.asarray(face_scale)[None, :]
     field_constant = MU0 if line.polarization == 'ez' else EPS0
     along_axis = 0.5 * (flux[:, :-1] + flux[:, 1:]) / (float(omega) * field_constant)
+    if split:
+        return u, np.abs(transverse) ** 2, np.abs(along_axis) ** 2
     return u, np.abs(transverse) ** 2 + np.abs(along_axis) ** 2
 
 

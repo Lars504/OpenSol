@@ -8,6 +8,8 @@ import re
 from itertools import chain
 from pathlib import Path
 
+from .schema import FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY
+
 ABOUT = ('What to combine for a goal: physics type, study and features, then what to read. describe goals.<name> shows '
          'one goal, describe <physics>.<feature> a feature. Not every goal has a table: describe WORDS searches all.')
 EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'   # repository checkout only (examples/README.md)
@@ -85,7 +87,7 @@ def _goal_problems(owner, goal, registry) -> list:
         problems += [f'{owner}: no study type {name!r}' for name in step.studies if name not in studies]
         used = [physics_types[name] for name in step.physics if name in physics_types]
         problems += [f'{owner}: {item.name} does not run in {study} studies' for item in used for study in step.studies
-                     if study in studies and study not in item.supported_studies]
+                     if study in studies and not _runs_in(item, study, used)]
         words.update(step.physics, step.studies, step.parts)
         for item in used:
             words.update(_param_words(item.settings), (info.name for info in (*item.state_fields, *item.output_fields)))
@@ -108,6 +110,14 @@ def _goal_problems(owner, goal, registry) -> list:
             if not any(types >= set(step.physics) and model['study']['type'] in step.studies for step in goal.steps):
                 problems.append(f'{owner}: the example {path.name} has the physics and study of none of its steps')
     return problems
+
+
+def _runs_in(physics_type, study, used) -> bool:
+    """Whether the type runs in the study beside the others of its step: in a frequency_domain study also one without a
+    frequency that has a steady state (a coupled scan solves it at every wavelength: heat beside em_fdfd_ez)."""
+    return study in physics_type.supported_studies or (
+        study == FREQUENCY_DOMAIN_STUDY and STATIONARY_STUDY in physics_type.supported_studies
+        and any(study in other.supported_studies for other in used))
 
 
 def _param_words(params) -> set:

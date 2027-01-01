@@ -4,7 +4,7 @@ density of the design regions on their cells, and poling regions whose density i
 # region sets its densities, so every source, Jacobian product, carrier and power reads the present design:
 #   drawn     the factor of the build: poling sign (chi(2)), n0^2 or 1 (chi(3)); |sign| on the cells of a poling region.
 #             n0^2 (n2 / beta), the carrier n0 and Miller's chi1 of a following medium are those of the material that
-#             holds chi (eps_max or eps_min of the region, poles and sigma_e of the cell as painted), never of the
+#             holds chi (eps_max or eps_min of the region and its sigma_e; poles of the cell as painted), never of the
 #             mixture: they are constants of the optimisation.
 #   strength  DesignResponse.strength(rho_bar) = rho_bar^p ('solid') or (1 - rho_bar)^p ('void'), 1 off the regions
 #   scale     d = -1 + 2 rho_bar of a poling region in [-1, 1] (+1 / -1 domains; between: their unresolved average)
@@ -19,7 +19,7 @@ from dataclasses import replace
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import DTYPE
+from ...core.constants import DTYPE, EPS0
 from ...core.design_density import POLING_LENGTHS_TEXT, DesignMap, DesignRegion, design_region_result
 from ..em.harmonic import cell_permittivity
 
@@ -38,7 +38,8 @@ class MediumDesign:
         self.drawn = medium.cell_factor.astype(DTYPE)      # a copy
         self.strength = None      # float32 box, once a density region is linked
         self.scale = None         # float32 box, once a poling region is linked
-        self.carrying = []        # (box part, bool mask, permittivity of the material holding chi) per density region
+        # (box part, bool mask, eps and sigma_e (None: as painted) of the material holding chi) per density region
+        self.carrying = []
         self.medium = replace(medium, cell_factor=self.drawn.copy())
         self.unit = replace(medium, cell_factor=inside.astype(xp.int8))
 
@@ -353,8 +354,9 @@ def _link_strength(nl, medium) -> list:
             continue
         region.links.append(_DesignLink(region, design, 'strength', *common))
         design.factor('strength')
-        design.carrying.append((common[1], common[2], medium.design.carrying_value(region.map.eps_min,
-                                                                                    region.map.eps_max)))
+        pick = medium.design.carrying_value
+        design.carrying.append((common[1], common[2], pick(region.map.eps_min, region.map.eps_max),
+                                None if region.loss is None else pick(*region.loss)))
         new.append(region)
     if not new:
         if not linked:
@@ -366,11 +368,11 @@ def _link_strength(nl, medium) -> list:
     if omega is not None and (medium.design.index_scaled or medium.carriers is not None):
         index_squared = nl.xp.sqrt(medium_permittivity(nl, design.medium, omega)).real ** 2
         if medium.design.index_scaled:
-            for part, mask, _ in design.carrying:
+            for part, mask, *_ in design.carrying:
                 nl.xp.copyto(design.drawn[part], index_squared[part].astype(DTYPE), where=mask)
         if medium.carriers is not None:
             index = design.medium.carriers.index.copy()
-            for part, mask, _ in design.carrying:
+            for part, mask, *_ in design.carrying:
                 nl.xp.copyto(index[part], nl.xp.sqrt(index_squared[part]).astype(DTYPE), where=mask)
             design.set_carrier_index(index)
             _put_medium(nl, design.medium)
@@ -417,6 +419,10 @@ def medium_permittivity(nl, medium, omega):
     design = nl.medium_designs.get(medium.name)
     if design is not None and design.carrying:
         present = materials.device_array(name, medium.box)
-        for part, mask, value in design.carrying:
-            nl.xp.copyto(permittivity[part], permittivity[part] + (value - present[part]), where=mask)
+        for part, mask, value, conductivity in design.carrying:
+            change = value - present[part]
+            if conductivity is not None:
+                change = change - 1j * (conductivity - materials.device_array('sigma_e', medium.box)[part]) / (
+                    float(omega) * EPS0)
+            nl.xp.copyto(permittivity[part], permittivity[part] + change, where=mask)
     return permittivity

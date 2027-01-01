@@ -103,6 +103,10 @@ def library(name, data='model', model_check=SCRIPT_STRICT) -> Medium:
             return complex((n - 1j * k) ** 2) - 1j * missing_sigma * wavelength / (2.0 * math.pi * C0 * EPS0)
         return Medium(f'{name} (table)', tabulated_permittivity, absorption_gap)
     poles = material.dispersion_models()
+    if any(pole.get('axis') is not None for pole in poles):
+        raise ValueError(f"library material '{name}' is anisotropic (its poles act along single axes): RCWA layers are "
+                         'isotropic, give a function of the wavelength that returns n^2 along the axis the light sees '
+                         "(the IndexFormula of the material's module has .index(wavelength))")
     if 'eps_r' in optical:
         background = float(optical['eps_r'])
     else:

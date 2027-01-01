@@ -14,11 +14,13 @@ def _kato(constant, ultraviolet, resonance, infrared, lattice):
 
 # K. Kato, F. Tanno and N. Umemura, "Sellmeier and thermo-optic dispersion formulas for GaSe (Revisited)", Appl. Opt.
 # 52, 2325 (2013), 20 C; coefficients as quoted by refractiveindex.info
+GALLIUM_SELENIDE_ORDINARY_COEFFICIENTS = (10.6409, 0.3788, 0.1232, 7090.7, 2216.3)   # the arguments of _kato
+GALLIUM_SELENIDE_EXTRAORDINARY_COEFFICIENTS = (8.2477, 0.2881, 0.1669, 4927.5, 1990.1)
 GALLIUM_SELENIDE_ORDINARY_INDEX = IndexFormula(
-    _kato(10.6409, 0.3788, 0.1232, 7090.7, 2216.3), 0.8, 16.0,
+    _kato(*GALLIUM_SELENIDE_ORDINARY_COEFFICIENTS), 0.8, 16.0,
     'Kato et al., Appl. Opt. 52, 2325 (2013), ordinary, 20 C')
 GALLIUM_SELENIDE_EXTRAORDINARY_INDEX = IndexFormula(
-    _kato(8.2477, 0.2881, 0.1669, 4927.5, 1990.1), 0.8, 16.0,
+    _kato(*GALLIUM_SELENIDE_EXTRAORDINARY_COEFFICIENTS), 0.8, 16.0,
     'Kato et al., Appl. Opt. 52, 2325 (2013), extraordinary, 20 C')
 
 GALLIUM_SELENIDE_Z_CUT = Material(
@@ -31,8 +33,8 @@ GALLIUM_SELENIDE_Z_CUT = Material(
                 'No measured absorption was found (set sigma_e for your sample); transparent from about 0.65 to 18 '
                 'um. Bulk values: a film of a few layers differs. n_o and '
                 'n_e from the Kato et al. 2013 formulas (used here from 0.8 to 16 um; coefficients as quoted by '
-                'refractiveindex.info). At another wavelength set eps_r / eps_zz from materials.gallium_selenide '
-                '.GALLIUM_SELENIDE_ORDINARY_INDEX / _EXTRAORDINARY_INDEX .permittivity(lambda). No table (an nk_fit '
+                'refractiveindex.info). Non-dispersive: for another wavelength, a group index or frequency '
+                'conversion use gallium_selenide_z_cut_dispersive. No table (an nk_fit '
                 'entry would drop eps_zz). Optical data only.',
     summary='Gallium selenide, a layered crystal for infrared and terahertz frequency conversion, at 1550 nm with its '
             'crystal axis along z: refractive index 2.758 for the electric field in the plane, 2.428 along z, no '

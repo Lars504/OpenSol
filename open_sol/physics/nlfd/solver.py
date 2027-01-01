@@ -129,6 +129,7 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         self.mixing = None           # mixing.MixingTable, built at finalize / the first solve
         self.applied_terms = ()       # the terms acting in coupling_mode (undepleted: the rank-filtered cascade)
         self.cascade = None           # iteration.CascadeRecord of the last solve
+        self.n_unconverged, self.last_warning = 0, ''   # designs of an optimization solved without convergence
         self.finalize_warnings = []
         self.enable_q_accum = False   # loss-protocol flag set by the runner; q_abs comes from every channel solve
         first_input = next(channel for channel in self.channels if channel.frequency_name == self.input_names[0])
@@ -541,6 +542,11 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         if self.power_sweep is not None:
             raise ValueError('optimization: a power sweep has no single solution to optimise; disable power_sweep')
         self.solve_nonlinear()
+        if not self.cascade.converged:
+            self.n_unconverged += 1
+            self.last_warning = (f"physics '{self.name}': {self.cascade.unconverged_text()}; the objective and the "
+                                 f"gradient of this design are those of its last iterate, no solution: "
+                                 f"{self.cascade.remedy()}")
 
     def eps_sensitivity(self):
         """adjoint.cascade_sensitivity of the channels' objectives at the last solve (undepleted cascade or pump_depleted
@@ -557,19 +563,19 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         return self._sensitivity[1]
 
     def add_design_region(self, mask, eps_min, eps_max, initial_density=0.5, filter_radius=0.0, projection_beta=0.0,
-                          projection_eta=0.5):
+                          projection_eta=0.5, loss=None):
         """Density design region (design.ChiDesignRegion) on a bool (nx, ny) mask (run backend) writing eps into every
-        permittivity array (eps_r, eps_xx, eps_yy: isotropic) and the strength of the media with a DesignResponse on its
-        cells; ValueError when it overlaps an earlier region."""
+        permittivity array (eps_r, eps_xx, eps_yy: isotropic; loss = (sigma_e at density 0, 1) [S/m]: sigma_e too) and
+        the strength of the media with a DesignResponse on its cells; ValueError when it overlaps an earlier region."""
         self._check_mask(mask, 'design region mask')
         region = ChiDesignRegion(self, mask, self.permittivity_arrays, eps_min, eps_max,
                                  initial_density=initial_density, filter_radius=filter_radius,
-                                 projection_beta=projection_beta, projection_eta=projection_eta)
+                                 projection_beta=projection_beta, projection_eta=projection_eta, loss=loss)
         if any(region.overlaps(other) for other in self.design_regions):
             raise ValueError('design regions of one physics must not share cells')
         self.design_regions.append(region)
         region.write()
-        self.materials_changed(self.permittivity_arrays)
+        self.materials_changed(region.array_names)
         if any(medium.design is not None for medium in self.media):
             self.mixing = None   # after a build: link at the next solve
         return region
