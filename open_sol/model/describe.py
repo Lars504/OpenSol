@@ -3602,8 +3602,8 @@ def _header_blocks(topic_groups, source=''):
          '-m open_sol describe examples WORDS finds it, describe examples lists some to start from, examples/README.md '
          'all of them; many have an analytic reference) to model.json, edit it, run python -m open_sol check '
          'model.json (check.json), then python -m open_sol run '
-         'model.json --figures (summary.json, log.txt, figures/) or --html (a self-contained interactive web page: '
-         'animated vibration modes or the first stored field); --set NAME=EXPR changes a parameter for one check / '
+         'model.json --figures (summary.json, log.txt, figures/) or --html (a self-contained interactive web page '
+         'of the whole run: description, warnings, fields of every sweep value, curves, values and limits); --set NAME=EXPR changes a parameter for one check / '
          'run. Units are SI unless a unit says otherwise; every wavelength is a vacuum wavelength.'],
         [f'Topics (describe(topic) or python -m open_sol describe <topic>): {rules}. Any other '
          'name or words are looked up: describe flux_monitor, describe heat.convection.h, describe vortex trap light; '
