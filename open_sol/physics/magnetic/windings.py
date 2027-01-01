@@ -138,17 +138,19 @@ class DrivenFields:
     """The fields of m current patterns on one factorised operator, every other source off: currents (m, coils) [A] of
     the unfolded coils, potential (m, ...) the solver's unknown, drives (m, coils) the applied fields v of the solid
     conductors in the solver's own unit (0 for stranded coils). steady: the direct-current limit, E = the applied field
-    alone and potential 0 (its magnetic field is not computed, it loses nothing)."""
+    alone and potential 0 (its magnetic field is not computed, it loses nothing). passive: (m, pieces) the v of the
+    isolated passive pieces (passive_pieces), None without any."""
     currents: np.ndarray
     potential: np.ndarray
     drives: np.ndarray
     steady: bool = False
+    passive: np.ndarray | None = None
 
     def combined(self, factors) -> 'DrivenFields':
         """The fields of the patterns' combinations: factors (m, n) per pattern and new field."""
         factors = np.asarray(factors, dtype=np.complex128).T
         return DrivenFields(factors @ self.currents, np.tensordot(factors, self.potential, 1), factors @ self.drives,
-                            self.steady)
+                            self.steady, None if self.passive is None else factors @ self.passive)
 
 
 @dataclass(frozen=True, eq=False)

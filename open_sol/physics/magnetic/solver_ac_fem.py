@@ -11,6 +11,8 @@ the real symmetric one of magnetostatics at every frequency (built once), planar
 (system_fem header, closed exterior): A = 0 at R, where a net current returns. The operator stays complex symmetric and
 the net current, induced, circuit- or voltage-driven, is an outcome of the solve. Axisymmetric: the block of A_phi on
 rings (per radian) as it is, ring currents close on themselves (no net current, no R; energy of all space).
+Passive metal and sheets in a planar applied field: every connected piece has a v of its own that holds its net current
+at 0 (passive_pieces.py), one bordered row each after the coils'.
 Superconductors (setting superconductivity, london.py): the real London term S A, S = 1 / (mu0 lambda^2), joins the eddy
 term of the elements with london_depth and of thin layers; their kinetic energy is counted beside the magnetic one."""
 import math
@@ -47,6 +49,7 @@ from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_S
                         PERMITTIVITY_ARRAYS, SATURATION_ARRAY, check_conductivity, check_magnetic_loss,
                         check_vacuum_layer)
 from .motion2d import bind_region, motion_terms, moving_conductor_2d, record_outputs, region_scalars, still_parts
+from .passive_pieces import image_nodes, passive_pieces
 from .saturation import bh_curve
 from .renderer import MAGNETIC_AC_FIELD_INFOS
 from .solver import REMEDY_TEXT
@@ -101,6 +104,24 @@ class _SurfaceLayout:
 
 
 @dataclass(frozen=True, eq=False)
+class _PassiveMetal:
+    """The isolated passive pieces of one assembly: count, piece per mesh element (n_elements,) and per dof of the thin
+    layers and walls on the solve numbering (n_dofs,) (-1: none), ConductorRow per piece."""
+    count: int
+    elements: np.ndarray
+    dofs: np.ndarray
+    rows: tuple
+
+    def element_drives(self, drives) -> np.ndarray:
+        """(..., n_elements) v of every element from (..., count) v per piece."""
+        return np.where(self.elements >= 0, drives[..., self.elements], 0.0)
+
+    def surface_potential(self, potential, drives, omega) -> np.ndarray:
+        """(..., n_dofs) A - v / (j omega) on the sheets and walls: what their admittance blocks act on."""
+        return potential - np.where(self.dofs >= 0, drives[..., self.dofs], 0.0) / (1j * omega)
+
+
+@dataclass(frozen=True, eq=False)
 class _FEMHostSystem:
     """Host arrays of one assembly: free / fixed window dofs and fixed values, the eliminated complex matrix and the
     lifting of the fixed values (both on the solve's unknowns: P^T .. P with periodic pairs), conductor rows with their
@@ -108,7 +129,8 @@ class _FEMHostSystem:
     small-signal tensor, None without one), conductivities (raw and eddy: 0 in held and stranded elements), the held
     mask (held regions and impedance-boundary conductors: no field there) and the absolute permittivity eps0 eps_dc of
     the elements carrying displacement current (the eddy elements; None with displacement_current off); london: the
-    London stiffness 1 / (mu0 lambda^2) of the superconducting eddy elements (0 elsewhere; None without any)."""
+    London stiffness 1 / (mu0 lambda^2) of the superconducting eddy elements (0 elsewhere; None without any). passive:
+    the isolated passive pieces (None without any); their rows follow the coils' in `conductors`."""
     free: np.ndarray
     fixed: np.ndarray
     fixed_values: np.ndarray
@@ -124,6 +146,12 @@ class _FEMHostSystem:
     held: np.ndarray
     permittivity: np.ndarray | None = None
     london: np.ndarray | None = None
+    passive: _PassiveMetal | None = None
+
+    @property
+    def coil_rows(self) -> tuple:
+        """The ConductorRows of the solid coils (without the passive pieces')."""
+        return self.conductors if self.passive is None else self.conductors[:-self.passive.count]
 
     def admittivity(self, omega) -> np.ndarray:
         """sigma_eddy + j omega eps0 eps_dc - j S / omega per element (sigma_eddy itself without the last two)."""
@@ -210,6 +238,7 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         self._source_dirty = True
         self._operator_revision = 0
         self._conductor_drives = {}
+        self._piece_drives = np.zeros(0, dtype=np.complex128)   # v of the isolated passive pieces (last solve)
         self._nodal_flux = None      # full-mesh (n_dofs, 2) complex nodal B
         self._element_potential_integrals = None   # int A dV per element (linkage)
         self._power = 0.0            # int B* . nu B dV of the active elements (per radian when axisymmetric)
@@ -667,14 +696,15 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
             # energy of the drawn part per unit unfolded currents, times the images that belong to coil i as in Z
             kinetic = np.zeros((len(self.coils), len(self.coils)))
             if self._host.london is not None:
-                supercurrents = np.array([self._superconductor_field(potential, drives)
-                                          for potential, drives in zip(fields.potential, fields.drives)])
+                passive = [None] * len(self.coils) if fields.passive is None else fields.passive
+                supercurrents = np.array([self._superconductor_field(*row)
+                                          for row in zip(fields.potential, fields.drives, passive)])
                 kinetic += np.real(supercurrents @ supercurrents.conj().T)
             for layer in self._layers:
                 if isinstance(layer, ThinLayer) and layer.stiffness:
                     for part in kinetic_blocks(self.system.dofs, self._surface.split, layer, self.omega,
                                                self._axisymmetric):
-                        local = fields.potential[:, part.local]
+                        local = self._sheet_potential(fields)[:, part.local]
                         kinetic += np.einsum('aki,kij,bkj->ab', local, part.blocks, local.conj(), optimize=True).real
             self.kinetic_inductance = self._ring() * kinetic * np.array([[coil.mirror_factor] for coil in self.coils])
         return tuple(coil.name for coil in self.coils), self.coil_voltages(fields).T
@@ -686,13 +716,15 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         currents = np.asarray(currents, dtype=np.complex128)
         drawn = currents / np.array([coil.mirror_factor if coil.conductor == 'solid' else 1.0 for coil in self.coils])
         index = {coil.name: position for position, coil in enumerate(self.coils)}
-        solid = [index[conductor.name] for conductor in host.conductors]
+        solid = [index[conductor.name] for conductor in host.coil_rows]
+        passive = (None if host.passive is None
+                   else np.zeros((currents.shape[0], host.passive.count), dtype=np.complex128))
         drives = np.zeros(currents.shape, dtype=np.complex128)
         n_dofs = system.dofs.n_dofs if self._surface is None else self._surface.n_dofs
         potential = np.zeros((currents.shape[0], n_dofs), dtype=np.complex128)
         if steady:
-            drives[:, solid] = drawn[:, solid] / np.array([conductor.conductance for conductor in host.conductors])
-            return DrivenFields(currents, potential, drives, True)
+            drives[:, solid] = drawn[:, solid] / np.array([conductor.conductance for conductor in host.coil_rows])
+            return DrivenFields(currents, potential, drives, True, passive)
         n_unknowns = host.matrix_free.shape[0]   # the free dofs, or their periodic class roots
         matrix, _ = bordered_system(host.matrix_free, np.zeros(n_unknowns), host.conductors, self.omega)
         for row in range(currents.shape[0]):
@@ -701,11 +733,20 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
                 if coil.conductor == 'stranded':
                     density[coil.elements] += coil.turns * drawn[row, position] / coil.area
             loads = block_load(self._blocks, self._point_values(density), n_dofs)
-            rhs = np.concatenate([system.restrict_free(loads[host.free]), drawn[row, solid] / (1j * self.omega)])
+            rhs = np.concatenate([system.restrict_free(loads[host.free]), drawn[row, solid] / (1j * self.omega),
+                                  np.zeros(0 if passive is None else host.passive.count)])
             solution = self._factor.solve(matrix, rhs, self._operator_revision)
             potential[row, host.free] = system.prolong_free(solution[:n_unknowns])
-            drives[row, solid] = solution[n_unknowns:]
-        return DrivenFields(currents, potential, drives)
+            drives[row, solid] = solution[n_unknowns:n_unknowns + len(solid)]
+            if passive is not None:
+                passive[row] = solution[n_unknowns + len(solid):]
+        return DrivenFields(currents, potential, drives, passive=passive)
+
+    def _sheet_potential(self, fields) -> np.ndarray:
+        """(m, n_dofs) what the sheets' and walls' admittance blocks act on (_PassiveMetal.surface_potential)."""
+        passive = self._host.passive
+        return (fields.potential if passive is None
+                else passive.surface_potential(fields.potential, fields.passive, self.omega))
 
     def _coil_linkages(self, potential) -> np.ndarray:
         """(m, coils) turns int A dA / area of potentials (m, n_dofs): the drawn coil's flux linkage per radian / m."""
@@ -750,6 +791,8 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
                 resistance = np.zeros(labels.size)
                 resistance[coil.elements] = self._stranded_loss_shares(coil, fields.steady)
                 add_resistance(ohmic, labels, resistance, fields.currents[:, index])
+        if host.passive is not None:
+            drive += host.passive.element_drives(fields.passive)
         active = self.system.window_elements & ~host.held & (labels >= 0)
         eddy = active & (host.sigma_eddy != 0.0)
         cross = np.zeros(labels.size) if host.nu_xy is None else host.nu_xy.imag
@@ -787,9 +830,10 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         if fields.steady:
             return {}
         forms = {}
+        potential = self._sheet_potential(fields)
         for layer in self._layers:
             if not isinstance(layer, ThinGap):
-                product = fields.potential.conj() @ (self._surface_matrices[layer.name] @ fields.potential.T)
+                product = potential.conj() @ (self._surface_matrices[layer.name] @ potential.T)
                 forms[layer.name] = self._ring() * self.omega * anti_hermitian_loss(product)
         return forms
 
@@ -801,8 +845,9 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
             return forms
         position = np.full(self.n_loss_items, -1, dtype=np.int64)
         position[items] = np.arange(items.size)
+        potential = self._sheet_potential(fields)
         for part in self._surface_blocks:
-            local = fields.potential[:, part.local]   # (m, k, dofs)
+            local = potential[:, part.local]   # (m, k, dofs)
             product = np.einsum('aki,kij,bkj->kab', local.conj(), part.blocks, local, optimize=True)
             half = 0.5 * self._ring() * self.omega * anti_hermitian_loss(product)
             for side in range(2):
@@ -836,6 +881,7 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         self.values = self.system.full_values(self._potential[:self.system.dofs.n_dofs])
         self._conductor_drives = {coil.name: complex(value) for coil, value in zip(self.coils, fields.drives[0])
                                   if coil.conductor == 'solid'}
+        self._piece_drives = np.zeros(0, dtype=np.complex128) if fields.passive is None else fields.passive[0].copy()
         self._n_harmonic_solves += 1
 
     def _core_blocks(self):
@@ -879,14 +925,17 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
             regions = self._core_losses.items
             self._core_losses.set_totals(regions, [part[regions] for part in core], self.window_mirror_factor)
 
-    def _superconductor_field(self, potential, drives) -> np.ndarray:
+    def _superconductor_field(self, potential, drives, passive) -> np.ndarray:
         """sqrt(S dV) E / omega at the quadrature points of the superconducting elements (one vector), E = v / r - j
-        omega A of the dof values and the coils' applied fields v: |.|^2 sums to int S |E|^2 dV / omega^2."""
+        omega A of the dof values and the applied fields v of the coils and the passive pieces (None: none): |.|^2 sums
+        to int S |E|^2 dV / omega^2."""
         london = self._host.london
         drive = np.zeros(london.size, dtype=np.complex128)
         for coil, value in zip(self.coils, drives):
             if coil.conductor == 'solid':
                 drive[coil.elements] = value
+        if passive is not None:
+            drive += self._host.passive.element_drives(passive)
         parts = []
         for block, values, applied in zip(self._blocks, quadrature_values(self._blocks, potential),
                                           self._point_values(drive, int(self._axisymmetric))):
@@ -1459,15 +1508,16 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         admittivity = _admittivity(self.omega, sigma_eddy if london is None else sigma_eddy - 1j / self.omega * london,
                                    permittivity)
         motion = self._motion_matrix(blocks, sigma_eddy, held | excluded, stranded | laminated, n_dofs)
-        n_rows = sum(1 for coil in self.coils
-                     if coil.conductor == 'solid' and coil.drive in ('current', CIRCUIT_DRIVE))
+        self._surface_matrices, self._surface_blocks = self._surface_terms(surface)
+        pieces = self._isolated_pieces(constraints, sigma_eddy, london, held, surface)
+        n_rows = (0 if pieces is None else pieces.count) + sum(
+            1 for coil in self.coils if coil.conductor == 'solid' and coil.drive in ('current', CIRCUIT_DRIVE))
         n_unknowns = free.size + n_rows
         issue = runtime_size_issue(triangle_size_issue(n_unknowns, self.order), self.host_solver, n_unknowns)
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'{self._label()}: {issue[1]}')
         if surface is None:   # else the split numbering: minimum degree
             system.expect_order(self.host_solver, n_rows)
-        self._surface_matrices, self._surface_blocks = self._surface_terms(surface)
         if self._surface_blocks and self._surface_density is None:
             self._surface_density = self.xp.zeros(self.domain.mesh.n_elements, dtype=DTYPE)
         kept = self._kept_curl   # (nu_xx, nu_yy, nu_xy, free, curl): a sigma-only change (sigma(T)) reuses it
@@ -1531,13 +1581,90 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
                                            'current' if circuit else coil.drive, value,
                                            conductance, complex(load[fixed] @ fixed_values)))
             loads[coil.name] = load
+        passive = None
+        if pieces is not None:
+            passive = self._passive_metal(pieces, blocks, admittivity, free, fixed, fixed_values, n_dofs)
+            conductors += passive.rows
         self._host = _FEMHostSystem(free, fixed, fixed_values, system.reduce_free(rows[:, free].tocsr()),
                                     system.restrict_free(rows[:, fixed] @ fixed_values), tuple(conductors), loads,
-                                    nu_xx, nu_yy, nu_xy, sigma, sigma_eddy, held | excluded, permittivity, london)
+                                    nu_xx, nu_yy, nu_xy, sigma, sigma_eddy, held | excluded, permittivity, london,
+                                    passive)
         self._operator_revision += 1
         self._host_dirty = False
         if self.circuit is not None:
             self.circuit.operator_changed()
+
+    def _isolated_pieces(self, constraints, sigma_eddy, london, held, surface):
+        """PassivePieces of the metal (eddy elements outside the solid coils), conducting thin layers and impedance
+        walls in a planar applied field without a BEM exterior (passive_pieces header); None without any. constraints: the
+        window map's (free, fixed, fixed values)."""
+        system, mesh = self.system, self.domain.mesh
+        if self._axisymmetric or system.external_field is None or system.exterior is not None:
+            return None
+        metal = sigma_eddy != 0.0 if london is None else (sigma_eddy != 0.0) | (london > 0.0)
+        for coil in self.coils:
+            if coil.conductor == 'solid':
+                metal &= ~coil.elements
+        edges, edge_dofs = [np.zeros(0, dtype=np.int64)], [np.zeros((0, 1), dtype=np.int64)]
+        conducting = [item.edges for item in self._layers if isinstance(item, ImpedanceBoundary)
+                      or (isinstance(item, ThinLayer) and (item.sigma > 0.0 or item.stiffness > 0.0))]
+        if conducting:
+            conducting = np.concatenate(conducting)
+            for part in self._surface_blocks:   # every part has one width: interior sheets twice a wall's
+                inside = np.isin(part.edges, conducting)
+                edges.append(part.edges[inside])
+                edge_dofs.append(part.local[inside])
+        width = max(rows.shape[1] for rows in edge_dofs)
+        edge_dofs = np.concatenate([np.pad(rows, ((0, 0), (0, width - rows.shape[1])), mode='edge')
+                                    for rows in edge_dofs])
+        _, fixed, fixed_values = constraints
+        ids = system.dofs.global_ids[fixed]
+        nodal = ids < mesh.n_points
+        held_nodes, values = np.zeros(mesh.n_points, dtype=bool), np.zeros(mesh.n_points)
+        held_nodes[ids[nodal]], values[ids[nodal]] = True, fixed_values[nodal]
+        stopped = image_nodes(mesh, system.window_elements, held_nodes, values)
+        stopped[mesh.triangles[held].ravel()] = True
+        elements = np.flatnonzero(metal)
+        split = None if surface is None else surface.split
+        element_dofs = (system.dofs if split is None else split).element_dofs
+        return passive_pieces(mesh, elements, element_dofs[system.dofs.element_position[elements]][:, :3],
+                              np.concatenate(edges).astype(np.int64), edge_dofs, stopped)
+
+    def _passive_metal(self, pieces, blocks, admittivity, free, fixed, fixed_values, n_dofs) -> _PassiveMetal:
+        """Their rows of net current 0: g = (j omega M + S) 1 / (j omega) over the piece (S: the admittance blocks of
+        its sheets and walls), G = 1 . g; a moving piece's row also holds its v x B current, - 1 . C A."""
+        from scipy.sparse import coo_matrix
+        scale = 1.0 / (1j * self.omega)
+
+        def columns(parts):   # [(dofs (k, n), piece (k,), values (k, n))] -> CSC (n_dofs, count)
+            entries = [(dofs[piece >= 0], piece[piece >= 0], values[piece >= 0]) for dofs, piece, values in parts]
+            rows = np.concatenate([dofs.ravel() for dofs, _, _ in entries])
+            owners = np.concatenate([np.repeat(piece, dofs.shape[1]) for dofs, piece, _ in entries])
+            data = np.concatenate([values.ravel() for _, _, values in entries]).astype(np.complex128)
+            return coo_matrix((data, (rows, owners)), shape=(n_dofs, pieces.count)).tocsc()
+        parts = [(block.element_dofs, pieces.elements[block.elements],
+                  admittivity[block.elements][:, None] * (block.weights @ block.basis)) for block in blocks]
+        dof_piece = np.full(n_dofs, -1, dtype=np.int64)
+        for part in self._surface_blocks:
+            piece = pieces.edges[part.edges]
+            dof_piece[part.local] = piece[:, None]
+            parts.append((part.local, piece, scale * part.blocks.sum(axis=1)))
+        weights = columns(parts)
+        row_weights = weights
+        if self._motion_parts:
+            row_weights = weights + columns([(part.block.element_dofs, pieces.elements[part.block.elements],
+                                              scale * part.blocks.sum(axis=1)) for part in self._motion_parts])
+        conductance = np.asarray(weights.sum(axis=0)).ravel()
+        offsets = row_weights[fixed].T @ fixed_values
+        held_load, held_row = weights[free].tocsc(), row_weights[free].tocsc()
+        rows = []
+        for piece in range(pieces.count):
+            column, row = (matrix[:, [piece]].toarray().ravel() for matrix in (held_load, held_row))
+            positions = np.flatnonzero((column != 0.0) | (row != 0.0))
+            rows.append(ConductorRow(f'(passive piece {piece + 1})', positions, column[positions], 'current', 0j,
+                                     complex(conductance[piece]), complex(offsets[piece]),
+                                     None if row_weights is weights else row[positions]))
+        return _PassiveMetal(pieces.count, pieces.elements, dof_piece, tuple(rows))
 
     def _london_stiffness(self, stranded, unsolved, laminated, sigma):
         """Per-element London stiffness of the eddy elements (london.london_stiffnesses; None without a superconductor
@@ -1671,7 +1798,8 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         potential[host.free] = system.prolong_free(solution[:n_unknowns])
         border = iter(solution[n_unknowns:])
         self._conductor_drives = {conductor.name: complex(next(border)) if conductor.drive == 'current'
-                                  else conductor.value for conductor in host.conductors}
+                                  else conductor.value for conductor in host.coil_rows}
+        self._piece_drives = np.array(list(border), dtype=np.complex128)
         self._potential = potential
         self.values = system.full_values(potential[:system.dofs.n_dofs])
         self._n_harmonic_solves += 1
@@ -1691,6 +1819,10 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         for coil in self.coils:
             if coil.name in self._conductor_drives:
                 drive[coil.elements] = self._conductor_drives[coil.name]
+        surface_potential = self._potential
+        if host.passive is not None:
+            drive += host.passive.element_drives(self._piece_drives)
+            surface_potential = host.passive.surface_potential(self._potential, self._piece_drives, self.omega)
         flux = quadrature_flux_density(blocks, self._potential)
         if system.infinite is not None and system.external_field is not None:
             # the layer's unknown is total next to the inner surface: its field (energy only) is that of A - g
@@ -1771,14 +1903,16 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
             xp.copyto(getattr(self.fields, name), xp.asarray(array, dtype=DTYPE))
         self._surface_values = {}
         for layer in self._layers:
-            loss, energy = surface_loss_and_energy(self._surface_matrices[layer.name], self._potential, self.omega)
+            loss, energy = surface_loss_and_energy(
+                self._surface_matrices[layer.name],
+                self._potential if isinstance(layer, ThinGap) else surface_potential, self.omega)
             if isinstance(layer, ThinLayer) and layer.stiffness:   # energy holds the carriers' too
-                kinetic = self._layer_kinetic_energy(layer)
+                kinetic = self._layer_kinetic_energy(layer, surface_potential)
                 self._kinetic_energy += kinetic
                 energy -= kinetic
             self._surface_values[layer.name] = (None if isinstance(layer, ThinGap) else loss, energy)
         if self._surface_blocks:   # per radian / per m over per radian / per m measures: W/m^3
-            heat = surface_heat(self._surface_blocks, self._potential, self.omega, count)
+            heat = surface_heat(self._surface_blocks, surface_potential, self.omega, count)
             if (heat[self._measure <= 0.0] != 0.0).any():
                 raise ValueError(f'{self._label()}: a thin layer / impedance boundary puts its loss into an element '
                                  'of zero measure')
@@ -1792,10 +1926,11 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
             self._exterior_energy = 0.25 * quadratic
             self._warn_net_current(J_total)
 
-    def _layer_kinetic_energy(self, layer) -> float:
-        """Time-averaged kinetic energy [J/m; J / rad] of a superconducting thin layer in the last solve."""
+    def _layer_kinetic_energy(self, layer, surface_potential) -> float:
+        """Time-averaged kinetic energy [J/m; J / rad] of a superconducting thin layer at the dof values its blocks act
+        on (_PassiveMetal.surface_potential)."""
         parts = kinetic_blocks(self.system.dofs, self._surface.split, layer, self.omega, self._axisymmetric)
-        potential = [self._potential[part.local] for part in parts]
+        potential = [surface_potential[part.local] for part in parts]
         return 0.25 * sum(float(np.einsum('ki,kij,kj->', values.conj(), part.blocks, values).real)
                           for part, values in zip(parts, potential))
 

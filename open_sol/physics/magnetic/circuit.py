@@ -1,8 +1,8 @@
 """Solid-conductor circuit rows and the host solve of the time-harmonic magnetic system (host numpy / scipy; tensor and
 triangle meshes): per conductor k an applied field v_k (planar V/m, axisymmetric V / (2 pi)) with J = sigma (v_k / r -
 j omega A) on its cells; a current drive adds one bordered row (scaled by 1 / (j omega): the system stays complex
-symmetric), a voltage drive moves v_k to the rhs. RecycledFactor keeps the factor of the 'linear' sparse_direct
-runtime and its recycled-factor GMRES re-solves."""
+symmetric, but for a moving piece's row), a voltage drive moves v_k to the rhs. RecycledFactor
+keeps the factor of the 'linear' sparse_direct runtime and its recycled-factor GMRES re-solves."""
 import math
 from dataclasses import dataclass
 
@@ -25,7 +25,9 @@ _SMALLER_TRIANGLE_MODEL = 'coarsen the mesh away from the conductors, use linear
 class ConductorRow:
     """One solid conductor on the free unknowns: positions (free index), weights g = int sigma phi / r there (tensor:
     sigma A / r per cell) [c], drive 'current' (value = I [A]) or 'voltage' (value = v_k), both complex; conductance G
-    = int sigma / r dA (tensor: sum of the weights) and row_offset g . u of the fixed unknowns (border rhs)."""
+    = int sigma / r dA (tensor: sum of the weights) and row_offset g . u of the fixed unknowns (border rhs).
+    row_weights: the row's own weights where the net current holds more than -j omega g . u (the v x B current of a
+    moving piece, whose matrix is not symmetric anyway); None: weights."""
     name: str
     positions: np.ndarray
     weights: np.ndarray
@@ -33,6 +35,7 @@ class ConductorRow:
     value: complex
     conductance: float
     row_offset: complex = 0.0
+    row_weights: np.ndarray | None = None
 
 
 def bordered_system(matrix, rhs, conductors, omega):
@@ -54,7 +57,8 @@ def bordered_system(matrix, rhs, conductors, omega):
         border_index = n_free + k
         rows += [conductor.positions, np.full(conductor.positions.size, border_index), [border_index]]
         columns += [np.full(conductor.positions.size, border_index), conductor.positions, [border_index]]
-        values += [-conductor.weights, -conductor.weights, [conductor.conductance / (1j * omega)]]
+        row = conductor.weights if conductor.row_weights is None else conductor.row_weights
+        values += [-conductor.weights, -row, [conductor.conductance / (1j * omega)]]
         border_rhs[k] = conductor.value / (1j * omega) + conductor.row_offset
     size = n_free + len(driven)
     border = scipy.sparse.csr_matrix(

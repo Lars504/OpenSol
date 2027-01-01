@@ -32,6 +32,7 @@ from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenize
 from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS,
                         PERMITTIVITY_ARRAYS, SATURATION_ARRAY, check_conductivity, check_magnetic_loss)
 from .mirror_totals import tensor_touched_faces
+from .passive_pieces import passive_cells, stopped_cells
 from .renderer import MagneticACRenderer
 from .saturation import bh_curve
 from .solver import MagneticPhysics
@@ -105,6 +106,17 @@ class _HostSystem:
     radius: np.ndarray
     cell_area: np.ndarray
     permittivity: np.ndarray | None = None
+    pieces: np.ndarray | None = None   # passive_pieces.passive_cells of an applied field: -1 outside; None: none
+    n_pieces: int = 0                  # their rows follow the coils' in `conductors`
+
+    @property
+    def coil_rows(self) -> tuple:
+        """The ConductorRows of the solid coils (without the isolated passive pieces')."""
+        return self.conductors[:len(self.conductors) - self.n_pieces]
+
+    def piece_drives(self, drives) -> np.ndarray:
+        """(..., nx, ny) v of every window cell from (..., n_pieces) v per piece."""
+        return np.where(self.pieces >= 0, drives[..., self.pieces], 0.0)
 
     def admittivity(self, omega) -> np.ndarray:
         """sigma_eddy + j omega eps0 eps_dc (complex window array; sigma_eddy itself without displacement current)."""
@@ -149,6 +161,7 @@ class MagneticACPhysics(CoilSuperposition, MagneticPhysics):
         self._host = None
         self._solution = None            # host complex window unknown of the last solve
         self._conductor_drives = {}      # solid conductor -> v_k of the last solve
+        self._piece_drives = np.zeros(0, dtype=np.complex128)   # v of the isolated passive pieces (last solve)
         self._q_eddy = None
         self._n_harmonic_solves = 0
         self.laminations = []            # homogenization.LaminationRegion (laminated_core features)
@@ -480,12 +493,13 @@ class MagneticACPhysics(CoilSuperposition, MagneticPhysics):
         currents = np.asarray(currents, dtype=np.complex128)
         drawn = currents / np.array([coil.mirror_factor if coil.conductor == 'solid' else 1.0 for coil in self.coils])
         index = {coil.name: position for position, coil in enumerate(self.coils)}
-        solid = [index[conductor.name] for conductor in host.conductors]
+        solid = [index[conductor.name] for conductor in host.coil_rows]
+        passive = np.zeros((currents.shape[0], host.n_pieces), dtype=np.complex128) if host.n_pieces else None
         drives = np.zeros(currents.shape, dtype=np.complex128)
         potential = np.zeros((currents.shape[0], *host.held.shape), dtype=np.complex128)
         if steady:
-            drives[:, solid] = drawn[:, solid] / np.array([conductor.conductance for conductor in host.conductors])
-            return DrivenFields(currents, potential, drives, True)
+            drives[:, solid] = drawn[:, solid] / np.array([conductor.conductance for conductor in host.coil_rows])
+            return DrivenFields(currents, potential, drives, True, passive)
         n_free = host.free_index.size
         matrix, _ = bordered_system(host.matrix_free, np.zeros(n_free), host.conductors, self.omega)
         for row in range(currents.shape[0]):
@@ -494,11 +508,13 @@ class MagneticACPhysics(CoilSuperposition, MagneticPhysics):
                 if coil.conductor == 'stranded':
                     source[coil.mask_window] += coil.turns * drawn[row, position] / coil.area
             rhs = np.concatenate([(source * host.cell_area).ravel()[host.free_index],
-                                  drawn[row, solid] / (1j * self.omega)])
+                                  drawn[row, solid] / (1j * self.omega), np.zeros(host.n_pieces)])
             solution = self._factor.solve(matrix, rhs, self._operator_revision)
             potential[row].reshape(-1)[host.free_index] = solution[:n_free]
-            drives[row, solid] = solution[n_free:]
-        return DrivenFields(currents, potential, drives)
+            drives[row, solid] = solution[n_free:n_free + len(solid)]
+            if passive is not None:
+                passive[row] = solution[n_free + len(solid):]
+        return DrivenFields(currents, potential, drives, passive=passive)
 
     def _coil_linkages(self, potential) -> np.ndarray:
         """(m, coils) turns int A dA / area of window unknowns (m, nx, ny): flux linkage of the drawn coil per radian /
@@ -544,6 +560,8 @@ class MagneticACPhysics(CoilSuperposition, MagneticPhysics):
                 resistance = np.zeros(host.held.shape)
                 resistance[coil.mask_window] = self._stranded_loss_shares(coil, fields.steady)
                 add_resistance(ohmic, labels, resistance.reshape(-1), fields.currents[:, index])
+        if fields.passive is not None:
+            drive += host.piece_drives(fields.passive)
         kept = ~host.held & (labels.reshape(host.held.shape) >= 0)
         volume = self._cell_volume()
         eddy = kept & (host.sigma_eddy != 0.0)
@@ -596,6 +614,7 @@ class MagneticACPhysics(CoilSuperposition, MagneticPhysics):
         self._solution = fields.potential[0].copy()
         self._conductor_drives = {coil.name: complex(value) for coil, value in zip(self.coils, fields.drives[0])
                                   if coil.conductor == 'solid'}
+        self._piece_drives = np.zeros(0, dtype=np.complex128) if fields.passive is None else fields.passive[0].copy()
         self._n_harmonic_solves += 1
 
     def _core_mask(self) -> np.ndarray:
@@ -814,14 +833,34 @@ class MagneticACPhysics(CoilSuperposition, MagneticPhysics):
             value = coil.value if coil.drive == 'current' or not self._axisymmetric else coil.value / (2.0 * math.pi)
             conductance = complex(np.sum(weights)) if permittivity is not None else float(np.sum(weights))
             conductors.append(ConductorRow(coil.name, positions[cells], weights, coil.drive, value, conductance))
+        pieces, n_pieces = self._isolated_cells(sigma_eddy, held)
+        by_piece = [] if not n_pieces else np.split(
+            np.argsort(pieces, axis=None, kind='stable'), np.cumsum(np.bincount(pieces.ravel() + 1)))[1:-1]
+        for piece, cells in enumerate(by_piece):
+            weights = sigma_weight.ravel()[cells]
+            conductors.append(ConductorRow(f'(passive piece {piece + 1})', positions[cells], weights, 'current', 0j,
+                                           complex(np.sum(weights))))
         # the kept operator drops its full complex CSR: only its face conductances / terms are read after this (fields,
         # power, indicator); the eliminated matrix_free is the one kept beside the factor
         self._host = _HostSystem(
             replace(operator, matrix=None), held, held_index, held_values, free_index, rows[:, free_index].tocsr(),
             operator.boundary_rhs.ravel()[free_index] - rows[:, held_index] @ held_values, tuple(conductors),
-            nu_xx, nu_yy, sigma, sigma_eddy, radius, cell_area, permittivity)
+            nu_xx, nu_yy, sigma, sigma_eddy, radius, cell_area, permittivity, pieces, n_pieces)
         self._operator_revision += 1
         self._host_dirty = False
+
+    def _isolated_cells(self, sigma_eddy, held) -> tuple:
+        """passive_cells of the conducting cells outside the solid coils in a planar applied field (None, 0 else):
+        each piece's net current is held at 0 (passive_pieces header)."""
+        if self._axisymmetric or self._external_ring_held is None:
+            return None, 0
+        metal = sigma_eddy != 0.0
+        for coil in self.coils:
+            if coil.conductor == 'solid':
+                metal &= ~coil.mask_window
+        flux, ring = self._external_ring_held
+        pieces, count = passive_cells(metal, stopped_cells(held, ring, flux, self.mirror_faces))
+        return (pieces, count) if count else (None, 0)
 
     def _operator_with(self, nu_xx, nu_yy, held, bcs, radius, diagonal_extra):
         """HostOperator K(nu) + diag(diagonal_extra): the face conductances and stencil CSR kept while nu, the held
@@ -858,7 +897,8 @@ class MagneticACPhysics(CoilSuperposition, MagneticPhysics):
         self._solution = unknown.reshape(host.held.shape)
         border = iter(solution[n_free:])
         self._conductor_drives = {conductor.name: complex(next(border)) if conductor.drive == 'current'
-                                  else conductor.value for conductor in host.conductors}
+                                  else conductor.value for conductor in host.coil_rows}
+        self._piece_drives = np.array(list(border), dtype=np.complex128)
         self._n_harmonic_solves += 1
 
     def _update_fields(self):
@@ -875,6 +915,8 @@ class MagneticACPhysics(CoilSuperposition, MagneticPhysics):
         for coil in self.coils:
             if coil.name in self._conductor_drives:
                 drive[coil.mask_window] = self._conductor_drives[coil.name]
+        if host.n_pieces:
+            drive += host.piece_drives(self._piece_drives)
         field_E = np.where(held, 0.0, (drive - 1j * self.omega * unknown) / host.radius)
         J_conduction = host.sigma_eddy * field_E
         self._q_eddy = 0.5 * host.sigma_eddy * np.abs(field_E) ** 2

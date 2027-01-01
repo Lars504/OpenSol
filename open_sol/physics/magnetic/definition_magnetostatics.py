@@ -230,7 +230,11 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'every odd plane (else the window corner), so a half or quarter model in a uniform field is the full model cut; '
     'two odd planes on one axis with a field along them are an error (a uniform field cannot vanish on both). A 1D '
     'slice (symmetry on both y faces) takes B_y only. With an infinite_elements layer (triangles) the field is '
-    'applied at infinity instead (no held edge; see that feature), as with a bem_exterior.')
+    'applied at infinity instead (no held edge; see that feature), as with a bem_exterior. Planar magnetic_fields_ac: '
+    'every electrically connected piece of passive metal (thin_layer sheets and impedance_boundary walls included; '
+    'objects that touch are one piece) has open ends, so its net current is held at 0 wherever it stands; a piece that '
+    'reaches an odd plane has its return current in the image, and beside a bem_exterior a net current returns at the '
+    'return distance. Bars joined at their ends are coils of one external_circuit.')
 _FIXED_POTENTIAL_DESCRIPTION = (
     'Holds the vector potential on the selected cells for the whole run (they leave the solve; B and H read 0 there). '
     'One held value excludes all flux (a perfect diamagnet or superconductor); regions held at A_1 and A_2 carry the '

@@ -22,7 +22,8 @@ plane, the field must fit each plane), solid conductors (J = sigma (-dA/dt + g v
 = V / depth; a voltage drive or a bordered row holding the net current). Faces: insulation (A = 0, the default), perfect
 magnetic conductor (natural), symmetry (natural; a model mirror plane). Model mirror planes (MirrorTotals): totals x 2
 per plane, a coil reaching one in series with its image, a solid conductor in parallel (an odd plane refuses it). Eddy
-currents J = -sigma dA/dt elsewhere (conductors joined at infinity: no electric potential).
+currents J = -sigma dA/dt elsewhere (conductors joined at infinity: no electric potential; in a planar external field
+every passive piece has open ends instead, net current 0: _bind_pieces).
 
 Rotating machines: one moving band (moving_band.MovingBand, planar without mirror planes), an air annulus left out of
 the FEM and coupled analytically between the rotor and the stator; torque from the band solution. Beside a rotational
@@ -552,10 +553,12 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self.superconductors = []    # superconductor.SuperconductorRegion per feature
         self._applied_centre = None  # reference point of a planar external field held on the window edge
         self._sc = None              # superconductor.SuperconductorTerms of the build, else None
-        # pieces holding a superconductor whose net current is held at 0 (_bind_pieces): number per FEM element (-1
-        # none), count, int sigma phi dA / int sigma dA of their metal, the power-law tangent's and v of the latest step
-        self._pieces, self._piece_count = None, 0
+        # pieces whose net current is held at 0 (_bind_pieces): number per FEM element (-1 none), count, int sigma phi
+        # dA / int sigma dA of their metal, 1 . (C + K_upwind) of the moving ones, the power-law tangent's and v of the
+        # latest step; the periodic study holds them as SolidConductors of current 0 (_passive, in _bordered)
+        self._pieces, self._piece_count, self._passive = None, 0, []
         self._piece_coupling = self._piece_conductance = self._piece_tangent = self._piece_drive = None
+        self._piece_motion = None
         # laminated cores (add_lamination) and litz windings (add_coil winding 'litz'), transient_homogenization: the
         # lamination features, the DispersiveRegions of the build (their elements take curve index DISPERSIVE), the
         # laminated window elements (no eddy current there: the sheets' own is in the series), the step's load int Q^T
@@ -2238,14 +2241,19 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
 
     def _bind_pieces(self) -> None:
         """Planar: the electrically connected pieces that hold a superconductor (plain sigma_dc metal touching it
-        belongs to it) get E = -dA/dt + v with an unknown v each, one bordered row holding their net current at 0;
+        belongs to it) or, in an external field, any conductor (thin layers and impedance walls included) get E = -dA/dt
+        + v with an unknown v each, one bordered row holding their net current at 0 (passive_pieces header);
         the pieces of a `joined` feature share one. Without it E follows the level of A, which the reference point of
         an external field or a far wall sets. Left as they are: pieces reaching a held node (an A = 0 wall or odd plane:
-        the image carries the return current) or an antiperiodic cut, moving ones, and, where nothing else fixes the
-        level of A, the largest: the outer faces set the total current there (Ampere), so its row would repeat them.
+        the image carries the return current) or an antiperiodic cut, moving superconductors, and, where nothing else
+        fixes the level of A, the largest: the outer faces set the total current there (Ampere), so its row would repeat
+        them; plain metal beside a BEM exterior (a net current returns at its return distance), with the displacement
+        current (v has no rate state) and, in the periodic study, with sheets or walls.
         Warns where a changing external field drives a net current through a conductor left so."""
-        self._pieces, self._piece_count = None, 0
+        self._pieces, self._piece_count, self._passive = None, 0, []
+        self._piece_motion = self._piece_tangent = None
         applied = self.external is not None and self._applied_centre is not None
+        surfaces = self._surfaces if applied else None
         if self.axisymmetric or (self._sc is None and not applied):
             return
         count = self.elements.size
@@ -2260,7 +2268,9 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             if conductor.drive == 'current':
                 bordered |= own
         listed = np.flatnonzero(carrying)
-        if not listed.size:
+        sheets = [] if surfaces is None else [index for index, term in enumerate(surfaces.terms)
+                                              if term.damping is not None or term.trace is not None]
+        if not listed.size and not sheets:
             return
         nodes = np.arange(self.dofs.n_dofs)
         stopped = self._held.copy()   # dofs at which a piece ends at its image
@@ -2271,7 +2281,11 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         if ties is not None:
             nodes[ties.tied] = ties.root_of
             stopped[ties.tied[ties.sign_of < 0.0]] = True
-        dofs = self._local_dofs[listed]
+        # one row of dofs per conducting element, then per edge of the sheets and walls (padded to one width)
+        rows = [self._local_dofs[listed]] + [surfaces.terms[index].local for index in sheets]
+        width = max(row.shape[1] for row in rows)
+        dofs = np.concatenate([np.pad(row, ((0, 0), (0, width - row.shape[1])), mode='edge') for row in rows])
+        on_sheet = np.arange(dofs.shape[0]) >= listed.size
         labels, n_labels = row_labels(nodes[dofs])
         for region in self.superconductors:
             if region.joined:
@@ -2284,12 +2298,26 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         moving = np.zeros(self.window.size, dtype=bool)
         for region in self.moving:
             moving |= region.mask
-        super_piece = holding(superconducting[listed])
-        isolated = (super_piece & ~imaged & ~holding(self._held[dofs].any(axis=1))
-                    & ~holding(moving[self.elements[listed]]))
-        area = np.bincount(labels, self._section[listed], minlength=n_labels)
+        padding = np.zeros(int(on_sheet.sum()), dtype=bool)   # the sheets' rows hold no element
+        super_piece = holding(np.concatenate((superconducting[listed], padding)))
+        plain = np.zeros(n_labels, dtype=bool)
+        if applied and self._exterior is None and self._permittivity_mass is None:
+            plain = ~holding(on_sheet) if self.periodic_study else np.ones(n_labels, dtype=bool)
+        isolated = ~imaged & ~holding(self._held[dofs].any(axis=1)) & np.where(
+            super_piece, ~holding(np.concatenate((moving[self.elements[listed]], padding))), plain)
+        points = self.dofs.dof_points()[dofs]
+        centres, section = points[:, :3].mean(axis=1), np.zeros(dofs.shape[0])
+        section[:listed.size] = self._section[listed]
+        if sheets:   # only weights of one piece's mean A0: length x thickness (walls: length^2)
+            length = np.linalg.norm(points[:, 1] - points[:, 0], axis=1)[on_sheet]
+            centres[on_sheet] = points[on_sheet, :2].mean(axis=1)
+            section[on_sheet] = length * np.concatenate([
+                length[:0]] + [np.full(surfaces.terms[index].local.shape[0], getattr(
+                    surfaces.terms[index].feature, 'thickness', math.nan)) for index in sheets])
+            section[on_sheet] = np.where(np.isnan(section[on_sheet]), length * length, section[on_sheet])
+        area = np.bincount(labels, section, minlength=n_labels)
         member = np.zeros(count, dtype=bool)
-        member[listed] = isolated[labels]
+        member[listed] = isolated[labels[:listed.size]]
         level = (self._holds_level(self._held) or self._exterior is not None
                  or (self._surfaces is not None and self._surfaces.anchors)
                  or (ties is not None and ties.antiperiodic)
@@ -2297,16 +2325,32 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         if not level and isolated.any():
             isolated[np.argmax(np.where(isolated, area, -1.0))] = False
         if isolated.any():
-            self._isolate(listed, np.where(isolated, np.cumsum(isolated) - 1, -1)[labels], int(isolated.sum()))
+            self._isolate(listed, sheets, np.where(isolated, np.cumsum(isolated) - 1, -1)[labels], int(isolated.sum()))
         if applied:
-            self._warn_net_current(listed, labels, area, super_piece, ~isolated & ~imaged & (area > 0.0))
+            self._warn_net_current(labels, centres, section, area, super_piece,
+                                   holding(on_sheet), ~isolated & ~imaged & (area > 0.0))
 
-    def _isolate(self, listed, numbers, count) -> None:
-        """The bordered rows of `count` pieces (number per listed FEM element, -1 none): the metal part's int sigma phi
-        dA (CSR (n_dofs, count)) and int sigma dA; the power-law part changes with the state (_piece_tangent)."""
+    def _isolate(self, listed, sheets, numbers, count) -> None:
+        """The bordered rows of `count` pieces (number per listed FEM element, then per edge of the surface terms
+        `sheets`; -1 none): the metal part's int sigma phi dA (CSR (n_dofs, count)) and int sigma dA; the power-law part
+        changes with the state (_piece_tangent), the sheets' and walls' with c0 / dt (TransientSurfaces.isolate)."""
         from scipy.sparse import csr_matrix
-        self._pieces, self._piece_count = np.full(self.elements.size, -1), count
-        self._pieces[listed] = numbers
+        self._pieces = np.full(self.elements.size, -1)
+        self._pieces[listed] = numbers[:listed.size]
+        if self.periodic_study:   # plain metal alone: one SolidConductor of current 0 per piece
+            for piece in range(count):
+                mask = np.zeros(self.window.size, dtype=bool)
+                positions = np.flatnonzero(self._pieces == piece)
+                mask[self.elements[positions]] = True
+                sigma = self._sigma_eddy[positions]
+                self._passive.append(SolidConductor(
+                    f'(passive piece {piece + 1})', mask, 'current', 0.0, None,
+                    coupling=scatter_local(self.dofs.n_dofs, self._local_dofs[positions],
+                                           sigma[:, None] * self._conductor_basis[positions]),
+                    conductance=float(np.sum(sigma * self._conductor_weights[positions].sum(axis=1)))))
+            self._bordered = self._bordered + self._passive
+            return
+        self._piece_count = count
         rows = np.flatnonzero((self._pieces >= 0) & (self._sigma_eddy > 0.0))
         sigma = self._sigma_eddy[rows]
         self._piece_coupling = csr_matrix(
@@ -2314,14 +2358,39 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
              (self._local_dofs[rows].ravel(), np.repeat(self._pieces[rows], 3))), shape=(self.dofs.n_dofs, count))
         self._piece_conductance = np.bincount(self._pieces[rows], sigma * self._conductor_weights[rows].sum(axis=1),
                                               minlength=count)
-        self._sc.isolate(self._pieces[self._sc.positions], count)
+        if self._sc is not None:
+            self._sc.isolate(self._pieces[self._sc.positions], count)
+        if self._surfaces is not None:
+            by_term, first = [None] * len(self._surfaces.terms), listed.size
+            for index in sheets:
+                last = first + self._surfaces.terms[index].local.shape[0]
+                by_term[index], first = numbers[first:last], last
+            self._surfaces.isolate(by_term, count)
+        if self._motion_parts:   # the v x B current of the moving pieces
+            entries = [(part.blocks.sum(axis=1), part.block.element_dofs, self._pieces[where])
+                       for part, where in zip(self._motion_parts, self._motion_rows)]
+            values, columns, pieces = (np.concatenate([entry[k][entry[2] >= 0] for entry in entries]) for k in range(3))
+            self._piece_motion = csr_matrix((values.ravel(), (np.repeat(pieces, 3), columns.ravel())),
+                                            shape=(count, self.dofs.n_dofs))
 
-    def _warn_net_current(self, listed, labels, area, super_piece, suspect) -> None:
+    def _piece_operator(self, scale) -> tuple:
+        """(coupling (n_dofs, pieces), conductance (pieces,)) of the pieces' linear parts at c0 / dt = scale: their
+        metal, sheets and walls."""
+        if self._surfaces is None or not self._surfaces.n_pieces:
+            return self._piece_coupling, self._piece_conductance
+        coupling, conductance = self._surfaces.piece_columns(scale)
+        return self._piece_coupling + coupling, self._piece_conductance + conductance
+
+    def _piece_source(self, values, scale) -> np.ndarray:
+        """(pieces,) the part of their net current's rows that nodal A carries: scale coupling . A + 1 . (C + K) A."""
+        source = scale * (self._piece_operator(scale)[0].T @ values)
+        return source if self._piece_motion is None else source + self._piece_motion @ values
+
+    def _warn_net_current(self, labels, centres, section, area, super_piece, sheet_piece, suspect) -> None:
         """Conductors without a net-current row (suspect pieces) over which the applied A0 does not average to 0: the
-        part of E = -dA/dt the reference point sets drives a net current through them."""
-        corners = self.dofs.mesh.points[self.dofs.mesh.triangles[self.elements[listed]]].astype(np.float64)
-        centres = corners.mean(axis=1)
-        section = self._section[listed]
+        part of E = -dA/dt the reference point sets drives a net current through them: a warning, refused for sheets and
+        walls. centres, section: of every
+        conducting element and sheet edge, labels their piece."""
         size = np.where(area > 0.0, area, 1.0)
         middle = np.stack([np.bincount(labels, section * centres[:, axis], minlength=area.size) / size
                            for axis in range(2)], axis=1)
@@ -2335,17 +2404,23 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         for kind, what, remedy in (
                 (super_piece, 'superconductor', 'keep it inside the window (off the faces the field is held on) and at '
                  'rest: its net current is held at 0 there'),
-                (~super_piece, 'conductor of plain sigma_dc material', 'for an isolated conductor add a '
-                 'solid_conductor feature of current 0 over it (one feature each), or centre it on that point')):
+                (~super_piece & sheet_piece, 'thin layer or impedance boundary', 'its net current is held at 0 only in '
+                 'the time_dependent study without bem_exterior and displacement_current and off the faces the field '
+                 'is held on, and in magnetic_fields_ac'),
+                (~super_piece & ~sheet_piece, 'conductor of plain sigma_dc material', 'keep it off the faces the field '
+                 'is held on (its net current is held at 0 there, without bem_exterior and displacement_current), or '
+                 'add a solid_conductor feature of current 0 over it (one feature each)')):
             found = np.flatnonzero(suspect & kind)
             if found.size:
                 largest = found[np.argmax(area[found])]
                 more = f' (the largest of {found.size})' if found.size > 1 else ''
-                check.warn(f'{self._label()}: the {what} around ({middle[largest, 0]:.4g}, {middle[largest, 1]:.4g}) m'
-                           f"{more} is not centred on the reference point ({x:.4g}, {y:.4g}) m of external_field "
-                           f"'{self.external.name}'",
-                           'the changing field drives a net current through it, as through a circuit closed far away, '
-                           f'which can raise its loss many times; {remedy}', key=(self._label(), 'net current', what))
+                # no result to keep: no feature sets a sheet's net current (beside a BEM exterior it returns at R)
+                report = check.refuse if 'layer' in what and self._exterior is None else check.warn
+                report(f'{self._label()}: the {what} around ({middle[largest, 0]:.4g}, {middle[largest, 1]:.4g}) m'
+                       f"{more} is not centred on the reference point ({x:.4g}, {y:.4g}) m of external_field "
+                       f"'{self.external.name}'",
+                       'the changing field drives a net current through it, as through a circuit closed far away, '
+                       f'which can raise its loss many times; {remedy}', key=(self._label(), 'net current', what))
 
     def _bind_superconductors(self, winding) -> None:
         """The superconducting FEM elements and their degree-4 rule (weights x r axisymmetric, per depth); each
@@ -2467,6 +2542,11 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self._motion_rows = [positions[part.rows] for part in self._motion_parts]
         self._still_parts = still_parts(self.moving, [block], sigma)   # outputs only (a locked rotor's eddy currents)
 
+    def _lab_field(self, part, rate) -> np.ndarray:
+        """(m, q) v - dA/dt at a MotionPart's rule points, v that of its isolated piece (planar; else 0)."""
+        drive = self._element_drive[np.searchsorted(self.elements, part.block.elements)]
+        return drive[:, None] - rate[part.block.element_dofs] @ part.block.basis.T
+
     def _motion_block(self, positions) -> CurlBlock:
         """CurlBlock of the FEM elements at `positions` on the motion rule: planar the degree-2 Dunavant rule (the
         rotation's linear v times the constant P1 B: C, J and the loss integrate exactly; the solver's one-point rule
@@ -2512,6 +2592,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self._bind_motion(winding)
         self._bind_held()
         self._bind_pieces()
+        if self._surfaces is not None and not self._piece_count:
+            self._surfaces.isolate([None] * len(self._surfaces.terms), 0)
         self._expect_order()
         self._hysteretic_curl_norm = self._curl_mass_norm(self._hysteretic)
         for coil in self.coils:
@@ -3116,7 +3198,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
 
     @property
     def _border_size(self) -> int:
-        """Bordered rows: the current-driven conductors, then the superconducting pieces of net current 0."""
+        """Bordered rows: the current-driven conductors, then the pieces of net current 0."""
         return len(self._bordered) + self._piece_count
 
     def _expect_order(self) -> None:
@@ -3405,7 +3487,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         (unique: _revision_count). key: the operator-cache key the circuit's port responses are kept under (None:
         every cached response is stale)."""
         operator = self._assembled_operator(evaluation, scale)
-        if self._piece_count:
+        if self._piece_count and self._sc is not None:
             self._piece_tangent = self._sc.piece_tangent(evaluation.superconductor[2], self.dofs.n_dofs)
         self._revision_count += 1
         self._operator_revision = self._revision_count
@@ -3504,8 +3586,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
     def _with_border(self, matrix, scale):
         """The free block bordered by one row / column per current-driven conductor (unknown w = v / scale,
         symmetric): column -scale coupling, diagonal scale G; the row reads -scale coupling . A + scale G w = I -
-        coupling . history / dt. The pieces' rows alike, with their metal and the power law's tangent
-        (_piece_tangent)."""
+        coupling . history / dt. The pieces' rows alike, with their metal, sheets and walls (_piece_operator) and the
+        power law's tangent (_piece_tangent); a moving piece's row alone takes its v x B current too."""
         import scipy.sparse   # lazy, as circuit.bordered_system
         columns = []
         diagonal = [scale * conductor.conductance for conductor in self._bordered]
@@ -3513,13 +3595,18 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             columns.append(scipy.sparse.csr_matrix(np.stack([-scale * self._restrict(conductor.coupling[self._free])
                                                              for conductor in self._bordered], axis=1)))
         if self._piece_count:
-            coupling, conductance = self._piece_tangent
-            block = -scale * (self._piece_coupling + coupling)[self._free]
+            coupling, conductance = self._piece_operator(scale)
+            if self._sc is not None:
+                coupling, conductance = coupling + self._piece_tangent[0], conductance + self._piece_tangent[1]
+            block = -scale * coupling[self._free]
             columns.append(block if self._reduction is None else self._reduction.prolongation.T @ block)
-            diagonal += list(scale * (self._piece_conductance + conductance))
+            diagonal += list(scale * conductance)
         columns = scipy.sparse.hstack(columns, format='csr')
+        rows = columns.T
+        if self._piece_motion is not None:   # (moving conductors: no solid conductor and no periodic ties beside them)
+            rows = rows - self._piece_motion[:, self._free]
         diagonal = scipy.sparse.diags(diagonal)
-        return scipy.sparse.bmat([[matrix, columns], [columns.T, diagonal]], format='csr')
+        return scipy.sparse.bmat([[matrix, columns], [rows, diagonal]], format='csr')
 
     def _prescribed_load(self, time) -> np.ndarray:
         """Coil, applied-field, voltage-driven conductor (coupling x V(t) / depth) and, applied at infinity, the
@@ -3604,7 +3691,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             history = history + weight_previous * self._previous
         held = self._held_values(time)
         guess = start.copy()
-        if self._piece_count and self._previous is not None:   # E of the last step, v (_solve_field) with it
+        if self._sc is not None and self._piece_count and self._previous is not None:   # E of the last step, v with it
             guess += dt / self._dt_previous * (start - self._previous)
         if self.external is not None:
             guess[self.external.dofs] = held[self.external.dofs]
@@ -3717,7 +3804,8 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             residual -= scale * border[k] * conductor.coupling
         if self._piece_count:
             pieces = border[len(self._bordered):]
-            residual -= scale * (self._piece_coupling @ pieces)
+            coupling, conductance = self._piece_operator(scale)
+            residual -= scale * (coupling @ pieces)
         for coil in self.coils:
             if coil.drive == 'circuit':
                 residual -= float(np.real(coil.circuit_current)) * coil.load
@@ -3728,9 +3816,11 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         conductor_rows = np.array([scale * (conductor.conductance * border[k] - float(conductor.coupling @ values))
                                    - border_rhs[k] for k, conductor in enumerate(self._bordered)])
         if self._piece_count:
-            conductor_rows = np.concatenate((conductor_rows, scale * (
-                self._piece_conductance * pieces - self._piece_coupling.T @ values) - border_rhs[len(self._bordered):]
-                + self._sc.piece_currents(evaluation.superconductor[1])))
+            piece_rows = (scale * conductance * pieces - self._piece_source(values, scale)
+                          - border_rhs[len(self._bordered):])
+            if self._sc is not None:
+                piece_rows += self._sc.piece_currents(evaluation.superconductor[1])
+            conductor_rows = np.concatenate((conductor_rows, piece_rows))
         norm = math.sqrt(float(rows @ rows) + float(conductor_rows @ conductor_rows))
         ja_field = 0.0
         if self._hysteretic.size:
@@ -3745,18 +3835,25 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
 
     def _border_load(self, time, dt, history) -> np.ndarray:
         """Right-hand side I - coupling . history / dt of the current-driven conductors' rows and the pieces' (I = 0,
-        their metal)."""
+        their metal; their sheets and walls: TransientSurfaces.step_load)."""
         rows = np.array([conductor.prescribed(time) - float(conductor.coupling @ history) / dt
                          for conductor in self._bordered])
-        return rows if not self._piece_count else np.concatenate((rows, -(self._piece_coupling.T @ history) / dt))
+        if not self._piece_count:
+            return rows
+        pieces = -(self._piece_coupling.T @ history) / dt
+        if self._surfaces is not None and self._surfaces.n_pieces:
+            pieces -= self._surfaces.piece_load
+        return np.concatenate((rows, pieces))
 
     def _settled(self, values, border, scale, border_rhs) -> tuple:
-        """(border, _Evaluation) at nodal A with the superconducting pieces' v moved to where their net current is 0
-        (SuperconductorTerms.settle): Newton and its line search then run on A alone, as steady as without them."""
+        """(border, _Evaluation) at nodal A with the pieces' v moved to where their net current is 0 (with a power law
+        SuperconductorTerms.settle): Newton and its line search then run on A alone, as steady as without them."""
         if self._piece_count:
             first = len(self._bordered)
-            drive = self._sc.settle(values, scale * border[first:], self._piece_conductance,
-                                    scale * (self._piece_coupling.T @ values) + border_rhs[first:])
+            conductance = self._piece_operator(scale)[1]
+            source = self._piece_source(values, scale) + border_rhs[first:]
+            drive = source / conductance if self._sc is None else self._sc.settle(
+                values, scale * border[first:], conductance, source)
             border = np.concatenate((border[:first], drive / scale))
         return border, self._constitutive(values, border=border)
 
@@ -3880,7 +3977,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                                   - self._base_residual(evaluation, values, scale, mass_history, load))[free])
             if self._border_size:
                 rhs = np.concatenate((rhs, border_rhs))
-            if self._piece_count:
+            if self._piece_count and self._sc is not None:
                 field_rows, piece_rows = self._piece_load(evaluation, free_values, border, scale)
                 rhs[:field_rows.size] += field_rows
                 rhs[-self._piece_count:] += piece_rows
@@ -4037,9 +4134,9 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         remainder = float((change - dt * rate) @ (mass_rate - drive_load)) if self.time_scheme != 'backward_euler' \
             else 0.0
         motion = None
-        if self._motion_parts:   # J = sigma (e - dA/dt) there (no solid-conductor drive: refused); motion2d header
+        if self._motion_parts:   # J = sigma (e - dA/dt + v) there (v of an isolated piece); motion2d header
             coupling_force, upwind_force = self._motion_force(values)
-            lab_fields = [-(rate[part.block.element_dofs] @ part.block.basis.T) for part in self._motion_parts]
+            lab_fields = [self._lab_field(part, rate) for part in self._motion_parts]
             motion = record_outputs(self._motion_parts, values, lab_fields, self.axisymmetric, depth)
             for part, field_E, (current, _) in zip(self._motion_parts, lab_fields, motion):
                 # the motional part of the loss: int J^2 / sigma - sigma (dA/dt)^2 dV on C's rule (exact: dt rate . C A
@@ -4055,8 +4152,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                 remainder += float((change - dt * rate) @ coupling_force)
             remainder += float(change @ upwind_force)   # the streamline term's work: numerical dissipation
         if self._still_parts:   # still moving regions: loss, force, torque of J = -sigma dA/dt (power 0; in loss above)
-            record_outputs(self._still_parts, values,
-                           [-(rate[part.block.element_dofs] @ part.block.basis.T) for part in self._still_parts],
+            record_outputs(self._still_parts, values, [self._lab_field(part, rate) for part in self._still_parts],
                            self.axisymmetric, depth)
         superconductor = evaluation.superconductor
         if superconductor is not None:   # int J . E dV (per depth) into the eddy loss; the scheme remainder exact
@@ -4108,7 +4204,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         surface_heat = None
         if self._surfaces is not None:
             surface_work, surface_stored, surface_power, surface_heat = self._surfaces.accept(
-                values, start, history, scale, dt, surface, self.window.size)
+                values, start, history, scale, dt, surface, self.window.size, self._piece_drive)
             stored_change += surface_stored
             dissipation += surface_work - surface_stored - dt * surface_power
             self._energies['surface_loss_energy'] += depth * dt * surface_power
