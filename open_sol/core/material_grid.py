@@ -1,5 +1,8 @@
 """MaterialGrid: per-cell float32 material arrays ((nx, ny), (nx, ny, nz) or one per triangle element) on the run
 backend, allocated when a physics registers them."""
+import copy
+import weakref
+
 import numpy as np
 
 from .backend import default_backend_name, get_backend, to_host
@@ -11,7 +14,9 @@ class MaterialGrid:
     ny is None: one value per element of a triangle mesh, fem.domain), allocated only when a physics registers them via
     add_property (EM: physics.em.materials.register_em_arrays; heat / potential: their material_schema). backend
     None = core.backend.default_backend_name(). park(names) moves arrays the only solver reading them no longer needs
-    on the device to host numpy (assign / assign_window write them there; device_array uploads a copy)."""
+    on the device to host numpy (assign / assign_window write them there; device_array uploads a copy). with_own gives
+    one physics its own arrays of some properties; what is painted (assign / assign_window on any of these grids)
+    reaches all of them, what a coupling writes into an array itself only its physics."""
 
     def __init__(self, nx: int, ny: int = None, nz: int = None, backend: str = None):
         if ny is None and nz is not None:
@@ -22,6 +27,7 @@ class MaterialGrid:
         self.shape = (nx,) if ny is None else (nx, ny) if nz is None else (nx, ny, nz)
         self._arrays = {}
         self._parked = set()
+        self._together = weakref.WeakSet((self,))   # this grid and those with_own made of it: painted together
         # physics.em.design_mixture.MaterialMixture of the design regions between two whole materials: their poles join
         # every solver that reads these arrays, and the sensitivities include dJ/d share
         self.design_mixtures = []
@@ -35,6 +41,17 @@ class MaterialGrid:
             raise ValueError(f"MaterialGrid already holds {self.backend.name} arrays {list(self._arrays)}; "
                              f"cannot switch to backend '{name}'")
         self.backend = get_backend(name)
+
+    def with_own(self, names) -> 'MaterialGrid':
+        """A grid of the same arrays but for copies of the properties `names` (those allocated here)."""
+        own = copy.copy(self)
+        own._arrays, own._parked = dict(self._arrays), set(self._parked)
+        for name in names:
+            if name in self._arrays:
+                own._arrays[name] = self._array(name).copy()
+                setattr(own, name, own._arrays[name])
+        self._together.add(own)
+        return own
 
     def property_names(self) -> tuple:
         return tuple(self._arrays)
@@ -88,7 +105,20 @@ class MaterialGrid:
 
     def assign(self, name: str, mask, value) -> None:
         """Write a scalar or full-grid array into property `name` where `mask` (bool, None = all cells) is True (a
-        parked property on the host: mask and value transferred)."""
+        parked property on the host: mask and value transferred), in every grid of with_own."""
+        for grid in self._distinct(name):
+            grid._assign(name, mask, value)
+
+    def _distinct(self, name):
+        """This grid and those painted with it that hold another array of property `name`."""
+        seen = [self._array(name)]
+        yield self
+        for grid in self._together:
+            if name in grid._arrays and not any(getattr(grid, name) is array for array in seen):
+                seen.append(getattr(grid, name))
+                yield grid
+
+    def _assign(self, name, mask, value):
         if name in self._parked:
             self._assign_host(self._array(name), mask, value)
             return
@@ -104,7 +134,12 @@ class MaterialGrid:
 
     def assign_window(self, name: str, window: tuple, mask, value) -> None:
         """Write a scalar or window-shaped array into property `name` inside the slices `window` where `mask` (bool
-        broadcastable to the window, None = all) is True: the per-slab / bounding-box write of 3D builds."""
+        broadcastable to the window, None = all) is True: the per-slab / bounding-box write of 3D builds; in every
+        grid of with_own."""
+        for grid in self._distinct(name):
+            grid._assign_window(name, window, mask, value)
+
+    def _assign_window(self, name, window, mask, value):
         if name in self._parked:
             self._assign_host(self._array(name)[window], mask, value)
             return

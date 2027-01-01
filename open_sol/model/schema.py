@@ -2245,13 +2245,16 @@ MESH_PARAMS = (
                'Elements that would fold refuse the mesh; the message names the remedy (single flat ones that '
                'gmsh leaves on a curved wall stay straight, at most 1 % of its edges). Port faces must stay flat (no '
                'curved edge on a wave port plane). 1 = straight elements (the default, the builtin split).'),
-    Param('pml_layers', 'int', 8, label='Absorbing layers', unit='1', min=1.0,
+    Param('pml_layers', 'int', None, label='Absorbing layers', unit='1', min=1.0, optional=True,
           visible_if=(('kind', (TRIANGLE_MESH,)), ('sweep_axis', ('z',))),
           tip='Number of element rows across each absorbing border (perfectly matched layer, PML) of a triangle '
-              'mesh (swept layers: of its x and y sides).',
+              'mesh (swept layers: of its x and y sides).\n\n'
+              'Empty: as many as the absorbing layer needs, one element size each. More rows cut the same border '
+              'finer: raise it when a run warns that the absorbing layer is too coarse.',
           help='Triangles (and swept tetrahedra, sweep_axis z: the x / y sides): structured element layers across '
-               'each PML ring side (thickness = the PML cells of the physics x the maximum element size, the tensor '
-               'CPML stretch profile).'),
+               'each PML ring side; they cut its thickness evenly, more = finer. Thickness: pml_cells of the '
+               'physics x the maximum element size, for EM physics x that of the objects reaching the face (at least a '
+               'quarter of the maximum). null: pml_cells layers, at least 8.'),
     Param('mirror_x', 'bool', False, label='Mirror-symmetric in x', visible_if=(('kind', (TRIANGLE_MESH,)),),
           tip='Make the triangles the mirror image of themselves across the vertical centre line of the domain: '
               'the left half is meshed and copied to the right.\n\n'

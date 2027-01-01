@@ -46,6 +46,7 @@ from .schema import (FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MODE_ANAL
 from ..core import host_memory
 from .session import (LIVE_SOLUTION, ScalarNotReported, SelectedSolution, Snapshot, StoredSolution, blank_field,
                       earlier_derived_names, live_snapshot_index, snapshot_solution_names, solution_bytes)
+from .repeated_warnings import RepeatedWarnings
 from .result_views import count_text
 from .solver_hooks import (AbsorptionReporter, BiasedSolver, EigenProgressSolver, HarmonicFrequencyPlanner,
                            HarmonicSolver, JointModeSolver, ModeSolver, PrestressSolver, PulsedHarmonicSolver,
@@ -158,6 +159,7 @@ class LogEvent:
     level: str      # 'info' | 'warning' | 'error'
     message: str
     of_build: bool = False   # said by a build: a later build of the same study does not repeat it (_WarningLog)
+    replaces: tuple = ()     # warnings already in the log that this one says together, with the range of their numbers
 
     def __str__(self):
         return f'[{self.level}] {self.message}'
@@ -488,6 +490,7 @@ def _run_study(spec, emit, control, build, service, on_session, times):
         latest_session = session
         if session is not None:
             session.warning_log, session.followed_modes = warning_log, followed_modes
+            warning_log.next_run()
             _share_followed_modes(session, followed_modes)
             build_seconds_total += session.build_seconds
             builds += 1
@@ -537,8 +540,10 @@ def _run_study(spec, emit, control, build, service, on_session, times):
                 release_session(track_session, latest_session, emit)   # resets latest_session to None
             except Exception as exc:   # logged, not raised: StudyFailed stays the run's final event
                 emit(LogEvent('error', f'freeing GPU memory after the failed run: {_failure_message(exc)}'))
+        warning_log.tell_repeated()
         _emit_study_failed(emit, failure, latest_session)
         return latest_session
+    warning_log.tell_repeated()
     if summary is not None:
         summary['wall_time'] = time.perf_counter() - wall_start
         summary['build_seconds_total'] = build_seconds_total
@@ -773,13 +778,17 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
 
 def _take_values(session, values, registry, live_parameters, emit):
     """A kept build takes the parameters {name: value}: following values re-set, run records dropped, and what the
-    physics' checks say at them logged (the build was validated at its first values)."""
+    physics' checks say at them logged (the build was validated at its first values): the lines of the first values
+    again with other numbers, for _WarningLog to fold, and lines new at a later value with that value."""
     if session.kept_checks is None:
         from .validate import KeptBuildChecks
         session.kept_checks = KeptBuildChecks(session.spec, registry, live_parameters)
     session.set_parameter_values(values)
-    for text in session.kept_checks.warnings(session.parameters):
-        emit(LogEvent('warning', f"{', '.join(f'{name} = {value:g}' for name, value in values.items())}: {text}"))
+    if session.warning_log is not None:
+        session.warning_log.next_run()
+    place = ', '.join(f'{name} = {value:g}' for name, value in values.items())
+    for text, later in session.kept_checks.warnings(session.parameters):
+        emit(LogEvent('warning', f'{place}: {text}' if later else text))
     session.reset_run_records()
 
 
@@ -3412,7 +3421,8 @@ class _WarningLog:
     """emit callback of one run_study: passes every event on and remembers the messages, so that what the computed
     results of its sessions have to say is told once (tell_result_warnings). A line that several builds of the run say
     in the same words (a sweep value, a run of a parameter study) is passed on once. A StudyFailed gets the record of
-    times (core.run_times.RunTimes), wherever it comes from."""
+    times (core.run_times.RunTimes), wherever it comes from. What later values or builds repeat with other numbers waits
+    for tell_repeated (repeated_warnings)."""
 
     def __init__(self, emit, times=None):
         self._emit = emit
@@ -3421,6 +3431,7 @@ class _WarningLog:
         self._build_lines = set()    # (level, message) of the builds
         self.rounding_told = False   # _tell_rounding: one of its warnings per run
         self._growing_told = set()   # levels of growing_modes.growing_line in the log
+        self._repeated, self._held_back = RepeatedWarnings(), set()
         self._told = {}           # lines of tell() -> level: equal texts of two results are two lines
 
     def __call__(self, event):
@@ -3429,11 +3440,29 @@ class _WarningLog:
             if line in self._build_lines:
                 return
             self._build_lines.add(line)
+        if isinstance(event, SweepStep):
+            self.next_run()
+        if isinstance(event, LogEvent) and event.level == 'warning' and self._repeated.holds_back(event.message):
+            self._held_back.add(event.message)
+            return
         if isinstance(event, LogEvent) and self._messages.get(event.message) != 'warning':
             self._messages[event.message] = event.level
         if self._times is not None and isinstance(event, StudyFailed):
             event.run_times = self._times.record()
         self._emit(event)
+
+    def next_run(self) -> None:
+        """A new sweep value or build: what it says again with other numbers is held back."""
+        self._repeated.next_run()
+
+    def tell_repeated(self) -> None:
+        """One warning in place of each that several values or builds said with other numbers, with their ranges."""
+        for text, replaced in self._repeated.merged():
+            for message in replaced:
+                self._messages.pop(message, None)
+                self._held_back.add(message)
+            self._messages[text] = 'warning'
+            self._emit(LogEvent('warning', text, replaces=replaced))
 
     def first_growing(self, level) -> bool:
         """Whether a line of growing_modes at this level is the first of the run (no info after a warning)."""
@@ -3452,7 +3481,7 @@ class _WarningLog:
     def tell_solver(self, name, text) -> None:
         """A runtime warning of a physics, unless the study has logged it."""
         line = f"physics '{name}': {text}"
-        if line not in self._messages and not self._holds('warning', text):
+        if line not in self._messages and line not in self._held_back and not self._holds('warning', text):
             self(LogEvent('warning', line))
 
     def tell(self, level, source, text) -> None:

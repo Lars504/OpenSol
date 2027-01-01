@@ -125,11 +125,11 @@ def _pml_params():
               'ring at the reference frequency omega_r (see pml_frequency): c = sqrt(T / rho_s), with '
               'bending_stiffness D the propagating plate wave c^2 = (T + sqrt(T^2 + 4 D rho_s omega_r^2)) / (2 '
               'rho_s). Outer side clamped (w = 0; with bending also dw/dn = 0). With bending the ring must resolve '
-              'sqrt(D / T) like the window and needs one element layer per cell (MeshSpec pml_layers >= pml_cells, '
-              'else strong reflection; validation warns). Absorbed waves give resonances frequency_imag > 0 and a '
-              'radiation Q; resonances with more than half their energy in the layer are dropped as PML modes. Waves '
-              'far below omega_r are absorbed less. Keep clamps, line forces and probes off the face; every physics '
-              'sharing the mesh must ring the same faces.'),
+              'sqrt(D / T) like the window and needs one element layer per cell (MeshSpec pml_layers empty or >= '
+              'pml_cells, else strong reflection; validation warns). Absorbed waves give resonances frequency_imag > '
+              '0 and a radiation Q; resonances with more than half their energy in the layer are dropped as PML modes. '
+              'Waves far below omega_r are absorbed less. Keep clamps, line forces and probes off the face; every '
+              'physics sharing the mesh must ring the same faces.'),
         tip=(f'Adds a perfectly matched layer (PML), an absorbing border, beyond {face}: waves leave as if the '
              'membrane continued forever there.\n\n'
              'Gives each resonance a radiation quality factor. Only on a triangle mesh.'))
@@ -1110,7 +1110,8 @@ def _materials_setting(vctx, name) -> list:
 
 
 def _ring_layers(vctx, physics_spec):
-    """pml_layers of the physics' MeshSpec as an int, None when it is not a plain number (or the mesh is unknown)."""
+    """pml_layers of the physics' MeshSpec as an int, None when it is empty (one layer per cell), not a plain number or
+    the mesh is unknown."""
     try:
         return int(vctx.spec.mesh_of(physics_spec).pml_layers)
     except (KeyError, ValueError, TypeError):
@@ -1143,7 +1144,7 @@ def _bending_issues(vctx, physics_spec, settings_values, path, one_d) -> list:
                                              f'pml_layers {layers} element layers across pml_cells {cells} x dx, so they '
                                              'are thicker than dx and the stretched ring under-resolves the plate waves '
                                              'and reflects (8 layers across 24 cells: 79 % in amplitude, 24 layers: '
-                                             '0.4 %); set the mesh pml_layers >= pml_cells'))
+                                             '0.4 %); leave the mesh pml_layers empty (one layer per cell)'))
     ports = _enabled_features(physics_spec, 'port')
     if ports and _study_values(vctx.spec, vctx.registry, vctx.parameters).get('parity_sectors'):
         issues.append(Issue('warning', path, f"bending_stiffness (material(s) {names}) with parity_sectors: a port "

@@ -15,11 +15,15 @@ from ....fem.renderer import FEMFieldRenderer
 from ....solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from ....solvers.direct_estimates import runtime_size_issue
 from ....solvers.sparse_direct import scipy_available
-from ..fem_modes import size_issue_for_unknowns
+from ..fem_modes import resolved_ring_layout, size_issue_for_unknowns
 from ..harmonic import cell_permeability, cell_permittivity, write_float32
+from ..layer_resolution import layer_warning
 from ..materials import (check_pole, material_solution_state, register_em_arrays,
                          restore_material_solution)
 from .fdtd_2d_base import add_pec_cells
+
+LAYER_REMEDY = ("raise the mesh's pml_layers (thinner element layers) or pml_cells (a thicker layer), or make the mesh "
+                'finer there (a smaller maximum element size, or a size on the object that runs into the layer)')
 
 
 class TriangleEMPhysics(OutlineFieldsMixin, PhysicsSolver):
@@ -83,6 +87,7 @@ class TriangleEMPhysics(OutlineFieldsMixin, PhysicsSolver):
         self.last_solve_seconds = None
         self.host_factor_bytes = None
         self._layout = None           # (PEC key, layout of the subclass' FEM module)
+        self._layer_judged = False    # the absorbing layer's elements were checked (layer_warning)
         self._element_dofs = None     # P0 DofMap of the state fields / slots
         self._nodal_dofs = None       # full-mesh Lagrange DofMap of the element degree (fem_field)
         self._nodal = None            # host float64 nodal renderer fields of the shown solution
@@ -310,6 +315,17 @@ class TriangleEMPhysics(OutlineFieldsMixin, PhysicsSolver):
         if self._layout is None or self._layout[0] != key:
             self._layout = (key, self._build_layout(pec))
         return self._layout[1]
+
+    def _layer_resolved(self, layout, index, omega):
+        """The layout of a solve at omega (fem_modes.resolved_ring_layout; index = element_index of the mesh); once per
+        physics a runtime warning when the absorbing layer's elements are too coarse even so."""
+        layout = resolved_ring_layout(layout, index, omega)
+        if not self._layer_judged:
+            self._layer_judged = True
+            text = layer_warning(layout.ring, index, omega, layout.order, LAYER_REMEDY)
+            if text is not None:
+                self.runtime_warnings.append(f'{self.type_label} on triangles: {text}')
+        return layout
 
     def _element_materials(self, omega):
         """({permittivity array: host complex128 eps per element (sigma_e, poles)}, host complex128 mu (sigma_m), host

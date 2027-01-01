@@ -290,11 +290,14 @@ class Session:
         context, owned = self.context, [*self.physics.values(), *self.domains.values(), *self._mesh_views.values()]
         if context is not None:
             mesh_contexts = [context, *context.other_meshes.values()]
+            own_contexts = [own for mesh_context in mesh_contexts for own in mesh_context.own_contexts]
+            owned += [own.domain for own in own_contexts]   # of physics with their own permittivity
+            mesh_contexts += own_contexts
             owned += mesh_contexts
             for mesh_context in mesh_contexts:
                 if mesh_context.domain is not None:
                     mesh_context.release_caches()
-                mesh_context.material_regions = []
+                mesh_context.material_regions, mesh_context.own_contexts = [], ()
                 mesh_context.sim = mesh_context.domain = None
             owned += [built.runtime for records in context.solver_records.values() for built in records.values()]
             context.release_shared()   # solver runtimes, grid transfers, time updates hold device data

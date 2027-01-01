@@ -227,15 +227,16 @@ class SheetCurrentPhasor:
         self.axis = axis
         self.label = label   # warnings (FDFDPhysics.finalize)
         self.position = int(sheet_line.line_cell)
-        self.span = sheet_line.span_cells
+        self.span = sheet_line.span_cells                              # None: the whole grid line
+        self.cells = (sheet_line.along.start, sheet_line.along.stop)   # the same, half-open, never None
         self.line = ((sheet_line.along, self.position) if axis == 'x' else (self.position, sheet_line.along))
         self.hi_face = polarization == 'hz'
         self.polarization = polarization
         # 2 amplitude shape e^{j phase} / (eta0 w_perp); times the complex sqrt(eps / mu) of the system at omega
         # (sigma_e, sigma_m and poles included) and the discrete cos(kappa/2) (yee_grid.sheet_launch_factor): eta(omega)
         # K / (2 cos(kappa/2)) = amplitude exactly; the FDTD calibrations use its modulus at the centre frequency.
-        self._normal_spacing = float(sheet_line.normal_width)
-        unit_weight = 2.0 * sheet_line.transverse_shape / (float(ETA0) * self._normal_spacing)
+        self.normal_spacing = float(sheet_line.normal_width)
+        unit_weight = 2.0 * sheet_line.transverse_shape / (float(ETA0) * self.normal_spacing)
         if line_phase is not None:
             line_phase = np.asarray(line_phase, dtype=np.float64)
             if line_phase.shape != unit_weight.shape:
@@ -243,6 +244,7 @@ class SheetCurrentPhasor:
                                  f"{unit_weight.size}")
             unit_weight = unit_weight * np.exp(-1j * line_phase)
         self._unit_line_weight = np.asarray(unit_weight, dtype=np.complex128)   # per unit amplitude at phase 0
+        self.solved_line = None   # (omega, eps, mu of the line cells) of the last right-hand side (launched_power)
         self.set_amplitude(amplitude, phase)
 
     def set_amplitude(self, amplitude, phase):
@@ -251,10 +253,15 @@ class SheetCurrentPhasor:
         self.phase = float(phase)
         self._host_line_weight = self._unit_line_weight * (self.amplitude * phase_factor(phase, 'Sheet current'))
 
+    def cell_amplitudes(self):
+        """Amplitude [V/m] of the wave sent from every line cell, its Bloch phase included (complex128)."""
+        return self._host_line_weight * (0.5 * float(ETA0) * self.normal_spacing)
+
     def _line_currents(self, line_eps, line_mu, omega):
         """Host complex128 sheet current densities [A/m^2] of the line cells / faces with host complex eps and mu at
         omega (a line of the host system arrays: no device work per line)."""
-        launch_factor = sheet_launch_factor(line_eps * line_mu, omega, self._normal_spacing, xp=np)
+        self.solved_line = float(omega), np.array(line_eps), np.array(line_mu)
+        launch_factor = sheet_launch_factor(line_eps * line_mu, omega, self.normal_spacing, xp=np)
         return self._host_line_weight * np.sqrt(line_eps / line_mu) * launch_factor
 
     def face_currents(self, physics, system):

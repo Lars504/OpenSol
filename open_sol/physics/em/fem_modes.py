@@ -73,6 +73,7 @@ from .boundaries import MIRROR_TYPES, BCType, _grading_values, cpml_sigma_max
 from .cross_section_modes import (_PML_MODE_FRACTION, _POWER_FLOOR, _RANK_DECIMALS, _SHIFT_RELATIVE_OFFSET,
                                   _SPLIT_DEGENERATE_GAP, _START_VECTOR_SEED, _THETA_FLOOR, CrossSectionSolve,
                                   forward_mode, judged_mode_search, pml_basis)
+from .layer_resolution import element_index, layer_elements, resolved_stretch
 from .eigenfrequency import MIXED_ARPACK_TOLERANCE, MIXED_EIGS_REFINEMENTS
 from .slab_modes import _transverse_wavenumber, peak_cell
 
@@ -89,11 +90,6 @@ FEM_ENTRIES_PER_ROW = {1: 12, 2: 30}   # nonzeros per row of the assembled block
 # |beta^2| / |shift| at or below which an eigenvector is the spurious A null space (module header); a real mode this
 # close to cutoff (|n_eff| < 1e-3 |n_guess|) is dropped with it
 NULL_SPACE_RTOL = 1e-6
-# Largest stretched thickness kappa_max x (element layer of the PML ring) of an em_modes solve, in wavelengths of its
-# densest medium, per element degree (resolved_ring_layout). On a lithium niobate ridge (8 quadratic layers, kappa 15: 4
-# wavelengths each) 18 modes living in single ring elements lay nearer the default shift than any guided mode; at 1.3
-# wavelengths and below (kappa 5, or 24 layers) none did, the guided indices the same to 1e-6
-RESOLVED_LAYER_WAVELENGTHS = {1: 0.5, 2: 1.0}
 _NULL_SPACE_RANK = 1e30         # minus the rank value (beta^2 / k0^2) of a null-space vector in a judged search
 _NATURAL_WALLS = frozenset({BCType.PMC, BCType.SYMMETRIC})
 PERIODIC_TEXT = ('periodic faces are not built for this physics on a triangle mesh (em_fdfd_ez and em_fdfd_hz have '
@@ -169,10 +165,10 @@ class PMLRing:
     window: tuple                 # (x0, y0, x1, y1) [m]
     widths: dict                  # FACE_BITS face -> ring thickness [m]
     sigma_max: dict               # face -> peak conductivity [S/m]
-    kappa_max: float
+    kappa_max: dict               # face -> peak stretch: pml_kappa_max, or what a solve's elements resolve of it
     alpha_max: float              # [S/m]
     grading_order: int
-    layer_steps: dict             # face -> thickness of its thickest element layer [m], 0 without a ring
+    elements: dict                # face with a ring -> layer_resolution.LayerElements
 
     def stretch(self, points, omega) -> tuple:
         """Complex128 (s_x, s_y) of shape points.shape[:-1] at points [m] (1 inside the window)."""
@@ -191,7 +187,7 @@ class PMLRing:
             if not inside.any():
                 continue
             sigma, kappa, alpha = _grading_values(np.clip(depth[inside] / width, 0.0, 1.0), self.sigma_max[face],
-                                                  self.kappa_max, self.alpha_max, self.grading_order)
+                                                  self.kappa_max[face], self.alpha_max, self.grading_order)
             stretch[inside] = kappa + sigma / (alpha + 1j * float(omega) * EPS0)
         return stretch
 
@@ -202,15 +198,17 @@ def pml_ring(mesh, boundary_config) -> PMLRing:
     x0, y0, x1, y1 = mesh.window
     window_edges = {'x_lo': x0, 'x_hi': x1, 'y_lo': y0, 'y_hi': y1}
     cpml = boundary_config.cpml_sides
-    widths, sigma_max, layer_steps = {}, {}, {}
+    widths, sigma_max, elements = {}, {}, {}
+    areas = mesh.areas()
     for face, bit in FACE_BITS.items():
         ring = (mesh.pml_faces & bit) != 0
-        width = layer_steps[face] = 0.0
+        width = 0.0
         if ring.any():
-            coordinates = mesh.points[mesh.triangles[ring]][..., 0 if face[0] == 'x' else 1]
+            axis = 'xy'.index(face[0])
+            coordinates = mesh.points[mesh.triangles[ring]][..., axis]
             width = float(window_edges[face] - coordinates.min() if face.endswith('lo')
                           else coordinates.max() - window_edges[face])
-            layer_steps[face] = float(np.max(np.ptp(coordinates, axis=1)))
+            elements[face] = layer_elements(mesh.points, mesh.triangles, ring, axis, areas)
         if (width > 0.0) != bool(cpml[face]):
             raise ValueError(f"triangle mesh PML ring on {face}: {'present' if width > 0.0 else 'missing'}, but the "
                              f"face is {getattr(boundary_config, face).value}; mesh and boundary settings disagree")
@@ -218,20 +216,17 @@ def pml_ring(mesh, boundary_config) -> PMLRing:
         sigma_max[face] = (cpml_sigma_max(boundary_config, width / int(boundary_config.cpml_npml)) if width > 0.0
                            else 0.0)
     return PMLRing(window=tuple(float(value) for value in mesh.window), widths=widths, sigma_max=sigma_max,
-                   kappa_max=float(boundary_config.cpml_kappa_max), alpha_max=float(boundary_config.cpml_alpha_max),
-                   grading_order=int(boundary_config.cpml_order), layer_steps=layer_steps)
+                   kappa_max=dict.fromkeys(FACE_BITS, float(boundary_config.cpml_kappa_max)),
+                   alpha_max=float(boundary_config.cpml_alpha_max), grading_order=int(boundary_config.cpml_order),
+                   elements=elements)
 
 
-def resolved_ring_layout(layout, materials, omega):
-    """The layout with the ring's kappa_max lowered to what its layers resolve (RESOLVED_LAYER_WAVELENGTHS): the eigen
-    solves of em_modes. A layer element stretched over several wavelengths holds modes of its own, and they gather
-    just below the highest index, where the guided modes are searched."""
-    ring = layout.ring
-    wavelength = 2.0 * math.pi * C0 / float(omega) / _default_index(materials)
-    allowed = [RESOLVED_LAYER_WAVELENGTHS[layout.order] * wavelength / ring.layer_steps[face]
-               for face, width in ring.widths.items() if width > 0.0]
-    kappa = max(1.0, min([ring.kappa_max, *allowed]))
-    return layout if kappa == ring.kappa_max else replace(layout, ring=replace(ring, kappa_max=kappa))
+def resolved_ring_layout(layout, index, omega):
+    """The layout (of any triangle solver) with its ring's stretch lowered to what the elements resolve at omega
+    (layer_resolution.resolved_stretch); index = element_index of its mesh. Every solve takes its layout through this,
+    and keeps it for what it reads from the solution."""
+    ring = resolved_stretch(layout.ring, index, omega, layout.order)
+    return layout if ring is layout.ring else replace(layout, ring=ring)
 
 
 def face_stack(mesh, materials, face) -> tuple:
@@ -485,18 +480,16 @@ class FEMModeProblem:
     row_scale: np.ndarray   # (sum of the parts' |diagonals|)^-1/2: diag(A + shift B) may nearly cancel
 
 
+def mode_index(materials) -> np.ndarray:
+    """layer_resolution.element_index of FEMModeMaterials (the principal values of a turned crystal: shifting below its
+    slow wave would miss the highest modes)."""
+    return element_index((materials.eps_xx, materials.eps_yy, materials.eps_zz), materials.mu, materials.pec,
+                         shear=materials.eps_xy)
+
+
 def _default_index(materials):
-    """max Re sqrt(eps mu) over the non-PEC elements and the three permittivity components (the principal values of a
-    turned crystal: shifting below its slow wave would miss the highest modes)."""
-    usable = ~np.asarray(materials.pec)
-    mu = np.asarray(materials.mu, dtype=np.complex128)[usable]
-    components = [np.asarray(eps, dtype=np.complex128)[usable]
-                  for eps in (materials.eps_xx, materials.eps_yy, materials.eps_zz)]
-    if materials.eps_xy is not None:
-        mean, half = 0.5 * (components[0] + components[1]), 0.5 * (components[0] - components[1])
-        split = np.sqrt(half ** 2 + np.asarray(materials.eps_xy, dtype=np.complex128)[usable] ** 2)
-        components += [mean + split, mean - split]
-    return max(float(np.max(np.real(np.sqrt(eps * mu)))) for eps in components)
+    """The largest index of the non-PEC elements."""
+    return float(np.max(mode_index(materials)))
 
 
 def _coefficients(layout, materials, omega):

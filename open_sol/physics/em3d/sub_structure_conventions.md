@@ -358,7 +358,8 @@ probes and flux of the driven field; conformal PEC; 3D photogeneration (drift_di
   formulas hold on both sides (em3d_fem_wave_port_short).
 - A port needs a natural (pmc) face: pec would pin its dofs, cpml absorb them. An interior port needs a PEC block
   behind every triangle; one inside the field without a block would be a mode source (not built).
-- `pml_ring` of fem_modes and `fem3d.pml_shell_3d` must grade alike, else a port that reaches the PML reflects.
+- `pml_ring` of fem_modes and `fem3d.pml_shell_3d` must grade alike, else a port that reaches the PML reflects. The
+  stretch of a solve is `shell_at(omega)`, not `fem.pml` (the settings), and a port takes its kappa.
 - S entries of evanescent modes are field amplitudes, not power waves: S with them is not symmetric.
 - `_port_mode` compares N of the 2D fields with N of the 3D trace: a failure means that the dof map or the face
   quadrature has changed.

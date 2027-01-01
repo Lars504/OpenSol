@@ -10,7 +10,7 @@ from ....core.gpu_memory import format_bytes
 from ....core.wavelengths import wavelength_label
 from ..cross_section_modes import GROUP_RELATIVE_STEP, tracked_betas
 from ..fem_modes import (FEMModeMaterials, element_means, face_stack, fem_group_indices, fem_mode_layout,
-                         mode_error_indicator, nodal_fields, prepare_fem_modes, reshifted_fem_problem,
+                         mode_error_indicator, mode_index, nodal_fields, prepare_fem_modes, reshifted_fem_problem,
                          resolved_ring_layout, solve_fem_modes)
 from ..harmonic import shown_phasor_fields
 from ..index_sensitivity import triangle_wall_traces
@@ -96,8 +96,9 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
                 f'{self._follow_text()}')
 
     def _ring_text(self) -> str:
-        """', layer stretch 3.7 of pml_kappa_max 15 (...)' when resolved_ring_layout lowered it, else ''."""
-        used, asked = self._solve_layout.ring.kappa_max, float(self.boundary_config.cpml_kappa_max)
+        """', layer stretch 3.7 of pml_kappa_max 15 (...)' (the lowest face) where resolved_ring_layout lowered it."""
+        ring, asked = self._solve_layout.ring, float(self.boundary_config.cpml_kappa_max)
+        used = min((ring.kappa_max[face] for face in ring.elements), default=asked)
         return '' if used == asked else (f', layer stretch {used:.3g} instead of pml_kappa_max {asked:g}, which its '
                                          'element layers would not resolve')
 
@@ -151,7 +152,7 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
     def _searched(self, materials, omega, n_modes, n_eff_guess, layout=None, boundary_config=None):
         """(layout, CrossSectionSolve) of up to n_modes modes of FEMModeMaterials at omega, the guided ones complete
         (_completed); layout, boundary_config: of a solve with other walls."""
-        layout = resolved_ring_layout(layout or self._current_layout(materials.pec), materials, omega)
+        layout = resolved_ring_layout(layout or self._current_layout(materials.pec), mode_index(materials), omega)
         problem = prepare_fem_modes(layout, materials, omega, n_eff_guess)
 
         def search_at(index, count):

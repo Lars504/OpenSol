@@ -338,6 +338,7 @@ class _Collector:
 
     def emit(self, event):
         if isinstance(event, LogEvent):
+            self.warnings[:] = [text for text in self.warnings if text not in event.replaces]
             self.add_line(event.level, event.message)
         elif isinstance(event, Built):
             self.built_summary = event.summary

@@ -195,6 +195,11 @@ Writing a contributor (no change to builder or validate):
 Reference index n0 (`physics/em/index_reference.py`):
 - A family-'em' type takes every index coupling (thermo-optic, Pockels, plasma dispersion, strain-optic, acousto-optic)
   through `index_reference.INDEX_SLOTS`.
+- Wave physics that share a mesh share its MaterialGrid. One that a coupling writes gets a grid of its own for the
+  arrays of its written slots (`model/own_permittivity.py`, read from `writes`; `MaterialGrid.with_own`), so
+  the other waves keep theirs. Paint through `assign` / `assign_window`, which reaches every such grid; a coupling
+  writes into the target's `domain.materials` itself. A `create` gets the target's context, and a transform sees the
+  source with the target's `domain`: compare meshes by `mesh_name` or `core.domain.mesh_domain`, never domains by `is`.
 - Transforms read n0 through `reference_index` / `in_plane_reference_indices` (they raise when it is unrecorded), never
   compute their own. An 'index' SlotSum records it right before its first transfer, when the array is still unperturbed.
 - Index couplings rewrite the background permittivity, never a pole. On targets with `counts_undamped_poles` (frequency

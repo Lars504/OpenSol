@@ -272,8 +272,11 @@ Time recipe:
 - Set a tolerance floor (`tolerance_floor=`, grep `ARPACK_TOLERANCE_FLOOR`) only where nothing needs round-off
   eigenvalues: CPML clusters, Rayleigh-polished solves. Every other caller passes 0. A linewidth is wrong by about the
   tolerance x Q, and so is a Q factor.
-- `eigs` on a state whose parts have different units ((u, omega u), several PDE variables): search the map scaled by
-  `field_sizes`, else rounding alone moves an eigenvalue by many linewidths.
+- `eigs` / `eigs_host` of a general map: pass `sizes=` wherever the unknowns have different units or weights (edge and
+  node values, (u, omega u), PDE variables): `mass_sizes(M, K)`, or `field_sizes` without a mass. Else a mode misses its
+  own equation by 1e-2 and a linewidth by many times itself, at a passed tolerance.
+- Judge a change of the search by |K x - lambda M x| / |lambda M x| of every pair, not by its eigenvalues: include a mode
+  next to the shift (theta 1e8 x the others), a free body and a long Bloch wave (lambda 1e-11 of |K| / |M|).
 - A search that may continue with more pairs calls `eigs_resumable(wider_basis=)`, else `resume=` its state is invalid.
 - `single_basis` (complex64) needs tolerance >= SINGLE_BASIS_MIN_TOLERANCE and a float64 polish on a symmetric pencil:
   its relation holds to fp32 x |theta_max| only, so pairs far from the shift are not certified.

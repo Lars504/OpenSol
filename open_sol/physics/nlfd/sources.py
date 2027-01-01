@@ -277,6 +277,12 @@ def polarization_tangent(terms, centre_fields, tangent_fields, media, components
     return density
 
 
+# conj(E) E is real, its product in complex128 only to rounding: about 3 complex multiplications per term, each within
+# sqrt(5) / 2 epsilon of |M|. In a lossless medium the rest would read as an absorption (and where the field has died
+# out as one below the float32 range of q_abs, which the assembly refuses).
+_ROUNDING_LOSS = 8.0 * float(np.finfo(np.float64).eps)
+
+
 def kerr_diagonal(terms, target, centre_fields, media, components, box, xp):
     """{component a: complex128 box array M_aa}: relative permittivity change of the diagonal of channel `target`'s
     Kerr terms written as P_i = eps0 sum_a M_ia E_target,a (one plain target slot factored out; terms with an
@@ -482,6 +488,17 @@ class NonlinearPolarizationPhasor:
         return xp.sqrt(intensity).astype(DTYPE)
 
 
+def _drop_rounding_loss(delta, xp):
+    """Zero the imaginary parts of kerr_diagonal's permittivity changes {component: box array} that are rounding, in
+    place: |Im M| <= _ROUNDING_LOSS |Re M| of the cell, or <= float64 epsilon x the largest |M| of the box (no host
+    sync). Im chi3 and carrier losses above that stay."""
+    epsilon = np.finfo(np.float64).eps
+    for change in delta.values():
+        bound = xp.maximum(_ROUNDING_LOSS * xp.abs(change.real), epsilon * xp.abs(change).max())
+        loss = change.imag   # a view
+        loss *= xp.abs(loss) > bound
+
+
 class KerrOperatorTerm:
     """Lagged Kerr permittivity of one channel (pump-depleted): the diagonal M_aa of its chi(3)
     |E_m|^2 E terms goes into the channel operator (FDFDPhysics.set_extra_permittivity on the media's union box), and
@@ -515,6 +532,7 @@ class KerrOperatorTerm:
         delta = kerr_diagonal(self.terms, self.target, fields, self._media, self.components, self.box, xp)
         if self.free_carriers is not None:
             self.free_carriers.add_permittivity(self.target, fields, delta, self.box)
+        _drop_rounding_loss(delta, xp)
         physics.set_extra_permittivity(delta[2] if self.polarization == 'ez' else (delta[0], delta[1]), self.box)
         self._rhs = self._face_currents = None
         if store.versions[self.target] == 0:   # no previous field: nothing to subtract (its Kerr rhs is skipped too)
