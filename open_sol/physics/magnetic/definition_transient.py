@@ -66,7 +66,7 @@ from .definition_magnetostatics import (BH_CURVE_PARAM, MAGNETOSTATICS_MATERIAL_
                                         curve_material_issues, external_field_mirror_issues, mirror_plane_issues,
                                         validate_whole_window)
 from .definition_unset import TRANSIENT_UNSET_VALUES
-from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
+from .definition_waveforms import feature_harmonics, waveform_from_values, waveform_issues, waveform_params
 from .displacement import DISPLACEMENT_SETTING
 from .hysteresis import MAX_SUBSTEP_FRACTION
 from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_2D, has_infinite_elements
@@ -412,7 +412,7 @@ def _drive_period_problem(physics_spec, parameters):
         if any(value is None for value in numbers.values()):
             return None
         try:
-            harmonics = parse_harmonics(params.get('harmonics', '1 1 0')) if kind == 'sum_of_sines' else ()
+            harmonics = feature_harmonics(params, parameters) if kind == 'sum_of_sines' else ()
             waveforms.append(Waveform(kind, numbers['frequency'], numbers['phase'],
                                       numbers['offset'] if kind in PERIODIC_KINDS else 0.0, harmonics,
                                       numbers['ramp_time'], (lambda time: 0.0) if kind == 'expression' else None))
@@ -705,7 +705,7 @@ def displacement_rate_frequency(physics_spec, settings_values, parameters, drive
         order = 1.0
         if kind == 'sum_of_sines':
             try:
-                order = max(term[0] for term in parse_harmonics(params.get('harmonics', '1 1 0')))
+                order = max(term[0] for term in feature_harmonics(params, parameters))
             except ValueError:   # reported by the feature
                 order = 1.0
         frequency = plain_number(params.get('frequency', 50.0), parameters)
@@ -1177,7 +1177,7 @@ def _fastest_frequency(context) -> float:
         order = 1.0
         if kind == 'sum_of_sines':
             try:
-                order = max(term[0] for term in parse_harmonics(params.get('harmonics', '1 1 0')))
+                order = max(term[0] for term in feature_harmonics(params, context.parameters))
             except ValueError:   # reported by the feature
                 order = 1.0
         fastest = max(fastest, (plain_number(params.get('frequency', 50.0), context.parameters) or 0.0) * order)
@@ -1411,7 +1411,8 @@ def _time_estimate(settings_values, mesh, context):
     estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear,
                            exterior_build_time(settings_values, mesh, context, None, order=1)))
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
-                                              context.count('duration'), context.count('step_duration'))
+                                              context.count('duration'), context.count('step_duration'),
+                                              context.parameters)
     return te.combine((estimate, te.TimeEstimate((() if substeps is None else (substeps,)), not_estimated=unpriced,
                                                  dt_limit=time_step)))
 
@@ -1875,7 +1876,8 @@ _FEATURES = (
                         Param('damping', 'float', 0.0, label='Viscous damping', unit='N m s', min=0.0,
                               visible_if=_DYNAMIC, help='b of the friction torque b omega (per radian per second).',
                               tip='Friction torque per unit speed; 0 for none.'),
-                        Param('load_torque', 'str', '0', label='Load torque', unit='N m', visible_if=_DYNAMIC,
+                        Param('load_torque', 'str', '0', parameter_text='expression', label='Load torque', unit='N m',
+                              visible_if=_DYNAMIC,
                               help='Expression of the parameters, t [s], omega [rad/s] and theta [rad]; > 0 opposes '
                                    'counter-clockwise rotation (a brake or driven load), e.g. 0.5 + 1e-3 * omega '
                                    '(fan: c * omega * abs(omega)); for the model thickness, the whole machine in a '
@@ -1951,7 +1953,8 @@ _FEATURES = (
                         Param('damping', 'float', 0.0, label='Viscous damping', unit='N s/m', min=0.0,
                               visible_if=_DYNAMIC, help='b of the friction force b v.',
                               tip='Friction force per unit speed; 0 for none.'),
-                        Param('load_force', 'str', '0', label='Load force', unit='N', visible_if=_DYNAMIC,
+                        Param('load_force', 'str', '0', parameter_text='expression', label='Load force', unit='N',
+                              visible_if=_DYNAMIC,
                               help='Expression of the parameters, t [s], v [m/s] and x [m] (the displacement); > 0 '
                                    'opposes motion along +direction, e.g. 5 + 2 * v or a spring 1e3 * x; for the '
                                    'same length and thickness as the mass.',

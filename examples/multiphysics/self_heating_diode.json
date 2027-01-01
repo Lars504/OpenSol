@@ -1,0 +1,138 @@
+{
+  "title": "Self-heating of a silicon diode on glass (drift-diffusion and heat, stationary)",
+  "description": "A diode on glass warms by its own current: first the current grows with the heat, at higher voltage it shrinks; beside the same diode held cold.\n\n### Model\n- A silicon film of thickness `t_si` and length `L_diode`: p-doped on the left (`p_region`), n-doped on the right (`n_region`), lightly n-doped between them, contacts at the ends.\n- `oxide` below it: glass conducts heat 100 times worse than silicon. The substrate under it stays at `T_sub` (`substrate`).\n- `diode`: electrons and holes. `temperature_laws` lets the band gap, the carrier density and the mobilities follow the temperature, by the coefficients of library silicon.\n- `dissipation` gives the heat of the current to `heat`; `temperature` brings the temperature back to `diode`. The study repeats both until nothing changes.\n- `cold_diode`: the same diode without the two couplings, for comparison. Delete it if you want half the run time.\n- Sweep of the voltage `V_forward` over 0.8 to 1.3 V.\n\n### What to look at\n- Sweep tab, `I_diode` and `I_cold`: up to about 1.1 V the warm diode carries more current (11 % at 1 V), because heat lifts more carriers over the barrier of the junction. Above, the resistance of the film limits the current, and warm silicon resists more: 30 % less current at 1.3 V, where the film is about 100 K warmer.\n- Field tab, `heat.T` and `heat.Q` at 1.3 V: the hottest place is the anode, where more than half of the heat appears. The film is so short that most electrons cross it and meet their holes only at the metal, which takes up their energy.\n\n### Analytic\n- All heat flows down through the oxide, so the mean temperature of the film is `T_sub` + P `t_ox` / (k_ox `L_diode`), P the electric power per metre of width.\n- Energy: in the steady state the heat equals the electric power, current times voltage.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `power_balance` | heat given to `heat` / electric power at the contacts, against 1 | round-off (tolerance 1e-6) |\n| `rise_ratio` | mean warming of the film / P `t_ox` / (k_ox `L_diode`), against 1 | 0.15 % (tolerance 1 %): the film itself adds a little |\n| `I_diode`, `I_cold` | current per metre of width with and without warming [A/m] | no reference |\n| `T_max` | highest temperature [K] | no reference |\n\n### Notes\n- Run time about 5 s on the cpu; cells half as large change the currents by 1 %.\n- At a fixed voltage the loop can run away (more heat, more current, more heat) in a diode with worse cooling; the run then stops with a message that says so.\n- Not in the model: the contacts as heat sinks, the slower carriers at high doping, recombination of three carriers (Auger).",
+  "version": 2,
+  "parameters": [
+    {"name": "V_forward", "expression": 1.0, "description": "voltage of the anode in forward direction [V]; swept"},
+    {"name": "L_diode", "expression": "4*um", "description": "length of the silicon film [m]"},
+    {"name": "t_si", "expression": "0.2*um", "description": "thickness of the silicon film [m]"},
+    {"name": "t_ox", "expression": "0.5*um", "description": "thickness of the oxide below it [m]"},
+    {"name": "L_doped", "expression": "1.5*um", "description": "length of each doped region, the contact included [m]"},
+    {"name": "L_contact", "expression": "0.1*um", "description": "length of each contact [m]"},
+    {"name": "T_sub", "expression": 300.0, "description": "temperature of the substrate [K]"},
+    {"name": "k_ox", "expression": 1.38,
+     "description": "heat conductivity of library silica [W/(m K)]; only for the reference"}
+  ],
+  "domain": {"size_x": "L_diode", "size_y": "t_ox + t_si", "size_z": null, "coordinates": "cartesian",
+    "radius_min": 0.0, "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [
+    {"name": "oxide", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "L_diode", "y1": "t_ox"}},
+    {"name": "silicon_film", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": "t_ox", "x1": "L_diode", "y1": "t_ox + t_si"}},
+    {"name": "p_region", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": "t_ox", "x1": "L_doped", "y1": "t_ox + t_si"}},
+    {"name": "n_region", "kind": "rectangle",
+     "params": {"x0": "L_diode - L_doped", "y0": "t_ox", "x1": "L_diode", "y1": "t_ox + t_si"}},
+    {"name": "anode", "kind": "rectangle", "params": {"x0": 0.0, "y0": "t_ox", "x1": "L_contact", "y1": "t_ox + t_si"}},
+    {"name": "cathode", "kind": "rectangle",
+     "params": {"x0": "L_diode - L_contact", "y0": "t_ox", "x1": "L_diode", "y1": "t_ox + t_si"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": "silicon", "properties": {"lifetime": 1e-07}, "dispersion": null,
+     "selection": ["silicon_film"]},
+    {"name": "silica", "library": "silica", "properties": {}, "dispersion": null, "selection": ["oxide"]}
+  ],
+  "physics": [
+    {
+      "name": "diode",
+      "type": "drift_diffusion",
+      "settings": {"temperature": "T_sub", "temperature_laws": true},
+      "features": [
+        {"name": "background", "type": "doping", "selection": ["silicon_film"], "params": {"donors": 1e+22},
+         "enabled": true},
+        {"name": "p_plus", "type": "doping", "selection": ["p_region"], "params": {"acceptors": 1e+24},
+         "enabled": true},
+        {"name": "n_plus", "type": "doping", "selection": ["n_region"], "params": {"donors": 1e+24}, "enabled": true},
+        {"name": "anode", "type": "ohmic_contact", "selection": ["anode"], "params": {"voltage": "V_forward"},
+         "enabled": true},
+        {"name": "cathode", "type": "ohmic_contact", "selection": ["cathode"], "params": {"voltage": 0.0},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    },
+    {
+      "name": "cold_diode",
+      "type": "drift_diffusion",
+      "settings": {"temperature": "T_sub", "temperature_laws": true},
+      "features": [
+        {"name": "background", "type": "doping", "selection": ["silicon_film"], "params": {"donors": 1e+22},
+         "enabled": true},
+        {"name": "p_plus", "type": "doping", "selection": ["p_region"], "params": {"acceptors": 1e+24},
+         "enabled": true},
+        {"name": "n_plus", "type": "doping", "selection": ["n_region"], "params": {"donors": 1e+24}, "enabled": true},
+        {"name": "anode", "type": "ohmic_contact", "selection": ["anode"], "params": {"voltage": "V_forward"},
+         "enabled": true},
+        {"name": "cathode", "type": "ohmic_contact", "selection": ["cathode"], "params": {"voltage": 0.0},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    },
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"T0": "T_sub"},
+      "features": [
+        {"name": "substrate", "type": "temperature", "selection": ["y_lo"], "params": {"temperature": "T_sub"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [
+    {"name": "dissipation", "type": "semiconductor_heat_dissipation", "source": "diode", "target": "heat",
+     "every": null, "params": {}, "enabled": true},
+    {"name": "temperature", "type": "heat_semiconductor_temperature", "source": "heat", "target": "diode",
+     "every": null, "params": {}, "enabled": true}
+  ],
+  "meshes": [
+    {"name": "mesh", "kind": "tensor", "mode": "uniform", "dx": "50*nm", "max_ratio": null, "wavelength_min": null,
+     "points_per_wavelength": null, "refinements": [], "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null,
+     "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1,
+     "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "stationary", "settings": {"warm_start": true},
+    "stored_fields": ["heat.T", "heat.Q", "diode.N", "diode.P", "diode.V", "diode.J_x"],
+    "sweep": {"parameter": "V_forward", "values": [0.8, 0.9, 1.0, 1.1, 1.2, 1.3], "keep_fields": true,
+      "spacing": "list", "lower": null, "upper": null, "count": 5, "reuse_build": true, "continue_previous": false,
+      "peak_value": "", "peak_kind": "max", "peak_shape": "line", "peak_tolerance": 0.01, "peak_runs": 20},
+    "stored_cuts": [], "adaptation": null, "estimation": null, "solved_physics": [], "parameter_study": null},
+  "derived_values": [
+    {"name": "I_diode", "expression": "diode_current_anode", "selection": [], "operation": "expression", "source": null,
+     "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "I_cold", "expression": "cold_diode_current_anode", "selection": [], "operation": "expression",
+     "source": null, "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "",
+     "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "T_max", "expression": "diode_lattice_temperature_max", "selection": [], "operation": "expression",
+     "source": null, "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "",
+     "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "P_electric", "expression": "diode_terminal_power", "selection": [], "operation": "expression",
+     "source": null, "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "",
+     "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "power_balance", "expression": "diode_dissipated_power/P_electric", "selection": [],
+     "operation": "expression", "source": null, "at": null, "reference": 1.0, "tolerance": 1e-06, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null},
+    {"name": "T_film", "expression": "heat_T", "selection": ["silicon_film"], "operation": "mean", "source": null,
+     "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "rise_ratio", "expression": "(T_film - T_sub)*k_ox*L_diode/(t_ox*P_electric)", "selection": [],
+     "operation": "expression", "source": null, "at": null, "reference": 1.0, "tolerance": 0.01, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

@@ -1,0 +1,91 @@
+{
+  "title": "Photonic crystal slab: guided and leaky bands (3D FDTD)",
+  "description": "A thin slab with a square lattice of air holes guides light only below the light line: the first two bands from Gamma toward X with their quality factors.\n\n### Model\n- `em_fdtd_3d`, one unit cell: the x and y faces are periodic with the phase step of the Bloch wave vector, kx = `k_fraction` 2 pi / a (0 = Gamma, 0.5 = X), swept.\n- The lower z face is the mirror plane in the middle of the slab, so only half of the slab and the air above it are computed. `symmetric` keeps the modes whose electric field lies in that plane (TE-like), the ones a dipole in the plane excites.\n- A short pulse of the dipole excites every band at once. `bands` (`resonance_monitor`) records the field after the pulse at two points and takes it apart into decaying oscillations: one row per resonance with frequency and Q.\n\n### Sweep tab\n- `band_1`, `band_2`: a / lambda of the two bands; `light_line` = `k_fraction` is a / lambda of light in air that runs along the slab with the same wave vector.\n- Below the light line a band cannot radiate. Band 1 lies there at every k shown. Band 2 is folded back from the next zone and crosses the line between 0.3 and 0.35: `q_2` jumps from 140 to above 1e6 (values are cut there): without loss, down to the rounding of the single-precision fields.\n- At X the two bands stand apart, from a / lambda 0.214 to 0.289: a gap for light along x.\n\n### Curves & tables tab\n`em.bands` of one point lists every resonance. Rows with a Q of a few tens close to the light line are no bands but light that leaves along the slab.\n\n### Accuracy\n- There is no closed form. Plane waves (`open_sol.plane_wave.PhotonicCrystal`, slabs stacked 4 a apart, 48 cells per a) give 0.2138 and 0.2847 at X: band 1 agrees within 0.2 %, band 2 lies 1.3 % high on this coarse mesh and 0.8 % high with `dx_cell` = a / 32.\n- A longer run (0.5 ps) moves the bands by less than 1e-5: the fit reads a narrow resonance from a short ring-down.\n\n### Notes\n- Every point is a run of its own. More points in the sweep give the full curve; for `k_fraction` below 0.25 raise `wavelength_max` of `bands`.\n- In two dimensions, with a full band diagram in one run: example `fdfd_band_diagram`.\n- About 18 s on one processor core.",
+  "version": 2,
+  "parameters": [
+    {"name": "a", "expression": "500*nm", "description": "lattice constant [m]; every a / lambda is independent of it"},
+    {"name": "k_fraction", "expression": 0.4,
+     "description": "Bloch wave vector along x in units of 2 pi / a; swept from 0.3 to 0.5 (X)"},
+    {"name": "r_hole", "expression": "0.3*a", "description": "hole radius [m]"},
+    {"name": "t_slab", "expression": "0.5*a", "description": "thickness of the whole slab [m]; half of it is drawn"},
+    {"name": "eps_slab", "expression": 12.0, "description": "relative permittivity of the slab"},
+    {"name": "h_air", "expression": "1.25*a", "description": "air between the slab and the absorbing layer [m]"},
+    {"name": "dx_cell", "expression": "a/16", "description": "cell size [m]"},
+    {"name": "alpha_pml", "expression": "2*pi*c_const*split/a*eps0_const",
+     "description": "low-frequency damping of the absorbing layer, omega eps0 between the two bands [S/m]: it takes up the evanescent tail of band 1, which reaches the layer at k_fraction 0.3"},
+    {"name": "split", "expression": 0.24,
+     "description": "a / lambda between the two bands at every k of the sweep: tells them apart in the derived values"}
+  ],
+  "domain": {"size_x": "a", "size_y": "a", "size_z": "t_slab/2 + h_air", "coordinates": "cartesian", "radius_min": 0.0,
+    "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [
+    {"name": "slab", "kind": "box",
+     "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "a", "y1": "a", "z1": "t_slab/2"}},
+    {"name": "hole", "kind": "circle",
+     "params": {"cx": "a/2", "cy": "a/2", "r": "r_hole", "z0": 0.0, "z1": "t_slab/2"}},
+    {"name": "source_point", "kind": "point", "params": {"x": "0.16*a", "y": "0.12*a", "z": "dx_cell/2"}},
+    {"name": "monitor_1", "kind": "point", "params": {"x": "0.78*a", "y": "0.16*a", "z": "dx_cell/2"}},
+    {"name": "monitor_2", "kind": "point", "params": {"x": "0.09*a", "y": "0.41*a", "z": "dx_cell/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "slab", "library": null, "properties": {"eps_r": "eps_slab", "sigma_e": 0.0}, "dispersion": null,
+     "selection": ["slab"]},
+    {"name": "air_hole", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["hole"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdtd_3d",
+      "settings": {"bc_x_lo": "periodic", "bc_x_hi": "periodic", "bc_y_lo": "periodic", "bc_y_hi": "periodic",
+        "bc_z_lo": "symmetric", "pml_cells": 10, "pml_alpha_max": "alpha_pml", "bloch_kx": "k_fraction*2*pi/a"},
+      "features": [
+        {"name": "dipole", "type": "dipole_source", "selection": ["source_point"],
+         "params": {"dipole_axis": "y", "waveform": "gaussian", "wavelength": "a/0.24", "bandwidth": 0.9,
+           "current_moment": 1e-12},
+         "enabled": true},
+        {"name": "bands", "type": "resonance_monitor", "selection": ["monitor_1", "monitor_2"],
+         "params": {"component": "ey", "wavelength_min": "a/0.33", "wavelength_max": "a/0.14"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "mesh", "kind": "tensor", "mode": "uniform", "dx": "dx_cell", "max_ratio": null, "wavelength_min": null,
+     "points_per_wavelength": null, "refinements": [], "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null,
+     "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1,
+     "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": true, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "time_dependent", "settings": {"duration": 3e-13}, "stored_fields": [],
+    "sweep": {"parameter": "k_fraction", "values": [0.3, 0.35, 0.4, 0.5], "keep_fields": true, "spacing": "list",
+      "lower": null, "upper": null, "count": 5, "reuse_build": false, "continue_previous": false, "peak_value": "",
+      "peak_kind": "max", "peak_shape": "line", "peak_tolerance": 0.01, "peak_runs": 20},
+    "stored_cuts": [], "adaptation": null, "estimation": null, "solved_physics": [], "parameter_study": null},
+  "derived_values": [
+    {"name": "band_1", "expression": "a*frequency/c_const", "selection": [], "operation": "at_max",
+     "source": "em.bands", "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "where(a*frequency/c_const < split, amplitude, -1)", "over_time": "",
+     "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "band_2", "expression": "a*frequency/c_const", "selection": [], "operation": "at_max",
+     "source": "em.bands", "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "where(a*frequency/c_const > split, amplitude, -1)", "over_time": "",
+     "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "light_line", "expression": "k_fraction", "selection": [], "operation": "expression", "source": null,
+     "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "q_2", "expression": "min(q_factor, 1e6)", "selection": [], "operation": "at_max", "source": "em.bands",
+     "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "where(a*frequency/c_const > split, amplitude, -1)", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

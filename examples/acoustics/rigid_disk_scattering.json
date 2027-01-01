@@ -1,0 +1,87 @@
+{
+  "title": "Pressure on a thin rigid disk in a sound wave (pressure acoustics, frequency response, analytic)",
+  "description": "Sound waves hit a thin rigid disk head-on: the pressure difference between its faces at low frequency against the closed form (8 / 3 pi) k a.\n\n### Model\n- Axisymmetric (r, z) plane, the axis on the left: the `disk` (radius `a`, thickness `d_t` = `a` / 1000) in the middle of a cylinder of air.\n- `incident`: a plane wave of amplitude `p0` that travels straight down. The solver computes only the scattered wave, which the disk adds to it (`rigid`: no flow through its surface).\n- Absorbing layers (perfectly matched layers) outside, above and below replace the open space.\n- Five frequencies, chosen by k a (k the wavenumber 2 pi f / c, so k a = 1 is a disk a third of a wavelength wide): 0.05 to 0.3.\n- Quadratic triangles, refined to the thickness of the disk at its rim, where the air flows fastest.\n\n### Analytic\nA disk much smaller than the wavelength hardly changes the sound, but the air must flow around it. At k a << 1 that is the potential flow of speed v = `p0` / (rho c) around a thin disk, whose inertia presses on the two faces with opposite signs:\n\n- difference at radius r: (4 / pi) k a `p0` sqrt(1 - r^2 / a^2)\n- averaged over the face: (8 / 3 pi) k a `p0` = 0.849 k a `p0`\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `dp_low` | pressure difference of the faces / `p0` at k a = 0.05 | 0.5 % (tolerance 1 %) |\n| `dp_mid` | the same at k a = 0.1 | 0.6 % (tolerance 1 %) |\n| `p_s_centre` | largest scattered pressure / `p0` at k a = 0.05, in the middle of a face: half the difference there, (2 / pi) k a | 0.2 % (tolerance 1 %) |\n\n0.4 % of it is the thickness of the disk: with `d_t` = `a` / 10000 it falls to 0.05 % (and the run takes five times longer). The rest grows as (k a)^2 / 5, because the closed form is the limit of low frequency: 2.2 % at k a = 0.3.\n\n### Curves & tables tab\n- `dp`: the difference over frequency with the closed form.\n- `acoustics.top` and `acoustics.bottom`: the mean pressure on each face.\n\n### Field tab\n`p_s_abs`, the scattered pressure: two lobes above and below the disk and nothing in its plane, the pattern of a dipole. The Snapshot slider steps through the frequencies.\n\n### Notes\nRun time about 5 s on the cpu.",
+  "version": 2,
+  "parameters": [
+    {"name": "a", "expression": "1*mm", "description": "radius of the disk [m]"},
+    {"name": "d_t", "expression": "a/1000",
+     "description": "thickness of the disk [m]; the closed form is that of an infinitely thin one"},
+    {"name": "H", "expression": "40*a", "description": "height of the cylinder of air [m]; its radius is half of it"},
+    {"name": "rho_air", "expression": 1.2, "description": "density of air [kg/m^3]"},
+    {"name": "c_air", "expression": 343.0, "description": "speed of sound in air [m/s]"},
+    {"name": "p0", "expression": 1.0, "description": "pressure amplitude of the incoming wave [Pa]"},
+    {"name": "ka_low", "expression": 0.05, "description": "lowest wavenumber times radius"},
+    {"name": "f_unit", "expression": "c_air/(2*pi*a)", "description": "frequency at which k a = 1 [Hz]"}
+  ],
+  "domain": {"size_x": "0.5*H", "size_y": "H", "size_z": null, "coordinates": "cartesian", "radius_min": 0.0,
+    "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [
+    {"name": "disk", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": "0.5*(H - d_t)", "x1": "a", "y1": "0.5*(H + d_t)"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"rho": "rho_air", "sound_speed": "c_air"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "acoustics",
+      "type": "pressure_acoustics",
+      "settings": {"geometry": "axisymmetric", "discretization": "quadratic", "pml_x_hi": true, "pml_y_lo": true,
+        "pml_y_hi": true, "pml_cells": 6, "pml_reflection": 0.001},
+      "features": [
+        {"name": "incident", "type": "background_pressure_field", "selection": [],
+         "params": {"wave": "plane_wave", "amplitude": "p0", "direction": "-y", "background_density": "rho_air",
+           "background_sound_speed": "c_air"},
+         "enabled": true},
+        {"name": "rigid", "type": "rigid_obstacle", "selection": ["disk"], "params": {}, "enabled": true},
+        {"name": "top", "type": "surface_pressure", "selection": ["disk"], "params": {"side": "+y"}, "enabled": true},
+        {"name": "bottom", "type": "surface_pressure", "selection": ["disk"], "params": {"side": "-y"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "fluid", "kind": "triangles", "mode": "nonuniform", "dx": "4*a", "max_ratio": null, "wavelength_min": null,
+     "points_per_wavelength": null,
+     "refinements": [
+       {"object": "disk", "dx": "0.1*a", "margin": null, "dx_x": null, "dx_y": null, "dx_z": null, "automatic": false,
+        "where": "inside"}
+     ],
+     "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": "0.5*d_t", "curvature_factor": 0.3,
+     "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1, "pml_layers": null,
+     "mirror_x": false, "mirror_y": false, "size_points": [["a", "0.5*H", "d_t"]], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "frequency_response",
+    "settings": {"frequencies": ["0.3*f_unit", "0.2*f_unit", "0.15*f_unit", "0.1*f_unit", "ka_low*f_unit"]},
+    "stored_fields": ["acoustics.p_s_abs", "acoustics.p_abs"], "sweep": null, "stored_cuts": [], "adaptation": null,
+    "estimation": null, "solved_physics": [], "parameter_study": null},
+  "derived_values": [
+    {"name": "dp_low", "expression": "dp", "selection": [], "operation": "at", "source": "dp", "at": "ka_low*f_unit",
+     "reference": "8/(3*pi)*ka_low", "tolerance": 0.01, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "dp_mid", "expression": "dp", "selection": [], "operation": "at", "source": "dp", "at": "0.1*f_unit",
+     "reference": "8/(3*pi)*0.1", "tolerance": 0.01, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "p_s_centre", "expression": "acoustics_p_s_abs/p0", "selection": [], "operation": "max", "source": null,
+     "at": null, "reference": "2/pi*ka_low", "tolerance": 0.01, "window": [], "wavelength": null, "fit": "",
+     "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [
+    {"name": "dp", "expression": "hypot(top_re - bottom_re, top_im - bottom_im)/p0",
+     "inputs": {"top_re": "acoustics.top:p_mean_re", "top_im": "acoustics.top:p_mean_im",
+       "bottom_re": "acoustics.bottom:p_mean_re", "bottom_im": "acoustics.bottom:p_mean_im"},
+     "plot": "", "label": "pressure difference / p0", "unit": "", "log_x": false, "log_y": false,
+     "reference": "8/(3*pi)*x/f_unit", "tolerance": null}
+  ],
+  "app": null
+}

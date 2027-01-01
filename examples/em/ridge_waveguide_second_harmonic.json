@@ -1,0 +1,96 @@
+{
+  "title": "Second harmonic in a thin-film lithium niobate ridge (1550 to 775 nm, mode overlap)",
+  "description": "Frequency doubling in a ridge waveguide of thin-film lithium niobate: which mode receives the light at 775 nm, the poling period that keeps both waves in step, and how much light is converted.\n\n### Model\n- Cross-section of the guide (`em_modes` on triangles): x across it, y up, the light runs along z. The left edge is a mirror plane through the middle of the ridge; `antisymmetric` there keeps the modes with their electric field mainly along the chip (quasi-TE).\n- The film is x-cut lithium niobate with its optic axis across the guide, so quasi-TE light uses the largest nonlinear coefficient, d33. The library gives index and coefficients.\n- `second_harmonic` (`shg_overlap`) solves the modes at 775 nm on the same mesh, of both symmetries, and overlaps each with the square of the mode at 1550 nm.\n\n### Curves & tables tab\n`modes.second_harmonic` lists the modes at 775 nm with their overlap; `chosen` marks the one of the largest overlap, which the derived values use. It is TE00, the same shape as the pump: two quasi-TM modes have a larger index but hardly overlap, since their field points up, and the higher quasi-TE modes change sign across the ridge.\n\n### Derived values tab\n- `poling_period_um`: period of the inverted crystal domains, lambda / (2 (n_eff_harmonic - n_eff)): 4.23 um.\n- `efficiency_poled` [%/(W cm^2)]: for a guide of length L, harmonic power = efficiency x (pump power)^2 x L^2, with first-order poling and equal domains, a weak conversion and no loss. 4130 here.\n- `velocity_mismatch_fs_per_mm`: how far pulses at the two wavelengths separate per mm.\n\n### How far to trust it\n- No closed form for this shape. Plane waves of the area `effective_area_um2` would give (2 / pi)^2 8 pi^2 d33^2 / (eps0 c n_w^2 n_2w lambda^2 A) = 4580 %/(W cm^2): the two real modes overlap a little less well.\n- A measured value for a guide of this kind is 2600 %/(W cm^2) (C. Wang et al., Optica 5, 1438 (2018); other dimensions).\n- The library coefficients were measured at 1064 nm and are used unchanged, which the log says; at 1550 nm they are smaller, and the efficiency goes with their square.\n- A mesh with ten times as many triangles changes the period by 1e-4 and the efficiency by 3e-4.\n\n### Notes\n- Sweep `top_width` over 1 to 2 um to see the period and the efficiency over the width; raise `n_harmonic_modes` for wider ridges, which guide more modes. The log says where the chosen mode changes.\n- Another platform: change the library of the material `film` (`silicon_dispersive`, `silicon_nitride_dispersive`, ...) and the dimensions; without a nonlinear coefficient in the library the efficiency is 0. An open chip: library `air` for `cladding`.\n- The loss column of `mode_table` is the absorption of good bulk crystal plus what the thin absorbing layers take; a real guide also scatters at its walls.\n- About 5 s.",
+  "version": 2,
+  "parameters": [
+    {"name": "wavelength", "expression": "1550*nm", "description": "vacuum wavelength of the pump light [m]"},
+    {"name": "film_thickness", "expression": "600*nm", "description": "thickness of the film before etching [m]"},
+    {"name": "etch_depth", "expression": "300*nm",
+     "description": "etch depth [m]; the rest of the film stays beside the ridge"},
+    {"name": "top_width", "expression": "1.2*um", "description": "width of the ridge at its top [m]"},
+    {"name": "sidewall_angle", "expression": 70.0,
+     "description": "angle between side wall and chip plane [deg]; 90 = vertical"},
+    {"name": "margin", "expression": "0.8*um",
+     "description": "silica between the ridge or film and the absorbing layers [m]"},
+    {"name": "foot_width", "expression": "top_width + 2*etch_depth/tan(sidewall_angle*pi/180)",
+     "description": "width of the ridge at its foot [m] (1.42 um)"},
+    {"name": "x_edge", "expression": "foot_width/2 + margin", "description": "width of the drawn half [m]"},
+    {"name": "y_slab", "expression": "margin + film_thickness - etch_depth",
+     "description": "height of the etched surface [m]"},
+    {"name": "y_film", "expression": "margin + film_thickness", "description": "height of the top of the ridge [m]"}
+  ],
+  "domain": {"size_x": "x_edge", "size_y": "y_film + margin", "size_z": null, "coordinates": "cartesian",
+    "radius_min": 0.0, "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [
+    {"name": "cladding", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": "margin", "x1": "x_edge", "y1": "y_film + margin"}},
+    {"name": "film", "kind": "polygon",
+     "params": {
+       "points": [[0.0, "margin"], ["x_edge", "margin"], ["x_edge", "y_slab"], ["foot_width/2", "y_slab"],
+         ["top_width/2", "y_film"], [0.0, "y_film"]]}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "substrate", "library": "silica_dispersive", "properties": {}, "dispersion": null, "selection": ["all"]},
+    {"name": "cladding", "library": "silica_dispersive", "properties": {}, "dispersion": null,
+     "selection": ["cladding"]},
+    {"name": "film", "library": "lithium_niobate_x_cut_dispersive", "properties": {}, "dispersion": null,
+     "selection": ["film"]}
+  ],
+  "physics": [
+    {
+      "name": "modes",
+      "type": "em_modes",
+      "settings": {"wavelength": "wavelength", "n_modes": 1, "group_index": true, "bc_x_lo": "antisymmetric",
+        "pml_cells": 8},
+      "features": [
+        {"name": "mode_table", "type": "mode_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "second_harmonic", "type": "shg_overlap", "selection": ["film"], "params": {"n_harmonic_modes": 3},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "mesh", "kind": "triangles", "mode": "auto", "dx": null, "max_ratio": null, "wavelength_min": null,
+     "points_per_wavelength": 4, "refinements": [], "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null,
+     "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1,
+     "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "mode_analysis", "settings": {}, "stored_fields": [], "sweep": null, "stored_cuts": [],
+    "adaptation": null, "estimation": null, "solved_physics": [], "parameter_study": null},
+  "derived_values": [
+    {"name": "n_eff", "expression": "n_eff", "selection": [], "operation": "at", "source": "modes.mode_table", "at": 0,
+     "reference": null, "tolerance": null, "window": [], "wavelength": null, "fit": "", "degree": 1, "point": "",
+     "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "effective_area_um2", "expression": "effective_area*1e12", "selection": [], "operation": "at",
+     "source": "modes.mode_table", "at": 0, "reference": null, "tolerance": null, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "n_eff_harmonic", "expression": "n_eff_harmonic", "selection": [], "operation": "max",
+     "source": "modes.second_harmonic", "at": null, "reference": null, "tolerance": null, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null},
+    {"name": "poling_period_um", "expression": "poling_period*1e6", "selection": [], "operation": "max",
+     "source": "modes.second_harmonic", "at": null, "reference": null, "tolerance": null, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null},
+    {"name": "efficiency_poled", "expression": "efficiency_qpm", "selection": [], "operation": "max",
+     "source": "modes.second_harmonic", "at": null, "reference": null, "tolerance": null, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null},
+    {"name": "velocity_mismatch_fs_per_mm", "expression": "group_velocity_mismatch*1e12", "selection": [],
+     "operation": "max", "source": "modes.second_harmonic", "at": null, "reference": null, "tolerance": null,
+     "window": [], "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "",
+     "exceeded_size": null, "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

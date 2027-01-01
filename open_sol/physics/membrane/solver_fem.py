@@ -29,14 +29,16 @@ from ...fem.dofs import bloch_masters, bloch_prolongation, lagrange_dofs
 from ...fem.elasticity import local_dof_points
 from ...fem.elements import element_geometry, lagrange_basis
 from ...fem.harmonic import HarmonicCondition, ScalarHarmonicSystem
+from ...fem.indicators import edge_sides
 from ...fem.mesh import FACE_BITS, element_places
 from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.pml import DEFAULT_PML_REFLECTION, pml_ring
 from ...fem.quadrature import triangle_rule
 from ...fem.renderer import FEMFieldRenderer
 from .bending_check import FALSE_REFUSE, FALSE_WARN, ROUGH_GOAL, ROUGH_WARN, BendingJudge, Curvatures
-from .bending_fem import assemble_plate_bending, assemble_seam_bending, seam_phases
-from .bending_loss import TENSION_JUMP, assemble_film_bending_loss, clamped_layer_ratios, seam_part, tension_borders
+from .bending_fem import EDGE_DEGREE, assemble_plate_bending, assemble_seam_bending, seam_phases
+from .bending_loss import (TENSION_JUMP, assemble_film_bending_loss, clamped_layer_ratios, normal_tension, seam_part,
+                           tension_borders)
 from .guide_modes import link_twin_guides
 from .plate_ports import PlatePort
 from .port_sparameters import PortScattering, beside_mirror_texts
@@ -52,6 +54,8 @@ from .transient import PLATE_PORT_CONSEQUENCE
 
 _CENTROID = np.array([[1.0 / 3.0, 1.0 / 3.0]])
 _CLAMPED = HarmonicCondition('dirichlet', 0.0)
+SIDE_PULL = 0.1       # tension across a free edge / largest tension there: less is a slanted edge or the mesh
+SIDE_SHARE = 0.1      # of the length of the free edges: pulled on less, a small hole or a rounded end
 _SHAPE_BLOCK = 8192   # elements whose quadrature points _shape_samples holds at a time
 
 
@@ -657,10 +661,10 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
             return
         system.set_film_loss(lambda dofs: self._triangle_loss_form(system, dofs, coefficients, coefficients.bending_loss))
 
-    def _film_loss_form(self, system, coefficients, loss, layers=True):
-        return self._triangle_loss_form(system, system.dofs, coefficients, loss, layers)
+    def _film_loss_form(self, system, coefficients, loss, layers=True, stored=False):
+        return self._triangle_loss_form(system, system.dofs, coefficients, loss, layers, stored)
 
-    def _triangle_loss_form(self, system, dofs, coefficients, loss, layers=True):
+    def _triangle_loss_form(self, system, dofs, coefficients, loss, layers=True, stored=False):
         clamped = kinks = np.zeros(0, dtype=np.int64)
         tensor = coefficients.tension_tensor_at()
         if layers:
@@ -669,8 +673,8 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
                 tension_borders(self.domain.mesh, self._window & ~coefficients.hole, tensor,
                                 None if coefficients.tension_field is None else coefficients.tension_field.regions)]))
         return assemble_film_bending_loss(dofs, coefficients.film_bending, loss, coefficients.poisson, tensor,
-                                          clamped, kinks, self._refuse_slack_layer,
-                                          self._seam_kinks(coefficients, tensor) if layers else ())
+                                          clamped, kinks, None if stored else self._refuse_slack_layer,
+                                          self._seam_kinks(coefficients, tensor) if layers else (), stored)
 
     def _judge_bending(self, solve, omega=None) -> None:
         coefficients, system = self._read_coefficients(), self.system
@@ -689,12 +693,20 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         self._report_bending([omega / (2.0 * np.pi) for omega, _ in states], [np.array(part) for part in shares],
                              solve is not None)
 
-    def _new_judge(self, system, coefficients) -> BendingJudge:
+    def _false_bending(self, system, coefficients, form, states) -> np.ndarray:
+        if not coefficients.at_rest:
+            return super()._false_bending(system, coefficients, form, states)
+        judge = self._new_judge(system, coefficients, form)
+        return np.minimum([judge.shares(*state)[0] for state in states], 1.0)
+
+    def _new_judge(self, system, coefficients, total=None) -> BendingJudge:
+        """The judge of the bending loss (total: its free x free form, None: that of the system)."""
         mesh, stiff = self.domain.mesh, coefficients.bending + coefficients.film_bending
         film = (stiff * coefficients.bending_loss > 0.0) & self._default_elements() & self._window & ~coefficients.hole
         layers = None
         if not self.bending:   # the closed-form layers alone
-            layers = self._free_block(system, system.film_loss_matrix) - self._free_block(
+            total = self._free_block(system, system.film_loss_matrix) if total is None else total
+            layers = total - self._free_block(
                 system, self._film_loss_form(system, coefficients, coefficients.bending_loss, layers=False))
         edges = [self._clamped_edges(system)] + [edges for edges, _ in self._edge_conditions]
         held = np.zeros(len(mesh.points), dtype=bool)
@@ -812,6 +824,47 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
             assemble_seam_bending(dofs, rigidity, self._read_coefficients().poisson, axis,
                                   seam_phases(dofs.mesh, axis, self.bloch_wavenumbers), stretch=system.pml).tocsr()
             for axis in sorted(self.bloch_wavenumbers)))
+
+    def _free_sides(self, system, film):
+        """EdgeSides of the mesh edges where the bool film of the window ends free: not held, no mirror, no periodic side, no
+        port, no absorbing ring and no load there."""
+        pairs = np.asarray(self.domain.mesh.edge_elements, dtype=np.int64)
+        beside = (pairs >= 0) & film[np.maximum(pairs, 0)]
+        edges = np.flatnonzero((beside.sum(axis=1) == 1) & (beside & self._window[np.maximum(pairs, 0)]).any(axis=1))
+        faces = {*self.pml_faces, *self._face_clamps, *self._face_supports, *self._face_symmetries, *self._face_forces}
+        faces |= {f"{'xy'[axis]}_{end}" for axis in self.bloch_wavenumbers for end in ('lo', 'hi')}
+        taken = [system.face_entities(face) for face in sorted(faces)] + [port.edges for port in system.ports]
+        taken += [edges for edges, _ in self._edge_conditions] + self._symmetry_edge_sets
+        if taken:
+            edges = np.setdiff1d(edges, np.concatenate(taken))
+        return edge_sides(self.domain.mesh, edges, film, 2, EDGE_DEGREE)
+
+    def _check_pulled_sides(self, system, coefficients) -> None:
+        if not coefficients.typed:   # the stress of a solid ends at its own free edges
+            return
+        film = self._default_elements() & ~coefficients.hole
+        sides = self._free_sides(system, film)
+        if not len(sides.edges):
+            return
+        elements = sides.elements[:, 0]
+        pull = normal_tension(sides, coefficients.tension_tensor_at(), 0, np.arange(len(elements))).mean(axis=1)
+        highest = np.abs(coefficients.tension_xx + coefficients.tension_yy - coefficients.lowest_tension())[elements]
+        pulled = np.abs(pull) > SIDE_PULL * highest
+        share = float(sides.lengths[pulled].sum() / sides.lengths.sum())
+        if share <= SIDE_SHARE:
+            return
+        worst = np.argmax(np.where(pulled, np.abs(pull), 0.0))
+        ratio = float(coefficients.poisson[elements[worst]])
+        example = f' ({100.0 * (1.0 / math.sqrt(1.0 - ratio) - 1.0):.2g} % at nu = {ratio:.3g})' if ratio > 0.0 else ''
+        plate = '' if self.bending else ' with bending_stiffness'
+        model_check_of(self.domain).warn(
+            f'{self._label()}: the tension typed in the materials pulls across free edges of the film, with up to '
+            f'{pull[worst]:.3g} N/m, on {100.0 * share:.3g} % of their length, {self._places_text(elements[[worst]])}',
+            'nothing holds a free edge, so a real film gives way there until that pull is gone. The frequencies are those of '
+            f'the film before it gives way: of a released ribbon too high by 1 / sqrt(1 - nu){example}, its twisting modes '
+            'far too high. Cures: the tension from solid_mechanics (coupling solid_membrane_tension); for a ribbon along x '
+            f'tension_xx alone{plate}, or a 1D model with ribbon_width',
+            key=(self.name, 'pulled sides'))
 
     def _inner_edges(self) -> np.ndarray:
         return np.flatnonzero(self.domain.mesh.edge_elements[:, 1] >= 0)
@@ -1030,8 +1083,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         solve_at, _ = self._shift_solver(system)
         self.eigen_solve = solve_at(self.target_frequency, n_resonances)
         self.selected_resonance = None
-        self._judge_low_tension(self.eigen_solve)
-        self._judge_bending(self.eigen_solve)
+        self._judge_resonances(self.eigen_solve)
         self._evaluate_squeeze_films(self.eigen_solve)
         return self.eigen_solve
 
@@ -1086,8 +1138,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         self._port_resonance_counts[1] += int(solve.info['nonlinear_factorizations'])
         self.eigen_solve = solve
         self.selected_resonance = None
-        self._judge_low_tension(solve)
-        self._judge_bending(solve)
+        self._judge_resonances(solve)
         self._evaluate_squeeze_films(solve)
         return solve
 

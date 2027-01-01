@@ -5,6 +5,7 @@ import dataclasses
 
 from ..core.circuit_netlist import control_names
 from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
+from .braced_text import text_names
 from .expressions import COORDINATE_NAMES, ExpressionError, definition_texts, evaluate_scalar, referenced_names
 from .geometry import GEOMETRY_KINDS
 from .schema import (OPTIMIZATION_STUDY, PORT_SWEEP_STUDY, TIME_DEPENDENT_STUDY, Issue, known_physics, refusal_issue,
@@ -329,8 +330,9 @@ def _auto_wavelength_mesh(spec, physics_spec, physics_type) -> bool:
 
 
 def _param_uses(params, raw_values):
-    """Yield (name, names) of the raw values of a Param-typed dict: expression kinds by their expressions, a 'ref' to a
-    parameter by its name; params None (unknown type): every value as an expression."""
+    """Yield (name, names) of the raw values of a Param-typed dict: expression kinds and texts with parameters
+    (Param.parameter_text) by their expressions, a 'ref' to a parameter by its name; params None (unknown type): every
+    value as an expression."""
     if not isinstance(raw_values, dict):
         return
     if params is None:
@@ -347,6 +349,8 @@ def _param_uses(params, raw_values):
             yield param.name, value_names(raw)
         elif param.kind == 'definitions':
             yield param.name, _defined_by(raw)
+        elif param.parameter_text:
+            yield param.name, text_names(raw, param.parameter_text)
 
 
 def unfollowed_values(session, registry, live) -> list:

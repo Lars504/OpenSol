@@ -81,6 +81,7 @@ def _create_tension(ctx, coupling_spec, values, every):
     terms = [CouplingTerm(coupling_spec.source, stress, coupling_spec.target, slot,
                           ScaledStress(thickness, coupling_spec.name), every=1, name=f'{coupling_spec.name}.{slot}')
              for stress, slot in STRESS_TO_TENSION]
+    ctx.sim.physics[coupling_spec.target].film_thickness = thickness
     group = TensionGroup(terms, thickness, every=every, name=coupling_spec.name,
                          after_source_step=after_source_step(ctx, coupling_spec, every))
     group.initial_transfer = True   # runner.start: a membrane that steps in time takes its tension before it starts

@@ -6,6 +6,7 @@ an S element by a switch of the model.
 Source tokens after the nodes of a V / I element (case-insensitive; waveform values separated by spaces or commas, each
 a SPICE number of parse_value):
     [v] [DC v] [AC mag [phase_deg]] [SIN(...) | PWL(...) | PULSE(...) | PWM(...)]
+In a model each value may also be an expression in braces, which the model evaluates first (model.braced_text).
 A bare number first is the DC value; DC, AC and the transient waveform at most once each. Stationary solves use DC,
 harmonic solves the AC phasor (0 without AC), transient solves the waveform (DC without one).
 
@@ -47,6 +48,7 @@ from .model_check import STRICT, reported_elsewhere
 _SUFFIXES = {'f': 1e-15, 'p': 1e-12, 'n': 1e-9, 'u': 1e-6, 'm': 1e-3, 'k': 1e3, 'meg': 1e6, 'g': 1e9, 't': 1e12}
 _NUMBER = re.compile(r'^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(meg|[fpnumkgt])?[a-z]*$', re.IGNORECASE)
 _WAVEFORM = re.compile(r'\b(SIN|PWL|PULSE|PWM)\s*\(([^)]*)\)', re.IGNORECASE)
+_BRACE_HINT = '; an expression or a parameter of the model goes in braces: {2*t_rise}'
 WAVEFORMS = ('sin', 'pwl', 'pulse', 'pwm')   # SourceSpec fields of the transient waveforms
 # Value counts (least, most; None = any) and signature per waveform; absent optional values are 0
 _ARITY = {'SIN': (3, 6, 'SIN(vo va freq [td [theta [phase]]])'),
@@ -111,7 +113,7 @@ def parse_value(text, what='value') -> float:
     """Float of a SPICE number with an optional scale suffix (case-insensitive; 'meg' = 1e6, 'm' = 1e-3)."""
     match = _NUMBER.match(str(text).strip())
     if match is None:
-        raise ValueError(f'{what}: cannot read {text!r} as a number (SPICE suffixes f p n u m k meg g t)')
+        raise ValueError(f'{what}: cannot read {text!r} as a number (SPICE suffixes f p n u m k meg g t{_BRACE_HINT})')
     scale = _SUFFIXES[match.group(2).lower()] if match.group(2) else 1.0
     value = float(match.group(1)) * scale
     if not math.isfinite(value):
@@ -203,8 +205,9 @@ class SourceSpec:
             raise ValueError(f'PWL needs (time, value) pairs, got {times.size} times and {levels.size} values')
         if not (np.all(np.isfinite(times)) and np.all(np.isfinite(levels))):
             raise ValueError('PWL times and values must be finite')
-        if np.any(np.diff(times) <= 0.0):
-            raise ValueError('PWL times must increase')
+        late = np.flatnonzero(np.diff(times) <= 0.0)
+        if late.size:
+            raise ValueError(f'PWL times must increase: {times[late[0] + 1]:g} s stands after {times[late[0]]:g} s')
         if times[0] < 0.0:
             raise ValueError(f'PWL times must be >= 0, got {times[0]}')
         times.setflags(write=False)

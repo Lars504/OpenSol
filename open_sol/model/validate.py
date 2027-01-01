@@ -19,6 +19,7 @@ from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESUL
                        RATIO_SERIES, RESULT_SAMPLE_NAMES, ROW_DERIVED_OPERATIONS, SEGMENT_SAMPLINGS, complex_fit_series,
                        curve_variables, field_on_tetrahedra, fit_problem, is_curve_source, is_segment_3d,
                        split_curve_input, split_key)
+from .braced_text import text_names
 from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_NAMES, ExpressionError,
                           compile_expression, error_message, evaluate_parameters, evaluate_scalar, is_identifier,
                           is_reserved_name, referenced_names)
@@ -242,7 +243,7 @@ class _Validator:
         self.scalar_names = set()   # '<physics>_<scalar>' of scalar outputs (check_physics, target_scalar_outputs)
         self.mesh_inputs_ok = True  # False when physics settings / boundary providers (mesh estimate inputs) fail
         self.painted_materials = set()   # names of the materials that fill cells (_check_material_overrides)
-        self._base_errors = {}   # physics name -> _issue_key of its errors at the base values
+        self._base_errors = {}   # physics name, or node path of a text -> _issue_key of its errors at the base values
         self.empty_object_messages = {}   # (mesh name, domain object) -> warning when it selects no cell, else None
 
     def run(self):
@@ -2731,7 +2732,8 @@ class _Validator:
             name, message = next(iter(parameter_errors.items()))
             return f"parameter '{name}': {message}", 'error', None
         parameters = with_switches(self.spec, parameters)
-        problem = self._followed_setting_problem(values, parameters)
+        problem = (self._followed_setting_problem(values, parameters)
+                   or self._parameter_text_problem(values, parameters))
         if problem is not None:
             return problem, 'error', None
         reach = getattr(self, '_sweep_reach', None)   # (parameters, reach the build): one answer per validation
@@ -2793,6 +2795,62 @@ class _Validator:
         suggestion, ok = self._call(path, 'the reuse_build check', reuse_suggestion, self.spec, self.registry)
         if ok and suggestion:
             self.info(path, suggestion)
+
+    def _parameter_text_problem(self, values, parameters):
+        """The first error at these parameters and not at the base ones in a text with expressions in braces that the
+        swept parameters reach (Param.parameter_text: the times of a PWL waveform must still increase): the value does
+        not resolve, or the validate of its feature or coupling refuses it; None without one."""
+        from .sweep_reuse import live_parameter_names
+        live = live_parameter_names(self.spec, *values)
+        context = replace(self.vctx, parameters=parameters)
+        for owner, entry_type, arguments, mesh, path in self._typed_entries():
+            texts = [param for param in entry_type.params if param.parameter_text
+                     and not text_names(owner.params.get(param.name), param.parameter_text).isdisjoint(live)]
+            if not texts:
+                continue
+
+            def errors(at, owner=owner, entry_type=entry_type, arguments=arguments, mesh=mesh):
+                resolved = resolve_values(entry_type.params, owner.params, at.parameters)
+                if entry_type.validate is None:
+                    return []
+                with at.on_mesh(mesh):
+                    return [issue for issue in entry_type.validate(at, *arguments, owner, resolved) or ()
+                            if issue.level == 'error']
+            if path not in self._base_errors:
+                try:
+                    self._base_errors[path] = {_issue_key(issue) for issue in errors(self.vctx)}
+                except ValueError:   # the model itself is wrong: reported at the node
+                    self._base_errors[path] = None
+            if self._base_errors[path] is None:
+                continue
+            try:
+                found = errors(context)
+            except ValueError as exc:
+                return f'{node_label(path)}: {error_message(exc)}'
+            for issue in found:
+                if _issue_key(issue) not in self._base_errors[path]:
+                    return f'{node_label(issue.path)}: {issue.message}'
+        return None
+
+    def _typed_entries(self):
+        """(spec node, its type, leading arguments of its validate, mesh, node path) of the enabled features and
+        couplings of known types whose params are a dict."""
+        for physics, physics_type, _ in self.physics_entries:
+            for feature in physics.features:
+                if feature.enabled and isinstance(feature.params, dict):
+                    try:
+                        feature_type = physics_type.feature_type(feature.type)
+                    except KeyError:   # reported at the node
+                        continue
+                    yield (feature, feature_type, (physics,), self._physics_mesh(physics, physics_type),
+                           ('feature', physics.name, feature.name))
+        for coupling in self.spec.couplings:
+            if coupling.enabled and isinstance(coupling.params, dict):
+                try:
+                    coupling_type = self.registry.coupling_type(coupling.type)
+                except KeyError:
+                    continue
+                yield coupling, coupling_type, (), None, ('coupling', coupling.name)
 
     def _followed_setting_problem(self, values, parameters):
         """Reused builds: the first error a physics' validate has at these parameters and not at the base ones, of the
@@ -3391,7 +3449,7 @@ class _Validator:
         message = check_value(param, raw, self.vctx.parameters if parameters is None else parameters, allowed_names)
         if message is None:
             return self._height_in_2d_message(raw) if param.kind in _EXPRESSION_KINDS else None
-        return self._failed_parameter_message(raw) or message
+        return self._failed_parameter_message(raw, param) or message
 
     def _height_in_2d_message(self, raw):
         """Error text when the expression text raw uses z (THREE_D_COORDINATE_NAMES) in a 2D model, else None."""
@@ -3424,12 +3482,14 @@ class _Validator:
         except ValueError as exc:   # ExpressionError
             return None, self._failed_parameter_message(raw) or str(exc)
 
-    def _failed_parameter_message(self, raw):
-        """'depends on parameter p, which has an error' when raw references a failed parameter, else None."""
+    def _failed_parameter_message(self, raw, param=None):
+        """'depends on parameter p, which has an error' when raw (of param, None: an expression) references a failed
+        parameter, else None."""
         parameter_errors = self.vctx.parameter_errors
         if not parameter_errors:
             return None
-        failed, pending = set(), [raw]
+        form = '' if param is None else param.parameter_text
+        failed, pending = set(text_names(raw, form).intersection(parameter_errors)), [] if form else [raw]
         while pending:
             item = pending.pop()
             if isinstance(item, str):

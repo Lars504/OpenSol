@@ -25,7 +25,7 @@ from .io.run_status import read_run_status, run_status_lines
 from .model.describe import SELFTEST_ABOUT, SHORT_VIEW_CHARS, UnknownTopicError, package_source, reference_files
 from .model.expressions import error_message, evaluate_parameters, follow_on_groups, follow_on_text
 from .model.layout_rules import RULES, rule_of_text, violation_text
-from .model.parameter_study import yield_text
+from .model.parameter_study import SAMPLING_METHODS, yield_text
 from .model.process_stack import UNLISTED_CHOICES
 from .model.schema import get_registry
 from .model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, structure_index_text
@@ -35,6 +35,7 @@ from .viz.common import plane_text
 NO_MEMORY_EXIT = 3
 _MAX_ISSUE_LINES = 30
 _MAX_ERROR_LINES = 10
+_MAX_RUN_LINES = 20   # of a parameter study; parameter_study.csv has all
 _MAX_VIOLATION_LINES = 10   # per layout rule; the report file has all
 _OUTLINE_KEYS = ('title', 'description', 'parameters', 'domain', 'geometry', 'selections', 'materials', 'physics',
                  'couplings', 'meshes', 'solvers', 'solver_defaults', 'study', 'derived_values', 'analytic_curves',
@@ -1588,6 +1589,7 @@ def _summary_lines(summary):
         for name, record in parameter_study['statistics'].items():
             lines.append(f'  {name}: ' + ', '.join(f'{key} {_number(record[key])}' for key in (
                 'mean', 'std', 'min', 'max') if record.get(key) is not None))
+        lines += [f'  {line}' for line in _chosen_run_lines(parameter_study)]
     for kind, digests in (('field', summary.get('fields')), ('result', summary.get('results'))):
         for key, digest in (digests or {}).items():
             text = _field_text(digest) if kind == 'field' and digest.get('region') else _digest_text(digest)
@@ -1608,6 +1610,29 @@ def _summary_lines(summary):
     if written or figures:
         lines.append('files: ' + ', '.join(written + ([f'{len(figures)} figures'] if figures else [])))
     return lines
+
+
+def _chosen_run_lines(report):
+    """'<label>: <derived value> = ... (over <limit>), ...; within all limits' of each run of a parameter study whose
+    runs somebody chose (corners, grid, list; random samples have their statistics)."""
+    if report['method'] in SAMPLING_METHODS:
+        return []
+    table, limits = report['table'], (report.get('yield') or {}).get('results') or {}
+
+    def value_text(name, value):
+        text, record = f'{name} = {_number(value)}', limits.get(name) or {}
+        for side, word, sign in (('lower', 'under', -1.0), ('upper', 'over', 1.0)):
+            if isinstance(value, (int, float)) and record.get(side) is not None and sign * (value - record[side]) > 0.0:
+                text += f' ({word} {_number(record[side])})'
+        return text
+
+    lines = []
+    for index, (label, status) in enumerate(zip(table['label'][:_MAX_RUN_LINES], table['status'])):
+        texts = [value_text(name, values[index]) for name, values in table['derived'].items()]
+        lines.append(f"{label}: {', '.join(texts)}" + ('' if status == 'completed' else f'; {status}')
+                     + ('; within all limits' if table['within_limits'][index] else ''))
+    left = len(table['label']) - _MAX_RUN_LINES
+    return lines + ([f'and {left} more runs: parameter_study.csv'] if left > 0 else [])
 
 
 def _time_text(seconds):

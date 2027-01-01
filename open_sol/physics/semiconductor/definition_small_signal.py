@@ -142,7 +142,7 @@ def _validate_response(vctx, physics_spec, feature_spec, values):
                                               f"{physics_spec.name} (contacts and gates: "
                                               f"{', '.join(sorted(terminals)) or 'none'}) and there is no "
                                               'external_circuit whose V(node) or I(element) it could be')]
-    netlist = _netlist(physics_spec)
+    netlist = _netlist(physics_spec, vctx.parameters)
     if netlist is not None:
         try:
             circuit_quantity(netlist, quantity, f"{SMALL_SIGNAL_RESPONSE} '{feature_spec.name}'")
@@ -184,7 +184,7 @@ def _driven(context, physics_spec) -> bool:
         value = (feature.params or {}).get('ac_voltage', 0.0) if isinstance(feature.params, dict) else 0.0
         if evaluates_to(value, context.parameters, lambda number: number != 0.0):
             return True
-    return generation_modulated(context, physics_spec) or circuit_ac_source(physics_spec)
+    return generation_modulated(context, physics_spec) or circuit_ac_source(physics_spec, context.parameters)
 
 
 def small_signal_issues(vctx, physics_spec, path):

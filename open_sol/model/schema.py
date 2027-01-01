@@ -24,6 +24,7 @@ from ..core.backend import cupy_installed, gpu_available
 from ..solvers.roles import (BACKENDS, PRECISIONS, SOLVER_ROLES, ResolvedSolver,   # pure (no model imports):
                              SolverRole, SolverType, resolved_precision, solver_misfit,   # re-exported  # noqa: F401
                              unavailable_reason)   # noqa: F401 (re-exported)
+from .braced_text import PARAMETER_TEXTS, text_names, with_numbers
 from .expressions import (COORDINATE_NAMES, FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression, definition_texts,
                           evaluate_parameters, evaluate_scalar, is_identifier, is_reserved_name, reserved_name_message)
 from .switches import switch_states, switches_of
@@ -187,6 +188,10 @@ class Param:
     # kind 'table' of a study: derives(rows) -> {name: value} of other params of the same set that follow from it while
     # it is set (resolve_values puts them in place of their own values)
     derives: object = None
+    # kind 'str': the text names parameters (model.braced_text.PARAMETER_TEXTS): 'braces' = numbers of which each may be
+    # an expression in braces, 'netlist' = a circuit text with such braces, both resolved to plain numbers;
+    # 'expression' = the whole text is one, which its feature compiles
+    parameter_text: str = ''
 
     @property
     def has_soft_range(self) -> bool:
@@ -213,6 +218,9 @@ class Param:
             raise ValueError(f"Param '{self.name}': kind 'table' needs columns ((name, unit), ...), other kinds none")
         if self.variables and self.kind not in ('expression', 'definitions'):
             raise ValueError(f"Param '{self.name}': variables apply to kinds 'expression' and 'definitions' only")
+        if self.parameter_text and (self.kind != 'str' or self.parameter_text not in PARAMETER_TEXTS):
+            raise ValueError(f"Param '{self.name}': parameter_text is for kind 'str' and one of "
+                             f"{', '.join(PARAMETER_TEXTS)}")
         if self.increasing and self.kind != 'table':
             raise ValueError(f"Param '{self.name}': increasing applies to kind 'table' only")
         for entry in self.choice_labels:
@@ -2377,6 +2385,9 @@ def _convert(param, raw, parameters, state_names, functions=None):
     if kind in ('str', 'ref'):
         if not isinstance(raw, str):
             raise ValueError(f'expected text, got {short_repr(raw)}')
+        if param.parameter_text:
+            _refuse_switches(text_names(raw, param.parameter_text), parameters)
+            return with_numbers(raw, param.parameter_text, parameters)
         return raw
     if kind == 'names':
         if not isinstance(raw, (list, tuple)) or not all(isinstance(name, str) for name in raw):

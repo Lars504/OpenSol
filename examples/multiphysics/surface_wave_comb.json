@@ -1,0 +1,120 @@
+{
+  "title": "Surface acoustic wave launched by comb electrodes on lithium niobate (piezoelectric, time dependent)",
+  "description": "A voltage pulse on comb electrodes launches a sound wave along the surface of a lithium niobate crystal; two probes measure its speed.\n\n### Model\n- Side view of a lithium niobate crystal (`substrate`, filling the lower part) under vacuum. Crystal axes: Y points up, the wave runs along Z (\"YZ cut\"), entered as a turned crystal in the material.\n- Two combs of `n_pairs` metal fingers each, drawn as two arrays. `comb_plus` and `comb_minus` carry opposite voltages (`V_drive`), so the field between neighbouring fingers points left and right in turn and the crystal stretches and shrinks with the period `L_p` (piezoelectric effect).\n- The waves of all finger pairs add up where the wavelength equals the period: the pulse has the centre frequency `f0` = speed / `L_p` = 174 MHz.\n- `piezo` couples both ways: the field strains the crystal and the strained crystal makes a field. The electrostatics is solved after every step of the waves.\n- Absorbing layers (15 cells) at both sides and at the bottom; cells of `L_p` / 20. The fingers have no mass.\n\n### What to look at\n- Field tab, `acoustics.vy`: step through the snapshots. One wave runs to the left and one to the right, both strongest at the surface and fading over one to two wavelengths of depth. At the end they have left through the absorbing layers.\n- Probes tab: `surface_near` and `surface_far` see the same pulse, one after the other, hardly weaker: a surface wave does not spread out.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `v_wave` | speed between the two probes [m/s], from the phase at `f0`: the far one lags by 3 whole periods and the small rest `lag` | 1 % below the 3488 m/s known for this cut with a bare surface (tolerance 2 %) |\n| `lag` | rest of the phase lag beyond 3 periods [rad] | 0 at 3488 m/s |\n\nThe difference is mostly the mesh: 1.4 % with cells of `L_p` / 16, 0.5 % with `L_p` / 32.\n\n### Notes\n- Run time about 7 s on the cpu.\n- Set `back_action` of `piezo` to none and the wave is 3 % slower: the field that the strain makes stiffens the crystal.\n- The warning that the two combs may overlap compares only the frames around the two arrays; the fingers do not touch.\n- More finger pairs give a stronger wave in a narrower band of frequencies; lengthen the pulse (smaller `bandwidth`), the domain and the run with them.",
+  "version": 2,
+  "parameters": [
+    {"name": "L_p", "expression": "20*um",
+     "description": "period of each comb, equal to the wavelength of the wave [m]"},
+    {"name": "n_pairs", "expression": 3, "description": "number of finger pairs"},
+    {"name": "V_drive", "expression": 1.0, "description": "voltage of each comb, with opposite signs [V]"},
+    {"name": "v_ref", "expression": 3488.0,
+     "description": "known speed of the surface wave on the bare YZ cut of lithium niobate [m/s]"},
+    {"name": "f0", "expression": "v_ref/L_p", "description": "centre frequency of the pulse [Hz]"},
+    {"name": "h_cell", "expression": "L_p/20", "description": "cell size and height of the fingers [m]"},
+    {"name": "y_top", "expression": "2.25*L_p", "description": "height of the crystal surface [m]"},
+    {"name": "x_comb", "expression": "L_p", "description": "left end of the combs [m]"},
+    {"name": "x_near", "expression": "x_comb + (n_pairs/2 + 3)*L_p",
+     "description": "x of the near probe, 3 periods from the middle of the combs [m]"},
+    {"name": "x_far", "expression": "x_near + 3*L_p", "description": "x of the far probe, 3 wavelengths further [m]"}
+  ],
+  "domain": {"size_x": "x_far + L_p", "size_y": "y_top + 0.6*L_p", "size_z": null, "coordinates": "cartesian",
+    "radius_min": 0.0, "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [
+    {"name": "substrate", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "x_far + L_p", "y1": "y_top"}},
+    {"name": "finger_plus", "kind": "rectangle",
+     "params": {"x0": "x_comb + 0.125*L_p", "y0": "y_top", "x1": "x_comb + 0.375*L_p", "y1": "y_top + h_cell"}},
+    {"name": "comb_plus_fingers", "kind": "array",
+     "params": {"base": "finger_plus", "nx": "n_pairs", "ny": 1, "pitch_x": "L_p"}},
+    {"name": "finger_minus", "kind": "rectangle",
+     "params": {"x0": "x_comb + 0.625*L_p", "y0": "y_top", "x1": "x_comb + 0.875*L_p", "y1": "y_top + h_cell"}},
+    {"name": "comb_minus_fingers", "kind": "array",
+     "params": {"base": "finger_minus", "nx": "n_pairs", "ny": 1, "pitch_x": "L_p"}},
+    {"name": "near_point", "kind": "point", "params": {"x": "x_near + 0.5*h_cell", "y": "y_top - 0.5*h_cell"}},
+    {"name": "far_point", "kind": "point", "params": {"x": "x_far + 0.5*h_cell", "y": "y_top - 0.5*h_cell"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "yz_lithium_niobate", "library": null, "properties": {},
+     "dispersion": [
+       {"model": "crystal", "crystal": "lithium_niobate", "euler_deg": [0.0, 90.0, 90.0], "plane": "sagittal"}
+     ],
+     "selection": ["substrate"]}
+  ],
+  "physics": [
+    {
+      "name": "acoustics",
+      "type": "elastic_waves",
+      "settings": {"bc_y_hi": "rigid", "pml_cells": 15},
+      "features": [
+        {"name": "surface_near", "type": "field_probe", "selection": ["near_point"], "params": {"component": "vy"},
+         "enabled": true},
+        {"name": "surface_far", "type": "field_probe", "selection": ["far_point"], "params": {"component": "vy"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    },
+    {
+      "name": "electrostatics",
+      "type": "electrostatics",
+      "settings": {},
+      "features": [
+        {"name": "comb_plus", "type": "terminal", "selection": ["comb_plus_fingers"],
+         "params": {"voltage": "V_drive", "waveform": "gaussian", "frequency": "f0", "bandwidth": 0.25},
+         "enabled": true},
+        {"name": "comb_minus", "type": "terminal", "selection": ["comb_minus_fingers"],
+         "params": {"voltage": "-V_drive", "waveform": "gaussian", "frequency": "f0", "bandwidth": 0.25},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [
+    {"name": "piezo", "type": "electrostatics_acoustics_piezo", "source": "electrostatics", "target": "acoustics",
+     "every": null, "params": {"back_action": "bound_charge"}, "enabled": true}
+  ],
+  "meshes": [
+    {"name": "mesh", "kind": "tensor", "mode": "uniform", "dx": "h_cell", "max_ratio": null, "wavelength_min": null,
+     "points_per_wavelength": null, "refinements": [], "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null,
+     "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1,
+     "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "time_dependent", "settings": {"duration": "95*ns", "output_interval": "9.5*ns"},
+    "stored_fields": ["acoustics.vy", "acoustics.v_abs", "electrostatics.V"], "sweep": null, "stored_cuts": [],
+    "adaptation": null, "estimation": null, "solved_physics": [], "parameter_study": null},
+  "derived_values": [
+    {"name": "near_cos", "expression": "values*cos(2*pi*f0*t)", "selection": [], "operation": "integral",
+     "source": "acoustics.surface_near", "at": null, "reference": null, "tolerance": null, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null},
+    {"name": "near_sin", "expression": "values*sin(2*pi*f0*t)", "selection": [], "operation": "integral",
+     "source": "acoustics.surface_near", "at": null, "reference": null, "tolerance": null, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null},
+    {"name": "far_cos", "expression": "values*cos(2*pi*f0*t)", "selection": [], "operation": "integral",
+     "source": "acoustics.surface_far", "at": null, "reference": null, "tolerance": null, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null},
+    {"name": "far_sin", "expression": "values*sin(2*pi*f0*t)", "selection": [], "operation": "integral",
+     "source": "acoustics.surface_far", "at": null, "reference": null, "tolerance": null, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null},
+    {"name": "lag", "expression": "atan2(far_sin*near_cos - far_cos*near_sin, far_cos*near_cos + far_sin*near_sin)",
+     "selection": [], "operation": "expression", "source": null, "at": null, "reference": null, "tolerance": null,
+     "window": [], "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "",
+     "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "v_wave", "expression": "3*L_p*f0/(3 + lag/(2*pi))", "selection": [], "operation": "expression",
+     "source": null, "at": null, "reference": "v_ref", "tolerance": 0.02, "window": [], "wavelength": null, "fit": "",
+     "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

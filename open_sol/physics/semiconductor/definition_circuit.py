@@ -10,7 +10,7 @@ from ...core.solve_method import HeldObject, MethodStep
 from ...model.definition_helpers import evaluates_to, is_axisymmetric
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, Issue, Param, feature_path
 from ..circuit_feature import (EXTERNAL_CIRCUIT_FEATURE, circuit_port_count, circuit_probe_feature,
-                               external_circuit_feature, validate_circuit_drive)
+                               external_circuit_feature, netlist_text, validate_circuit_drive)
 from .definition_transient import is_transient, steps_in_time, validate_waveform
 
 DRIVEN_FEATURES = ('ohmic_contact', 'schottky_contact', 'gate')
@@ -87,32 +87,33 @@ def driven_terminals(physics_spec) -> int:
     return circuit_port_count(physics_spec, DRIVEN_FEATURES) if has_circuit(physics_spec) else 0
 
 
-def _netlist(physics_spec):
-    """The parsed netlist of the enabled external_circuit, None without one or when it does not parse (reported at the
-    feature)."""
+def _netlist(physics_spec, parameters):
+    """The netlist of the enabled external_circuit parsed at the model's parameters, None without one or when it does
+    not parse (reported at the feature)."""
     for feature in physics_spec.features:
         if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE:
             text = (feature.params or {}).get('netlist') if isinstance(feature.params, dict) else None
             if not isinstance(text, str):
                 return None   # the default netlist names a coil: the feature reports it
             try:
-                return parse_netlist(text, f"external_circuit '{feature.name}'", reported_elsewhere())
+                return parse_netlist(netlist_text(feature.params, parameters), f"external_circuit '{feature.name}'",
+                                     reported_elsewhere())
             except ValueError:
                 return None
     return None
 
 
-def largest_source_voltage(physics_spec) -> float:
+def largest_source_voltage(physics_spec, parameters) -> float:
     """Largest |DC value| [V] of the circuit's voltage sources: the guess of the driven voltages in the estimates."""
-    netlist = _netlist(physics_spec)
+    netlist = _netlist(physics_spec, parameters)
     if netlist is None:
         return 0.0
     return max((abs(element.source.dc) for element in netlist.elements if element.kind == 'V'), default=0.0)
 
 
-def circuit_ac_source(physics_spec) -> bool:
+def circuit_ac_source(physics_spec, parameters) -> bool:
     """Whether a V / I source of the enabled circuit has an AC value."""
-    netlist = _netlist(physics_spec)
+    netlist = _netlist(physics_spec, parameters)
     return netlist is not None and any(element.kind in ('V', 'I') and element.source.ac != 0.0
                                        for element in netlist.elements)
 
@@ -145,7 +146,7 @@ def circuit_issues(vctx, physics_spec, settings_values, path) -> list:
     if not driven:
         issues.append(Issue('error', path, "the external_circuit drives no contact or gate: set the drive of one to "
                                            "'circuit' and name it in an X element"))
-    netlist = _netlist(physics_spec)
+    netlist = _netlist(physics_spec, vctx.parameters)
     if netlist is None:
         return issues
     named = [element.device for element in netlist.devices]

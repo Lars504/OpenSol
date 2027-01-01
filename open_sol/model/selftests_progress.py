@@ -243,7 +243,7 @@ def _start_point_checks(add):
             self.domain, self.parameters, self.features = SimpleNamespace(dimensions=2), {}, {}
             self._scalar_names = {'heat_Q': ('heat', 'Q'), 'heat_never': ('heat', 'never')}
             self.snapshots, self.keep_solutions, self.closed = [], False, False
-            self._parent = self._field_reads = self._plane_reads = None
+            self._parent = self._field_reads = self._plane_reads = self._time_within_step = None
 
         def available_fields(self):
             return [('heat', SimpleNamespace(name='T'))]
