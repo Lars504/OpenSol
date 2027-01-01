@@ -30,7 +30,7 @@ from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATI
                                          linear_solver_mixed, linear_solver_multigrid, linear_solver_precision,
                                          merged_materials, on_tetrahedra, own_mirror_face_conflicts, point_cells,
                                          reduced_sweep_memory_items, static_state_kept, superlu_sized,
-                                         validate_points_inside, validated_linear_precision)
+                                         validated_linear_precision)
 from ...model.definition_periodic import periodic_shift_issues, periodic_shift_of, periodic_shift_param
 from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              DomainRequirements, FeatureType, Issue, Param, PhysicsType, feature_path, refusal_issue)
@@ -64,6 +64,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP, TED_MATERIAL_PROPERTIES,
                                 VISCOELASTIC_PROPERTIES, apply_body_force, apply_temperature_change, background_context,
                                 displacement_param, duffing_features, duffing_static_solves, eigen_search_issues,
+                                validate_solid_probe,
                                 electrode_result, follow_bloch_k, follow_held_values, follow_load, following,
                                 free_body_allowed,
                                 CONTINUE_IN_PML_PARAM, hold_in_layers, roller_layer_issues,
@@ -2645,7 +2646,7 @@ _FEATURES = (
                             'flush (t = 0 in a stationary study): the containing cell on a tensor mesh (z: its z '
                             'param, mid-height when unset), the nodal field on tetrahedra (strain / stress '
                             'node-averaged; on a material outline the side of larger magnitude, with a warning).',
-                apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_GRIDS),
+                apply=_apply_probe, result=_probe_result, validate=validate_solid_probe, grids=_GRIDS),
     frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y', 'u_z'), (TETRAHEDRON_MESH,)),
     _resonance_table_feature(),
     buckling_table_feature((TETRAHEDRON_MESH,)),

@@ -8,6 +8,8 @@ from ...core.memory_estimate import FLOAT64_BYTES, INT32_BYTES, MemoryEstimate
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, feature_path)
 from .definition_common import RIGID_CONNECTOR_FEATURE, SUPPORT_FEATURES
+from .definition_fracture import CRACK_FEATURE
+from .definition_interface_layer import LAYER_FEATURE
 from .definition_process_steps import _ENTRIES_PER_UNKNOWN, _enabled, _names, _refers_to, _refused_settings
 from .definition_rotating_frame import displacement_dofs
 
@@ -18,7 +20,8 @@ _COUPLINGS = ('heat_solid_thermal_strain', 'moisture_solid_swelling')
 # what works on (or beside) nodes that are eliminated from the unknowns; every other feature refuses the connector
 _COMPATIBLE = SUPPORT_FEATURES | {
     RIGID_CONNECTOR_FEATURE, 'boundary_load', 'segment_load', 'body_force', 'temperature_change', 'acceleration_load',
-    'centrifugal_load', 'solid_probe', 'frequency_probe', 'resonance_table', 'mode_shapes', 'safety_factor'}
+    'centrifugal_load', 'solid_probe', 'frequency_probe', 'resonance_table', 'mode_shapes', 'safety_factor',
+    LAYER_FEATURE, CRACK_FEATURE}
 _SMALL_ROTATION = 0.05   # [rad] above: a warning (cos 0.05 = 1 - 1.2e-3)
 
 
@@ -236,7 +239,8 @@ def rigid_connector_feature(grid, dimensions) -> FeatureType:
                      'complex motion and reactions of the prescribed components per frequency. Extras connector_u_x '
                      '.., reaction_force_x .., reference_point. No averaging variant (a load spread over a face that '
                      'stays soft: use boundary_load). Not with an axisymmetric geometry, geometric_nonlinearity, '
-                     'stress_stiffening, piezoelectric, periodic axes, a PML, time integration with inertia, buckling, '
-                     'interface layers, cracks or an iterative linear solver.'),
+                     'stress_stiffening, piezoelectric, periodic axes, a PML, time integration with inertia, buckling '
+                     'or an iterative linear solver. An interface layer or crack that ends on the connected surface '
+                     'cannot open there.'),
         apply=_apply(dimensions), result=_result, validate=_validate(dimensions), memory_estimate=_memory(dimensions),
         memory_estimate_context=True)
