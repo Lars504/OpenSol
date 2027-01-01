@@ -67,7 +67,7 @@ _COS, _SIN, _DIAGONAL = math.cos(math.radians(_FORMULA_ANGLE)), math.sin(math.ra
 _FORMULA_ELLIPSES = {'circular': (1.0, (1.0, 0.0), (0.0, 1.0)), 'elliptic': (0.5, (_COS, _SIN), (-_SIN, _COS)),
                      'elliptic_3d': (0.5, (0.5, 0.5, _DIAGONAL), (-_DIAGONAL, _DIAGONAL, 0.0))}
 _FACTOR_RATIOS = (0.0, 0.01, 0.1, 0.5, 1.0)   # b / a
-_FACTOR_POWERS = (1.0, 1.5, 2.5)
+_FACTOR_POWERS = (0.0, 1.0, 1.5, 2.5)
 _FACTOR_TOLERANCE = 1e-4      # the lumped series tail of core_loss.ellipse_factor (~2e-5 at power 1, b / a ~ 0.01)
 
 

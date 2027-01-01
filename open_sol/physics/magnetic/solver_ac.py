@@ -35,17 +35,19 @@ from .mirror_totals import tensor_touched_faces
 from .renderer import MagneticACRenderer
 from .saturation import bh_curve
 from .solver import MagneticPhysics
+from .windings import CoilSuperposition, DrivenFields, add_products, add_resistance
 
 _UNEXTENDED_FIELDS = frozenset({'A_re', 'J_coupled', 'J_applied_re', 'J_applied_im'})   # A_re: DiffusionPhysicsBase
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(eq=False)
 class ACCoilRegion:
     """Runtime object of an AC coil: host bool window mask, 'stranded' (J = turns I / area, no eddy currents in its
     cells) or 'solid' (one circuit row), drive, complex drive value (current [A]; voltage V/m planar, V axisymmetric),
     turns, fill factor (stranded resistance), cross-section area [m^2], mirror_factor (2 per model mirror plane it
     reaches: its image joins it, stranded in series, solid in parallel), winding ('uniform' or 'litz': homogenized
-    round strands, homogenization.py) and the litz strand radius [m]."""
+    round strands, homogenization.py) and the litz strand radius [m]. value is live: harmonic_losses sets it
+    (show_fields), nothing else may."""
     name: str
     mask_window: np.ndarray
     conductor: str
@@ -109,7 +111,7 @@ class _HostSystem:
         return self.sigma_eddy if self.permittivity is None else self.sigma_eddy + 1j * omega * self.permittivity
 
 
-class MagneticACPhysics(MagneticPhysics):
+class MagneticACPhysics(CoilSuperposition, MagneticPhysics):
     """curl(nu curl A) + j omega sigma A = J at one frequency (magnetic_fields_ac): one complex factor of the eliminated
     window system by the 'linear' role (host SuperLU / MUMPS / PARDISO or cuDSS, circuit.RecycledFactor), refactorised
     only when a recycled-factor GMRES misses (operator change); fields copied to the run backend. displacement: sigma
@@ -265,12 +267,20 @@ class MagneticACPhysics(MagneticPhysics):
         self._refresh_nonlinear()
         if self._effective is not None:
             self._solve_effective()
+        elif self.harmonics is not None:
+            self.harmonics.run(self)   # ends on the operator and the fields of the fundamental
         else:
-            if self._host_dirty:
-                self._build_host_system()
+            self.build_operator()
             self._solve_harmonic()
         self._update_fields()
+        if self.harmonics is not None:
+            self.harmonics.publish(self)
         self._source_dirty = False
+
+    def build_operator(self) -> None:
+        """The host system of the present materials and frequency, when anything changed."""
+        if self._host_dirty:
+            self._build_host_system()
 
     def _refresh_nonlinear(self) -> None:
         """effective_curve: the saturating window cells (ac_nonlinear.effective_curves: J_s > 0 with mu_dc > 1, or a B-H
@@ -309,13 +319,14 @@ class MagneticACPhysics(MagneticPhysics):
 
         run_effective_loop(self, self._effective_state, propose)
 
-    def _cell_flux(self):
-        """Host complex (B_x, B_y) window phasors of the last solve: H from the face fluxes at the cell centres over nu
+    def _cell_flux(self, unknown=None):
+        """Host complex (B_x, B_y) window phasors of the last solve (or of a window unknown): H from
+        the face fluxes at the cell centres over nu
         (axisymmetric: (B_r, B_z))."""
         host = self._host
         system = self.system
-        flux_x, flux_y = face_fluxes_at_centres(host.operator, self._solution, system.dx_window, system.dy_window,
-                                                host.held)
+        flux_x, flux_y = face_fluxes_at_centres(host.operator, self._solution if unknown is None else unknown,
+                                                system.dx_window, system.dy_window, host.held)
         sign = -1.0 if self._axisymmetric else 1.0   # flux = (H_y, -H_x) planar, (-H_z, H_r) axisymmetric
         return -sign * flux_y / host.nu_xx, sign * flux_x / host.nu_yy
 
@@ -336,7 +347,8 @@ class MagneticACPhysics(MagneticPhysics):
     def scalars(self) -> dict:
         """energy [J/m, J], eddy_loss / magnetic_loss [W/m, W] (time averages; displacement_current: electric_energy
         [J/m, J]) of the window times window_mirror_factor (its images on the model mirror planes), per coil
-        COIL_RESULT_KEYS; {} before a solve."""
+        COIL_RESULT_KEYS; with harmonic_losses the losses of the whole period and its own (HarmonicLosses.scalars); {}
+        before a solve."""
         if self._n_harmonic_solves == 0:
             return {}
         power = face_power(self._host.operator, self._solution, self._host.held)
@@ -350,6 +362,8 @@ class MagneticACPhysics(MagneticPhysics):
             result = self.coil_results(coil)
             values.update({f'{coil.name}_{key}': result[key] for key in COIL_RESULT_KEYS})
         values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
+        if self.harmonics is not None:   # the means over the period in place of the fundamental's
+            values.update(self.harmonics.scalars(self.coils))
         return values
 
     def magnetic_stress_fields(self) -> tuple:
@@ -449,65 +463,201 @@ class MagneticACPhysics(MagneticPhysics):
         self._host_dirty = True
         return region
 
-    def impedance_matrix(self) -> tuple:
+    def impedance_matrix(self, fields=None) -> tuple:
         """(coil names, complex Z [n, n]) of the last solve's operator by superposition: coil j alone at unit current
         (current-driven solid conductors at 0 A otherwise; held potentials, external field and other sources off), one
-        direct re-solve per coil on the kept factor; Z_ij = V_i / I_j of the unfolded coils (coil_results' mirror
-        conventions: stranded voltage x f_i, solid current x f_j). Stranded diagonal includes the (litz: complex)
-        winding resistance. Voltage-driven solid conductors are refused."""
-        if self._n_harmonic_solves == 0 or self._host_dirty or self.system.operator_dirty:
-            raise RuntimeError(f"magnetic_fields_ac '{self.name}': the impedance matrix needs a solve of the current "
-                               'model first')
-        host = self._host
-        coils = list(self.coils)
-        if not coils:
-            raise ValueError(f"magnetic_fields_ac '{self.name}': the impedance matrix needs at least one coil")
-        for coil in coils:
-            if coil.drive != 'current':
-                raise ValueError(f"magnetic_fields_ac '{self.name}': the impedance matrix drives every coil by its "
-                                 f"current; solid conductor '{coil.name}' is voltage-driven: set its drive to current")
-        ring = 2.0 * math.pi if self._axisymmetric else 1.0
-        n_free = host.free_index.size
-        rows = {conductor.name: k for k, conductor in enumerate(host.conductors)}
-        impedance = np.empty((len(coils), len(coils)), dtype=np.complex128)
-        for j, driven in enumerate(coils):
-            conductors = tuple(replace(conductor, value=complex(conductor.name == driven.name), row_offset=0.0)
-                               for conductor in host.conductors)
-            source = np.zeros(host.held.shape, dtype=np.complex128)
-            if driven.conductor == 'stranded':
-                source[driven.mask_window] = driven.turns / driven.area
-            matrix, rhs = bordered_system(host.matrix_free, (source * host.cell_area).ravel()[host.free_index],
-                                          conductors, self.omega)
-            solution = self._factor.solve(matrix, rhs, self._operator_revision)
-            unknown = np.zeros(host.held.size, dtype=np.complex128)
-            unknown[host.free_index] = solution[:n_free]
-            unknown = unknown.reshape(host.held.shape)
-            current = driven.mirror_factor if driven.conductor == 'solid' else 1.0
-            for i, coil in enumerate(coils):
-                if coil.conductor == 'solid':
-                    voltage = ring * complex(solution[n_free + rows[coil.name]])
-                else:
-                    mask = coil.mask_window
-                    linkage = coil.turns * ring * complex(np.sum(unknown[mask] * host.cell_area[mask])) / coil.area
-                    resistance = self._stranded_resistance(coil) if i == j else 0.0
-                    voltage = coil.mirror_factor * (resistance + 1j * self.omega * linkage)
-                impedance[i, j] = voltage / current
-        return tuple(coil.name for coil in coils), impedance
+        direct re-solve per coil on the kept factor (fields: unit_fields(), solved here when None); Z_ij = V_i / I_j of
+        the unfolded coils (coil_results' mirror conventions). Stranded diagonal includes the (litz: complex) winding
+        resistance. Voltage-driven solid conductors are refused."""
+        fields = self.unit_fields() if fields is None else fields
+        return tuple(coil.name for coil in self.coils), self.coil_voltages(fields).T
 
-    def _stranded_resistance(self, coil):
-        """Winding resistance of a stranded coil [Ohm/m planar, Ohm axisymmetric] before the mirror factor: R_dc from
-        the cells' sigma_dc and fill factor, a litz winding times its complex skin factor (homogenization.py)."""
+    def driven_fields(self, currents, steady=False) -> DrivenFields:
+        """DrivenFields (potential: the window unknown, r A_phi axisymmetric) of the unfolded coil currents (m, coils)
+        [A], everything else off; one back-substitution per pattern. steady: the direct-current limit (currents by
+        resistance, no field solved)."""
         host = self._host
-        mask = coil.mask_window
-        ring = 2.0 * math.pi if self._axisymmetric else 1.0
-        sigma = host.sigma[mask]
-        path = host.cell_area[mask] * (ring * np.broadcast_to(host.radius, host.held.shape)[mask])
-        resistance = stranded_resistance(coil.turns, coil.fill_factor, coil.area, path, sigma)
-        if coil.winding == 'litz':
+        currents = np.asarray(currents, dtype=np.complex128)
+        drawn = currents / np.array([coil.mirror_factor if coil.conductor == 'solid' else 1.0 for coil in self.coils])
+        index = {coil.name: position for position, coil in enumerate(self.coils)}
+        solid = [index[conductor.name] for conductor in host.conductors]
+        drives = np.zeros(currents.shape, dtype=np.complex128)
+        potential = np.zeros((currents.shape[0], *host.held.shape), dtype=np.complex128)
+        if steady:
+            drives[:, solid] = drawn[:, solid] / np.array([conductor.conductance for conductor in host.conductors])
+            return DrivenFields(currents, potential, drives, True)
+        n_free = host.free_index.size
+        matrix, _ = bordered_system(host.matrix_free, np.zeros(n_free), host.conductors, self.omega)
+        for row in range(currents.shape[0]):
+            source = np.zeros(host.held.shape, dtype=np.complex128)
+            for position, coil in enumerate(self.coils):
+                if coil.conductor == 'stranded':
+                    source[coil.mask_window] += coil.turns * drawn[row, position] / coil.area
+            rhs = np.concatenate([(source * host.cell_area).ravel()[host.free_index],
+                                  drawn[row, solid] / (1j * self.omega)])
+            solution = self._factor.solve(matrix, rhs, self._operator_revision)
+            potential[row].reshape(-1)[host.free_index] = solution[:n_free]
+            drives[row, solid] = solution[n_free:]
+        return DrivenFields(currents, potential, drives)
+
+    def _coil_linkages(self, potential) -> np.ndarray:
+        """(m, coils) turns int A dA / area of window unknowns (m, nx, ny): flux linkage of the drawn coil per radian /
+        m."""
+        area = self._host.cell_area
+        return np.stack([coil.turns / coil.area * (potential[:, coil.mask_window] @ area[coil.mask_window])
+                         for coil in self.coils], axis=1)
+
+    # --- loss forms of driven fields (windings.py) -------------------------------------------------
+    @property
+    def n_loss_items(self) -> int:
+        return self.system.n_window
+
+    def loss_item_mask(self, mask) -> np.ndarray:
+        """Host bool per window cell (flat) of a full-grid model mask (a material region, a selection)."""
+        return np.asarray(to_host(mask), dtype=bool).reshape(self.fields.A_re.shape)[self.system.window].reshape(-1)
+
+    def winding_devices(self) -> list:
+        return [(coil.name, coil.mask_window.reshape(-1), coil.mirror_factor) for coil in self.coils]
+
+    def loss_items(self) -> np.ndarray:
+        """Flat indices of the window cells that can lose power at some frequency."""
+        host = self._host
+        lossy = (host.sigma_eddy != 0.0) | (host.nu_xx.imag != 0.0) | (host.nu_yy.imag != 0.0)
+        for coil in self.coils:
+            lossy = lossy | coil.mask_window
+        return np.flatnonzero(lossy & ~host.held)
+
+    def loss_forms(self, fields, labels, count) -> tuple:
+        """(ohmic, magnetic) Hermitian forms (count, m, m) [Ohm/m planar, Ohm axisymmetric] of the drawn window cells'
+        loss, summed per label (n_window,) (-1: left out): (1/2) I^H R I, at the current frequency or (steady) for
+        direct currents; stranded coils with their resistance, spread as path / sigma_dc. Magnetic loss with the cell
+        centres' B, as q_magnetic (the operator itself averages nu over two cells: they differ at an interface)."""
+        host = self._host
+        patterns = fields.currents.shape[0]
+        ohmic = np.zeros((count, patterns, patterns), dtype=np.complex128)
+        magnetic = np.zeros_like(ohmic)
+        drive = np.zeros((patterns, *host.held.shape), dtype=np.complex128)
+        for index, coil in enumerate(self.coils):
+            if coil.conductor == 'solid':
+                drive[:, coil.mask_window] = fields.drives[:, index, None]
+            else:
+                resistance = np.zeros(host.held.shape)
+                resistance[coil.mask_window] = self._stranded_loss_shares(coil, fields.steady)
+                add_resistance(ohmic, labels, resistance.reshape(-1), fields.currents[:, index])
+        kept = ~host.held & (labels.reshape(host.held.shape) >= 0)
+        volume = self._cell_volume()
+        eddy = kept & (host.sigma_eddy != 0.0)
+        if eddy.any():
+            radius = np.broadcast_to(host.radius, host.held.shape)[eddy]
+            field = ((drive[:, eddy] - 1j * self.omega * fields.potential[:, eddy]) / radius).T[:, None, :]
+            add_products(ohmic, labels[eddy.reshape(-1)], field,
+                         (host.sigma_eddy[eddy] * volume[eddy])[:, None, None] * field)
+        lossy = kept & ((host.nu_xx.imag != 0.0) | (host.nu_yy.imag != 0.0))
+        if lossy.any() and not fields.steady:
+            flux = self._pattern_flux(fields, lossy)   # (cells, 2, m)
+            weight = self.omega * np.stack([host.nu_xx.imag[lossy], host.nu_yy.imag[lossy]], axis=-1)
+            add_products(magnetic, labels[lossy.reshape(-1)], flux, (weight * volume[lossy][:, None])[..., None] * flux)
+        return ohmic, magnetic
+
+    def surface_loss_forms(self, fields) -> dict:
+        """{}: no thin layer or impedance boundary on rectangular cells."""
+        return {}
+
+    def surface_heat_items(self) -> np.ndarray:
+        return np.zeros(0, dtype=np.int64)
+
+    def surface_heat_forms(self, fields, items) -> np.ndarray:
+        return np.zeros((0, *2 * fields.currents.shape[:1]), dtype=np.complex128)
+
+    def lossy_layer_names(self) -> tuple:
+        return ()
+
+    def _pattern_flux(self, fields, cells) -> np.ndarray:
+        """(cells, 2, m) B phasors of the patterns in the masked window cells, without an applied field's share."""
+        still = self._cell_flux(np.zeros(self._host.held.shape, dtype=np.complex128))
+        return np.stack([np.stack([(part - rest)[cells] for part, rest in zip(self._cell_flux(values), still)], axis=-1)
+                         for values in fields.potential], axis=-1)
+
+    # --- what harmonic_losses reads and writes (harmonic_losses.py) ---------------------------------
+    def _foreign_sources(self) -> bool:
+        return bool(self.xp.any(self._source_window != 0.0) or np.any(self._host.held_drive != 0.0)
+                    or np.any(self._host.held_values != 0.0))
+
+    def show_fields(self, fields) -> None:
+        """Take the first pattern of `fields` (solved on the current operator) as the solution, its currents as the
+        coils'."""
+        self._carry(fields.currents[0])
+        density = np.zeros(self._host.held.shape, dtype=np.complex128)
+        for coil in self.coils:
+            if coil.conductor == 'stranded':
+                density[coil.mask_window] += coil.turns * coil.value / coil.area
+        for array, values in ((self._applied_source_window, density.real), (self._applied_imag_window, density.imag)):
+            array[...] = self.xp.asarray(values, dtype=DTYPE)
+        self._solution = fields.potential[0].copy()
+        self._conductor_drives = {coil.name: complex(value) for coil, value in zip(self.coils, fields.drives[0])
+                                  if coil.conductor == 'solid'}
+        self._n_harmonic_solves += 1
+
+    def _core_mask(self) -> np.ndarray:
+        return (self._core_losses.region_of >= 0).reshape(self._host.held.shape)
+
+    def core_points(self) -> tuple:
+        """(flat window cell, volume) of the cells in the core_loss regions."""
+        mask = self._core_mask()
+        return np.flatnonzero(mask), self._cell_volume()[mask]
+
+    def core_point_flux(self, fields) -> np.ndarray:
+        """(m, points, 2) B phasors of the patterns at core_points (empty without a core_loss region)."""
+        return np.transpose(self._pattern_flux(fields, self._core_mask()), (2, 0, 1))
+
+    def publish_losses(self, items, ohmic, magnetic, layer_items, layers, core) -> None:
+        """Loss per window cell [W/m planar, W axisymmetric, drawn] (items, ohmic, magnetic; core: (hysteresis,
+        classical, excess) over all cells, None without) as densities in q_eddy, q_magnetic and q_core, the last
+        one's regions with their totals; edge-extended into the PML ring."""
+        volume = self._cell_volume()
+
+        def write(name, chosen, power):
+            density = np.zeros(volume.size)
+            density[chosen] = power
+            getattr(self.fields, name)[self.system.window] = self.xp.asarray(
+                (density.reshape(volume.shape) / volume).astype(np.float32))
+        write('q_eddy', items, ohmic)
+        write('q_magnetic', items, magnetic)
+        if core is not None:
+            write('q_core', slice(None), sum(core))
+            regions = self._core_losses.items
+            self._core_losses.set_totals(regions, [part[regions] for part in core], self.window_mirror_factor)
+        for destination, source in self._derived_pml_copies:
+            self.xp.copyto(destination, source)
+
+    def _ring(self) -> float:
+        return 2.0 * math.pi if self._axisymmetric else 1.0
+
+    def _label(self) -> str:
+        return f"magnetic_fields_ac '{self.name}'"
+
+    def _stranded_resistance(self, coil, steady=False):
+        """Winding resistance of a stranded coil [Ohm/m planar, Ohm axisymmetric] before the mirror factor: R_dc from
+        the cells' sigma_dc and fill factor, a litz winding times its complex skin factor (homogenization.py; steady:
+        for direct current, without it)."""
+        sigma = self._host.sigma[coil.mask_window]
+        resistance = stranded_resistance(coil.turns, coil.fill_factor, coil.area, self._coil_path(coil), sigma)
+        if coil.winding == 'litz' and not steady:
             resistance *= litz_resistance_factor(self.omega, sigma, coil.strand_radius, coil.fill_factor,
                                                  f"magnetic_fields_ac '{self.name}': litz coil '{coil.name}'",
                                                  model_check_of(self.domain))
         return resistance
+
+    def _coil_path(self, coil) -> np.ndarray:
+        """Cell area (planar) or area x 2 pi r (axisymmetric) of the coil's cells."""
+        return self._cell_volume()[coil.mask_window]
+
+    def _stranded_loss_shares(self, coil, steady) -> np.ndarray:
+        """Re _stranded_resistance over the coil's cells (uniform current density: path / sigma_dc each)."""
+        sigma = self._host.sigma[coil.mask_window]
+        share = np.where(sigma != 0.0, self._coil_path(coil) / np.where(sigma != 0.0, sigma, 1.0), 0.0)
+        total = share.sum()
+        return np.real(self._stranded_resistance(coil, steady)) * (share / total if total != 0.0 else share)
 
     def coil_results(self, coil: ACCoilRegion) -> dict:
         """Complex current and loop voltage (stranded: R I + j omega flux linkage, R from the coil cells' sigma_dc and

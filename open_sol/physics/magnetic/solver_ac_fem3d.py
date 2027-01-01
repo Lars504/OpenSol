@@ -97,6 +97,7 @@ from .winding_capacitance import (CAPACITANCE_RESULT_KEYS, EQUIPOTENTIAL_RATIO, 
                                   WindingCapacitanceMatrix, WindingLayout, checked_matrix, inside_capacitance,
                                   medium_permittivity, outside_capacitance, outside_matrix, place_capacitor,
                                   place_network, terminal_values, winding_geometry)
+from .windings import DrivenFields, WindingList, add_products, add_resistance, anti_hermitian_loss
 
 DEFAULT_GAUGE = 1e-6       # alpha = gauge_regularization x nu0 / L^2 (L the window diagonal)
 CONDUCTOR_DRIVES = ('voltage', 'current', 'circuit')
@@ -335,7 +336,7 @@ def _admittivity(omega, conduction, permittivity):
     return conduction if permittivity is None else conduction + 1j * omega * permittivity
 
 
-class MagneticACFEMPhysics3D(NedelecMagnetics3D):
+class MagneticACFEMPhysics3D(WindingList, NedelecMagnetics3D):
     """curl(nu curl A) + j omega sigma A = curl T (+ solid-conductor terminal drives) at one frequency on a
     fem.domain3d.TetrahedronDomain (window elements only; dofs no window element touches are held at 0): host complex
     factor of the eliminated bordered system (plus external-circuit rows through the Schur complement), GMRES on the
@@ -1134,14 +1135,17 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                 f'equipotential, but at {self.frequency:.4g} Hz it conducts hardly better than an insulator: leave '
                 'sigma_dc unset there and give its eps_dc instead')
 
-    def impedance_matrix(self) -> tuple:
-        """(device names, complex Z [n, n] in Ohm) of the coils, then the current- / circuit-driven solid conductors,
-        by superposition on the kept factor: device j alone at unit current of the UNFOLDED device (held dofs, faces,
-        the external field and every other source off), Z_ij = V_i (unfolded terminal voltage: coils m (R delta_ij
-        + j omega load . A), conductors voltage_factor j omega q). One direct re-solve per device; voltage-driven
-        conductors refused (drive them by current). Moving conductors take part (Re Z holds the power they take; Z need
-        not be symmetric beside them). superconductivity: also sets kinetic_inductance, the part of Im Z / omega the
-        carriers' kinetic energy holds (london.py)."""
+    def winding_devices(self) -> list:
+        """[(name, bool mask of the device's elements, images of the drawn part)]: the coils, then the current- /
+        circuit-driven solid conductors, in the order of the matrices."""
+        return ([(coil.name, coil.winding, coil.mirror_factor) for coil in self.coils]
+                + [(conductor.name, conductor.mask, conductor.current_factor * conductor.voltage_factor)
+                   for conductor in self._host.bordered])
+
+    def unit_fields(self) -> DrivenFields:
+        """DrivenFields of each coil and solid conductor alone at 1 A (unfolded), held dofs, faces, the external field
+        and every other source off: one back-substitution each on the kept factor; drives: the drawn voltages of the
+        solid conductors."""
         if self._periodic is not None:
             raise NotImplementedError(f"{self.type_label} '{self.name}': the impedance matrix is not available beside a "
                                       'periodic / sector condition (the superposition solve does not reduce the tied '
@@ -1153,38 +1157,100 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             if conductor.drive == 'voltage':
                 raise ValueError(f"{self._label()}: the impedance matrix drives every device by its current; solid "
                                  f"conductor '{conductor.name}' is voltage-driven: set its drive to current")
-        devices = [*self.coils, *host.bordered]
-        if not devices:
+        coils = len(self.coils)
+        count = coils + len(host.bordered)
+        if not count:
             raise ValueError(f'{self._label()}: the impedance matrix needs at least one coil or solid conductor')
         n_free = host.free.size
-        rows = {id(conductor): n_free + position for position, conductor in enumerate(host.bordered)}
-        coil_ids = {id(coil) for coil in self.coils}
-        impedance = np.empty((len(devices), len(devices)), dtype=np.complex128)
-        solutions = []   # superconductors: per driven device (A, the drawn voltage of every solid conductor)
-        for j, driven in enumerate(devices):
+        potential = np.zeros((count, self.dofs.n_dofs), dtype=np.complex128)
+        drives = np.zeros((count, count), dtype=np.complex128)
+        for index in range(count):
             rhs = np.zeros(host.matrix.shape[0], dtype=np.complex128)
-            if id(driven) in coil_ids:
-                rhs[:n_free] = driven.load[host.free]
+            if index < coils:
+                rhs[:n_free] = self.coils[index].load[host.free]
             else:
-                rhs[rows[id(driven)]] = 1.0 / driven.current_factor
+                rhs[n_free + index - coils] = 1.0 / host.bordered[index - coils].current_factor
             solution = self._solve_system(rhs)
-            values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
-            values[host.free] = solution[:n_free]
-            if host.london is not None:
-                solutions.append((values, [1j * self.omega * complex(solution[rows[id(conductor)]])
-                                           for conductor in self.conductors]))
-            for i, device in enumerate(devices):
-                if id(device) in coil_ids:
-                    resistance = device.series_resistance if i == j else 0.0
-                    impedance[i, j] = device.mirror_factor * (resistance + 1j * self.omega
-                                                              * complex(device.load @ values))
-                else:
-                    impedance[i, j] = device.voltage_factor * 1j * self.omega * complex(solution[rows[id(device)]])
+            potential[index, host.free] = solution[:n_free]
+            drives[index, coils:] = 1j * self.omega * solution[n_free:n_free + len(host.bordered)]
+        return DrivenFields(np.eye(count, dtype=np.complex128), potential, drives)
+
+    def impedance_matrix(self, fields=None) -> tuple:
+        """(device names, complex Z [n, n] in Ohm) of the coils, then the current- / circuit-driven solid conductors,
+        by superposition on the kept factor: device j alone at unit current of the UNFOLDED device (fields:
+        unit_fields(), solved here when None), Z_ij = V_i (unfolded terminal voltage: coils m (R delta_ij
+        + j omega load . A), conductors voltage_factor j omega q). Voltage-driven
+        conductors refused (drive them by current). Moving conductors take part (Re Z holds the power they take; Z need
+        not be symmetric beside them). superconductivity: also sets kinetic_inductance, the part of Im Z / omega the
+        carriers' kinetic energy holds (london.py)."""
+        fields = self.unit_fields() if fields is None else fields
+        host, coils = self._host, len(self.coils)
+        voltages = fields.drives.copy()   # (pattern, device)
+        for index, conductor in enumerate(host.bordered):
+            voltages[:, coils + index] *= conductor.voltage_factor
+        for index, coil in enumerate(self.coils):
+            voltages[:, index] = coil.mirror_factor * (coil.series_resistance * fields.currents[:, index]
+                                                       + 1j * self.omega * (fields.potential @ coil.load))
+        devices = self.winding_devices()
         if self.superconductivity:
-            images = np.array([[device.mirror_factor if id(device) in coil_ids
-                                else device.current_factor * device.voltage_factor] for device in devices])
+            images = np.array([[factor] for _, _, factor in devices])
+            solutions = []
+            if host.london is not None:
+                solutions = [(potential, drives[coils:]) for potential, drives in zip(fields.potential, fields.drives)]
             self.kinetic_inductance = images * self._kinetic_matrix(solutions, len(devices))
-        return tuple(device.name for device in devices), impedance
+        return tuple(name for name, _, _ in devices), voltages.T
+
+    @property
+    def n_loss_items(self) -> int:
+        return self.window.size
+
+    def loss_item_mask(self, mask) -> np.ndarray:
+        """Host bool per element of a model mask (a material region)."""
+        return np.asarray(to_host(mask), dtype=bool).reshape(-1)
+
+    def loss_forms(self, fields, labels, count) -> tuple:
+        """(ohmic, magnetic) Hermitian forms (count, m, m) [Ohm] of the drawn elements' loss, summed per label
+        (n_elements,) (-1: left out), (1/2) I^H R I; a stranded coil with its whole resistance (at its first
+        element's label: the matrices need no distribution)."""
+        host, coils = self._host, len(self.coils)
+        patterns = fields.currents.shape[0]
+        ohmic = np.zeros((count, patterns, patterns), dtype=np.complex128)
+        magnetic = np.zeros_like(ohmic)
+        for index, coil in enumerate(self.coils):
+            first = np.flatnonzero(coil.winding)[:1]
+            add_resistance(ohmic, labels[first], np.array([np.real(coil.series_resistance)]), fields.currents[:, index])
+        loss = np.zeros((labels.size, 3, 3))
+        for axis in range(3):
+            loss[:, axis, axis] = host.nu[:, axis].imag
+        if host.nu_cross is not None:
+            for column, (a, b) in enumerate(_CROSS_PAIRS):
+                loss[:, a, b] = loss[:, b, a] = host.nu_cross[:, column].imag
+        chosen = labels[self.elements] >= 0
+        conducting = (host.sigma_eddy != 0.0).any(axis=1)
+        magnetised = (loss != 0.0).any(axis=(1, 2))
+        elements = self.elements[chosen & (conducting | magnetised)[self.elements]]
+        degree = 2 * self.order
+        size = max(POST_CHUNK // patterns, 1)
+        for start in range(0, elements.size, size):
+            chunk = elements[start:start + size]
+            currents, flux = [], []
+            for potential, drives in zip(fields.potential, fields.drives):
+                values, curl, weights = rule_values_3d(self.dofs, potential, chunk, degree)
+                currents.append(self._electric_field(values, chunk, degree, drives[coils:]))
+                flux.append(curl)
+            field, flux = np.stack(currents, axis=-1), np.stack(flux, axis=-1)   # (e, q, 3, m)
+            shape = (chunk.size, -1, patterns)
+            product = host.sigma_eddy[chunk][:, None, :, None] * weights[..., None, None] * field
+            add_products(ohmic, labels[chunk], field.reshape(shape), product.reshape(shape))
+            if magnetised[chunk].any():
+                product = self.omega * np.einsum('ecd,eqdm,eq->eqcm', loss[chunk], flux, weights, optimize=True)
+                add_products(magnetic, labels[chunk], flux.reshape(shape), product.reshape(shape))
+        return ohmic, magnetic
+
+    def surface_loss_forms(self, fields) -> dict:
+        """{name: (m, m) loss form} of the thin layers and impedance boundaries (drawn; not in loss_forms)."""
+        return {name: self.omega * anti_hermitian_loss(fields.potential.conj() @ (matrix @ fields.potential.T))
+                for name, matrix in self._surface_matrices.items()}
 
     def _kinetic_matrix(self, solutions, count) -> np.ndarray:
         """(count, count) Re int S E_i . E_j* dV / omega^2 [H] over the drawn superconductors of the unit-current
