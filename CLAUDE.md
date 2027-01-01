@@ -10,4 +10,4 @@ If you are a code agent, start by reading structure_conventions.md it should con
   push to such a branch in place of the session's assigned one.
 - origin/main was not force-pushed, your clone is shallow (depth 50).
 
-Running a simulation: write one model JSON: start from describe examples <words>, then check, then run --html. Use sweeps, stages and derived values before any Python. If you need Python, say what the JSON couldn't do.
+Running a simulation: write the model as JSON: start from describe examples <words>, then check, then run --html. Use sweeps, stages and derived values before any Python. If you need Python, say what the JSON couldn't do.
