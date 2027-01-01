@@ -17,39 +17,39 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/materials/: lines 499-568
 - open_sol/mesh_study/: lines 570-580
 - open_sol/method_compare/: lines 582-591
-- open_sol/model/: lines 593-765
-- open_sol/photonic_circuit/: lines 767-786
-- open_sol/photonic_link/: lines 788-802
-- open_sol/physics/: lines 804-808
-- open_sol/physics/acoustics/: lines 810-863
-- open_sol/physics/ale/: lines 865-871
-- open_sol/physics/em/: lines 873-1037
-- open_sol/physics/em/solvers/: lines 1039-1063
-- open_sol/physics/em3d/: lines 1065-1164
-- open_sol/physics/eme/: lines 1166-1187
-- open_sol/physics/fluid/: lines 1189-1220
-- open_sol/physics/heat/: lines 1222-1266
-- open_sol/physics/magnetic/: lines 1268-1440
-- open_sol/physics/mechanics/: lines 1442-1743
-- open_sol/physics/membrane/: lines 1745-1783
-- open_sol/physics/migration/: lines 1785-1793
-- open_sol/physics/moisture/: lines 1795-1803
-- open_sol/physics/nlfd/: lines 1805-1840
-- open_sol/physics/particles/: lines 1842-1850
-- open_sol/physics/pde/: lines 1852-1864
-- open_sol/physics/potential/: lines 1866-1965
-- open_sol/physics/semiconductor/: lines 1967-2042
-- open_sol/physics/species/: lines 2044-2053
-- open_sol/physics/superfluid/: lines 2055-2185
-- open_sol/plane_wave/: lines 2187-2193
-- open_sol/quantum/: lines 2195-2212
-- open_sol/quantum_well/: lines 2214-2221
-- open_sol/rcwa/: lines 2223-2232
-- open_sol/solvers/: lines 2234-2264
-- open_sol/thin_film/: lines 2266-2272
-- open_sol/times_report/: lines 2274-2282
-- open_sol/viz/: lines 2284-2303
-- open_sol/web/: lines 2305-2344
+- open_sol/model/: lines 593-766
+- open_sol/photonic_circuit/: lines 768-787
+- open_sol/photonic_link/: lines 789-803
+- open_sol/physics/: lines 805-809
+- open_sol/physics/acoustics/: lines 811-864
+- open_sol/physics/ale/: lines 866-872
+- open_sol/physics/em/: lines 874-1038
+- open_sol/physics/em/solvers/: lines 1040-1064
+- open_sol/physics/em3d/: lines 1066-1165
+- open_sol/physics/eme/: lines 1167-1188
+- open_sol/physics/fluid/: lines 1190-1221
+- open_sol/physics/heat/: lines 1223-1267
+- open_sol/physics/magnetic/: lines 1269-1441
+- open_sol/physics/mechanics/: lines 1443-1744
+- open_sol/physics/membrane/: lines 1746-1784
+- open_sol/physics/migration/: lines 1786-1794
+- open_sol/physics/moisture/: lines 1796-1804
+- open_sol/physics/nlfd/: lines 1806-1841
+- open_sol/physics/particles/: lines 1843-1851
+- open_sol/physics/pde/: lines 1853-1865
+- open_sol/physics/potential/: lines 1867-1966
+- open_sol/physics/semiconductor/: lines 1968-2043
+- open_sol/physics/species/: lines 2045-2054
+- open_sol/physics/superfluid/: lines 2056-2186
+- open_sol/plane_wave/: lines 2188-2194
+- open_sol/quantum/: lines 2196-2213
+- open_sol/quantum_well/: lines 2215-2222
+- open_sol/rcwa/: lines 2224-2233
+- open_sol/solvers/: lines 2235-2265
+- open_sol/thin_film/: lines 2267-2273
+- open_sol/times_report/: lines 2275-2283
+- open_sol/viz/: lines 2285-2304
+- open_sol/web/: lines 2306-2345
 
 ## open_sol/
 
@@ -598,6 +598,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `app_layout.py`: App layout (AppSpec.layout) and input controls (AppInputSpec.widget / choices): the one parse of the layout JSON into a tree of LayoutNodes that both app renderers walk (viz.app_page through layout_plain, gui.app_form directly), its ...
 - `app_outputs.py`: Outputs of one app run (ModelSpec.app) read from a live session: the value outputs (derived values, with their reference) and the PNG images of the field and curve outputs (viz.result_plots), returned as a JSON-able host dict
 - `boundary_locator.py`: Point-membership tests of the drawn geometry for solver_defaults.conformal_boundaries: host numpy callables handed to the honouring solvers by the builder (2D inside(x, y), 3D inside(x, y, z)), plus their CPU memory estimate.
+- `braced_text.py`: Texts that name parameters inside (Param.parameter_text): SPICE-like values with expressions in braces, such as PWL(0 0 {t_rev} 1 {t_rev + 2*ms} -1), circuit netlists with the same, and texts that are one expression
 - `build_masks.py`: MeshMasks: the grid-kind part of a BuildContext (domain-object masks, coordinates of field expressions, boundary and point lookups), one class per kind: Cartesian / mapped 2D windows, 3D tensor boxes / sectors, triangles, tetrahedra.
 - `builder.py`: Builds a validated ModelSpec into solvers (Domain, materials, physics, features, couplings) -> Session, on the run backend (schema.solver_backend: cupy arrays on the gpu, numpy on the cpu; `ctx.xp` / `domain.xp`).
 - `conservation.py`: Per-run conservation residuals for summary.json: EM power balance, S-parameter reciprocity and passivity, terminal currents summing to zero, heat balance and passive resonances with Q > 0, each against a warning and a failure threshold.
