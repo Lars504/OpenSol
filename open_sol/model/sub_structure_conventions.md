@@ -508,9 +508,13 @@ Masks and paint order:
   them; without, the mask is None (not known).
 - `Session.values_at(physics, field, points)` is the public point read on the physics' own mesh.
 - `Session.close()` frees the GPU data without gc and leaves only snapshots, spec, registry and parameters. The
-  Simulation it clears is dead: `core.solver_base.drop_attributes` empties its solvers, domains and meshes, because
-  reference cycles would keep their arrays until gc runs. A helper object that holds its solver and belongs to one
-  session alone declares `one_session = True`; objects without it are left whole (results may share them).
+  Simulation it clears is dead: `core.solver_base.drop_attributes` empties its solvers, domains and mesh contexts,
+  because reference cycles would keep their arrays until gc runs. A helper object that holds its solver and belongs to
+  one session alone declares `one_session = True`; objects without it are left whole (results may share them).
+- Any read of an emptied object raises `SessionClosedError`, also through `getattr(solver, name, default)` and
+  `hasattr`. Code that goes on after the close keeps what it needs before it: the object a solve returned
+  (`BucklingSolve`, a mode), not the solver. Such an object must not read its solver later. A self-test that goes on
+  with the solver leaves the session open.
 - Session lifetime: the leak warning of `release_session` compares counters of the whole process, so a Session that
   still lives reads as a leak (api `Results.close` skips the check then).
 - 3D field access: every read takes its planes from `TensorAccess._plane_source` (the renderer's `device_plane`, else
