@@ -1,7 +1,7 @@
 """Writing the self-contained web pages (mode_player.html, field_viewer.html, film_viewer.html,
-curve_viewer.html): `render_page`
-splices page_common.js (the JavaScript the pages share) and the page data into a page template; `write_page` writes the
-page in one step; `common_script` is page_common.js's text for other users (the web GUI serves its video recorder as /static/video.js);
+curve_viewer.html): `write_data_page` splices page_common.js (the JavaScript the pages share) and the page data into a
+page template and writes it in one step, or hands both to a `PageParts` for the page of a whole run (viz.run_page);
+`common_script` is page_common.js's text for other users (the web GUI serves its video recorder as /static/video.js);
 `figure_settings` checks the Plot settings a page opens with, `figure_rules` hands the same rules to the page."""
 import json
 import math
@@ -133,10 +133,43 @@ def _material_settings(value) -> dict:
     return checked
 
 
+class PageParts:
+    """Keeps pages in memory instead of writing them: give it as the `path` of any write_* function of a page. parts
+    [(template file, data text)], templates {template file: (page text without its data, the marker where they go)}:
+    pages of one kind share their template. part_bytes: the largest data of one part, for the writers that can thin
+    (viz.field_viewer), None = their own limits; case: words that name the shown case in the picture ('' = none)."""
+
+    def __init__(self):
+        self.parts, self.templates, self.part_bytes, self.case = [], {}, None, ''
+
+    def add(self, template_file, data_marker, data, scripts=None):
+        if template_file not in self.templates:
+            self.templates[template_file] = (page_template(template_file, data_marker, scripts), data_marker)
+        self.parts.append((template_file, data_text(data)))
+
+
+def write_data_page(path, template_file, data_marker, data, scripts=None) -> str:
+    """Write the page viz/<template_file> with its data (render_page) to path -> the written path; a PageParts as path
+    takes them instead ('')."""
+    if isinstance(path, PageParts):
+        path.add(template_file, data_marker, data, scripts)
+        return ''
+    return write_page(path, render_page(template_file, data_marker, data, scripts))
+
+
 def render_page(template_file, data_marker, data, scripts=None):
-    """The text of the page viz/<template_file> with page_common.js at COMMON_MARKER, further scripts {marker: text}
-    and data at data_marker (JSON, '<' escaped so it cannot close or comment out its script element); each marker must
-    stand in the template exactly once."""
+    """The text of a page: page_template with the data at data_marker."""
+    return page_template(template_file, data_marker, scripts).replace(data_marker, data_text(data), 1)
+
+
+def data_text(data) -> str:
+    """JSON for a script element: every '<' as \\u003c (only strings hold one), so no '</script' and no '<!--'."""
+    return json.dumps(data, separators=(',', ':'), allow_nan=False).replace('<', '\\u003c')
+
+
+def page_template(template_file, data_marker, scripts=None) -> str:
+    """The text of the page viz/<template_file> with page_common.js at COMMON_MARKER and further scripts {marker: text},
+    still with its data_marker; each marker must stand in the template exactly once."""
     template = (_HERE / template_file).read_text(encoding='utf-8')
     scripts = {COMMON_MARKER: common_script(), **(scripts or {})}
     for marker in (*scripts, data_marker):
@@ -145,12 +178,9 @@ def render_page(template_file, data_marker, data, scripts=None):
     for marker, script in scripts.items():
         if '</script' in script.lower() or any(other in script for other in (*scripts, data_marker)):
             raise RuntimeError(f'the script for {marker} holds a closing script tag or a marker')
-    # every '<' as < (only JSON strings hold one): no '</script' and no '<!--' (script-data escape states)
-    text = json.dumps(data, separators=(',', ':'), allow_nan=False).replace('<', '\\u003c')
-    # the scripts first: the data (titles, labels) may hold any text, the markers too
-    for marker, script in scripts.items():
+    for marker, script in scripts.items():   # before the data, which may hold any text, the markers too
         template = template.replace(marker, script, 1)
-    return template.replace(data_marker, text, 1)
+    return template
 
 
 def common_script() -> str:

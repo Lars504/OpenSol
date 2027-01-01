@@ -20,8 +20,8 @@ count).
 `api.run` (GPU) and reading the `Results` (summary, a feature result, a field). The CLI does the same on a model file:
 `python -m open_sol check examples/em/<name>.json`, then `python -m open_sol run examples/em/<name>.json --figures`
 (report, results and figures in `<model dir>/<model stem>_out`). `run ... --html` also writes a self-contained web page
-to turn, colour and animate in a browser: the vibration modes of an eigenfrequency model
-(`mechanics/truss_bridge_modes.json`), else the first stored field.
+of the whole run: description, warnings, a picture to turn, colour and animate (the vibration modes of an eigenfrequency
+model such as `mechanics/truss_bridge_modes.json`, else the first stored field), curves and derived values.
 
 Open a model file with `python -m open_sol.web examples/em/<name>.json` or File → Open.
 

@@ -14,7 +14,7 @@ import numpy as np
 
 from .curve_figure import _CHOICES as STYLE_CHOICES
 from .curve_figure import PlotStyle
-from .page_common import figure_rules, figure_settings, render_page, write_page
+from .page_common import figure_rules, figure_settings, write_data_page
 from .result_plots import _axis_scale, in_shown_units, real_series, xy_layout
 
 TEMPLATE_FILE = 'curve_viewer.html'
@@ -247,4 +247,4 @@ def write_curve_viewer(path, plots, title='', subtitle='', figure=None) -> str:
     """Write the page of CurvePlots; returns the path (.html added when missing)."""
     data = curve_page_data(plots, title, subtitle, figure)
     widget = PLOT_FILE.read_text(encoding='utf-8')
-    return write_page(path, render_page(TEMPLATE_FILE, DATA_MARKER, data, scripts={PLOT_MARKER: widget}))
+    return write_data_page(path, TEMPLATE_FILE, DATA_MARKER, data, scripts={PLOT_MARKER: widget})

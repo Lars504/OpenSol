@@ -125,11 +125,12 @@ def _build_parser():
                                  '(line curves), scene_3d.png (3D models: objects and the first saved field on '
                                  'x, y, z cut planes)')
     run_parser.add_argument('--html', metavar='FILE', nargs='?', const='',
-                            help='write a self-contained web page to turn, colour and animate in a browser: the '
-                                 'vibration modes of an eigenfrequency study (solid on tetrahedra, beam, frame, plate, '
-                                 'shell) or a helium film, else the first stored field; default '
-                                 '<out>/<model stem>_modes.html, <model stem>_film.html or <model stem>_<field>.html '
-                                 '(another field: show DIR --html --what NAME)')
+                            help='write one self-contained web page of the whole run: description, errors and '
+                                 'warnings, a picture to turn, colour and animate (the vibration modes of an '
+                                 'eigenfrequency study, a helium film, else the first stored field, with a choice of '
+                                 'the values of a sweep), the curves, and the derived values of every case with '
+                                 'references and limits; default <out>/<model stem>_page.html (a page of another '
+                                 'field: show DIR --html --what NAME)')
     run_parser.add_argument('--max-wall-time', type=float, metavar='S',
                             help='stop after S seconds of wall time (status timeout, partial results); with --module '
                                  'each example (default 600)')
@@ -182,19 +183,17 @@ def _build_parser():
                                   'file: write <out>/figures/scene_3d.png (perspective picture of the objects, no '
                                   'run); a 3D results directory also gets scene_3d.png with the saved cut planes')
     show_parser.add_argument('--html', metavar='FILE', nargs='?', const='',
-                             help='results directory: load results.npz and write a self-contained web page to turn '
-                                  'and colour in a browser (Results.export_html) of --what; default '
-                                  '<out>/<model stem>_<what>.html (<model stem>_film.html of a helium film, '
-                                  '<model stem>_modes.html for mode shapes)')
+                             help='results directory: load results.npz and write a self-contained web page '
+                                  '(Results.export_html): of the whole run as run --html does, '
+                                  '<out>/<model stem>_page.html, or of --what alone, <out>/<model stem>_<what>.html '
+                                  '(<model stem>_film.html of a helium film, <model stem>_modes.html for mode shapes)')
     show_parser.add_argument('--what', metavar='NAME',
-                             help='with --html: a field (physics.component or a unique component: its snapshots as '
+                             help='with --html: a page of this alone: a field (physics.component or a unique component: its snapshots as '
                                   'frames, 3D on its saved cut planes), a dft_fields result (intensity per '
                                   'frequency) or a mode_shapes result (animated mode shapes beside the band '
                                   'diagram) or a film_view result (a helium film with its waves, vortices and '
                                   'thickness) or a result of curves or a table (also sweep_derived, '
-                                  'parameter_study and the like: curves over the table of values, with CSV); '
-                                  'default the only film_view result, else the only mode_shapes result, '
-                                  'else the first stored field, else the first curves')
+                                  'parameter_study and the like: curves over the table of values, with CSV)')
     show_parser.add_argument('--fields', metavar='LIST',
                              help="with --html of a mode_shapes result: the kept fields the page colours by besides "
                                   "the displacement, comma-separated stress / strain, or 'none' (default every "
@@ -1035,11 +1034,10 @@ def _show_results(path, args):
     status = 0
     if args.html is not None:
         try:
-            what = results.default_page() if args.what is None else args.what
-            html_path = Path(args.html) if args.html else out_dir / results.page_file_name(what)
+            html_path = Path(args.html) if args.html else out_dir / results.page_file_name(args.what)
             fields = None if args.fields is None else [name.strip() for name in args.fields.split(',')
                                                         if name.strip() and name.strip() != 'none']
-            web_page = results.export_html(html_path, what, geometry=not args.no_geometry, fields=fields,
+            web_page = results.export_html(html_path, args.what, geometry=not args.no_geometry, fields=fields,
                                            samples=args.samples)
             print(f'  web page {web_page}', file=stream)
         except (OSError, ValueError, KeyError) as exc:

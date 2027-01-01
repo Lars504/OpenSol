@@ -62,11 +62,11 @@ canvas cell edges).
 - Contours of an enlarged trap cover only the hollow round it (`_around`): at the edge of the film the energy falls
   through every level again.
 
-## HTML pages (mode_player, field_viewer, film_viewer, curve_viewer)
+## HTML pages (mode_player, field_viewer, film_viewer, curve_viewer, run_page)
 ### Shared code and data (page_common)
 - The pages are self-contained on purpose (hand-written WebGL2, data embedded, work offline): no external scripts, fonts
   or CDNs. A new page file joins the package-data of pyproject.
-- JavaScript that pages share lives once in `page_common.js`, spliced in by `page_common.render_page`, never a `<script
+- JavaScript that pages share lives once in `page_common.js`, spliced in by `page_common.page_template`, never a `<script
   src>`. The globals it expects from a page are listed in its header: a page declares all of them before the first call.
 - Page and shared code have one scope. A `const` or `let` of a shared name is a SyntaxError (blank page), a page
   function of a shared name silently replaces it.
@@ -137,7 +137,7 @@ canvas cell edges).
   but box and axes stand on the rest shape.
 
 ### Curve page (curve_viewer)
-- It draws with the plot of the web GUI (`web/static/plot.js`, spliced in by `render_page(scripts=)`), one OSPlot per
+- It draws with the plot of the web GUI (`web/static/plot.js`, spliced in by `write_data_page(scripts=)`), one OSPlot per
   unit on a common x: improve curves there, for both.
 - Axes, units and series of an xy result come from `result_plots.xy_layout`, which `_draw_xy` uses too: page and PNG
   agree only as long as both read it.
@@ -184,6 +184,14 @@ canvas cell edges).
   line widths are px times `pixelRatio`, and WebGL lines are thickened by `eachLine`.
 - A view setting (`figure['view']`) is checked in film_viewer.py (`VIEW_*`, `_view_fits`), read into `state` / `cam` and
   written by `currentView`: change the three together.
+
+## Page of a run (run_page)
+- It puts the other pages together: their `write_*` functions take a `page_common.PageParts` as path, and the page shows
+  each in an iframe (srcdoc), one template per kind. A page must end in `write_data_page`, never in `write_page`.
+- In it a page has the class `embedded` on <html> (no title, no Theme button). On narrow screens, and always for the
+  curve page, the iframe is as high as `.app`: an `.app` or a child sized by vh there grows without end.
+- The address of a srcdoc page is `about:srcdoc`: remember things per file under `pagePath()`, never
+  `location.pathname`, and compare origins with `window.origin`.
 
 ## App page (app_page)
 - A deliberately simple third kind of page: no WebGL, no page_common.js, its template inline (no package-data).

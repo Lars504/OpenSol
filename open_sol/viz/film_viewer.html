@@ -164,9 +164,12 @@ input[type="range"] { width: 100px; accent-color: var(--accent); }
 body.present .controls, body.present .side, body.present .resetview, body.present .settings { display: none; }
 body.present .main { grid-template-columns: 1fr; }
 body.present .app { padding: 0; grid-template-rows: minmax(0, 1fr); }
+/* .embedded: shown inside the page of a run (viz.run_page), which has the title and the Theme button */
+.embedded .app { padding: 0; }
+.embedded #title, .embedded #theme { display: none; }
 @media (max-width: 860px) { .main { grid-template-columns: minmax(0, 1fr) 224px; } .side { padding: 10px; } }
 @media (max-width: 700px) {
-  .app { height: auto; min-height: 100vh; padding: 8px; gap: 8px; grid-template-rows: auto auto; }
+  .app { height: auto; padding: 8px; gap: 8px; grid-template-rows: auto auto; }
   .main { grid-template-columns: minmax(0, 1fr); }
   .view { height: clamp(300px, 68vh, 100vw); }
   .controls { grid-row: 1; padding: 7px 9px; gap: 6px 10px; }
@@ -574,7 +577,7 @@ const FIGURE_LENGTHS = DATA.figure_rules.lengths, FIGURE_VALUES = DATA.figure_ru
 const FILE_KEYS = ['color_min', 'color_max'];
 function fieldUnitKey(k) { return k.startsWith('color_m'); }
 const FIGURE_DEFAULTS = { ...FIGURE_STYLE, color_min: null, color_max: null };
-const SETTING_KEYS = Object.keys(FIGURE_DEFAULTS), LIMITS_STORE = 'limits:' + location.pathname;
+const SETTING_KEYS = Object.keys(FIGURE_DEFAULTS), LIMITS_STORE = 'limits:' + pagePath();
 function quantityKey() { return state.show; }
 const fig = openingFigure();
 
@@ -2134,7 +2137,7 @@ const mq = window.matchMedia('(prefers-color-scheme: dark)');
 if (mq.addEventListener) mq.addEventListener('change', readTheme);
 // shown inside the web GUI's Viewer panel: the app's theme ({open_sol_theme}) from the parent page, not stored
 window.addEventListener('message', (event) => { const theme = event.data && event.data.open_sol_theme;
-  if (event.source !== window.parent || event.origin !== location.origin || (theme !== 'light' && theme !== 'dark')) return;
+  if (event.source !== window.parent || event.origin !== window.origin || (theme !== 'light' && theme !== 'dark')) return;
   document.documentElement.dataset.theme = theme; readTheme(); });
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); $('empty').hidden = false; $('empty').textContent = 'The graphics card dropped this page: reload it.'; ready = false; });
 readTheme();
