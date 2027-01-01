@@ -143,7 +143,7 @@ def solve_study(physics, options, progress=None) -> SteadyStateReport:
     physics.n_frequency_solves += result.info['factorizations']
     if over_drive and at_rest:
         silent = np.zeros((free.size, 1), dtype=np.complex128)
-        result.states.append(SteadyState(0.0, _TWO_PI * middle, None, 1, 1, rate=result.rest_rate, energy=0.0))
+        result.states.append(SteadyState(0.0, _TWO_PI * middle, 0.0, None, 1, 1, rate=result.rest_rate, energy=0.0))
         result.solutions = np.concatenate((result.solutions, silent), axis=1)
     return _report(physics, system, result, options, sizes)
 

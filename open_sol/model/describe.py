@@ -24,6 +24,7 @@ from .app_layout import LAYOUT_HELP
 from .describe_goals import goal_problems, goals_blocks, goals_section
 from .describe_solvers import role_solver_types
 from .geometry import GEOMETRY_KINDS
+from .json_text import json_lines
 from .layout_rules import RULES as LAYOUT_RULES
 from .meshing import MAX_AXIS_CELLS, MAX_MESH_CELLS
 from .peak_search import PEAK_KINDS, PEAK_START_VALUES
@@ -49,7 +50,6 @@ _TRAILING_TOPICS = ('templates', 'results')
 SELFTEST_ABOUT = ('selftest checks the program itself, not a model of yours. To check a model: '
                   'python -m open_sol check MODEL')   # the first line of its help and output
 _SELFTESTS_TOPIC = 'selftests'   # topic only: the selftest cases (the 'results' section only points to it)
-_JSON_LINE_WIDTH = 120   # template JSON: a value stays on one line while it fits, else one key / item per line
 SHORT_VIEW_CHARS = 20000   # the command shows a topic, or a part of one, with a longer text in its short view
 _LISTED_TEXT_CHARS = 400       # a description or help text longer than this is shown as a list, one item per sentence,
 _LISTED_SENTENCE_CHARS = 250   # and a sentence longer than this as its parts between semicolons (_listed_text)
@@ -3895,7 +3895,7 @@ def _templates_blocks(section):
     blocks = [['## Templates'], [section['about']]]
     for entry in section['entries'].values():
         blocks += [[f"### `{entry['key']}` - {entry['label']}"], _paragraph(entry['description']),
-                   ['```json', *_json_lines(entry['model']), '```']]
+                   ['```json', *json_lines(entry['model']), '```']]
     return blocks
 
 
@@ -3921,22 +3921,6 @@ def _template_uses(model):
               ('solvers', [item['type'] for item in model.get('solvers', [])]))
     parts = [f"{label} {', '.join(dict.fromkeys(names))}" for label, names in groups if names]
     return '; '.join(parts + [f"study {model['study']['type']}"])
-
-
-def _json_lines(value, indent='', prefix='', suffix=''):
-    """JSON lines of a plain value as the examples/*.json files: one line while it fits _JSON_LINE_WIDTH, else one
-    key / item per line (recursively)."""
-    text = json.dumps(value)
-    if not (isinstance(value, (dict, list)) and value) or len(indent + prefix + text + suffix) <= _JSON_LINE_WIDTH:
-        return [f'{indent}{prefix}{text}{suffix}']
-    if isinstance(value, dict):
-        items, opening, closing = [(f'{json.dumps(key)}: ', item) for key, item in value.items()], '{', '}'
-    else:
-        items, opening, closing = [('', item) for item in value], '[', ']'
-    lines = [f'{indent}{prefix}{opening}']
-    for position, (item_prefix, item) in enumerate(items):
-        lines += _json_lines(item, indent + '  ', item_prefix, ',' if position < len(items) - 1 else '')
-    return lines + [f'{indent}{closing}{suffix}']
 
 
 def _results_blocks(section):

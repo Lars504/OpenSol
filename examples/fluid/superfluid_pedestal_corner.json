@@ -11,26 +11,13 @@
   ],
   "domain": {"size_x": "1.2*R_disk", "size_y": "h_pedestal + 5*t_disk"},
   "geometry": [
-    {
-      "name": "pedestal",
-      "kind": "rectangle",
-      "params": {"x0": 0.0, "y0": 0.0, "x1": "R_pedestal", "y1": "h_pedestal"}
-    },
-    {
-      "name": "disk",
-      "kind": "rectangle",
-      "params": {"x0": 0.0, "y0": "h_pedestal", "x1": "R_disk", "y1": "h_pedestal + t_disk"}
-    }
+    {"name": "pedestal", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "R_pedestal", "y1": "h_pedestal"}},
+    {"name": "disk", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": "h_pedestal", "x1": "R_disk", "y1": "h_pedestal + t_disk"}}
   ],
   "selections": [],
   "materials": [
-    {
-      "name": "silica",
-      "library": "silica",
-      "properties": {},
-      "dispersion": null,
-      "selection": ["pedestal", "disk"]
-    }
+    {"name": "silica", "library": "silica", "properties": {}, "dispersion": null, "selection": ["pedestal", "disk"]}
   ],
   "physics": [
     {
@@ -58,60 +45,24 @@
     }
   ],
   "couplings": [],
-  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "0.5*um",
-              "size_points": [["R_disk", "h_pedestal", 15e-9], ["R_disk", "h_pedestal + t_disk", 15e-9]]}],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "0.5*um",
+     "size_points": [["R_disk", "h_pedestal", 1.5e-08], ["R_disk", "h_pedestal + t_disk", 1.5e-08]]}
+  ],
   "solver_defaults": {"backend": "cpu"},
-  "study": {
-    "type": "eigenfrequency",
-    "settings": {"n_resonances": 3},
-    "stored_fields": ["film.film_eta_re"],
-    "sweep": {
-      "parameter": "d_film",
-      "values": ["4*nm", "5*nm", "6*nm", "7*nm", "8*nm", "9*nm", "10*nm", "11*nm", "12*nm"]
-    }
-  },
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 3}, "stored_fields": ["film.film_eta_re"],
+    "sweep": {"parameter": "d_film",
+      "values": ["4*nm", "5*nm", "6*nm", "7*nm", "8*nm", "9*nm", "10*nm", "11*nm", "12*nm"]}},
   "derived_values": [
-    {
-      "name": "f_1",
-      "expression": "frequency",
-      "selection": [],
-      "operation": "at",
-      "source": "film.modes",
-      "at": 0
-    },
-    {
-      "name": "f_1_alone",
-      "expression": "frequency",
-      "selection": [],
-      "operation": "at",
-      "source": "film_alone.modes",
-      "at": 0
-    },
+    {"name": "f_1", "expression": "frequency", "selection": [], "operation": "at", "source": "film.modes", "at": 0},
+    {"name": "f_1_alone", "expression": "frequency", "selection": [], "operation": "at", "source": "film_alone.modes",
+     "at": 0},
     {"name": "slowing", "expression": "f_1/f_1_alone", "selection": [], "operation": "expression"},
-    {
-      "name": "r_corner",
-      "expression": "radius",
-      "selection": [],
-      "operation": "at",
-      "source": "film.corner",
-      "at": 0
-    },
-    {
-      "name": "strip",
-      "expression": "equivalent_width",
-      "selection": [],
-      "operation": "at",
-      "source": "film.corner",
-      "at": 0
-    },
-    {
-      "name": "corner_part",
-      "expression": "corner_share",
-      "selection": [],
-      "operation": "at",
-      "source": "film.modes",
-      "at": 0
-    }
+    {"name": "r_corner", "expression": "radius", "selection": [], "operation": "at", "source": "film.corner", "at": 0},
+    {"name": "strip", "expression": "equivalent_width", "selection": [], "operation": "at", "source": "film.corner",
+     "at": 0},
+    {"name": "corner_part", "expression": "corner_share", "selection": [], "operation": "at", "source": "film.modes",
+     "at": 0}
   ],
   "analytic_curves": []
 }

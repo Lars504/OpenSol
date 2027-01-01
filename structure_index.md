@@ -17,39 +17,39 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/materials/: lines 499-568
 - open_sol/mesh_study/: lines 570-580
 - open_sol/method_compare/: lines 582-591
-- open_sol/model/: lines 593-765
-- open_sol/photonic_circuit/: lines 767-786
-- open_sol/photonic_link/: lines 788-802
-- open_sol/physics/: lines 804-808
-- open_sol/physics/acoustics/: lines 810-863
-- open_sol/physics/ale/: lines 865-871
-- open_sol/physics/em/: lines 873-1038
-- open_sol/physics/em/solvers/: lines 1040-1064
-- open_sol/physics/em3d/: lines 1066-1165
-- open_sol/physics/eme/: lines 1167-1188
-- open_sol/physics/fluid/: lines 1190-1221
-- open_sol/physics/heat/: lines 1223-1267
-- open_sol/physics/magnetic/: lines 1269-1441
-- open_sol/physics/mechanics/: lines 1443-1744
-- open_sol/physics/membrane/: lines 1746-1782
-- open_sol/physics/migration/: lines 1784-1792
-- open_sol/physics/moisture/: lines 1794-1802
-- open_sol/physics/nlfd/: lines 1804-1840
-- open_sol/physics/particles/: lines 1842-1850
-- open_sol/physics/pde/: lines 1852-1864
-- open_sol/physics/potential/: lines 1866-1965
-- open_sol/physics/semiconductor/: lines 1967-2042
-- open_sol/physics/species/: lines 2044-2053
-- open_sol/physics/superfluid/: lines 2055-2185
-- open_sol/plane_wave/: lines 2187-2193
-- open_sol/quantum/: lines 2195-2212
-- open_sol/quantum_well/: lines 2214-2221
-- open_sol/rcwa/: lines 2223-2232
-- open_sol/solvers/: lines 2234-2264
-- open_sol/thin_film/: lines 2266-2272
-- open_sol/times_report/: lines 2274-2282
-- open_sol/viz/: lines 2284-2303
-- open_sol/web/: lines 2305-2344
+- open_sol/model/: lines 593-766
+- open_sol/photonic_circuit/: lines 768-787
+- open_sol/photonic_link/: lines 789-803
+- open_sol/physics/: lines 805-809
+- open_sol/physics/acoustics/: lines 811-864
+- open_sol/physics/ale/: lines 866-872
+- open_sol/physics/em/: lines 874-1039
+- open_sol/physics/em/solvers/: lines 1041-1065
+- open_sol/physics/em3d/: lines 1067-1166
+- open_sol/physics/eme/: lines 1168-1189
+- open_sol/physics/fluid/: lines 1191-1222
+- open_sol/physics/heat/: lines 1224-1268
+- open_sol/physics/magnetic/: lines 1270-1442
+- open_sol/physics/mechanics/: lines 1444-1745
+- open_sol/physics/membrane/: lines 1747-1784
+- open_sol/physics/migration/: lines 1786-1794
+- open_sol/physics/moisture/: lines 1796-1804
+- open_sol/physics/nlfd/: lines 1806-1842
+- open_sol/physics/particles/: lines 1844-1852
+- open_sol/physics/pde/: lines 1854-1866
+- open_sol/physics/potential/: lines 1868-1967
+- open_sol/physics/semiconductor/: lines 1969-2044
+- open_sol/physics/species/: lines 2046-2055
+- open_sol/physics/superfluid/: lines 2057-2187
+- open_sol/plane_wave/: lines 2189-2195
+- open_sol/quantum/: lines 2197-2214
+- open_sol/quantum_well/: lines 2216-2223
+- open_sol/rcwa/: lines 2225-2234
+- open_sol/solvers/: lines 2236-2266
+- open_sol/thin_film/: lines 2268-2274
+- open_sol/times_report/: lines 2276-2284
+- open_sol/viz/: lines 2286-2305
+- open_sol/web/: lines 2307-2346
 
 ## open_sol/
 
@@ -262,7 +262,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definitions_magnetoelastic.py`: Magneto-elastic coupling types (transforms physics/magnetic/magnetoelastic.py): magnetic_solid_maxwell_force / _3d (the total magnetic force density, divergence of the Maxwell stress, 'sum' into the solid's body_force_*), ...
 - `definitions_magnetoelastic_law.py`: Two-way magneto-elastic coupling types of one energy (law: physics/magnetic/magnetoelastic_law.py, writers: physics/magnetic/magnetoelastic_writers.py): magnetic_solid_magnetoelastic (the law's magnetostrictive stress as the solid's ...
 - `definitions_mechanics.py`: Coupling types of the 2D solid with the EM types: solid_em_strain_optic (solid_mechanics strain -> the index slots of every registered family-'em' type, an E13 'index' contributor) and em_solid_optical_force (em_fdfd_ez -> the solid's body ...
-- `definitions_membrane.py`: Coupling type solid_mechanics -> membrane: solid_membrane_tension, the relaxed plane-stress film stress times its thickness (N_ij = h sigma_ij per element) overwriting the membrane's coupled tension slots; discovered and registered by ...
+- `definitions_membrane.py`: Coupling type solid_mechanics -> membrane: solid_membrane_tension, the relaxed plane-stress film stress times its thickness (N_ij = h sigma_ij per element, from quadratic elements also at their nodes) overwriting the membrane's coupled ...
 - `definitions_mhd.py`: Magnetohydrodynamic coupling types in the inductionless (low magnetic Reynolds number) approximation between a flow (laminar_flow in 2D, fluid_flow_3d in 3D) and electric_currents (flow_currents_motional_emf, currents_flow_lorentz_force); ...
 - `definitions_migration.py`: Coupling types of electromigration: currents_migration_wind (electric field of electric_currents), heat_migration_temperature (temperature and its gradient of heat) and solid_migration_stress (hydrostatic stress of a solid as the start ...
 - `definitions_mode_light.py`: Coupling type em_modes_currents_light: the light of a waveguide mode at a given power -> the light_intensity of the electric currents (photovoltaic current, photoconductivity); discovered and registered by definitions.register
@@ -638,6 +638,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `growing_modes.py`: What a run says about computed resonances with Q < 0 (amplitude growing in time) in a model without gain.
 - `import_contracts.py`: Import contracts of the package (the layering and lazy-import rules, as data) and their AST check, run as the api built-in selftest import_contracts
 - `interface_sampling.py`: Interface-aware field sampling (host numpy, GUI-thread safe): samples along the outline of domain objects with outward normals, and one-sided values read from the cells of one side only, extrapolated onto the outline
+- `json_text.py`: JSON text of a model as a person would write it (files of examples/, saved models, templates in describe): one entity per line, a longer one over a few filled lines.
 - `layout_cell.py`: S-parameter models of layout cells (CPU, host numpy, no files, no layout program): an in-memory model.fab_layout Layout, its ports (LayoutPort: position, outward direction, width, layer) and a process stack made into an em_fdtd_3d ...
 - `layout_import.py`: Model geometry of an imported fab Layout (io.fab_import; CPU, host numpy): every plane layer's region as polygon objects (an outer loop with holes: a difference of polygons) painted by one material per layer, z-extruded over the layer's ...
 - `layout_lines.py`: Line parameters straight from a chip layout: a vertical cut through a layout and its process stack as a 2D cross-section model, the metal in it as terminals and grounds of electric_currents_ac with a line_parameters feature
@@ -1747,6 +1748,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - `__init__.py`: Membrane package: MembraneFEMPhysics (triangle meshes) and MembraneLinePhysics (1D models); the model definition lives in definition.py (never imported here).
 - `beam_spot.py`: Beam-spot optomechanical coupling of membrane vibration modes (membrane in the middle of a Fabry-Perot cavity, beam normal to the film): per resonance of the last eigen-solve the overlap of a Gaussian intensity spot with the mode, the ...
+- `bending_check.py`: How much of a mode's bending loss is false, judged from the solution itself on triangles: the bending that a uniform tilt of the film already causes, and the curvature that the elements do not resolve
 - `bending_fem.py`: Plate bending of the membrane on Lagrange P2 triangles: the C0 interior penalty form of D del^4 w on the isoparametric P2 map (Hessian volume term, normal-moment / slope-jump edge terms, Nitsche slope holds on clamped edges), its fem.pml ...
 - `bending_loss.py`: Loss of a film's material (bending_loss_factor eta_b), which acts through bending only: the closed-form loss terms of a film without plate elements on triangles and lines, and the check that a plate's mesh resolves the clamped edge layers
 - `definition.py`: Model-layer definition of the 'membrane' physics type (a tensioned film, optionally with plate bending, on triangle meshes and in 1D models; settings, tension / areal density / loss / bending vocabulary, clamps, supports, loads, probes, ...
@@ -1778,7 +1780,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `steady_state_report.py`: The nonlinear_vibration study of a membrane solver: solve_study(physics, options, progress) runs steady_states.py with the study's settings -> SteadyStateReport (rows, folds, labels, texts, the 'steady_states' table; the free-dof solutions ...
 - `steady_states.py`: Nonlinear steady states of a driven membrane that stretches (nonlinear_vibration study): every state over the drive level or the frequency, stable or not, without time stepping. solve_steady_states(system, stretching, options, peak_of, ...
 - `stretching.py`: Geometric nonlinearity of the membrane (tension from stretching): the in-plane displacement relaxed at once for a given deflection w, the tension increase N at the quadrature points, the transverse force, the energy and the transverse ...
-- `tension_field.py`: Tension of the film inside the elements: a second-order polynomial per element, reconstructed from the one value per element that materials and couplings write, smooth inside a material and free to jump at its border
+- `tension_field.py`: Tension of the film inside the elements: a second-order polynomial per element, taken from the solid that supplies it or reconstructed from the one value per element that materials write, smooth inside a material and free to jump at its ...
 - `transient.py`: Time domain of the membrane (the time_dependent study): generalised-alpha / Newmark steps of M a + C v + K w = f(t) on the free dofs of the harmonic system's real pencil (one factor of the effective matrix per step size, reused every step; ...
 
 ## open_sol/physics/migration/

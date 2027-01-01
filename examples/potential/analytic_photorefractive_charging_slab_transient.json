@@ -1,275 +1,87 @@
 {
- "title": "Photorefractive charging of an open crystal slab (electric currents, transient, analytic)",
- "description": "Light in a photovoltaic crystal pumps a current along its polar axis. With nowhere to flow, the charge collects at the faces until the field pushes the same current back: seconds to hours, checked against the closed-form exponential.\n\n### Model\n- `electric_currents_transient` on planar triangles (linear elements), a slab with its polar axis along x; top and bottom faces insulated, so the problem is 1D.\n- `ground` on the left face, the right face free (open circuit).\n- `light`: uniform intensity `I_light`, switched on at `t_on` by a `PULSE` waveform after a dark start.\n- Material: `photovoltaic_x` = `beta`, `photoconductivity` = `s`, dark conductivity `sigma_dark`. Round made-up values of the order found in iron-doped lithium niobate, not a data sheet.\n- Adaptive time step (at most `dt_max`): the steps land on the switch, are short after it and grow to the end.\n- `steady`: the same slab, light and ground in the stationary type `electric_currents`, solved once.\n\n### Analytic\n- No current leaves the slab: eps0 eps dE/dt + (sigma_dark + s I) E + beta I = 0.\n- E(t) = -E_inf (1 - exp(-(t - t_on)/tau)), E_inf = beta I / (sigma_dark + s I), tau = eps0 eps / (sigma_dark + s I).\n- Strong light (s I >> sigma_dark) saturates at beta / s, whatever the intensity; here E_inf is 10/11 of it.\n\n### Probes tab\nThe `open_face` probe (potential of the free face, V = E_inf d at the end) with the dashed `open_face_exact`; `steady_face` is the constant it approaches.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `V_check` | voltage of the open face one tau after the light starts [V] | 2e-3 (time scheme) |\n| `V_end` | the same one step before `t_end` [V] | 1e-3 |\n| `V_steady` | open-face voltage of the stationary type: V_inf = beta I d / (sigma_dark + s I) [V] | 1e-6 (linear elements are exact, the probe is single precision) |\n\n### Notes\nRuns in about a second on the cpu. Set `I_light` to 1e4 to see the field of weak light, far below beta / s and slower. For a waveguide the light comes from `em_modes` through `em_modes_currents_light`, and the field goes back to the index through `electrostatics_em_pockels`.",
- "version": 1,
- "parameters": [
-  {
-   "name": "beta",
-   "expression": 2e-09,
-   "description": "photovoltaic coefficient [A/W] (current density / intensity = [A/m^2] / [W/m^2])"
-  },
-  {
-   "name": "s",
-   "expression": 2e-16,
-   "description": "photoconductivity per intensity [S m/W]"
-  },
-  {
-   "name": "sigma_dark",
-   "expression": 2e-13,
-   "description": "dark conductivity [S/m]"
-  },
-  {
-   "name": "eps_r",
-   "expression": 28.0,
-   "description": "static relative permittivity along the polar axis"
-  },
-  {
-   "name": "I_light",
-   "expression": 10000.0,
-   "description": "light intensity in the crystal [W/m^2] (1e4 = 1 W/cm^2)"
-  },
-  {
-   "name": "d",
-   "expression": "10*um",
-   "description": "thickness of the slab along the polar axis [m]"
-  },
-  {
-   "name": "W",
-   "expression": "2.5*um",
-   "description": "height of the slab in the drawing [m]"
-  },
-  {
-   "name": "sigma_lit",
-   "expression": "sigma_dark + s*I_light",
-   "description": "conductivity in the light [S/m]"
-  },
-  {
-   "name": "tau",
-   "expression": "eps0_const*eps_r/sigma_lit",
-   "description": "charging time in the light [s]; derived"
-  },
-  {
-   "name": "V_inf",
-   "expression": "beta*I_light/sigma_lit*d",
-   "description": "final voltage of the open face [V]; derived"
-  },
-  {
-   "name": "t_on",
-   "expression": 60.0,
-   "description": "time the light is switched on [s]: the delay written in the waveform of `light` (waveforms take numbers only)"
-  },
-  {
-   "name": "t_end",
-   "expression": "t_on + 8*tau",
-   "description": "study duration [s]"
-  },
-  {
-   "name": "dt_max",
-   "expression": "tau/8",
-   "description": "longest time step [s]; the adaptive steps go down from it"
-  },
-  {
-   "name": "t_check",
-   "expression": "t_on + tau",
-   "description": "time of the derived value V_check [s]"
-  },
-  {
-   "name": "t_last",
-   "expression": "t_end - dt_max",
-   "description": "time of the derived value V_end, inside the sampled range [s]"
-  }
- ],
- "domain": {
-  "size_x": "d",
-  "size_y": "W"
- },
- "geometry": [
-  {
-   "name": "crystal",
-   "kind": "rectangle",
-   "params": {
-    "x0": 0.0,
-    "y0": 0.0,
-    "x1": "d",
-    "y1": "W"
-   }
-  },
-  {
-   "name": "free_face",
-   "kind": "point",
-   "params": {
-    "x": "d",
-    "y": "W/2"
-   }
-  }
- ],
- "selections": [],
- "materials": [
-  {
-   "name": "crystal",
-   "library": null,
-   "properties": {
-    "sigma_dc": "sigma_dark",
-    "eps_dc": "eps_r",
-    "photovoltaic_x": "beta",
-    "photoconductivity": "s"
-   },
-   "dispersion": null,
-   "selection": [
-    "crystal"
-   ]
-  }
- ],
- "physics": [
-  {
-   "name": "currents",
-   "type": "electric_currents_transient",
-   "settings": {
-    "time_step": "dt_max",
-    "time_scheme": "bdf2",
-    "adaptive_time_step": true,
-    "discretization": "linear"
-   },
-   "features": [
-    {
-     "name": "ground",
-     "type": "ground",
-     "selection": [
-      "x_lo"
-     ],
-     "params": {},
-     "enabled": true
-    },
-    {
-     "name": "light",
-     "type": "light_intensity",
-     "selection": [
-      "crystal"
-     ],
-     "params": {
-      "intensity": "I_light",
-      "waveform": "PULSE(0 1 60 0 0 1e6 2e6)"
-     },
-     "enabled": true
-    },
-    {
-     "name": "open_face",
-     "type": "probe",
-     "selection": [
-      "free_face"
-     ],
-     "params": {
-      "component": "V"
-     },
-     "enabled": true
-    }
-   ],
-   "every": 1,
-   "solvers": {}
-  },
-  {
-   "name": "steady",
-   "type": "electric_currents",
-   "settings": {
-    "discretization": "linear"
-   },
-   "features": [
-    {
-     "name": "ground",
-     "type": "voltage",
-     "selection": [
-      "x_lo"
-     ],
-     "params": {
-      "voltage": 0.0
-     },
-     "enabled": true
-    },
-    {
-     "name": "light",
-     "type": "light_intensity",
-     "selection": [
-      "crystal"
-     ],
-     "params": {
-      "intensity": "I_light"
-     },
-     "enabled": true
-    },
-    {
-     "name": "steady_face",
-     "type": "potential_probe",
-     "selection": [
-      "free_face"
-     ],
-     "params": {},
-     "enabled": true
-    }
-   ],
-   "every": 1,
-   "solvers": {}
-  }
- ],
- "couplings": [],
- "meshes": [
-  {
-   "name": "triangles",
-   "kind": "triangles",
-   "mode": "uniform",
-   "dx": "2.5*um"
-  }
- ],
- "solvers": [],
- "solver_defaults": {
-  "backend": "cpu"
- },
- "study": {
-  "type": "time_dependent",
-  "settings": {
-   "duration": "t_end",
-   "output_interval": "t_end/6"
-  },
-  "stored_fields": [
-   "currents.V"
+  "title": "Photorefractive charging of an open crystal slab (electric currents, transient, analytic)",
+  "description": "Light in a photovoltaic crystal pumps a current along its polar axis. With nowhere to flow, the charge collects at the faces until the field pushes the same current back: seconds to hours, checked against the closed-form exponential.\n\n### Model\n- `electric_currents_transient` on planar triangles (linear elements), a slab with its polar axis along x; top and bottom faces insulated, so the problem is 1D.\n- `ground` on the left face, the right face free (open circuit).\n- `light`: uniform intensity `I_light`, switched on at `t_on` by a `PULSE` waveform after a dark start.\n- Material: `photovoltaic_x` = `beta`, `photoconductivity` = `s`, dark conductivity `sigma_dark`. Round made-up values of the order found in iron-doped lithium niobate, not a data sheet.\n- Adaptive time step (at most `dt_max`): the steps land on the switch, are short after it and grow to the end.\n- `steady`: the same slab, light and ground in the stationary type `electric_currents`, solved once.\n\n### Analytic\n- No current leaves the slab: eps0 eps dE/dt + (sigma_dark + s I) E + beta I = 0.\n- E(t) = -E_inf (1 - exp(-(t - t_on)/tau)), E_inf = beta I / (sigma_dark + s I), tau = eps0 eps / (sigma_dark + s I).\n- Strong light (s I >> sigma_dark) saturates at beta / s, whatever the intensity; here E_inf is 10/11 of it.\n\n### Probes tab\nThe `open_face` probe (potential of the free face, V = E_inf d at the end) with the dashed `open_face_exact`; `steady_face` is the constant it approaches.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `V_check` | voltage of the open face one tau after the light starts [V] | 2e-3 (time scheme) |\n| `V_end` | the same one step before `t_end` [V] | 1e-3 |\n| `V_steady` | open-face voltage of the stationary type: V_inf = beta I d / (sigma_dark + s I) [V] | 1e-6 (linear elements are exact, the probe is single precision) |\n\n### Notes\nRuns in about a second on the cpu. Set `I_light` to 1e4 to see the field of weak light, far below beta / s and slower. For a waveguide the light comes from `em_modes` through `em_modes_currents_light`, and the field goes back to the index through `electrostatics_em_pockels`.",
+  "version": 1,
+  "parameters": [
+    {"name": "beta", "expression": 2e-09,
+     "description": "photovoltaic coefficient [A/W] (current density / intensity = [A/m^2] / [W/m^2])"},
+    {"name": "s", "expression": 2e-16, "description": "photoconductivity per intensity [S m/W]"},
+    {"name": "sigma_dark", "expression": 2e-13, "description": "dark conductivity [S/m]"},
+    {"name": "eps_r", "expression": 28.0, "description": "static relative permittivity along the polar axis"},
+    {"name": "I_light", "expression": 10000.0,
+     "description": "light intensity in the crystal [W/m^2] (1e4 = 1 W/cm^2)"},
+    {"name": "d", "expression": "10*um", "description": "thickness of the slab along the polar axis [m]"},
+    {"name": "W", "expression": "2.5*um", "description": "height of the slab in the drawing [m]"},
+    {"name": "sigma_lit", "expression": "sigma_dark + s*I_light", "description": "conductivity in the light [S/m]"},
+    {"name": "tau", "expression": "eps0_const*eps_r/sigma_lit",
+     "description": "charging time in the light [s]; derived"},
+    {"name": "V_inf", "expression": "beta*I_light/sigma_lit*d",
+     "description": "final voltage of the open face [V]; derived"},
+    {"name": "t_on", "expression": 60.0,
+     "description": "time the light is switched on [s]: the delay written in the waveform of `light` (waveforms take numbers only)"},
+    {"name": "t_end", "expression": "t_on + 8*tau", "description": "study duration [s]"},
+    {"name": "dt_max", "expression": "tau/8",
+     "description": "longest time step [s]; the adaptive steps go down from it"},
+    {"name": "t_check", "expression": "t_on + tau", "description": "time of the derived value V_check [s]"},
+    {"name": "t_last", "expression": "t_end - dt_max",
+     "description": "time of the derived value V_end, inside the sampled range [s]"}
   ],
-  "sweep": null
- },
- "derived_values": [
-  {
-   "name": "V_check",
-   "expression": "values",
-   "selection": [],
-   "operation": "at",
-   "source": "currents.open_face",
-   "at": "t_check",
-   "reference": "V_inf*(1 - exp(-1))",
-   "tolerance": 0.002
-  },
-  {
-   "name": "V_end",
-   "expression": "values",
-   "selection": [],
-   "operation": "at",
-   "source": "currents.open_face",
-   "at": "t_last",
-   "reference": "V_inf*(1 - exp(-(t_last - t_on)/tau))",
-   "tolerance": 0.001
-  },
-  {
-   "name": "V_steady",
-   "expression": "values",
-   "selection": [],
-   "operation": "mean",
-   "source": "steady.steady_face",
-   "reference": "V_inf",
-   "tolerance": 1e-06
-  }
- ],
- "analytic_curves": [
-  {
-   "name": "open_face_exact",
-   "target": "currents.open_face",
-   "expression": "V_inf*(1 - exp(-max(t - t_on, 0)/tau))"
-  }
- ]
+  "domain": {"size_x": "d", "size_y": "W"},
+  "geometry": [
+    {"name": "crystal", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "d", "y1": "W"}},
+    {"name": "free_face", "kind": "point", "params": {"x": "d", "y": "W/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "crystal", "library": null,
+     "properties": {"sigma_dc": "sigma_dark", "eps_dc": "eps_r", "photovoltaic_x": "beta", "photoconductivity": "s"},
+     "dispersion": null, "selection": ["crystal"]}
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents_transient",
+      "settings": {"time_step": "dt_max", "time_scheme": "bdf2", "adaptive_time_step": true,
+        "discretization": "linear"},
+      "features": [
+        {"name": "ground", "type": "ground", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "light", "type": "light_intensity", "selection": ["crystal"],
+         "params": {"intensity": "I_light", "waveform": "PULSE(0 1 60 0 0 1e6 2e6)"}, "enabled": true},
+        {"name": "open_face", "type": "probe", "selection": ["free_face"], "params": {"component": "V"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    },
+    {
+      "name": "steady",
+      "type": "electric_currents",
+      "settings": {"discretization": "linear"},
+      "features": [
+        {"name": "ground", "type": "voltage", "selection": ["x_lo"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "light", "type": "light_intensity", "selection": ["crystal"], "params": {"intensity": "I_light"},
+         "enabled": true},
+        {"name": "steady_face", "type": "potential_probe", "selection": ["free_face"], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "2.5*um"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": "t_end/6"},
+    "stored_fields": ["currents.V"], "sweep": null},
+  "derived_values": [
+    {"name": "V_check", "expression": "values", "selection": [], "operation": "at", "source": "currents.open_face",
+     "at": "t_check", "reference": "V_inf*(1 - exp(-1))", "tolerance": 0.002},
+    {"name": "V_end", "expression": "values", "selection": [], "operation": "at", "source": "currents.open_face",
+     "at": "t_last", "reference": "V_inf*(1 - exp(-(t_last - t_on)/tau))", "tolerance": 0.001},
+    {"name": "V_steady", "expression": "values", "selection": [], "operation": "mean", "source": "steady.steady_face",
+     "reference": "V_inf", "tolerance": 1e-06}
+  ],
+  "analytic_curves": [
+    {"name": "open_face_exact", "target": "currents.open_face", "expression": "V_inf*(1 - exp(-max(t - t_on, 0)/tau))"}
+  ]
 }
