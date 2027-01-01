@@ -43,11 +43,12 @@ THIRD_HARMONIC_LIMIT = 0.05     # |W3| / |W| above which the one-harmonic answer
 
 @dataclass(eq=False)
 class SteadyState:
-    """One state: load factor, angular frequency, coordinates on the basis, curve and branch number (1-based), fold (+1
-    / -1 / 0), the least damped rate [1/s] (complex), the errors of the full equation and the energy [J] of the cycle
+    """One state: load factor, angular frequency and its detuning from the reference (0 in a drive sweep),
+    coordinates on the basis, curve and branch number (1-based), fold (+1 / -1 / 0), the least damped rate [1/s] (complex), the errors of the full equation and the energy [J] of the cycle
     average (options `images`: per free dof, the drawn part x this = the whole film)."""
     drive: float
     omega: float
+    detuning: float
     coordinates: np.ndarray
     curve: int
     branch: int
@@ -102,6 +103,13 @@ class _Run:
                                            drive_scale=options.get('drive_scale'))
         self.reduction = HarmonicReduction(self.operator, stretching)
 
+    def parameter(self, value) -> float:
+        """What the curves run over (solution_curves.py) at a drive level or angular frequency."""
+        return value if self.over_drive else value - self.operator.reference
+
+    def _range(self) -> tuple:
+        return self.parameter(self.options['low']), self.parameter(self.options['high'])
+
     # ---- solves on the mesh ----
     def factorize(self) -> np.ndarray:
         """Factor of T at the reference frequency; the linear response of the free dofs."""
@@ -136,6 +144,10 @@ class _Run:
             raise ValueError(f'{self.label}: the resonances near the drive did not converge ({exc})') from None
         kept = np.abs(values) > 1e-300
         self.modes = np.sqrt(self.omega ** 2 + 1.0 / values[kept])
+        if not self.over_drive and not self.counts['rounds']:   # the curves are finest at the resonance: detune from it
+            nearest = float(self.modes[np.argmin(np.abs(self.modes - self.omega))].real)
+            self.operator.reference = min(max(nearest, self.options['low']), self.options['high'])
+            self.reduction.project()
         vectors = vectors[:, kept]
         peaks = vectors[np.argmax(np.abs(vectors), axis=0), np.arange(vectors.shape[1])]
         self.mode_shapes = vectors / (peaks / np.abs(peaks))
@@ -145,18 +157,18 @@ class _Run:
         added = self.reduction.extend(vectors, tolerance)
         if self.reduction.size > _MOST_SHAPES:
             raise ValueError(f'{self.label}: the states need more than {_MOST_SHAPES} shapes: the drive reaches too many '
-                             'resonances at once. Take a smaller range of drive or frequency, or a larger tolerance')
+                             'resonances at once. Take a smaller range of drive or frequency, or a larger state_tolerance')
         return added
 
     def follower(self) -> CurveFollower:
-        rates = self.reduction.growth_rates(self.omega, *(np.zeros((self.reduction.size,) * 2),) * 2)
+        rates = self.reduction.growth_rates(self.omega - self.operator.reference, *(np.zeros((self.reduction.size,) * 2),) * 2)
         self.rest_rate = complex(rates[slow_rates(rates, self.omega)][0])
         slowest = -self.rest_rate.real
         if not slowest > _NO_LOSS * self.omega:
             raise ValueError(f'{self.label}: the film has no loss (slowest decay rate {slowest:.3g} 1/s): a driven film '
                              'then never settles into a steady state. Give it a loss_factor, a port or a PML')
         options = self.options
-        return CurveFollower(self.reduction, options['parameter'], drive=options.get('drive', 1.0), omega=self.omega,
+        return CurveFollower(self.reduction, options['parameter'], drive=options.get('drive', 1.0),
                              loss_rate=slowest, max_steps=options['max_steps'],
                              span=None if self.over_drive else options['high'] - options['low'],
                              checkpoint=lambda text: self.checkpoint(f"round {self.counts['rounds']}: {text}"))
@@ -179,7 +191,8 @@ class _Run:
     # ---- curves ----
     def curve_from_rest(self, follower, omega, high) -> object:
         """The curve over the drive from zero at an angular frequency until the load factor `high`."""
-        matrix, _, load, _ = self.reduction.linear(omega)
+        detuning = omega - self.operator.reference
+        matrix, _, load, _ = self.reduction.linear(detuning)
         linear = np.linalg.solve(matrix, load)
         if not np.any(linear != 0.0):
             raise ValueError(f'{self.label}: nothing drives the film (no load, no incident port mode)')
@@ -187,7 +200,7 @@ class _Run:
         low = min(self.options['smallest_drive'], high) * 1e-2
         if shift > 0.0:
             low = min(low, math.sqrt(_START_SHIFT / shift))
-        over_drive = CurveFollower(self.reduction, DRIVE, omega=omega, loss_rate=follower.loss_rate,
+        over_drive = CurveFollower(self.reduction, DRIVE, detuning=detuning, loss_rate=follower.loss_rate,
                                    max_steps=follower.max_steps, checkpoint=follower.checkpoint)
         z = over_drive.newton(real_state(low * linear), low)
         if z is None:
@@ -218,20 +231,21 @@ class _Run:
             found = [self.curve_from_rest(follower, self.omega, beyond)[1]]
             low, high = 0.0, beyond
         else:
-            low, high = options['low'], options['high']
+            low, high = self._range()
             found = []
-            for omega, direction in ((low, 1.0), (high, -1.0)):
+            for omega, direction in ((options['low'], 1.0), (options['high'], -1.0)):
                 over_drive, curve = self.curve_from_rest(follower, omega, options['drive'])
                 for z, _ in over_drive.crossings(curve, options['drive']) or ():
-                    self._join(follower, found, z, omega, direction, low, high)
+                    self._join(follower, found, z, self.parameter(omega), direction, low, high)
         if not (seeds and options['search_isolated']):
             return found
         shapes = self.reduction.coordinates_of(self.mode_shapes)
         inverse = np.linalg.pinv(shapes)
-        for parameter in self._search_levels():
+        for level in self._search_levels():
+            parameter = self.parameter(level)
             known = [z for curve in found for z, _ in follower.crossings(curve, parameter)]
             largest = np.max([np.abs(inverse @ node.amplitudes) for curve in found for node in curve.nodes], axis=0)
-            self.checkpoint(f'looking for further states at level {parameter:.6g}')
+            self.checkpoint(f'looking for further states at level {level:.6g}')
             for z in follower.more_states(parameter, known, shapes, largest):
                 self._join(follower, found, z, parameter, 1.0, low, high)
         return found
@@ -262,16 +276,16 @@ class _Run:
 
     # ---- states ----
     def _state(self, follower, z, parameter, curve, branch, fold=0) -> SteadyState:
-        drive, omega = follower.drive_and_omega(parameter)
+        (drive, detuning), omega = follower.drive_and_detuning(parameter), follower.omega(parameter)
         rates = follower.rates(z, parameter)
-        return SteadyState(drive, omega, complex_state(z), curve, branch, fold,
+        return SteadyState(drive, omega, detuning, complex_state(z), curve, branch, fold,
                            complex(rates[slow_rates(rates, omega)][0]))
 
     def probe_states(self, follower, curves) -> list:
         """A few states per curve inside the range and its folds, for the basis. What lies beyond the range (follow_beyond)
         is only the way back into it: it takes no shapes of its own."""
         states = []
-        low, high = self.options['low'], self.options['high']
+        low, high = self._range()
         for number, curve in enumerate(curves, start=1):
             nodes = curve.nodes
             picked = [index for index, node in enumerate(nodes) if node.fold][:2 * _PROBE_STATES]
@@ -284,17 +298,17 @@ class _Run:
 
     def reported_states(self, follower, curves) -> list:
         options, states = self.options, []
+        low, high = self._range()
         for number, curve in enumerate(curves, start=1):
             if options['levels'] is None:
-                for z, parameter, branch, fold in follower.points_along(curve, options['n_points'], options['low'],
-                                                                        options['high']):
+                for z, parameter, branch, fold in follower.points_along(curve, options['n_points'], low, high):
                     states.append(self._state(follower, z, parameter, number, branch, fold))
                 continue
             for level in options['levels']:
-                for z, branch in follower.crossings(curve, level):
-                    states.append(self._state(follower, z, level, number, branch))
+                for z, branch in follower.crossings(curve, self.parameter(level)):
+                    states.append(self._state(follower, z, self.parameter(level), number, branch))
             for node in curve.folds:
-                if options['low'] <= node.parameter <= options['high']:
+                if low <= node.parameter <= high:
                     states.append(self._state(follower, node.z, node.parameter, number, node.branch, node.fold))
         return states
 
@@ -308,7 +322,7 @@ class _Run:
             vector = solutions[:, index]
             load = state.drive * self.operator.load_at(state.omega)
             force = self.first_harmonic(vector)[0]
-            residuals[:, index] = self.operator.apply(state.omega, vector) + force - load
+            residuals[:, index] = self.operator.apply(state.detuning, vector) + force - load
             state.energy = self._energy(state.omega, vector, force)
             drives[index] = abs(load @ vector)
         corrections = self.solve(residuals)
@@ -334,7 +348,7 @@ class _Run:
         columns = []
         for state in chosen:
             slopes = self.reduction.force_and_slopes(state.coordinates)[1:]
-            rates, vectors = self.reduction.growth_rates(state.omega, *slopes, vectors=True)
+            rates, vectors = self.reduction.growth_rates(state.detuning, *slopes, vectors=True)
             least = int(np.flatnonzero(slow_rates(rates, state.omega))[0])
             base = self.reduction.full(state.coordinates)
             parts = [complex_state(part) for part in (vectors[:, least].real, vectors[:, least].imag)]
@@ -348,7 +362,7 @@ class _Run:
                 step = 0.1 * self.reduction.split_norm(base)[0] / size      # F1 is cubic: this difference is exact
                 slope = ((self.first_harmonic(base + step * vector)[0] - self.first_harmonic(base - step * vector)[0])
                          / (2.0 * step) - step ** 2 * self.first_harmonic(vector)[0])
-                residual = self.operator.apply(state.omega, vector) + slope - self._flow(state.omega, flow)
+                residual = self.operator.apply(state.detuning, vector) + slope - self._flow(state.omega, flow)
                 correction = self.reduction.beside_basis(self.solve(residual))[:, 0]
                 if self.reduction.split_norm(correction)[0] > _RATE_TOLERANCE * size:
                     columns.append(correction)
@@ -377,7 +391,8 @@ class _Run:
             if self.counts['rounds'] > _MOST_ROUNDS:
                 worst = max(states, key=lambda state: max(state.field_error, state.drive_error))
                 raise ValueError(f'{self.label}: the states did not settle within {_MOST_ROUNDS} rounds (errors '
-                                 f'{worst.field_error:.2g} and {worst.drive_error:.2g}, tolerance {self.tolerance:.2g})')
+                                 f'{worst.field_error:.2g} and {worst.drive_error:.2g}, state_tolerance {self.tolerance:.2g}). Raise '
+                                 'state_tolerance above these errors, or take a smaller range of drive or frequency')
             follower = self.follower()
             try:
                 curves = self.curves(follower, seeds=final)
@@ -410,12 +425,12 @@ class _Run:
                             f'{len(self.modes)} resonances lie: a slow growth of one farther off could be missed')
         result = SteadyStates(self.options['parameter'], states, solutions, n_curves=len(curves), warnings=warnings,
                               rest_rate=self.rest_rate)
-        low, high = self.options['low'], self.options['high']
+        (low, high), offset = self._range(), 0.0 if self.over_drive else self.operator.reference
         if self.over_drive:
             result.beyond = [(node.fold, node.parameter) for node in curves[0].folds if node.parameter > high]
         for number, curve in enumerate(curves, start=1):
-            result.crossings += [(number, value) for value in curve.crossings if low <= value <= high]
-            result.pulsings += [(number, value) for value in curve.pulsings if low <= value <= high]
+            result.crossings += [(number, offset + value) for value in curve.crossings if low <= value <= high]
+            result.pulsings += [(number, offset + value) for value in curve.pulsings if low <= value <= high]
         if self.options['third_harmonic']:
             result.third_harmonic = self.third_harmonic(solutions, states)
         result.info = {**self.counts, 'shapes': self.reduction.size, 'modes': len(self.modes),
@@ -436,7 +451,7 @@ class _Run:
         kept[0] = True
         if not self.extend(left[:, kept] / root, 1e-6):
             raise ValueError(f'{self.label}: the states stopped improving on the mesh (error above the tolerance '
-                             f'{self.tolerance:.2g}): raise the tolerance')
+                             f'{self.tolerance:.2g}): raise state_tolerance')
 
     def third_harmonic(self, solutions, states) -> float:
         """Largest |W3| / largest |W| of the state with the largest deflection: one more factor, at 3 omega."""

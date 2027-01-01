@@ -26,12 +26,14 @@ from ...core.model_check import model_check_of
 from ...fem.assembly import SplitCoefficient, _to_csr
 from ...fem.diffusion import window_face_edges
 from ...fem.dofs import bloch_masters, bloch_prolongation, lagrange_dofs
+from ...fem.elasticity import local_dof_points
 from ...fem.elements import element_geometry, lagrange_basis
 from ...fem.harmonic import HarmonicCondition, ScalarHarmonicSystem
 from ...fem.mesh import FACE_BITS, element_places
 from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.pml import DEFAULT_PML_REFLECTION, pml_ring
 from ...fem.renderer import FEMFieldRenderer
+from .bending_check import FALSE_REFUSE, FALSE_WARN, ROUGH_GOAL, ROUGH_WARN, BendingJudge, Curvatures
 from .bending_fem import assemble_plate_bending, assemble_seam_bending, seam_phases
 from .bending_loss import TENSION_JUMP, assemble_film_bending_loss, clamped_layer_ratios, seam_part, tension_borders
 from .guide_modes import link_twin_guides
@@ -40,8 +42,9 @@ from .port_sparameters import PortScattering, beside_mirror_texts
 from .ports import (HELD_PORT_ADVICE, HELD_PORT_CONSEQUENCE, PORT_UNIFORM_RTOL, MembranePort, ProjectionRecord,
                     folded_mode, guide_tolerance, mode_projector, port_edges, unfolded_modes)
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, shown_label
-from .materials import COUPLED_TENSION_SLOTS
-from .solver_common import RESONANCE_LABEL, SEAM_JUMP, MembraneBase, complex_amplitude, pencil_shift_solver
+from .materials import BENDING_LOSS_ARRAY, COUPLED_TENSION_SLOTS
+from .solver_common import (RESONANCE_LABEL, SEAM_JUMP, MembraneBase, _modes_text, complex_amplitude,
+                            pencil_shift_solver)
 from .tension_field import tension_field
 from .squeeze_film import BLOCH_FILM_CONSEQUENCE
 from .transient import PLATE_PORT_CONSEQUENCE
@@ -573,9 +576,17 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         regions = np.where(self._window, self._material_regions(hole), -1)   # the ring keeps one value per element
         curved = element_geometry(mesh, np.arange(mesh.n_elements), _CENTROID, 2).points[:, 0]
         inner = self._inner_edges()
-        middles = mesh.points[mesh.edges[inner].astype(np.int64)].mean(axis=1)
-        return tension_field(mesh.triangles.astype(np.int64), regions, origins,
-                             ((origins, material), (curved, coupled)), mesh.edge_elements[inner], middles)
+        ends = mesh.points[mesh.edges[inner].astype(np.int64)]
+        parts, balanced = [(origins, material)], None
+        if self._coupled_points is None:
+            parts.append((curved, coupled))
+        else:
+            along = ends[:, 1] - ends[:, 0]
+            balanced = (element_geometry(mesh, np.arange(mesh.n_elements), local_dof_points(2), 2).points,
+                        self._coupled_points,
+                        np.stack([along[:, 1], -along[:, 0]], axis=1) / np.linalg.norm(along, axis=1)[:, None])
+        return tension_field(mesh.triangles.astype(np.int64), regions, origins, parts, mesh.edge_elements[inner],
+                             ends.mean(axis=1), balanced)
 
     def _varying_tensor(self, tensor, coefficients, factor):
         """The (n_elements, 2, 2) tensor as it is, or with a TensionField a SplitCoefficient of it and the field (x
@@ -627,6 +638,80 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         return assemble_film_bending_loss(dofs, coefficients.film_bending, loss, coefficients.poisson, tensor,
                                           clamped, kinks, self._refuse_slack_layer,
                                           self._seam_kinks(coefficients, tensor) if layers else ())
+
+    def _judge_bending(self, solve, omega=None) -> None:
+        coefficients, system = self._read_coefficients(), self.system
+        if not coefficients.bending_lossy or self._bending_told:
+            return
+        states = ([(float(np.real(resonance.omega)), self._free_vector(system, resonance.field))
+                   for resonance in solve.resonances] if omega is None
+                  else [(omega, np.asarray(system.solution)[system.pencil.free])])
+        if not states:
+            return
+        kept = self._judge
+        if omega is None or kept is None or kept[0] is not system or kept[1] is not coefficients:
+            kept = (system, coefficients, self._new_judge(system, coefficients))
+            self._judge = None if omega is None else kept   # a sweep has one for its frequencies
+        shares = zip(*(kept[2].shares(*state) for state in states))
+        self._report_bending([omega / (2.0 * np.pi) for omega, _ in states], [np.array(part) for part in shares],
+                             solve is not None)
+
+    def _new_judge(self, system, coefficients) -> BendingJudge:
+        mesh, stiff = self.domain.mesh, coefficients.bending + coefficients.film_bending
+        film = (stiff * coefficients.bending_loss > 0.0) & self._default_elements() & self._window & ~coefficients.hole
+        layers = None
+        if not self.bending:   # the closed-form layers alone
+            layers = self._free_block(system, system.film_loss_matrix) - self._free_block(
+                system, self._film_loss_form(system, coefficients, coefficients.bending_loss, layers=False))
+        edges = [self._clamped_edges(system)] + [edges for edges, _ in self._edge_conditions]
+        held = np.zeros(len(mesh.points), dtype=bool)
+        held[mesh.edges[np.concatenate(edges)]] = True
+        # where the film goes on (the other side of a cell, a guide), the force of a tilt is that of one side alone
+        cuts = [system.face_entities(f"{'xy'[axis]}_{end}") for axis in self.bloch_wavenumbers for end in ('lo', 'hi')]
+        cuts += [port.edges for port in system.ports]
+        return BendingJudge(
+            system, Curvatures(system.dofs, film, stiff * coefficients.bending_loss, coefficients.poisson), layers,
+            self._material_numbers(), held[mesh.triangles].any(axis=1), float(coefficients.bending_loss.max()),
+            coefficients.tension_field.tensor if coefficients.at_rest else None,
+            system.dofs.edge_dofs(np.concatenate(cuts)) if cuts else None)
+
+    def _report_bending(self, frequencies, shares, resonances) -> None:
+        """Refuse resonances whose bending loss is mostly false (BendingJudge.shares), warn about smaller shares
+        and about driven motion, with the place and the element size that would do."""
+        false, tilted, rough, coarse = shares
+        sizes, check = np.sqrt(self._element_sizes_squared()), model_check_of(self.domain)
+        bad = np.flatnonzero((false > FALSE_WARN) & (false + rough > FALSE_REFUSE))
+        doubtful = np.flatnonzero(false > FALSE_WARN)
+        if doubtful.size:
+            shown = bad if bad.size else doubtful
+            worst = tilted[shown[np.argmax(false[shown])]]
+            self._bending_told = True
+            modes = _modes_text([(frequencies[i], false[i]) for i in shown])
+            cause = ('one value per element of the solid does not follow it' if self._coupled_points is None else
+                     'a body force on the solid along its plane is the likely cause (the share is then real)')
+            text = (f'{self._label()}: {BENDING_LOSS_ARRAY}: a part of the bending loss of {modes} '
+                    'comes from the mesh, not from the film: even a uniform tilt, which bends nothing, makes the share in '
+                    f'brackets, most {self._places_text(np.array([worst]))}. The tension there is not in equilibrium on '
+                    f'the mesh: {cause}')
+            advice = ("give the solid that supplies the tension discretization 'quadratic' (its stress then balances on "
+                      f'this mesh), or make the elements there, now {sizes[worst]:.3g} m, at least 4 x smaller')
+            result = 'Q is too low, often by orders of magnitude; the frequencies are hardly changed'
+            if bad.size and resonances:
+                check.refuse(f'{text}. Cure: {advice}', result, key=(self.name, 'false bending', self._reruns))
+            else:
+                check.warn(text, f'{result}: {advice}', key=(self.name, 'false bending', self._reruns))
+        coarsely = np.flatnonzero((rough > ROUGH_WARN) & (false <= FALSE_WARN))
+        if coarsely.size:
+            worst = coarsely[np.argmax(rough[coarsely])]
+            self._bending_told = True
+            modes = _modes_text([(frequencies[i], rough[i]) for i in coarsely])
+            needed = sizes[coarse[worst]] * math.sqrt(ROUGH_GOAL / rough[worst])   # the share falls as h^2
+            check.warn(
+                f'{self._label()}: {BENDING_LOSS_ARRAY}: the mesh does not resolve the curvature of {modes}: '
+                'in brackets the share of the bending loss in the jumps of the curvature '
+                f'between elements, most {self._places_text(coarse[worst:worst + 1])}',
+                f'the loss may be wrong by several times that share: elements of about {needed:.2g} m there (now '
+                f'{sizes[coarse[worst]]:.2g} m) would do', key=(self.name, 'rough bending', self._reruns))
 
     def _seam_parts(self, coefficients) -> dict:
         """{periodic axis: bending_loss.SeamPart of its film} (kept with the coefficients)."""
@@ -913,6 +998,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         self.eigen_solve = solve_at(self.target_frequency, n_resonances)
         self.selected_resonance = None
         self._judge_low_tension(self.eigen_solve)
+        self._judge_bending(self.eigen_solve)
         self._evaluate_squeeze_films(self.eigen_solve)
         return self.eigen_solve
 
@@ -968,6 +1054,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         self.eigen_solve = solve
         self.selected_resonance = None
         self._judge_low_tension(solve)
+        self._judge_bending(solve)
         self._evaluate_squeeze_films(solve)
         return solve
 

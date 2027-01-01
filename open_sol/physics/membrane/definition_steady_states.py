@@ -137,11 +137,13 @@ def _n_states(context) -> float:
         context.spec.study.settings.get('n_points'), str) else 30.0
 
 
-def steady_state_memory(context, dofs) -> list:
-    """[(label, bytes)] host: the shapes, gradients kept per shape and the solutions of the states."""
+def steady_state_memory(context, dofs, entries) -> list:
+    """[(label, bytes)] host: the shapes, gradients kept per shape, the solutions of the states, and the copy of K in
+    extended precision that a product takes (DrivenOperator.at_reference)."""
     return [('steady states: shapes and their stretching (float64)', 8 * _SHAPES * FLOAT64_BYTES * int(dofs)),
             ('steady states: displacements and residuals of the states (complex128)',
-             int(3 * _n_states(context)) * COMPLEX128_BYTES * int(dofs))]
+             int(3 * _n_states(context)) * COMPLEX128_BYTES * int(dofs)),
+            ('steady states: stiffness values in extended precision (transient)', 2 * COMPLEX128_BYTES * int(entries))]
 
 
 def steady_state_work(context, dofs, entries, scales, cudss, triangles, stretching_bytes) -> list:

@@ -1,7 +1,8 @@
 """Solution curves of a reduced driven film (harmonic_reduction.HarmonicReduction) over the drive level or the angular
 frequency: pseudo-arclength continuation through the folds with the growth rates of every point (CurveFollower), exact
 states at given levels, and the search for states the known curves do not hold. Numbers only: no fields, no solver."""
-# Unknowns z = (Re a, Im a) and the parameter p: the factor s on the load ('drive') or omega ('frequency'). Metric of a
+# Unknowns z = (Re a, Im a) and the parameter p: the factor s on the load ('drive') or the detuning [rad/s] of omega from the
+# reference of the reduction ('frequency'). Metric of a
 # step: |dz| / |z| and dp / P, P = s, or for a frequency the distance to the nearest root of the linearised film in the
 # complex plane, 1/2 hypot(min |lambda|, loss rate): at Q 20,000 the resonance is found by the step length, not by luck.
 #
@@ -31,6 +32,8 @@ _SAME_STATE = 1e-6             # relative distance of two states taken as one
 _NEAR_RATES = 5.0              # eigenvalues within this x the loss rate of 0 are watched from step to step
 _RANDOM_STARTS = 40
 _SEARCH_STEPS = 40
+_USEFUL_STEP = 1e-3            # of the unit of a step: a curve that still moves on by this
+_ROUNDED_QUALITY = 1e12        # omega / (2 loss rate) above which rounding can stop a step
 
 
 class CurveError(ValueError):
@@ -102,15 +105,15 @@ def real_state(a) -> np.ndarray:
 
 
 class CurveFollower:
-    """Continuation of the states of `reduction` over `parameter` ('drive': the load factor at angular frequency
-    omega; 'frequency': omega at load factor drive). loss_rate [1/s]: smallest decay rate of the film at rest.
+    """Continuation of the states of `reduction` over `parameter` ('drive': the load factor at `detuning`
+    [rad/s]; 'frequency': the detuning at load factor drive). loss_rate [1/s]: smallest decay rate of the film at rest.
     checkpoint(text): called every few steps, may raise to cancel."""
 
-    def __init__(self, reduction, parameter, *, drive=1.0, omega=None, loss_rate, max_steps=5000, span=None,
+    def __init__(self, reduction, parameter, *, drive=1.0, detuning=0.0, loss_rate, max_steps=5000, span=None,
                  checkpoint=lambda text: None):
         self.reduction = reduction
         self.over_drive = parameter == 'drive'
-        self.drive, self.omega = drive, omega
+        self.drive, self.detuning = drive, detuning
         self.loss_rate = float(loss_rate)
         self.max_steps = int(max_steps)
         self.span = span                     # [rad/s] of a frequency sweep: no step beyond a fraction of it
@@ -118,13 +121,16 @@ class CurveFollower:
         self.n_steps = 0
 
     # ---- the equations ----
-    def drive_and_omega(self, parameter) -> tuple:
-        return (parameter, self.omega) if self.over_drive else (self.drive, parameter)
+    def drive_and_detuning(self, parameter) -> tuple:
+        return (parameter, self.detuning) if self.over_drive else (self.drive, parameter)
+
+    def omega(self, parameter) -> float:
+        return self.reduction.operator.reference + self.drive_and_detuning(parameter)[1]
 
     def _equations(self, z, parameter, slopes=True):
         """(residual, Jacobian, derivative by the parameter) real-split, and the complex slopes of the force."""
-        drive, omega = self.drive_and_omega(parameter)
-        matrix, derivative, load, load_derivative = self.reduction.linear(omega)
+        drive, detuning = self.drive_and_detuning(parameter)
+        matrix, derivative, load, load_derivative = self.reduction.linear(detuning)
         a = complex_state(z)
         if not slopes:
             return real_state(matrix @ a + self.reduction.force(a) - drive * load)
@@ -139,7 +145,7 @@ class CurveFollower:
         """Growth rates of a state, rightmost first."""
         if slopes is None:
             slopes = self.reduction.force_and_slopes(complex_state(z))[1:]
-        return self.reduction.growth_rates(self.drive_and_omega(parameter)[1], *slopes)
+        return self.reduction.growth_rates(self.drive_and_detuning(parameter)[1], *slopes)
 
     def _bordered(self, jacobian, by_parameter, z_scale, p_scale, row_z, row_p, right):
         """Solution (dz, dp) of [J, R_p; row] = right, solved in scaled unknowns and equations."""
@@ -189,7 +195,7 @@ class CurveFollower:
                 return None
             z, parameter = z + dz, parameter + dp
             size = math.hypot(np.linalg.norm(dz) / node.z_scale, dp / node.p_scale)
-            if not math.isfinite(size) or size > 10.0 or not parameter > 0.0:
+            if not math.isfinite(size) or size > 10.0 or not (parameter if self.over_drive else self.omega(parameter)) > 0.0:
                 return None
             if size <= _NEWTON_TOLERANCE or (size <= _NEWTON_STALL and size > 0.3 * previous):
                 moved = math.hypot(np.linalg.norm(z - guess[0]) / node.z_scale, (parameter - guess[1]) / node.p_scale)
@@ -217,7 +223,7 @@ class CurveFollower:
         dz, dp = self._bordered(jacobian, by_parameter, z_scale, p_scale, row_z, row_p, right)
         size = math.hypot(np.linalg.norm(dz) / z_scale, dp / p_scale)
         return Node(z, float(parameter), dz / size, dp / size, z_scale, p_scale, rates,
-                    self.drive_and_omega(parameter)[1])
+                    self.omega(parameter))
 
     # ---- one curve ----
     def follow(self, z, parameter, direction, low, high, stop=None) -> Curve:
@@ -256,7 +262,7 @@ class CurveFollower:
             if not low <= new.parameter <= high or (stop is not None and stop(new)):
                 return curve
         raise CurveError(f'the curve did not reach its end within {self.max_steps} steps (it stands at '
-                         f'{self._place(curve.nodes[-1])}): raise max_steps')
+                         f'{self._place(curve.nodes[-1])}). {self._advice(step)}')
 
     def _step(self, node, step):
         """(node with its step set, next node, step to try next, whether another curve was crossed)."""
@@ -280,8 +286,7 @@ class CurveFollower:
                     return node, new, min(step * (1.6 if turn >= _EASY_TURN else 1.0), _LARGEST_STEP), crossing
             step *= 0.5
             if step < _SMALLEST_STEP:
-                raise CurveError(f'the curve could not be followed beyond {self._place(node)}: the steps shrink to '
-                                 'nothing there')
+                raise CurveError(f'the curve could not be followed beyond {self._place(node)}. {self._advice(step)}')
 
     def _turn(self, node, new) -> float:
         """Cosine of the angle between two tangents in the metric of the newer node."""
@@ -312,7 +317,7 @@ class CurveFollower:
         def slope(length):
             point = self._corrected(node, length)
             if point is None:
-                raise CurveError(f'the fold beyond {self._place(node)} could not be located')
+                raise CurveError(f'the fold beyond {self._place(node)} could not be located. {self._advice(0.0)}')
             found[length] = self.node(point[0], point[1], like=node)
             return found[length].tangent_p / node.p_scale
         length = brentq(slope, 0.0, node.step, xtol=1e-13, rtol=1e-12)
@@ -322,9 +327,27 @@ class CurveFollower:
         fold.fold, fold.step = (1 if node.tangent_p > 0.0 else -1), length
         return fold
 
+    def _advice(self, step) -> str:
+        """What helps a curve that ran out of steps, or of step length, by its last step."""
+        quality = self.omega(0.0) / (2.0 * self.loss_rate)
+        if step >= _USEFUL_STEP:
+            return ('It was still moving on: take a larger max_steps, or a smaller range of '
+                    + ('drive' if self.over_drive else 'frequency'))
+        if quality > _ROUNDED_QUALITY:
+            return (f'At Q = {quality:.2g} the rounding of the numbers is as large as the steps, and more steps do not help: '
+                    'a larger loss with the drive raised by (loss ratio)^1.5 gives the same picture in linewidths and in '
+                    'deflection / critical deflection')
+        narrower = ('a smaller largest drive, or follow_beyond 1, keeps clear of that place' if self.over_drive else
+                    "a sweep of the drive (sweep 'drive') at a few frequencies finds the same states another way, and a range "
+                    'that ends before that place keeps clear of it')
+        return f'The steps are tiny there, so more of them do not help: resonances or curves meet or nearly meet; {narrower}'
+
     def _place(self, node) -> str:
-        drive, omega = self.drive_and_omega(node.parameter)
-        return f'drive level {drive:.6g}, {omega / (2.0 * math.pi):.8g} Hz'
+        return self._level(node.parameter)
+
+    def _level(self, parameter) -> str:
+        drive = self.drive_and_detuning(parameter)[0]
+        return f'drive level {drive:.6g}, {self.omega(parameter) / (2.0 * math.pi):.12g} Hz'
 
     # ---- states at given parameters ----
     def crossings(self, curve, parameter) -> list:
@@ -355,7 +378,8 @@ class CurveFollower:
                 return node.parameter - parameter
             point = self._corrected(node, length)
             if point is None:
-                raise CurveError(f'the state at the parameter beyond {self._place(node)} could not be located')
+                raise CurveError(f"the state at {self._level(parameter)} could not be located from the curve's point at "
+                                 f'{self._place(node)}. {self._advice(0.0)}')
             return point[1] - parameter
         if offset(node.step) * offset(0.0) > 0.0:
             return None
@@ -417,7 +441,7 @@ class CurveFollower:
             else:
                 point = self._corrected(node, share * node.step)
                 if point is None:
-                    raise CurveError(f'a point beyond {self._place(node)} could not be computed')
+                    raise CurveError(f'a point beyond {self._place(node)} could not be computed. {self._advice(0.0)}')
                 state = point[0], min(max(point[1], low), high), nodes[index + 1].branch
             points.append((place, *state, 0))
         points.sort(key=lambda point: point[0])

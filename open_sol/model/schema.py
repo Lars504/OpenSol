@@ -376,6 +376,9 @@ class UnsetValue:
     # misused(vctx, physics_spec, physics_type, settings_values, [(material_spec, merged properties, poles)]) -> text or
     # '': a warning on values that are set but do not hold in this run (a library value measured at another wavelength)
     misused: Callable | None = None
+    # True: a damping that acts only on the vibration the study solves for; silent for a physics that
+    # StudySpec.solved_physics leaves out (its static background field does not read it)
+    solved_only: bool = False
 
 
 @dataclass(frozen=True)

@@ -2314,6 +2314,20 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         return StressSamples(tuple(values[name] for name in STRESS_COMPONENTS_2D), np.asarray(dofs.elements),
                              lambda index: points.reshape(-1, points.shape[-1])[index], int(self.domain.n_elements))
 
+    def element_stresses(self):
+        """Host (xx, yy, xy) stress [Pa] of the shown solution at the six P2 nodes of every mesh element, (n_elements, 6,
+        3), 0 off the solid, one element not averaged with the next; None on linear elements. Quadratic elements balance
+        it against every P2 test function: int sigma_ij d_j v = 0 at a dof without a load or support."""
+        if self.order != 2:
+            return None
+        dofs = self.system.dofs
+        points = dofs.dof_points()[dofs.element_dofs] if self.out_of_plane == GENERALIZED_PLANE_STRAIN else None
+        _, values = self._output_values(self.system.unknown, self._output_imaginary, local_dof_points(2),
+                                        self._output_thermal, points, self._output_prestress, self._output_omega)
+        stresses = np.zeros((self.domain.n_elements, 6, 3))
+        stresses[dofs.elements] = np.stack([values[name] for name in ('stress_xx', 'stress_yy', 'stress_xy')], axis=-1)
+        return stresses
+
     def _write_outputs(self, thermal=True, prestress=None, omega=None, imaginary=None, green_lagrange=False,
                        moduli=None, wavenumber=None):
         """Mark the outputs of system.unknown pending; each _OUTPUT_GROUPS group is computed on its first read

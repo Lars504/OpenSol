@@ -1,6 +1,6 @@
-"""Tension of the film inside the elements: a second-order polynomial per element, reconstructed from the one value per
-element that materials and couplings write, smooth inside a material and free to jump at its border. Host numpy, scipy
-inside functions."""
+"""Tension of the film inside the elements: a second-order polynomial per element, taken from the solid that supplies it or
+reconstructed from the one value per element that materials write, smooth inside a material and free to jump at its
+border. Host numpy, scipy inside functions."""
 # One constant tension per element is not in equilibrium when the tension varies: the film kinks at every element border and
 # its curvature is wrong by O(1) however fine the mesh is (w'' misses T' w' / T), and by more next to a relaxed free edge,
 # where T_nn -> 0. The frequencies converge all the same; the bending loss (D |w''|^2) does not. So per element
@@ -9,10 +9,17 @@ inside functions."""
 # same region (few neighbours: two rings). T_e is kept: what is shown and reported stays the written value. Neighbours
 # differ by O(h^3) at their common edge, so w'' converges with O(h). A field averaged at the nodes was worse: its element
 # means move (frequencies off by O(h^2)) and T_nn at a relaxed edge is off by O(h^2) of one sign.
+# The stress of a solid with quadratic elements on the same mesh is taken as it is instead (`balanced`): the polynomial through
+# its values at the element's own P2 nodes, with jumps of O(h^2) at the edges. It solves int sigma_cd d_d v dA = 0 for every P2
+# test function v, so a uniformly tilted film (w = x, y) is in equilibrium on the mesh to round-off and does not bend. The
+# reconstruction balances only to the order of the mesh, which fails where one element lies across a slanted free edge: there
+# Q was up to 200 x too low (bending_check.py measures it). On an element with a curved edge the stress is no
+# polynomial: what is left of the balance costs 2e-4 of the loss at 10 elements per cell, 1e-6 at 20.
 # At the sides of a Bloch cell the patches stay one-sided: with the neighbours across the seam the loss of relaxed cells
 # (cut through holes or not) changed by up to 2 % at a / 10, 1 % at a / 20 and 0.3 % at a / 40, without coming closer to that of the plate.
-# Coupled tension comes from the centroid of the curved element (the reference point 1/3, 1/3), material expressions from
-# that of the straight one: two sample points, two reconstructions, summed.
+# Without that stress (linear solid elements) a coupled tension is reconstructed too. It comes from the centroid of the
+# curved element (the reference point 1/3, 1/3), material expressions from that of the straight one: two sample points, two
+# reconstructions, summed.
 # Regions: one per material. A step of the tension inside one material shows as neighbours that disagree at their common
 # edge by STEP_GAP of their difference; edges of this kind that cut the region apart make it several. Those left over are
 # what the mesh does not resolve (a sharp corner of a relaxed film): `unresolved`.
@@ -132,6 +139,20 @@ def _fit(rows, others, elements, samples, values) -> tuple:
     return (fitted[:, :dimension] / size[:, None, None], fitted[:, dimension:] / size[:, None, None] ** 2)
 
 
+def _through_nodes(nodes, values, origins) -> tuple:
+    """(values (n, 3) at the origins, slopes (n, 2, 3), curvatures (n, 3, 3)) of the polynomials through the values (n,
+    6, 3) at the P2 nodes (n, 6, 2)."""
+    offsets = nodes - origins[:, None]
+    size = np.sqrt(np.einsum('mka,mka->m', offsets, offsets) / 6.0)
+    offsets = offsets / size[:, None, None]
+    basis = np.concatenate([np.ones((*offsets.shape[:2], 1)), offsets, _squares(offsets)], axis=-1)
+    fitted = np.empty_like(values)
+    for start in range(0, len(nodes), _CHUNK_PATCHES):
+        chunk = slice(start, start + _CHUNK_PATCHES)
+        fitted[chunk] = np.linalg.solve(basis[chunk], values[chunk])
+    return fitted[:, 0], fitted[:, 1:3] / size[:, None, None], fitted[:, 3:] / size[:, None, None] ** 2
+
+
 def _reconstructed(corners, regions, origins, parts) -> TensionField:
     count, dimension = origins.shape
     none = np.zeros(0, dtype=np.int64)
@@ -175,14 +196,8 @@ def _steps(field, pairs, middles) -> np.ndarray:
     return steps
 
 
-def tension_field(corners, regions, origins, parts, pairs, middles):
-    """TensionField of the parts [(sample points (n, d), values (n, 3) [N/m])] whose sum is the tension, or None when
-    every region holds one constant tension. corners (n, d + 1) node ids, regions int (n,) (-1: no film), origins (n, d)
-    element centres, pairs (k, 2) the elements on both sides of the inner edges (1D: nodes), middles (k, d) there."""
-    regions = np.asarray(regions, dtype=np.int64)
-    if all(_uniform(regions, values).all() for _, values in parts):
-        return None
-    pairs = np.asarray(pairs, dtype=np.int64)
+def _split_at_steps(corners, regions, origins, parts, pairs, middles) -> TensionField:
+    """The reconstruction of the parts in regions that end at the steps of the tension (module header)."""
     field = _reconstructed(corners, regions, origins, parts)
     steps = _steps(field, pairs, middles)
     stepped = field.stepped
@@ -203,3 +218,41 @@ def tension_field(corners, regions, origins, parts, pairs, middles):
             field = _reconstructed(corners, np.where(regions >= 0, pieces, -1), origins, parts)
             steps = _steps(field, pairs, middles)
     return replace(field, stepped=stepped, unresolved=np.unique(pairs[steps]))
+
+
+def _with_balanced(field, balanced, pairs, middles) -> TensionField:
+    """The field plus the polynomials through a stress in equilibrium at the P2 nodes: (nodes (n, 6, 2), values (n, 6, 3),
+    unit normals (k, 2) of the inner edges). Its steps are real (the traction goes on across them), but elements whose
+    tractions at their common edge differ by STEP_GAP of their difference do not resolve it."""
+    nodes, values, normals = balanced
+    film = np.flatnonzero(field.regions >= 0)
+    at_origins, slopes, curvatures = _through_nodes(nodes[film], values[film], field.origins[film])
+    parts = [np.array(part) for part in (field.values, field.slopes, field.curvatures)]
+    for part, added in zip(parts, (at_origins, slopes, curvatures)):
+        part[film] += added
+    field = replace(field, varying=field.regions >= 0, values=parts[0], slopes=parts[1], curvatures=parts[2])
+    rows = np.flatnonzero((field.regions[pairs] >= 0).all(axis=1) & (pairs[:, 1] >= 0))
+    first, second = pairs[rows].T
+    xx, yy, xy = (field.at(middles[rows][:, None], first) - field.at(middles[rows][:, None], second))[:, 0].T
+    x, y = normals[rows].T
+    gap = np.hypot(xx * x + xy * y, xy * x + yy * y)
+    difference = np.abs(field.values[first] - field.values[second]).max(axis=1)
+    rough = (difference > STEP_SIZE * np.abs(field.values[film]).max()) & (gap > STEP_GAP * difference)
+    return replace(field, unresolved=np.union1d(field.unresolved, pairs[rows[rough]]))
+
+
+def tension_field(corners, regions, origins, parts, pairs, middles, balanced=None):
+    """TensionField of the parts [(sample points (n, d), values (n, 3) [N/m])] whose sum is the tension, or None when
+    every region holds one constant tension. corners (n, d + 1) node ids, regions int (n,) (-1: no film), origins (n, d)
+    element centres, pairs (k, 2) the elements on both sides of the inner edges (1D: nodes), middles (k, d) there.
+    balanced: a further part, taken as it is (_with_balanced)."""
+    regions = np.asarray(regions, dtype=np.int64)
+    if balanced is not None:
+        values = balanced[1]
+        if _uniform(np.repeat(regions, values.shape[1]), values.reshape(-1, 3)).all():
+            parts, balanced = [*parts, (origins, values.mean(axis=1))], None
+    if balanced is None and all(_uniform(regions, values).all() for _, values in parts):
+        return None
+    pairs = np.asarray(pairs, dtype=np.int64)
+    field = _split_at_steps(corners, regions, origins, parts, pairs, middles)
+    return field if balanced is None else _with_balanced(field, balanced, pairs, middles)

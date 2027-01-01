@@ -1,5 +1,6 @@
 """Coupling type solid_mechanics -> membrane: solid_membrane_tension, the relaxed plane-stress film stress times its
-thickness (N_ij = h sigma_ij per element) overwriting the membrane's coupled tension slots;
+thickness (N_ij = h sigma_ij per element, from quadratic elements also at their nodes) overwriting the membrane's
+coupled tension;
 discovered and registered by definitions.register."""
 from ..core.backend import array_module_of
 from ..core.constants import DTYPE, FACES, TRIANGLE_MESH
@@ -41,6 +42,29 @@ class ScaledStress:
         return self.buffer
 
 
+class TensionGroup(CouplingGroup):
+    """The three slot terms and, from a solid on quadratic elements, its stress at the nodes of every element: that field
+    is in equilibrium on the film's own elements, what smooths the slots' one value per element is not quite (header of
+    physics.membrane.tension_field)."""
+
+    def __init__(self, terms, thickness, **options):
+        super().__init__(terms, **options)
+        self.thickness = thickness
+
+    def apply_now(self, physics_by_name):
+        super().apply_now(physics_by_name)
+        self._pass_points(physics_by_name)
+
+    def flush(self, physics_by_name):
+        super().flush(physics_by_name)
+        self._pass_points(physics_by_name)
+
+    def _pass_points(self, physics_by_name):
+        solid, membrane = (physics_by_name[name] for name in (self.terms[0].source, self.terms[0].target))
+        stresses = solid.element_stresses()
+        membrane.set_coupled_tension_points(None if stresses is None else self.thickness * stresses)
+
+
 def _film_thickness(coupling_thickness, solid_thickness):
     """The coupling's thickness param, else the solid's thickness setting (None when neither is set)."""
     return coupling_thickness if coupling_thickness is not None else solid_thickness
@@ -57,8 +81,8 @@ def _create_tension(ctx, coupling_spec, values, every):
     terms = [CouplingTerm(coupling_spec.source, stress, coupling_spec.target, slot,
                           ScaledStress(thickness, coupling_spec.name), every=1, name=f'{coupling_spec.name}.{slot}')
              for stress, slot in STRESS_TO_TENSION]
-    group = CouplingGroup(terms, every=every, name=coupling_spec.name,
-                          after_source_step=after_source_step(ctx, coupling_spec, every))
+    group = TensionGroup(terms, thickness, every=every, name=coupling_spec.name,
+                         after_source_step=after_source_step(ctx, coupling_spec, every))
     group.initial_transfer = True   # runner.start: a membrane that steps in time takes its tension before it starts
     return group
 
@@ -153,9 +177,11 @@ SOLID_MEMBRANE_TENSION = CouplingType(
                 '[N/m] (xx, yy, xy) per element into coupled_tension_xx / _yy / _xy (overwriting), which the membrane '
                 'adds to its material tension (leave that unset when the solid gives the whole prestress; validation '
                 'info otherwise). stress_ij = the total static solid stress (initial_stress + C (strain - thermal '
-                'strain)) at the element centroid. Between these values the membrane follows a smooth tension inside each '
-                'of its materials (a step of the stress along edges of the mesh, as where the solid material changes, '
-                'stays a step); void elements (no youngs_modulus) give 0: with areal_density 0 they are holes (free edges), '
+                'strain)) at the element centroid. Inside the elements the membrane takes the stress of a solid with '
+                'discretization quadratic (the default) as it is: the film is then in equilibrium on its own mesh, which the '
+                'bending loss needs. From a linear solid it has to smooth one value per element, and Q of a film with '
+                'free edges that run at an angle can come out far too low (the membrane then warns or refuses). Void '
+                'elements (no youngs_modulus) give 0: with areal_density 0 they are holes (free edges), '
                 'with areal_density > 0 mass without stiffness. The solid must be planar plane_stress on the '
                 "membrane's mesh (validation errors). eigenfrequency / frequency_response: set "
                 'StudySpec.solved_physics to the membrane only, so the solid runs first as a stationary background '

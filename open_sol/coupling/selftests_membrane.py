@@ -182,9 +182,8 @@ def _cell_parts():
 # The solid is periodic along x and y too (its static cell keeps zero mean strain), so both physics pair the same side
 # nodes: the forces across opposite faces are equal and opposite and cancel against every periodic membrane test
 # function, the discrete equilibrium that the homogenised c_eff rests on.
-# Residual errors: the (k p)^2 dispersion of the band (the k^2 extrapolation of the two k is in details) and the element
-# mean N (P0 coefficient) against the linear P2 element stress (quadratic in the small mismatch). Tolerances first
-# estimates.
+# Residual errors: the (k p)^2 dispersion of the band (the k^2 extrapolation of the two k is in details) and the P2 error
+# of both fields (the membrane takes the solid's stress at its nodes). Tolerances first estimates.
 _BAND_KP = (0.1, 0.2)            # |k| p
 _BAND_DIRECTIONS = {'x': (1.0, 0.0), 'diagonal': (math.sqrt(0.5), math.sqrt(0.5))}
 _BAND_MODES = 2

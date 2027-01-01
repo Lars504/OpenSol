@@ -64,7 +64,8 @@ from .definition_transient import (STRETCHING_FACTOR, STRETCHING_OPERATORS, TIME
                                    transient_time)
 from .beam_spot import BEAM_SPOT_COLUMNS, SPOT_RESOLUTION_ELEMENTS, BeamSpotCoupling, beam_spot_host_bytes
 from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE, PLATE_PENALTY
-from .bending_loss import LAYER_REFUSE, LAYER_WARN, LOW_TENSION_SHARE
+from .bending_check import judge_bytes
+from .bending_loss import LAYER_REFUSE, LAYER_WARN, LOW_TENSION_SHARE, SLACK_LOSS_REFUSE
 from .ports import HELD_PORT_ADVICE, HELD_PORT_CONSEQUENCE, PORT_UNIFORM_RTOL, port_result, unfolded_modes
 from .renderer import MEMBRANE_FIELD_INFOS, STATE_FIELD_NAMES, shown_label
 from .selftests import RECTANGLE_DESCRIPTION, RECTANGLE_LABEL, rectangle_modes_spec
@@ -355,12 +356,16 @@ _MATERIAL_PROPERTIES = (
                        'T_nn is 0 and the film rule loses its base. Q of cells with round, oval and unevenly '
                        'stressed holes (50 nm, 1 GPa, cell 100 um) was 3 to 5 % below that of the plate, 10 % for '
                        'thin ligaments, far more where a straight edge leaves the film nearly slack: above '
-                       f'{100.0 * LOW_TENSION_SHARE:.0f} % of the loss in such film a warning names the place. '
+                       f'{100.0 * LOW_TENSION_SHARE:.0f} % of the loss in such film a warning names the place; a resonance that '
+                       f'loses more than {100.0 * SLACK_LOSS_REFUSE:.0f} % where the film is slack, compressed or held by its '
+                       'bending more than by its tension is an error (use the plate). '
                        'Elements far smaller than sqrt(D / T) make Q of a film too high (warning). '
                        'bending_stiffness: a plate, D (1 + j (eta + eta_b)) from the solved field; its mesh must '
                        'resolve the clamped edges: first elements higher than '
                        f'{LAYER_WARN:g} sqrt(D / T_nn) give a warning, higher than {LAYER_REFUSE:g} an error. In '
-                       'every study but time_dependent (hysteretic loss: refused). Left out: loss in a PML ring and '
+                       'every study but time_dependent (hysteretic loss: refused). Every solution is checked for curvature that is '
+                       'not resolved (warning with the element size needed) or that a uniform tilt already causes, as a '
+                       'tension that is not in equilibrium on the mesh does (warning; an error when it dominates). Left out: loss in a PML ring and '
                        'outside a film port, the kink under a point force (1D: under every inner force), and the loss of the '
                        'stretching itself at large amplitude (nonlinear_vibration: the resting tension sets the edge layer).',
                        'Loss factor of the material itself. It acts only where the film bends, so the quality factor of '
@@ -1863,8 +1868,12 @@ def _memory_estimate(settings_values, mesh, context):
             host_items.append(('port resonance refinement: host SuperLU of T(omega) and its CSR (complex128)',
                                superlu_host_bytes(fill, dofs, entries) + COMPLEX128_CSR_ENTRY_BYTES * entries))
             names['ports'].append(host_items[-1][0])
+    if triangles and context.material_sets(BENDING_LOSS_ARRAY) and study in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY):
+        checked = judge_bytes(dofs, entries, elements)   # eigenfrequency: after the solve, its factor released
+        host_items.append(('check of the bending loss (curvatures, K, M, vectors), beyond the factor before it',
+                           phase_before_items(checked, host_factor) if study == EIGENFREQUENCY_STUDY else checked))
     if study == NONLINEAR_VIBRATION_STUDY:
-        host_items.extend(steady_state_memory(context, dofs))
+        host_items.extend(steady_state_memory(context, dofs, entries))
     stretches = (study in (EIGENFREQUENCY_STUDY, NONLINEAR_VIBRATION_STUDY)
                  and context.material_sets(SHEET_MODULUS_ARRAY))
     if stretches:   # duffing_rows: after the solve (its shift factor released), kept operators, one in-plane factor
@@ -2951,7 +2960,7 @@ _UNSET_VALUES = (UnsetValue(
     instead=('rayleigh_alpha', 'rayleigh_beta', 'bending_loss_factor'),
     level=lambda vctx, physics_spec, settings_values: '' if vctx.study_type == TIME_DEPENDENT_STUDY else 'warning',
     concerns=lambda vctx, material, properties, poles: evaluates_to(
-        properties.get('areal_density'), vctx.parameters, lambda value: value > 0.0)),)
+        properties.get('areal_density'), vctx.parameters, lambda value: value > 0.0), solved_only=True),)
 
 MEMBRANE = PhysicsType(
     name=MEMBRANE_TYPE_NAME,
