@@ -1,0 +1,77 @@
+{
+  "title": "Photonic crystal band diagram of dielectric rods (E_z, FDFD)",
+  "description": "Which frequencies a square lattice of dielectric rods carries: the lowest bands along the edge of the irreducible Brillouin zone, and the band gap between the first two.\n\n### Model\n- One unit cell, periodic on all four faces with a phase step from cell to cell (Bloch wave vector): a rod of permittivity 8.9 and radius 0.2 a in air, E_z along the rod.\n- Eigenfrequency study (`em_fdfd_ez`). Its feature `bands` walks the path Gamma - X - M - Gamma; only a few of the wave vectors get a full solve, the others are a small projected problem whose residual is checked.\n- The target wavelength is long, so the table lists the lowest bands.\n\n### Curves & tables tab\n`band_curves`: frequency over the length of the path. Nothing propagates between the top of band 1 (at M) and the bottom of band 2 (at X). `bands` holds the same as a table.\n\n### Derived values tab\n- `gap_bottom`, `gap_top`: edges of the gap as a / lambda, and `gap_to_midgap`, their distance over their mean.\n- `n_long_wave`: index of band 1 at the first wave vector after Gamma, k = 0.05 (2 pi / a). Reference: for waves much longer than the cell, E_z sees the mean permittivity, n = sqrt(1 + (eps_rod - 1) pi r^2 / a^2); the distance to this limit falls as k^2.\n- The gap has no closed form. The reference of `gap_to_midgap` is another method: plane waves (`open_sol.plane_wave.PhotonicCrystal`, 64 x 64 cells) give a gap of 31.4 % from 0.3225 to 0.4426 for the default rods.\n- The crystal is the one of chapter 5 of Joannopoulos et al., Photonic Crystals (2nd edition, 2008).\n\n### Field tab\n`em.ez_abs` of the two lowest bands at X (setting `bloch_kx`): band 1 sits in the rods, band 2 has its node there and sits in the air, which is what opens the gap.\n\n### Notes\n- A defect in this lattice traps light in the gap: example `photonic_crystal_rod_cavity_fdfd`.\n- About 2 s. A parameter sweep of `r_over_a` or `eps_rod` draws the gap edges over it.",
+  "version": 2,
+  "parameters": [
+    {"name": "a", "expression": "500*nm",
+     "description": "lattice constant, the distance from rod to rod [m]; every a / lambda is independent of it"},
+    {"name": "r_over_a", "expression": 0.2, "description": "rod radius over the lattice constant"},
+    {"name": "eps_rod", "expression": 8.9, "description": "relative permittivity of the rods (alumina at microwaves)"},
+    {"name": "cells_per_a", "expression": 32, "description": "mesh cells per lattice constant"},
+    {"name": "a_over_lambda_mid", "expression": 0.38,
+     "description": "a / lambda inside the gap: tells band 1 from band 2 in the derived values"},
+    {"name": "eps_mean", "expression": "1 + (eps_rod - 1)*pi*r_over_a**2",
+     "description": "mean relative permittivity of the cell (1.99)"}
+  ],
+  "domain": {"size_x": "a", "size_y": "a", "size_z": null, "coordinates": "cartesian", "radius_min": 0.0,
+    "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [{"name": "rod", "kind": "circle", "params": {"cx": "a/2", "cy": "a/2", "r": "r_over_a*a"}}],
+  "selections": [],
+  "materials": [
+    {"name": "rod", "library": null, "properties": {"eps_r": "eps_rod", "sigma_e": 0.0}, "dispersion": null,
+     "selection": ["rod"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_ez",
+      "settings": {"bc_x_lo": "periodic", "bc_x_hi": "periodic", "bc_y_lo": "periodic", "bc_y_hi": "periodic",
+        "bloch_kx": "pi/a", "wavelength": "10*a"},
+      "features": [
+        {"name": "resonances", "type": "resonance_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "bands", "type": "bloch_bands", "selection": [],
+         "params": {"path": [[0, 0], [0.5, 0], [0.5, 0.5], [0, 0]], "points_per_segment": 10, "n_bands": 5},
+         "enabled": true},
+        {"name": "band_curves", "type": "bloch_band_curves", "selection": [], "params": {"bands": "bands"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "mesh", "kind": "tensor", "mode": "uniform", "dx": "a/cells_per_a", "max_ratio": null,
+     "wavelength_min": null, "points_per_wavelength": null, "refinements": [], "outer_dx": null, "outer_ratio": null,
+     "axes": [], "h_min": null, "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0,
+     "geometry_order": 1, "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": true, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 2}, "stored_fields": ["em.ez_abs"], "sweep": null,
+    "stored_cuts": [], "adaptation": null, "estimation": null, "solved_physics": [], "parameter_study": null},
+  "derived_values": [
+    {"name": "gap_bottom", "expression": "a*frequency/c_const", "selection": [], "operation": "at_max",
+     "source": "em.bands", "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "where(a*frequency/c_const < a_over_lambda_mid, frequency, -1)",
+     "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "gap_top", "expression": "a*frequency/c_const", "selection": [], "operation": "at_min",
+     "source": "em.bands", "at": null, "reference": null, "tolerance": null, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "where(a*frequency/c_const > a_over_lambda_mid, frequency, 1e30)",
+     "over_time": "", "exceeded_size": null, "exceeded_fraction": null},
+    {"name": "gap_to_midgap", "expression": "2*(gap_top - gap_bottom)/(gap_top + gap_bottom)", "selection": [],
+     "operation": "expression", "source": null, "at": null, "reference": 0.3138, "tolerance": 0.01, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null},
+    {"name": "n_long_wave", "expression": "path_length*c_const/(2*pi*frequency)", "selection": [],
+     "operation": "at_min", "source": "em.bands", "at": null, "reference": "sqrt(eps_mean)", "tolerance": 0.005,
+     "window": [], "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "where(point == 1, band, 1e30)",
+     "over_time": "", "exceeded_size": null, "exceeded_fraction": null}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}
