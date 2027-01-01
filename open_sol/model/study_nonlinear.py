@@ -48,11 +48,21 @@ def _run_nonlinear_frequency_domain(session, values, emit, control, service):
                                                    stage.stages.stage_emit(_FEEDBACK_STAGE), control, service,
                                                    stage.live)
     if status == 'completed':
+        tell_depletion({name: runner.physics[name] for name in solved}, emit)
         n_snapshots = _channel_snapshots(session, solved, stage.recorder, stage.live)
     stage.live.update(final=True)
     return {'status': status, 'ticks': n_snapshots, 'tick_unit': 'channel', 't_end': runner.t,
             'fixed_point': stage.fixed_point,
             'n_channels': n_snapshots, 'nonlinear_solve': records, 'feedback': feedback_record}
+
+
+def tell_depletion(solvers, emit) -> None:
+    """A warning per physics whose last undepleted solve leaves out a depletion that is not small (solvers with
+    depletion_warning: nlfd)."""
+    for name, solver in solvers.items():
+        text = solver.depletion_warning() if hasattr(solver, 'depletion_warning') else ''
+        if text:
+            emit(LogEvent('warning', f'{name}: {text}'))
 
 
 def _channel_text(channel):

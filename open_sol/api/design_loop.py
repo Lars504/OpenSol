@@ -59,6 +59,7 @@ class DesignLoop:
             self._parts = [slice(int(stop - size), int(stop)) for size, stop in zip(sizes, stops)]
             self._nominal = self._input_omega()   # solves at other wavelengths move it
             self._peak, self._solved = None, False
+            self._depletion_told = False
         except BaseException:
             self.close()
             raise
@@ -154,6 +155,9 @@ class DesignLoop:
                 if omega != self._input_omega():
                     self._solver.set_input_omega(omega)
                 self._solver.solve_design()
+        if self._nonlinear and not self._depletion_told and (problem := self._solver.depletion_warning()):
+            self._depletion_told = True
+            warnings.warn(f'DesignLoop.solve: {problem} (not said again in this loop)', RuntimeWarning, stacklevel=2)
         self._solved = True
         return self.wavelength
 

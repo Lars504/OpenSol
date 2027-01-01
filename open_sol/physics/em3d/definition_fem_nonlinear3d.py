@@ -11,10 +11,12 @@ import numpy as np
 
 from ...core.constants import C0, FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, MemoryEstimate
+from ...core.wavelengths import wavelength_label
 from ...model.schema import FREQUENCY_DOMAIN_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
 from ..em.definition_common import object_result
 from ..em.library_nonlinear import (MATERIAL_CHOICE, check_library_data, validated_library_values, with_library_chi2,
                                     with_library_chi3)
+from ..nlfd.depletion import depletion_text
 from ..nlfd.iteration import GMRES_RESTART, ITERATION_METHODS, NEWTON_BUFFERS
 from ..nlfd.media_params import (CHI3_RATIOS, CLASS_CHOICES, CLASS_FROM_MATERIAL_HELP, CLASS_LABELS, ORIENTED,
                                  STRENGTH_FROM_MATERIAL_HELP, STRENGTH_LABELS, TENSOR_CHOICES, TENSOR_GENERAL_HELP,
@@ -150,7 +152,9 @@ _GENERATION_DESCRIPTION = (
     'excitation; with beam_envelope the envelope wave vector n k, so the mesh must resolve the coherence length pi / '
     "|n beta(omega) - beta(n omega)|). Result 'xy' versus pump wavelength (ascending): generated_power [W] = 1/2 Re "
     'int E(n omega) . J* dV delivered by the polarisation current J = j n omega P, port_power_<port>_<mode> [W] = '
-    '|b|^2 leaving each port mode (0 for evanescent modes), harmonic_wavelength [m]; with lossless volumes and walls '
+    '|b|^2 leaving each port mode (0 for evanescent modes), harmonic_wavelength [m], pump_power [W] of the pump '
+    'column (1 W of a port, the work of the sources else; a warning when generated_power is more than a few percent of '
+    'it, which the undepleted pump does not feel); with lossless volumes and walls '
     'generated_power = the sum of the port powers. Pump amplitude: a port excitation carries 1 W incident (so SHG '
     'scales as P_pump^2, THG as P_pump^3 from there). Each pump wavelength costs one more assembly and factorisation.')
 
@@ -337,9 +341,19 @@ def harmonic_generation_result(generation, solver) -> dict:
             units[name] = 'W'
     series['harmonic_wavelength'] = np.array([record['wavelength'] for record in records])
     units['harmonic_wavelength'] = 'm'
+    pump = series['pump_power'] = np.array([record['pump_power'] for record in records])
+    units['pump_power'] = 'W'
     wavelength = 2.0 * math.pi * C0 / np.array(omegas)
-    return {'kind': 'xy', 'x': wavelength, 'x_label': 'Pump wavelength', 'x_unit': 'm', 'y_label': 'Generated power',
-            'series': series, 'series_units': units, 'frequency': C0 / wavelength, 'wavelength': wavelength.copy()}
+    result = {'kind': 'xy', 'x': wavelength, 'x_label': 'Pump wavelength', 'x_unit': 'm', 'y_label': 'Generated power',
+              'series': series, 'series_units': units, 'frequency': C0 / wavelength, 'wavelength': wavelength.copy()}
+    share = np.divide(series['generated_power'], pump, out=np.zeros(pump.size), where=pump > 0.0)   # False for NaN
+    worst = int(np.argmax(share))   # lossless chi: the pump would lose what the harmonic gains
+    text = depletion_text(share[worst], series['generated_power'][worst], pump[worst], 'W',
+                          f"the pump column {records[worst]['pump_column']}", setting='harmonic_generation',
+                          cure='nonlinear_mixing (same media)')
+    if text:
+        result['warnings'] = [f'{wavelength_label(wavelength[worst])}: {text}']
+    return result
 
 
 def nonlinear_mixing_result(mixing, solver) -> dict:
