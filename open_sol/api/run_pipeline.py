@@ -141,7 +141,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     collector = _Collector(progress, wall_start)
     live_warning = _live_results_warning()
     if live_warning is not None:
-        collector.add_line('warning', live_warning)
+        collector.add_line('warning', live_warning)   # shown by warnings.warn
         warnings.warn(live_warning, RuntimeWarning, stacklevel=2)
     source = None   # Origin of the run in the run history
     spec_issues, setup_failure = [], None   # setup_failure: message of a run that cannot start
@@ -172,7 +172,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     if out_dir is not None:   # stays when the system kills the run: 'show' then tells how far it came
         collector.status_file = RunStatus(out_dir, None if input_spec is None else input_spec.title,
                                           _model_file(spec), max_wall_time,
-                                          lambda text: collector.add_line('warning', text))
+                                          collector.warn)
     budget_error = _log_device(collector, solver_backend(input_spec) if input_spec is not None
                                else default_backend_name())
     if budget_error is not None and setup_failure is None:   # never run without a pool limit
@@ -375,6 +375,14 @@ class _Collector:
             self.final_event = event
             self.add_line('error', f'study failed: {event.message}')
             self.add_traceback(event.traceback)
+        self._show(event)
+
+    def warn(self, message):
+        """A warning that the run adds itself, outside the study's events: into the log and to progress."""
+        self.add_line('warning', message)
+        self._show(LogEvent('warning', message))
+
+    def _show(self, event):
         if self.progress is not None and not isinstance(event, (LiveFrame, LiveResults)):
             try:
                 self.progress(event)
@@ -461,7 +469,7 @@ def _execute_study(input_spec, collector, recorder, tracker, max_wall_time, wall
     session = run_study(run_spec, collector.emit, control, build=recorder,
                         service=None if max_wall_time is None else stop_after_max_wall_time, on_session=tracker)
     if timed_out:
-        collector.add_line('warning', _timeout_text(max_wall_time))
+        collector.warn(_timeout_text(max_wall_time))
     return session, timed_out
 
 
@@ -585,7 +593,7 @@ def _after_interrupt(collector, tracker, results, out_dir, written_files):
         results.session = None
         _LIVE_RESULTS.discard(results)
     release_session(None, session, emit=collector.emit)
-    collector.add_line('warning', 'interrupted by the user')
+    collector.add_line('warning', 'interrupted by the user')   # the caller gets the KeyboardInterrupt
     if out_dir is not None:
         figure_files = [] if results is None else results._data.figure_files
         _write_fallback_report(out_dir, 'cancelled', 'interrupted by the user', collector.errors, '',
@@ -609,7 +617,7 @@ def _log_device(collector, backend='gpu'):
     try:
         info = gpu_memory.budget_device_info()   # set_budget's memory numbers: one driver memory query per run
     except Exception as exc:   # informational line; the build reports a real GPU problem itself
-        collector.add_line('warning', f'GPU query failed: {_error_text(exc)}')
+        collector.warn(f'GPU query failed: {_error_text(exc)}')
         return None
     collector.add_line('info', f'GPU {info.name}: {gpu_memory.format_bytes(info.total_bytes)} total, '
                                f'{gpu_memory.format_bytes(info.free_bytes)} free; memory budget '
@@ -767,7 +775,7 @@ def _run_summary(results, outcome, collector, stack_dft):
         known = {text.rstrip() for text in collector.warnings}
         for text in [] if session.warning_log is None else session.warning_log.warnings:
             if text.rstrip() not in known:
-                collector.add_line('warning', text)
+                collector.warn(text)
     conservation = _conservation(results, outcome, collector)   # may turn the status 'failed': before the dict
     shortage = _memory_shortage(outcome)
     summary = {
@@ -831,7 +839,7 @@ def _run_summary(results, outcome, collector, stack_dft):
             summary[key] = json_safe(study[key])
     missed = missed_tolerance_warning(spec, {**summary, 'status': study.get('status')})
     if missed is not None and missed not in collector.warnings:   # the log of a GUI run has it
-        collector.add_line('warning', missed)
+        collector.warn(missed)
         summary['warnings'] = list(collector.warnings)
     summary['files'] = None   # set by results_io.save_results
     return summary
@@ -877,7 +885,7 @@ def _conservation(results, outcome, collector):
         return {'status': 'error', 'error': text, 'checks': [], 'skipped': []}
     warning_texts, failure_texts, error_texts = conservation_messages(record)
     for text in warning_texts:
-        collector.add_line('warning', text)
+        collector.warn(text)
     for text in (*failure_texts, *error_texts):
         collector.add_line('error', text)
     if failure_texts and outcome.status in ('completed', 'partial'):
@@ -926,7 +934,7 @@ def _digest_failure(collector, what, exc):
     if gpu_memory.is_out_of_memory(exc):
         raise exc
     text = _error_text(exc)
-    collector.add_line('warning', f'summary: {what} not digested ({text})')
+    collector.warn(f'summary: {what} not digested ({text})')
     return text
 
 
@@ -1065,16 +1073,16 @@ def _render_figures(results, collector):
     failures are logged, not raised."""
     data = results._data
     if results.out_dir is None:
-        collector.add_line('warning', 'figures=True needs out_dir; no figures were written')
+        collector.warn('figures=True needs out_dir; no figures were written')
     else:
         for text in beside_texts(results):
-            collector.add_line('warning', text)
+            collector.warn(text)
         for key, render in results._figure_jobs():
             relative = f'figures/{key}.png'
             try:
                 render(results.out_dir / relative)
             except Exception as exc:   # a figure must not cost the report
-                collector.add_line('warning', f'{relative} not written: {_error_text(exc)}')
+                collector.warn(f'{relative} not written: {_error_text(exc)}')
             else:
                 data.figure_files.append(relative)
     data.summary['warnings'] = list(collector.warnings)
@@ -1086,20 +1094,23 @@ def _write_web_page(results, collector, html):
     all is logged, and a failure is, not raised."""
     data = results._data
     if html is True and results.out_dir is None:
-        collector.add_line('warning', 'web page not written: html=True needs out_dir (or give a path)')
+        collector.warn('web page not written: html=True needs out_dir (or give a path)')
     else:
         try:
             path = Path(results.out_dir) / results.page_file_name() if html is True else Path(html)
             path.parent.mkdir(parents=True, exist_ok=True)      # the run directory is made by the save after this
             written, told = write_results_page(results, path)
         except Exception as exc:   # a page must not cost the report
-            collector.add_line('warning', f'web page not written: {_error_text(exc)}')
+            collector.warn(f'web page not written: {_error_text(exc)}')
         else:
             written = Path(written)
             inside = results.out_dir is not None and written.parent.resolve() == Path(results.out_dir).resolve()
             data.page_files.append(written.name if inside else str(written.resolve()))
             for level, text in told:
-                collector.add_line(level, f'web page: {text}')
+                if level == 'warning':
+                    collector.warn(f'web page: {text}')
+                else:
+                    collector.add_line(level, f'web page: {text}')
             collector.add_line('info', f'web page: {written}')
     data.summary['warnings'] = list(collector.warnings)
 
