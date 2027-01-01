@@ -28,6 +28,7 @@ from ..core.circuit_netlist import SWITCH_ON_LEVEL, line_step_text
 from ..core.circuit_sources import SwitchControl
 from ..core.model_check import ModelCheck, reported_elsewhere
 from ..core.sub_steps import MAX_TIME_TOLERANCE
+from ..model.braced_text import with_numbers
 from ..model.schema import (PERIODIC_STEADY_STATE_STUDY, FeatureType, Issue, Param, feature_path,
                             model_check_level)
 from ..model.switches import model_switches, switches_of
@@ -80,11 +81,16 @@ _NETLIST_HELP = (
     'Q<name> collector base emitter model (Gummel-Poon lite); J<name> drain gate source model (JFET, level 1; VTO < 0 '
     'is a depletion device for NJF and PJF alike). Cards: .model <name> <type>(NAME=value ...) with type: '
     'parameters=defaults (SI units; omitted ones keep the default) {models}; .param NAME=value ... (a value position '
-    'takes a number, a parameter name or {name}; no expressions); .subckt <name> pin ... [PARAMS:] [NAME=default '
-    '...] ... .ends [<name>], used as X<inst> node ... <name> [NAME=value ...] (elements become X<inst>.<element>, '
+    'takes a number, one of these names or {name}; no expressions of them); .subckt <name> pin ... [PARAMS:] '
+    '[NAME=default ...] ... .ends [<name>], used as X<inst> node ... <name> [NAME=value ...] (elements become '
+    'X<inst>.<element>, '
     'internal nodes X<inst>.<node>; .param / .model only at the top level); .end (only comments after it); other '
-    'cards are errors. Ideal edges (PULSE / PWM tr or tf = 0) are left-continuous jumps: at the jump time the old '
-    'level holds, the new one right after. Transient stepping: the steps land on every source corner (PWL points, '
+    'cards are errors. Parameters of the model: wherever a number stands, also an expression in braces, e.g. R1 a b '
+    '{R_load} or V1 a 0 PULSE(0 {V_high} 0 {t_rise} {t_rise} {duty/f_s} {1/f_s}), with the units of expressions '
+    'inside ({5*um}, {2*ms}; there m is no suffix); they can be swept, and {name} of a .param or .subckt parameter of '
+    'the netlist itself comes first. Ideal edges (PULSE / PWM tr or tf = 0) are left-continuous jumps: at the jump '
+    'time the old level holds, the new one right after. Transient stepping: the steps land on every source corner '
+    '(PWL points, '
     'PULSE / PWM edge starts and ends) and switching time and restart by backward Euler after it; a time-controlled '
     'switch flips exactly at its waveform crossings; a voltage-controlled switch flips where its control crosses '
     'VT + VH (on) or VT - VH (off), the step retaken to end there (linear interpolation of the control); a control '
@@ -230,24 +236,31 @@ def circuit_port_count(physics_spec, device_feature_types=('coil',)) -> int:
                and feature.params.get('drive') == 'circuit')
 
 
-def _enabled_netlist(physics_spec):
+def netlist_text(params, parameters) -> str:
+    """The netlist of raw external_circuit params with the expressions in its braces replaced by numbers (the default
+    one without an entry): what every reader of raw params parses; ValueError when one does not evaluate."""
+    return with_numbers(params.get('netlist', _DEFAULT_NETLIST), 'netlist', parameters)
+
+
+def _enabled_netlist(physics_spec, parameters):
     """Parsed netlist of the enabled external_circuit, None without one; ValueError when it does not parse."""
     circuits = [feature for feature in physics_spec.features
                 if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE]
     if not circuits:
         return None
     params = circuits[0].params if isinstance(circuits[0].params, dict) else {}
-    return parse_netlist(params.get('netlist', _DEFAULT_NETLIST), f"external_circuit '{circuits[0].name}'",
+    return parse_netlist(netlist_text(params, parameters), f"external_circuit '{circuits[0].name}'",
                          reported_elsewhere())
 
 
-def circuit_breakpoint_count(physics_spec, duration):
+def circuit_breakpoint_count(physics_spec, duration, parameters):
     """Distinct corner times in (0, duration] of the enabled external_circuit's sources and time-controlled switches
-    (core.circuit_sources.SourceSpec.breakpoints of the parsed netlist); 0 without an external circuit; None when the
-    netlist does not parse (validation reports it) or a waveform spans more periods than breakpoints() takes."""
+    (core.circuit_sources.SourceSpec.breakpoints of the netlist parsed at the model's parameters); 0 without an external
+    circuit; None when the netlist does not parse (validation reports it) or a waveform spans more periods than
+    breakpoints() takes."""
     import numpy as np
     try:
-        netlist = _enabled_netlist(physics_spec)
+        netlist = _enabled_netlist(physics_spec, parameters)
         if netlist is None:
             return 0
         corners = [element.source.breakpoints(0.0, float(duration)) for element in netlist.elements
@@ -257,12 +270,13 @@ def circuit_breakpoint_count(physics_spec, duration):
     return int(np.unique(np.concatenate(corners)).size) if corners else 0
 
 
-def circuit_substep_item(estimate, physics_spec, settings_values, duration, step_duration):
+def circuit_substep_item(estimate, physics_spec, settings_values, duration, step_duration, parameters):
     """(TimeItem 'external circuit sub-steps' or None, not-estimated labels) of a transient physics' run-time
     estimate (per-step items at dt_limit = time_step) with an enabled external_circuit (duration, step_duration:
-    TimeContext counts, for its corners and its steps): the steps beyond step_duration / time_step,
-    SUBSTEPS_PER_BREAKPOINT per source / switch corner (circuit_breakpoint_count) plus n step_duration / time_step with
-    the time_step divided by n for transmission lines (line_sub_steps), times ADAPTIVE_STEP_FACTOR_GUESS with
+    TimeContext counts, for its corners and its steps; parameters: {name: value} of the model, for the netlist): the
+    steps beyond step_duration / time_step, SUBSTEPS_PER_BREAKPOINT per source / switch corner
+    (circuit_breakpoint_count) plus n step_duration / time_step with the time_step divided by n for transmission
+    lines (line_sub_steps), times ADAPTIVE_STEP_FACTOR_GUESS with
     adaptive_time_step, each priced as one step of the estimate (core.time_estimate.per_step_ops); the switching
     events of D / S / M / Q / J, the landings on the arrivals of a line's echoes, retakes and the refactorisations per
     new c0 / dt (a linear model's factor is per run) stay not estimated. (None, ()) without an external circuit; the
@@ -273,11 +287,11 @@ def circuit_substep_item(estimate, physics_spec, settings_values, duration, step
         return None, ()
     events = ('external circuit switching events, line echoes and retakes (D / S / M / Q / J state changes), '
               'refactorisations per new c0 / dt of its sub-steps')
-    corners = None if duration is None else circuit_breakpoint_count(physics_spec, duration)
+    corners = None if duration is None else circuit_breakpoint_count(physics_spec, duration, parameters)
     if corners is None:
         return None, ('external circuit sub-steps (breakpoints, switching events, retakes, adaptive steps)',)
     steps = SUBSTEPS_PER_BREAKPOINT * corners
-    factor = line_sub_steps(_enabled_netlist(physics_spec), settings_values) * (
+    factor = line_sub_steps(_enabled_netlist(physics_spec, parameters), settings_values) * (
         ADAPTIVE_STEP_FACTOR_GUESS if settings_values.get(ADAPTIVE_TIME_STEP_SETTING) else 1.0)
     steps += (factor - 1.0) * float(step_duration) / float(settings_values['time_step'])
     if steps <= 0.0:
@@ -321,7 +335,7 @@ def _validate_circuit_probe(vctx, physics_spec, feature_spec, values):
         return [Issue('error', path, 'a circuit_probe needs an enabled external_circuit feature in this physics')]
     params = circuits[0].params if isinstance(circuits[0].params, dict) else {}
     try:
-        netlist = parse_netlist(params.get('netlist', _DEFAULT_NETLIST), f"external_circuit '{circuits[0].name}'",
+        netlist = parse_netlist(netlist_text(params, vctx.parameters), f"external_circuit '{circuits[0].name}'",
                                 reported_elsewhere())
     except ValueError:
         return []
@@ -399,9 +413,10 @@ def external_circuit_feature(device_feature_types, grids, *, analyses, port_form
                     .replace('{models}', _model_text()))   # not str.format: the help shows the literal {name}
     return FeatureType(
         EXTERNAL_CIRCUIT_FEATURE, 'External circuit', 'source', None, result_kind='table',
-        params=(Param('netlist', 'str', _DEFAULT_NETLIST, label='Netlist', help=netlist_help,
+        params=(Param('netlist', 'str', _DEFAULT_NETLIST, label='Netlist', parameter_text='netlist', help=netlist_help,
                       tip=f'SPICE-style circuit text; an X line connects a {devices} with drive "External circuit". '
-                          'Diodes, switches and transistors need a .model card.'),),
+                          'Diodes, switches and transistors need a .model card. Parameters of the model go in '
+                          'braces: R1 a b {R_load}.'),),
         summary=f'Connects {devices} features to a circuit of resistors, inductors, capacitors, sources, diodes, '
                 'switches, transistors and transmission lines.',
         description=('A SPICE-like circuit solved together with the field (charge / flux-form modified nodal '

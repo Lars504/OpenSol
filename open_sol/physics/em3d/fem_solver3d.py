@@ -53,6 +53,7 @@ from .fem_absorption3d import element_losses, power_balance_record
 from .fem_adjoint3d import OBJECTIVE_UNITS_3D, adjoint_gradient, is_objective_3d, solve_design
 from .fem_driven3d import SOURCES_COLUMN, PointDipole3D, VolumeCurrent3D
 from .fem_driven_terms3d import DrivenMonitor3D
+from .fem_far_field3d import port_incident_power
 from .fem_nonlinear3d import (HarmonicGeneration3D, NonlinearMedium3D, NonlinearPolarizationSource3D,
                               boundary_config_issue, harmonic_wavelength)
 from .fem_indicator3d import nedelec_error_indicator
@@ -553,8 +554,9 @@ class FEMResonancePhysics3D(MultiShiftResonances, WavelengthRerun, StaticEM3DCon
 
     def _solve_generation(self, generation, solve) -> tuple:
         """(record, DrivenSolve3D) of one harmonic_generation after the pump solve (module header): generated_power
-        [W] (delivered by the polarisation), port_powers {term label: (n_exc,) |b|^2 [W] (evanescent port modes 0)},
-        the harmonic wavelength [m] and the wave vector of its envelope (None: full field)."""
+        [W] (delivered by the polarisation), pump_power [W] (1 W of a port column, the work of the sources of the
+        sources column; NaN for an evanescent port mode), port_powers {term label: (n_exc,) |b|^2 [W] (evanescent port
+        modes 0)}, the harmonic wavelength [m] and the wave vector of its envelope (None: full field)."""
         if generation.pump is None:
             column = 0
         elif generation.pump in solve.labels:
@@ -580,7 +582,10 @@ class FEMResonancePhysics3D(MultiShiftResonances, WavelengthRerun, StaticEM3DCon
             if propagating is not None:   # wave ports: an evanescent mode's b carries no power
                 powers = powers * (np.asarray(propagating, dtype=np.float64) > 0.0)
             port_powers[label] = powers
-        record = {'harmonic': generation.harmonic, 'pump_column': solve.labels[column],
+        label = solve.labels[column]
+        pump_power = (float(sum(solve.source_powers.values())) if label == SOURCES_COLUMN
+                      else port_incident_power(self.fem, label, solve.omega))
+        record = {'harmonic': generation.harmonic, 'pump_column': label, 'pump_power': pump_power,
                   'generated_power': float(generated.source_powers[generation.label]), 'port_powers': port_powers,
                   'wavelength': harmonic_wavelength(solve.omega, generation.harmonic),
                   'wave_vector': generated.info.get('wave_vector'), 'term_results': dict(generated.term_results)}

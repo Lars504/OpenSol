@@ -31,8 +31,9 @@ BUILTIN_CONSTANTS = {
     'h_const': float(PLANCK), 'hbar_const': float(HBAR), 'e_const': float(ELEMENTARY_CHARGE),
     'kB_const': float(K_B), 'NA_const': float(N_A),
     'nm': 1e-9, 'um': 1e-6, 'mm': 1e-3, 'cm': 1e-2,
-    'fs': 1e-15, 'ps': 1e-12, 'ns': 1e-9, 'us': 1e-6, 'ms': 1e-3,
+    'fs': 1e-15, 'ps': 1e-12, 'ns': 1e-9, 'us': 1e-6, 'ms': 1e-3, 'minute': 60.0, 'hour': 3600.0,
     'THz': 1e12, 'GHz': 1e9, 'MHz': 1e6, 'kHz': 1e3,
+    'mV': 1e-3, 'kV': 1e3, 'MV': 1e6, 'kA': 1e3, 'kW': 1e3, 'MPa': 1e6, 'GPa': 1e9,
 }
 CONSTANT_DESCRIPTIONS = {   # builtin constant -> meaning (describe('expressions'); describe checks the keys)
     'pi': 'ratio of circumference to diameter of a circle',
@@ -53,10 +54,19 @@ CONSTANT_DESCRIPTIONS = {   # builtin constant -> meaning (describe('expressions
     'ns': 'time unit 1e-9 (s)',
     'us': 'time unit 1e-6 (s)',
     'ms': 'time unit 1e-3 (s)',
+    'minute': 'time unit 60 (s)',
+    'hour': 'time unit 3600 (s)',
     'THz': 'frequency unit 1e12 (Hz)',
     'GHz': 'frequency unit 1e9 (Hz)',
     'MHz': 'frequency unit 1e6 (Hz)',
     'kHz': 'frequency unit 1e3 (Hz)',
+    'mV': 'voltage unit 1e-3 (V)',
+    'kV': 'voltage unit 1e3 (V)',
+    'MV': 'voltage unit 1e6 (V)',
+    'kA': 'current unit 1e3 (A)',
+    'kW': 'power unit 1e3 (W)',
+    'MPa': 'pressure unit 1e6 (Pa)',
+    'GPa': 'pressure unit 1e9 (Pa)',
 }
 
 _ARRAY_FUNCTIONS = {   # expression function -> numpy / cupy attribute
@@ -755,6 +765,17 @@ def evaluate_scalar(value, parameters):
     return number
 
 
+def renamable_names(text, extra_arity=None) -> frozenset:
+    """Names of the expression `text` that a rename may meet: its free names, and its built-in constants, because an
+    older file may hold a parameter whose name became a unit (hour): renaming it must reach the expressions that use
+    it, or they would silently take the unit. Empty for text that does not parse."""
+    try:
+        expression = compile_expression(text, extra_arity)
+    except ExpressionError:
+        return frozenset()
+    return expression.names | frozenset(expression._constant_names)
+
+
 def referenced_names(value):
     """Free names of an expression (empty for numbers); ExpressionError on bad syntax or a non-numeric value."""
     if _is_number(value):
@@ -791,7 +812,9 @@ def evaluate_parameters(parameter_specs, errors=None):
         if not is_identifier(name):
             failures[name] = f'{name!r} is not a valid name'
         elif is_reserved_name(name):
-            failures[name] = reserved_name_message(name)
+            failures[name] = reserved_name_message(name) + (   # an older file, before the name became a unit
+                f', in the expressions too (there {name} is now the built-in value)' if name in BUILTIN_CONSTANTS
+                else '')
         else:
             try:
                 dependencies[name] = referenced_names(raw)

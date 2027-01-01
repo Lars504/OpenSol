@@ -66,7 +66,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 .num { font-variant-numeric: tabular-nums; }
-.app { display: grid; grid-template-rows: auto 1fr auto; height: 100vh; gap: 12px; padding: 16px; }
+.app { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); height: 100vh; gap: 12px; padding: 16px; }
 header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 header h1 { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; margin: 0; }
 header p { margin: 2px 0 0; color: var(--ink-3); font-size: 13px; }
@@ -118,7 +118,7 @@ header p { margin: 2px 0 0; color: var(--ink-3); font-size: 13px; }
 .rec.on { display: flex; }
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; background: var(--panel);
             border: 1px solid var(--rule); border-radius: 12px; padding: 10px 14px; box-shadow: var(--shadow); }
-.group { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; }
+.group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; }
 .group label { white-space: nowrap; }
 button, select { font: inherit; font-size: 13px; color: var(--ink); background: var(--panel-2);
                  border: 1px solid var(--rule); border-radius: 8px; padding: 5px 10px; cursor: pointer; }
@@ -139,8 +139,11 @@ input[type="range"].short { width: 70px; }
                                       cover the canvas and take its pointer input */
 body.present .controls, body.present header p, body.present .resetview, body.present .settings, body.present .grip { display: none; }
 body.present .app { padding: 10px; gap: 10px; }
+/* .embedded: shown inside the page of a run (viz.run_page), which has the title and the Theme button */
+.embedded .app { padding: 0; }
+.embedded header h1, .embedded #theme { display: none; }
 @media (max-width: 820px) {
-  .app { height: auto; min-height: 100vh; }
+  .app, body.present .app { height: auto; grid-template-rows: auto auto auto; }
   .view { aspect-ratio: 4 / 3; }
 }
 </style>
@@ -393,7 +396,7 @@ const LIMIT_KEYS = DATA.figure_rules.limits.flatMap((name) => [name + '_min', na
 const FILE_KEYS = [...LIMIT_KEYS, ...FIGURE_LENGTHS, ...FIGURE_VALUES];   // values of this model: remembered per file, not for every page
 function fieldUnitKey(k) { return k.startsWith('color') || FIGURE_VALUES.includes(k); }   // kept only for the same quantity
 const FIGURE_DEFAULTS = Object.assign({}, FIGURE_STYLE, Object.fromEntries(FILE_KEYS.map((k) => [k, null])));
-const LIMITS_STORE = 'limits:' + location.pathname;
+const LIMITS_STORE = 'limits:' + pagePath();
 function quantityKey() { return Q.label + '|' + (Q.unit || ''); }
 const fig = openingFigure();
 function scaleBarOffered() { return PLANAR && fig.scale_bar === 'on'; }   // one plane (a 3D view keeps its axes); face-on or tilted
@@ -748,7 +751,7 @@ let E1 = [-1, 0, 0], E2 = [0, -1, 0];        // azimuth 0 looks from -x; +90 deg
 const cam = { az: 0, el: 0, dist: 1, target: [0, 0, 0], moved: false };   // moved: panned / zoomed by hand since the last fit
 // size of a face-on map as a fraction of the free area inside the insets (the corner grip; remembered per file).
 // Zoom and pan of a face-on map change the axis limits instead of the camera, so the plot frame keeps its size
-const PLOT_SCALE_STORE = 'plot_scale:' + location.pathname, PLOT_SCALE_MIN = 0.15;
+const PLOT_SCALE_STORE = 'plot_scale:' + pagePath(), PLOT_SCALE_MIN = 0.15;
 let plotScale = (() => { const v = Number(store(PLOT_SCALE_STORE));
   return isFinite(v) && v >= PLOT_SCALE_MIN && v <= 1 ? v : 1; })();
 function setPlotScale(v) { plotScale = Math.max(PLOT_SCALE_MIN, Math.min(1, v)); store(PLOT_SCALE_STORE, String(plotScale)); }
@@ -1074,7 +1077,7 @@ state.geomColor = ['auto', 'white', 'black', 'material'].includes(store('geom_co
 // the opacity of the material's surfaces (Glass faces, revolved bodies' sidewalls): 1 draws them solid (opaque, depth
 // written, before everything see-through: materialSolid), 0 hides the material everywhere (outlines, edges, rings,
 // legend)
-const MATERIALS_STORE = 'materials:' + location.pathname;
+const MATERIALS_STORE = 'materials:' + pagePath();
 const MATERIAL_BY_INDEX = new Map((GEOM ? GEOM.materials : []).map((m) => [m.index, m]));
 function checkedMaterialStyle(raw) {
   // the entries of raw naming a material of this page with a valid colour / opacity (others dropped)
@@ -2511,6 +2514,7 @@ function updateReadout() {
   const head = frameHeading(F);
   heading.main = head.main;
   const parts = head.meta ? [head.meta] : [];
+  if (DATA.case) parts.push(DATA.case);
   if (F.empty) parts.push('no value in this frame');
   const planes = LAYERS.filter((L) => L.name && L.visible).map((L) => L.name + ' ' + lengthUnit);
   if (planes.length) parts.push(planes.join(', '));
@@ -3494,7 +3498,7 @@ if (mq.addEventListener) mq.addEventListener('change', () => readTheme());
 // shown inside the web GUI's Results Viewer tab: the app's theme ({open_sol_theme}) from the parent page, not stored
 window.addEventListener('message', (event) => {
   const theme = event.data && event.data.open_sol_theme;
-  if (event.source !== window.parent || event.origin !== location.origin || (theme !== 'light' && theme !== 'dark')) return;
+  if (event.source !== window.parent || event.origin !== window.origin || (theme !== 'light' && theme !== 'dark')) return;
   document.documentElement.dataset.theme = theme;
   readTheme();
 });

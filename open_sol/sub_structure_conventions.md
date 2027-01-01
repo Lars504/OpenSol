@@ -29,8 +29,11 @@ Read the first section always, then those of the files you touch (`grep '^#'`). 
   no entry in the summary's 'results' (with `FeatureType.result_studies` one in 'results_not_applicable'): readers must
   take a missing key. A GPU OOM there re-raises, never an entry.
 - Web pages: `run(html=)` writes while the session is live (only then a 3D page has its volume); its failure is a
-  warning, but the CLI `run --html` exits 1. `run`, `show --html` and the closing hint share `Results.default_page`,
-  `page_file_name` and `page_hint`: change the choice there.
+  warning, but the CLI `run --html` exits 1. `run`, `show --html` and `export_html()` without `what` share
+  `run_page.write_results_page`, the page of the whole run: what it shows of a run is chosen there.
+- The page of the run must come out for every run, failed ones too: a part that fails is named on the page and in the
+  log (`_tell`), as is everything shown coarser or left out. Options the caller gave raise instead. A picture or curve
+  that is of one case of many says which.
 - Pages of curves and tables: `curve_pages.curve_page_names` lists what has one, under the names of the figures. A new
   result kind that `figure()` draws as curves joins `CURVE_KINDS`, a new whole-run figure `curve_page_names`; what is
   drawn comes from the function that draws the figure (`viz.result_plots.xy_layout`), never from a second rule.

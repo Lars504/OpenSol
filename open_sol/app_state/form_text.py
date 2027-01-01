@@ -8,6 +8,7 @@ from dataclasses import replace
 from ..core.constants import FACE_LABELS, FACE_LABELS_3D, FACES, FACES_3D
 from ..core.model_check import ERROR as MODEL_CHECK_ERROR, refusal_text
 from ..model.analytic import split_curve_input
+from ..model.braced_text import text_names
 from ..model.expressions import ExpressionError, evaluate_scalar, is_identifier, referenced_names
 from ..model.geometry import (GEOMETRY_KINDS, VARIED_KIND, boundary_entities, domain_entities, interface_entities,
                               line_entities, object_parts, point_entities, selected_parts, value_parameters)
@@ -278,9 +279,11 @@ class FormContext:
         self.parameter_errors = self.document.evaluation_errors()
         self.state_names = frozenset(self.document.state_names())
 
-    def failed_parameter_problem(self, raw):
-        """Message naming a failed parameter that raw (text or nested lists of texts) references, else None."""
-        failed, pending = set(), [raw]
+    def failed_parameter_problem(self, raw, param=None):
+        """Message naming a failed parameter that raw (text or nested lists of texts; a text with parameters inside by
+        its param) references, else None."""
+        form = '' if param is None else param.parameter_text
+        failed, pending = set(text_names(raw, form).intersection(self.parameter_errors)), [] if form else [raw]
         while pending:
             item = pending.pop()
             if isinstance(item, str):
@@ -307,7 +310,7 @@ class FormContext:
             if soft is None or model_check_level(self.document.spec) != MODEL_CHECK_ERROR:
                 return None
             return refusal_text(MODEL_CHECK_ERROR, soft, param.soft_consequence)
-        return self.failed_parameter_problem(raw) or problem
+        return self.failed_parameter_problem(raw, param) or problem
 
     def readback(self, param, raw):
         """readback_text of raw over the evaluated parameters, with the soft bound it leaves (soft_mark)."""

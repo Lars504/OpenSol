@@ -18,8 +18,9 @@ EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'   # repository c
 START_EXAMPLES = (
     'em/dielectric_scattering', 'em/silicon_strip_modes_benchmark', 'em/pec_waveguide_te10_ports_3d',
     'potential/coax_capacitor_electrostatics', 'magnetic/coil_over_plate_3d', 'semiconductor/pn_junction_depletion',
-    'heat/cooling_fin', 'mechanics/kirsch_plate_hole', 'fluid/poiseuille_channel_pressure',
-    'fluid/analytic_superfluid_disk_thickness', 'multiphysics/analytic_thermo_optic_phase_shifter')
+    'heat/cooling_fin', 'heat/pipe_insulation_designs', 'mechanics/kirsch_plate_hole',
+    'fluid/poiseuille_channel_pressure', 'fluid/analytic_superfluid_disk_thickness',
+    'multiphysics/analytic_thermo_optic_phase_shifter')
 _QUOTED, _NAME = re.compile(r'`([^`]*)`'), re.compile(r'[A-Za-z_]\w*')
 
 

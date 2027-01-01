@@ -5,51 +5,51 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## Contents
 
 - open_sol/: lines 54-58
-- open_sol/api/: lines 60-77
-- open_sol/app_state/: lines 79-132
-- open_sol/circuit/: lines 134-148
-- open_sol/core/: lines 150-241
-- open_sol/coupling/: lines 243-322
-- open_sol/fem/: lines 324-439
-- open_sol/gui/: lines 441-477
-- open_sol/io/: lines 479-488
-- open_sol/laser/: lines 490-497
-- open_sol/materials/: lines 499-568
-- open_sol/mesh_study/: lines 570-580
-- open_sol/method_compare/: lines 582-591
-- open_sol/model/: lines 593-765
-- open_sol/photonic_circuit/: lines 767-786
-- open_sol/photonic_link/: lines 788-802
-- open_sol/physics/: lines 804-808
-- open_sol/physics/acoustics/: lines 810-863
-- open_sol/physics/ale/: lines 865-871
-- open_sol/physics/em/: lines 873-1037
-- open_sol/physics/em/solvers/: lines 1039-1063
-- open_sol/physics/em3d/: lines 1065-1164
-- open_sol/physics/eme/: lines 1166-1187
-- open_sol/physics/fluid/: lines 1189-1220
-- open_sol/physics/heat/: lines 1222-1266
-- open_sol/physics/magnetic/: lines 1268-1440
-- open_sol/physics/mechanics/: lines 1442-1743
-- open_sol/physics/membrane/: lines 1745-1783
-- open_sol/physics/migration/: lines 1785-1793
-- open_sol/physics/moisture/: lines 1795-1803
-- open_sol/physics/nlfd/: lines 1805-1840
-- open_sol/physics/particles/: lines 1842-1850
-- open_sol/physics/pde/: lines 1852-1864
-- open_sol/physics/potential/: lines 1866-1965
-- open_sol/physics/semiconductor/: lines 1967-2042
-- open_sol/physics/species/: lines 2044-2053
-- open_sol/physics/superfluid/: lines 2055-2185
-- open_sol/plane_wave/: lines 2187-2193
-- open_sol/quantum/: lines 2195-2212
-- open_sol/quantum_well/: lines 2214-2221
-- open_sol/rcwa/: lines 2223-2232
-- open_sol/solvers/: lines 2234-2264
-- open_sol/thin_film/: lines 2266-2272
-- open_sol/times_report/: lines 2274-2282
-- open_sol/viz/: lines 2284-2303
-- open_sol/web/: lines 2305-2344
+- open_sol/api/: lines 60-78
+- open_sol/app_state/: lines 80-133
+- open_sol/circuit/: lines 135-149
+- open_sol/core/: lines 151-242
+- open_sol/coupling/: lines 244-323
+- open_sol/fem/: lines 325-440
+- open_sol/gui/: lines 442-478
+- open_sol/io/: lines 480-489
+- open_sol/laser/: lines 491-498
+- open_sol/materials/: lines 500-569
+- open_sol/mesh_study/: lines 571-581
+- open_sol/method_compare/: lines 583-592
+- open_sol/model/: lines 594-767
+- open_sol/photonic_circuit/: lines 769-788
+- open_sol/photonic_link/: lines 790-804
+- open_sol/physics/: lines 806-810
+- open_sol/physics/acoustics/: lines 812-865
+- open_sol/physics/ale/: lines 867-873
+- open_sol/physics/em/: lines 875-1039
+- open_sol/physics/em/solvers/: lines 1041-1065
+- open_sol/physics/em3d/: lines 1067-1166
+- open_sol/physics/eme/: lines 1168-1189
+- open_sol/physics/fluid/: lines 1191-1222
+- open_sol/physics/heat/: lines 1224-1268
+- open_sol/physics/magnetic/: lines 1270-1442
+- open_sol/physics/mechanics/: lines 1444-1745
+- open_sol/physics/membrane/: lines 1747-1785
+- open_sol/physics/migration/: lines 1787-1795
+- open_sol/physics/moisture/: lines 1797-1805
+- open_sol/physics/nlfd/: lines 1807-1843
+- open_sol/physics/particles/: lines 1845-1853
+- open_sol/physics/pde/: lines 1855-1867
+- open_sol/physics/potential/: lines 1869-1968
+- open_sol/physics/semiconductor/: lines 1970-2045
+- open_sol/physics/species/: lines 2047-2056
+- open_sol/physics/superfluid/: lines 2058-2188
+- open_sol/plane_wave/: lines 2190-2196
+- open_sol/quantum/: lines 2198-2215
+- open_sol/quantum_well/: lines 2217-2224
+- open_sol/rcwa/: lines 2226-2235
+- open_sol/solvers/: lines 2237-2267
+- open_sol/thin_film/: lines 2269-2275
+- open_sol/times_report/: lines 2277-2285
+- open_sol/viz/: lines 2287-2307
+- open_sol/web/: lines 2309-2348
 
 ## open_sol/
 
@@ -63,7 +63,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `app.py`: Apps over a model (ModelSpec.app; model.app): run_app solves the model once at the app input values and collects the app outputs (model.app_outputs) into app_result.json and app/<name>.png beside the run's files; app_page runs the input ...
 - `check_report.py`: check (the CPU-only model report: issues, meshes, memory, run-time, study and solver estimates -> check.json) and profile_machine (the machine profile of the run-time estimate).
 - `common.py`: Shared helpers of the api package (spec coercion and overrides, host field records, DFT stacks, issue records, log and error texts) and its model-file entry points: load / save, the 3D scene_figure, export_layout / import_layout (fab ...
-- `curve_pages.py`: The curves and tables of a run as web pages: `curve_page_names` lists them, `write_curve_page` writes one (viz.curve_viewer)
+- `curve_pages.py`: The curves and tables of a run as web pages: `curve_page_names` lists them, `write_curve_page` writes one (viz.curve_viewer), `page_plots` gives them together for the page of the whole run (run_page)
 - `design_loop.py`: DesignLoop: the density designs of a 2D frequency-domain model driven from a script (own optimiser, own objective, own combination of channels) through the calls the optimization study is made of
 - `field_pictures.py`: The cut planes on which a run shows a 3D field: the study's stored cuts, else a plane through the structure.
 - `layout_cells.py`: Layout cells simulated from a script: layout_cell_model (a gdsfactory / kfactory / KLayout cell and a process stack -> the em_fdtd_3d model of its S matrix, CPU only), simulate_cell (that model run -> SParameters at its ports) and ...
@@ -72,6 +72,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `peaks.py`: Peak searches from a script: find_peak (the extremum of a derived value of a model over one parameter, its linewidth and Q, in few runs: a sweep with SweepSpec.peak_value) and find_function_peak (the same for any Python function)
 - `photonic_circuits.py`: Photonic circuits from a script or a front end (open_sol.photonic_circuit): load_circuit / save_circuit, check_circuit, run_circuit, run_circuit_variation (random chips and corners), tune_circuit_heaters, save_circuit_result, ...
 - `results.py`: Results: the outcome of run() (live: holds the GPU session until close()) or Results.load (a saved run directory): fields, snapshots, feature / sweep / sector results, figures (one _figure_jobs), save and close
+- `run_page.py`: The page of a whole run (Results.export_html without what; run --html, show --html): `write_results_page` chooses what viz.run_page shows of a Results, live, closed or loaded: the field player with the cases of a sweep, the curves, the ...
 - `run_pipeline.py`: run (build + run a spec on the calling thread -> Results + run directory) and its pipeline: event collector, progress printer, study execution, final status, post-run summary (digests, curve errors), figures and fallback report
 - `selftest_runner.py`: selftest (built-in CPU cases, then the registered SelfTestCases and their variants) and selftest_examples (examples with an analytic comparison): planning, cache reuse, run records (timing, VRAM, counts, time estimates), reports.
 - `surrogates.py`: Surrogate models from a script: fit_surrogate (numbers of any runs; Results.surrogate: those of a parameter study), save_surrogate / load_surrogate (JSON), and optimize_parameters: the best parameters of a model in few runs, proposed by a ...
@@ -598,6 +599,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `app_layout.py`: App layout (AppSpec.layout) and input controls (AppInputSpec.widget / choices): the one parse of the layout JSON into a tree of LayoutNodes that both app renderers walk (viz.app_page through layout_plain, gui.app_form directly), its ...
 - `app_outputs.py`: Outputs of one app run (ModelSpec.app) read from a live session: the value outputs (derived values, with their reference) and the PNG images of the field and curve outputs (viz.result_plots), returned as a JSON-able host dict
 - `boundary_locator.py`: Point-membership tests of the drawn geometry for solver_defaults.conformal_boundaries: host numpy callables handed to the honouring solvers by the builder (2D inside(x, y), 3D inside(x, y, z)), plus their CPU memory estimate.
+- `braced_text.py`: Texts that name parameters inside (Param.parameter_text): SPICE-like values with expressions in braces, such as PWL(0 0 {t_rev} 1 {t_rev + 2*ms} -1), circuit netlists with the same, and texts that are one expression
 - `build_masks.py`: MeshMasks: the grid-kind part of a BuildContext (domain-object masks, coordinates of field expressions, boundary and point lookups), one class per kind: Cartesian / mapped 2D windows, 3D tensor boxes / sectors, triangles, tetrahedra.
 - `builder.py`: Builds a validated ModelSpec into solvers (Domain, materials, physics, features, couplings) -> Session, on the run backend (schema.solver_backend: cupy arrays on the gpu, numpy on the cpu; `ctx.xp` / `domain.xp`).
 - `conservation.py`: Per-run conservation residuals for summary.json: EM power balance, S-parameter reciprocity and passivity, terminal currents summing to zero, heat balance and passive resonances with Q > 0, each against a warning and a failure threshold.
@@ -683,7 +685,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_display.py`: Self-tests of the display reduction (viz.display_reduce) and its users: the block reduction rules on uniform and graded cells (peak, signed peak, area mean, NaN, nearest = the old sampling, shapes, detail windows, element-mesh nodes with ...
 - `selftests_estimation.py`: Self-tests of the parameter estimation (StudySpec.estimation): CPU checks of its parts (curve interpolation, residuals, fit statistics, validation refusals, JSON round trip, renames) and 1D heat slab runs recovering the conductivity and ...
 - `selftests_fab_layout.py`: Self-tests of the fab exports (CPU, specs() empty, check({}) directly): exact polygon booleans (model.polygon_booleans) against closed-form areas, loop orientation and vertex counts, keyholes and bisection, watertight extrusions; layouts ...
-- `selftests_film_page.py`: Self-tests of the helium film page (viz.film_viewer) and of the page of curves and tables (viz.curve_viewer): the written page holds the given numbers, large data is thinned and says so, wrong settings are refused
+- `selftests_film_page.py`: Self-tests of the helium film page (viz.film_viewer), of the page of curves and tables (viz.curve_viewer) and of the page of a run (viz.run_page) round one: the written page holds the given numbers, large data is thinned and says so, wrong ...
 - `selftests_geometry_3d.py`: Self-test of the 3D prism extensions (extrusion axis x / y, sidewall angle): rasterised volumes against closed forms, an x / y extrusion against the equivalent slab stack, sections, mesh snap faces and the validation errors
 - `selftests_geometry_array.py`: Self-tests of the array geometry kind (CPU, specs() empty, check({}) directly): resolved copies, bucketed rasters against the union of the copies, copies that vary with their index, validation messages, 3D copies, and a 3 x 2 array of ...
 - `selftests_geometry_spline.py`: Self-tests of the sampled curves spline and polar_curve (CPU, specs() empty, check({}) directly): against closed forms (Catmull-Rom through points on a circle, B-spline joints of a regular polygon, area of a dented disk), rasters / ...
@@ -1816,6 +1818,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_goals.py`: What to combine for nonlinear optics: the goal table of second-harmonic generation and of the heating of a ring by its own light (describe goals).
 - `definition_raman.py`: Raman response of the chi3_medium feature of em_fdfd_nonlinear: its params, the split of the given chi(3) into an instantaneous and a delayed part, and its validation (imported by definition.py; the physics is in raman.py).
 - `definition_sheets.py`: Model features of the NLFD-chi nonlinear sheets: surface_chi2 (isotropic-surface chi_s(2) on the interface of a domain selection) and sheet_nonlinearity (2D-material chi_s(2) / sigma(3) on an axis-aligned line), their validation, memory ...
+- `depletion.py`: What the undepleted solve leaves out: the power that the conversion takes from each channel, as a share of the power that the sources of the channel send in, and the warning that says so (shared with the undepleted harmonics of em3d).
 - `design.py`: Design variables of the nonlinear media (optimization study): chi(2) / chi(3) media whose strength follows the density of the design regions on their cells, and poling regions whose density is the domain sign of chi(2) media.
 - `iteration.py`: Solve schedules of the NLFD-chi channels: the undepleted rank-ordered cascade, the pump-depleted block Gauss-Seidel fixed point with under-relaxation, Anderson acceleration and source continuation, and the pump-depleted Newton-Krylov solve ...
 - `media.py`: Device bulk media of the NLFD-chi solver: one chi(n) tensor in model axes on the bounding box of its selection, times a per-cell factor (chi(2) poling sign +1 / -1; chi(3) n0^2 of the n2 / beta conversion or 1; 0 outside), plus the ...
@@ -2297,8 +2300,9 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `frame_figure.py`: PNG line drawing of a frame_shape result (extras figure 'frame', physics/mechanics/definition_frame.py): the undeformed members grey and the deformed shape (Hermite cubic curves through the element end displacements and rotations, linear ...
 - `mode_player.py`: Self-contained HTML mode player: animated complex mode shapes on a surface mesh beside their band diagram.
 - `network_figures.py`: Matplotlib figures of S-parameter sweeps (pyplot-free Figures): |S_ij| in dB versus frequency and a Smith chart of reflection coefficients (api Results.network, core.touchstone data).
-- `page_common.py`: Writing the self-contained web pages (mode_player.html, field_viewer.html, film_viewer.html, curve_viewer.html): `render_page` splices page_common.js (the JavaScript the pages share) and the page data into a page template; `write_page` ...
+- `page_common.py`: Writing the self-contained web pages (mode_player.html, field_viewer.html, film_viewer.html, curve_viewer.html): `write_data_page` splices page_common.js (the JavaScript the pages share) and the page data into a page template and writes it ...
 - `result_plots.py`: PNG report figures of fields and feature-result dicts (pyplot-free Figures); ASCII text, never prints.
+- `run_page.py`: The page of a whole run (run_page.html), one self-contained file: title and description, errors and warnings, the field player with a choice of the cases, points of named runs, the curves and the table of values
 - `scene_figure.py`: Perspective 3D picture of a model.scene_3d.Scene3D on a pyplot-free matplotlib Axes3D (view_3d C): translucent material faces in one depth-sorted collection, rim edges, dashed composite inputs, point / line glyphs; optionally field cut ...
 - `visualization.py`: Matplotlib plots of open_sol simulations (pyplot-free Figures): geometry, mesh, fields and EM monitor results (FDFD: annotations, plot_flux / plot_transmission, plot_radiation_pattern; FDFD probes have no time series).
 

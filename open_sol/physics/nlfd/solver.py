@@ -30,6 +30,7 @@ from ..em.yee_grid import grid_cell_widths
 from .absorption import absorbed_power_density, carrier_density, raman_exchange
 from .adjoint import cascade_sensitivity
 from .continuation import SWEEP_NEEDS, solve_power_sweep
+from .depletion import depletion_text, largest_depletion
 from .design import ChiDesignRegion, PolingRegion, link_designs, medium_permittivity
 from .iteration import (ITERATION_METHODS, PumpDepletedSettings, solve_newton_krylov, solve_pump_depleted,
                         solve_undepleted)
@@ -147,6 +148,7 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         self.power_sweep = None       # continuation.PowerSweep: solve_nonlinear runs all its points
         self._tuned_omegas = set()    # input omega the monitors hold after solve_at_resonance
         self._power_scalars = None    # (store versions, scalars) cache
+        self._depletion = None        # (store versions, largest_depletion) cache
         self._cell_area = None
         self._q_abs_total = None
         self._q_abs_key = None        # (store versions, channel n_solves) of _q_abs_total
@@ -383,7 +385,7 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
                                                   sheets=self.sheets) if newton else None)
         self.mixing = table
         self.applied_terms = applied
-        self._power_scalars = None
+        self._power_scalars = self._depletion = None
 
     def mixing_lines(self):
         """describe_mixing lines of the applied terms (study log), [] before the table exists."""
@@ -699,13 +701,40 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
             return self._zeros
         return self.free_carriers.density_map(self._zeros.shape)
 
+    def _left_out_depletion(self):
+        """depletion.largest_depletion of the last solve (cached per solve), None in pump_depleted, where every term
+        acts, and without a driven channel that a term reaches."""
+        if self.cascade is None or self.coupling_mode != 'undepleted':
+            return None
+        key = tuple(self.store.versions)
+        if self._depletion is None or self._depletion[0] != key:
+            left_out = {}
+            for target, source in self._diagnostic_sources.items():
+                if all(isinstance(item, _NONLINEAR_SOURCES) for item in self.channel_physics[target].sources):
+                    continue
+                applied = self._sources.get(target)
+                left_out[target] = self._delivered_power(source) - (0.0 if applied is None
+                                                                    else self._delivered_power(applied))
+            self._depletion = (key, largest_depletion(self, left_out, _NONLINEAR_SOURCES))
+        return self._depletion[1]
+
+    def depletion_warning(self) -> str:
+        """What the last undepleted solve has to say when the depletion it leaves out is not small, else ''."""
+        worst = self._left_out_depletion()
+        if worst is None:
+            return ''
+        share, name, power, incident = worst
+        return depletion_text(share, abs(power), incident, 'W/m', f'channel {name}', takes=power < 0.0,
+                              setting="coupling_mode 'undepleted'", cure="coupling_mode 'pump_depleted'")
+
     def scalars(self) -> dict:
         """power_exchange_<channel> = W_k [W/m] of the applied terms incl. free carriers (2D: per unit length in z),
         power_exchange_imbalance = |sum W| / sum |W| of every table term (the sum without the Raman part),
         raman_absorption / raman_photon_imbalance (absorption.raman_exchange; 0 without one), nonlinear_absorption =
         -sum W of every applied mixing term (pump_depleted; bulk media and sheets: TPA incl. Im chi3 of FWM / THG, and
         the Raman heat), free_carrier_absorption = -W of the carrier terms, peak_carrier_density
-        [1/m^3], iterations (sweeps / Newton steps) and residual of the last solve."""
+        [1/m^3], iterations (sweeps / Newton steps) and residual of the last solve, depletion_left_out (depletion.py;
+        0 pump_depleted)."""
         if self.cascade is None:
             return {}
         key = tuple(self.store.versions)
@@ -734,14 +763,16 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
                                                else self.free_carriers.peak_density())
             scalars['iterations'] = float(self.cascade.sweeps)
             scalars['residual'] = float(self.cascade.residual)
+            worst = self._left_out_depletion()
+            scalars['depletion_left_out'] = 0.0 if worst is None else worst[0]
             self._power_scalars = (key, scalars)
         return dict(self._power_scalars[1])
 
     @property
     def cell_area(self):
-        """sources.CellAreas of the Yee cells (separable widths, cached)."""
+        """sources.CellAreas of the Yee cells (separable widths, cached), without the mirror ghost cells in sums."""
         if self._cell_area is None:
-            self._cell_area = CellAreas.of_domain(self.domain)
+            self._cell_area = CellAreas.of_domain(self.domain, self.boundary_config.ghost_faces)
         return self._cell_area
 
     def _delivered_power(self, source):

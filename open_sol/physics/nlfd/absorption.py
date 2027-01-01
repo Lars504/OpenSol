@@ -8,9 +8,10 @@ pairs that two-photon absorption makes (em_semiconductor_two_photon_generation).
 # (pump_depleted: the whole table, so Im chi3 of FWM / THG and their back-action count as well as SPM / XPM; the
 # Kleinman-real part cancels per cell) and the carrier polarisation (centre fields of the store); sheet terms (rhs only
 # in both methods) add their site work per tap in the tap's cell (sheets.sheet_site_absorption). The sum over the
-# cells times the cell areas is exactly -sum_k W_k = nonlinear_absorption + free_carrier_absorption (the scalars),
-# whatever the iteration method; a tensor without full permutation symmetry (power_exchange_imbalance > 0) adds its
-# non-conserved exchange to it. Undepleted: 0 (no back-action, so -sum W would count the generated power).
+# drawn cells (no mirror ghosts) times the cell areas is exactly -sum_k W_k = nonlinear_absorption +
+# free_carrier_absorption (the scalars), whatever the iteration method; a tensor without full permutation symmetry
+# (power_exchange_imbalance > 0) adds its non-conserved exchange to it. Undepleted: 0 (no back-action, so -sum W
+# would count the generated power).
 #
 # Pair rate: a two-photon transition takes two photons, whichever channels they come from, so
 #   G = sum_k q_k / (2 hbar omega_k),   q_k = -(omega_k / 2) Im(conj(E_k) . P_k) over the photon-pair terms only:

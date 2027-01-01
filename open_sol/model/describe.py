@@ -57,9 +57,10 @@ _PARAM_LEGEND = (   # spec notes 'Param lines'; every topic view with param line
     'Param lines read "- `name` [unit] (facts) - Label", the help indented below ([1] = dimensionless). '
     'Facts: the kind unless float (a choice lists its choices a | b); default <value>, or required; the '
     'range (> a, >= a, <= b, [a, b], (a, b]); nullable = null allowed; may use x, y / fields / t = names an '
-    'expression may use beyond parameters (expressions: Names available where); visible when ... = used and '
-    'checked only then; writes = the material arrays set. Material properties may use x, y and physics fields and '
-    'write the array of their own name unless marked "no x, y", "no fields" or "writes ...". Consecutive params '
+    'expression may use beyond parameters (expressions: Names available where); parameters in {...} = each number of '
+    'the text may be an expression in braces; visible when ... = used and checked only then; writes = the '
+    'material arrays set. Material properties may use x, y and physics fields and write the array of their own name '
+    'unless marked "no x, y", "no fields" or "writes ...". Consecutive params '
     'differing only in name and label share one line; "Help: as `x`" = the help text printed at x above.')
 _LEGEND_LINE = ('Param lines: `name` [unit] (kind unless float; default or required; range; marks) - Label. Marks: '
                 'describe spec.param_lines.')
@@ -217,8 +218,9 @@ _SPEC_FIELD_HELP = {
                                 'several spectra on one plot, a sum or ratio of results or a result scaled to '
                                 'physical units; shown in the GUI Derived curves tab, in summary.json derived_curves '
                                 'and with figures=True in figures/derived_<plot>.png. They do not change the run.',
-    'ModelSpec.app': 'Optional app over the model (AppSpec; null = none): the parameters an app user sets and the '
-                     'values, field images and curves shown back. python -m open_sol app <model> runs it headless '
+    'ModelSpec.app': 'Optional app over the model (AppSpec; null = none): an interactive page with menus, '
+                     'sliders and number inputs for the parameters a user sets, and the values, field images and '
+                     'curves shown back. python -m open_sol app <model> runs it headless '
                      '(--set, --html for a self-contained page over an input grid). It does not change the run.',
     'ParameterSpec.name': 'Identifier; not a reserved expression name (function, constant, x, y, z, t, value) '
                           'nor a physics field name.',
@@ -444,20 +446,23 @@ _SPEC_FIELD_HELP = {
                                '(default) = every output field (primary first) but the ones derived on request '
                                '(principal stresses, ...: name them to store them); snapshots past 1 GB keep only the '
                                'final state.',
-    'StudySpec.sweep': 'Optional parameter sweep (SweepSpec): one build and run per value; null = no sweep.',
+    'StudySpec.sweep': 'Optional parameter sweep (SweepSpec): one build and run per value of one parameter; null = no '
+                       'sweep. For more than one parameter, or named cases, use parameter_study.',
     'StudySpec.parameter_study': 'Optional parameter study (ParameterStudySpec): one build and run per set of several '
-                                 'parameters (random samples of their tolerances, corners, a grid or a list); reports '
-                                 'the spread of every derived value and the yield against limits (summary '
-                                 'parameter_study). null = one run. Any study type but optimization; no sweep, '
-                                 'adaptation or estimation; parity_sectors run every sector per set.',
-    'ParameterStudySpec.parameters': 'Varied parameters (VariedParameterSpec, >= 1). A run sets them as numbers; '
+                                 'parameters (named cases, a grid or a list of values, random samples of their '
+                                 'tolerances); reports every run, the spread of every derived value and which runs '
+                                 'pass its limits (summary parameter_study). null = one run. Any study type but '
+                                 'optimization; no sweep, adaptation or estimation; parity_sectors run every '
+                                 'sector per set.',
+    'ParameterStudySpec.parameters': 'Varied parameters (VariedParameterSpec, >= 1), every one that a case sets; for '
+                                     'named cases [{"name": "t_ins"}, ...] is enough. A run sets them as numbers; '
                                      'parameters depending on them follow. Nominal = the value in the model.',
     'ParameterStudySpec.method': "'monte_carlo' (independent random samples), 'latin_hypercube' (random samples, one "
                                  'in each of n intervals of equal probability per parameter: means converge faster), '
-                                 "'corners' (the named corners, and with corner_sigma every combination of +-k sigma), "
-                                 "'grid' (every combination of the parameters' values, the last parameter fastest: "
-                                 "list geometry parameters first, runs with one geometry share its element mesh) or "
-                                 "'list' (run k takes value k of every parameter).",
+                                 "'corners' (named cases: one run per entry of corners; with corner_sigma also every "
+                                 "combination of +-k sigma), 'grid' (every combination of the parameters' values, the "
+                                 'last parameter fastest: list geometry parameters first, runs with one geometry '
+                                 "share its element mesh) or 'list' (run k takes value k of every parameter).",
     'ParameterStudySpec.samples': 'monte_carlo / latin_hypercube: random runs (integer >= 2; a correlated '
                                   'latin_hypercube at least the number of parameters + 2). A yield of 100 runs '
                                   'is known to about +-10 %, of 1000 to +-3 %.',
@@ -469,13 +474,16 @@ _SPEC_FIELD_HELP = {
                                        'for two normal parameters, close to it for the others. latin_hypercube '
                                        'reaches it approximately (rank reordering keeps the intervals). '
                                        'Contradicting coefficients (no positive semidefinite matrix) are refused.',
-    'ParameterStudySpec.corners': "Process corners, worst cases: named parameter sets (CornerSpec) of method "
-                                  "'corners'.",
+    'ParameterStudySpec.corners': "Method 'corners': named cases (CornerSpec), each a name and the values of several "
+                                  'parameters: designs or variants to compare, operating points, worst cases and '
+                                  'process corners. E.g. {"name": "foam_20mm", "values": {"t_ins": "20*mm", "k_ins": '
+                                  '0.04}}.',
     'ParameterStudySpec.corner_sigma': "method 'corners': k > 0 also runs all 2^n combinations of +-k sigma of the n "
                                        'parameters (labels such as "w- t+"); more than 8 parameters are refused '
                                        '(model_check). null = the named corners only.',
-    'ParameterStudySpec.limits': 'Limits of derived values (ResultLimitSpec): the share of the runs within each and '
-                                 'within all of them (the yield).',
+    'ParameterStudySpec.limits': 'Pass or fail: limits of derived values (ResultLimitSpec), e.g. {"result": '
+                                 '"heat_loss", "upper": 10}. The report says per run whether it is within all of '
+                                 'them (within_limits) and the share of the runs within each and all (the yield).',
     'ParameterStudySpec.nominal_run': 'true (default): samples and corners first run the nominal values (label '
                                       "'nominal'; in no statistic; if it fails the study stops). grid / list: unused.",
     'ParameterStudySpec.reuse_build': 'true: build once and run every set on that build, as SweepSpec.reuse_build '
@@ -496,7 +504,8 @@ _SPEC_FIELD_HELP = {
     'CornerSpec.name': "Label of the run (unique, not 'nominal').",
     'CornerSpec.values': "{parameter: number, expression or 'k sigma'}: 'k sigma' = the value that k standard "
                          'deviations of a normal variable correspond to in probability (nominal + k spread for a '
-                         'normal, inside the interval for a uniform or cut one); parameters left out stay nominal.',
+                         'normal, inside the interval for a uniform or cut one); parameters left out stay '
+                         'nominal, so {} is the model as it is.',
     'ResultLimitSpec.result': 'Derived value (DerivedValueSpec.name).',
     'ResultLimitSpec.lower': 'Smallest accepted value (number or expression of the base parameters); null = no limit.',
     'ResultLimitSpec.upper': 'Largest accepted value; null = no limit.',
@@ -984,6 +993,15 @@ _NAME_AVAILABILITY = (
     'reference: parameters and x.',
     'A parameter may not have the name of a physics state or output field or scalar output (validation error).',
 )
+_TEXT_PARAMETERS = (
+    'Parameters in a waveform or a netlist (params of kind str marked "parameters in {...}": SIN, PWL, PULSE, PWM, '
+    'harmonics, circuit netlists): each number may be an expression of parameters and units in braces, e.g. '
+    'PWL(0 0 {t_rev} 1 {t_rev + 2*ms} -1). Sweeps, parameter studies and design runs put the values of each run in.',
+    'The braces hold one whole value between blanks, commas or parentheses. Outside them SPICE suffixes hold '
+    '(1m = 1e-3, 1meg = 1e6); inside there are none: write 2*ms. The value is a number, so the time t cannot enter.',
+    'In a netlist {name} of a parameter of its own (.param, .subckt) stays that parameter; an expression in braces '
+    'takes parameters of the model only.',
+)
 _GEOMETRY_NOTES = (
     'Coordinates are physical, in m, with the origin at the lower-left corner of the physical domain: x from 0 to '
     'size_x (to the right), y from 0 to size_y (up); EM PML cells lie outside.',
@@ -1161,11 +1179,14 @@ _RESULTS_NOTES = (
         'further cut plane of a 3D field, derived_<plot>.png per '
         'derived curve plot, <result>_vs_<column or row>.png per table x_column of its curves, curve_<name>.png per '
         'line curve, scene_3d.png for a 3D model: perspective picture of the objects with the first saved field on '
-        'the x, y and z cut planes through the window middle); --html writes a self-contained web page to turn, colour '
-        'and animate in a browser (default <out>/<model stem>_modes.html, _film.html or _<field>.html): a helium film, '
+        'the x, y and z cut planes through the window middle); --html writes one self-contained web page of the '
+        'whole run (default <out>/<model stem>_page.html), also of a failed one: title and description, errors and '
+        'warnings; a picture to turn, colour and animate: a helium film, '
         'else the animated mode shapes of an eigenfrequency study (solid_mechanics_3d on tetrahedra, beam, frame, '
         'plate, shell; a mode_shapes feature is added when the model has none), else the first stored field, 3D with '
-        'its volume views, else the curves and tables of the run; '
+        'its volume views, of a sweep with a choice of the swept values; every curve and table, derived values over '
+        'the sweep first; the derived values of every case with reference, error and limits met or missed (details: '
+        'describe results, export_html what = None); '
         'exit 1 when no page was written; without --html the last line printed is the command that gives the page; '
         '--max-wall-time stops cleanly with status timeout and '
         'partial results; --timing: what summary run_times measures: basic (default: seconds per step of the solve '
@@ -1217,10 +1238,10 @@ _RESULTS_NOTES = (
         'draws '
         'scene_3d.png with the planes of its figures: the stored cuts, else the z plane through the structure) -> '
         'show.json. A 3D model file with --figures gets <out>/figures/scene_3d.png, the objects only (CPU, no run; '
-        'api.scene_figure). --html [FILE] (results directory) writes the self-contained web page of --what NAME '
+        'api.scene_figure). --html [FILE] (results directory) writes the self-contained web page of the whole '
+        'run (as run --html) to <out>/<model stem>_page.html, with --what NAME of one thing '
         '(Results.export_html: a field, a dft_fields, mode_shapes or film_view result, or a result of curves or a '
-        'table; default the only film_view result, else the only mode_shapes result, else the first stored field, '
-        'else the first curves) to <out>/<model stem>_<what>.html (_modes.html for mode shapes; a field page '
+        'table) to <out>/<model stem>_<what>.html (_modes.html for mode shapes; a field '
         'carries the model objects, '
         'shown or hidden on the page, unless --no-geometry; a mode page takes the kept stress / strain, --fields '
         'stress,strain | stress | strain | none choosing them; --samples N (3D field on tetrahedra) refuses unless the '
@@ -2178,9 +2199,8 @@ _RESULTS_NOTES = (
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '
         'solver_defaults.backend, kept in model.json); snapshots=False stores only the final state (time_dependent: '
         'output_interval 0, n_snapshots 1; model.json keeps the model\'s values); html=True writes the web '
-        'page of Results.export_html() into out_dir (a helium film, or the animated mode shapes of an '
-        'eigenfrequency run, a mode_shapes feature added when the model has none and kept in model.json; else the '
-        'first stored field, or without one the first curves), a path to that '
+        'page of the whole run (Results.export_html() without what) into out_dir, also of a failed one (an '
+        'eigenfrequency run gets a mode_shapes feature when the model has none, kept in model.json), a path to that '
         'file; listed in summary files.pages, a warning when it could not be written; progress=True prints a short '
         'line per event; progress(event) receives every event except live frames, str(event) is its line. '
         "timing is the level of summary run_times: 'basic', 'split' (waits for the graphics card at every timed part: "
@@ -2342,9 +2362,17 @@ _RESULTS_NOTES = (
         "  - what = a film_view result: the helium film in 3D; figure = {'view': {...}} opens it on a view, e.g. "
         "{'show': 'signal'}: coloured by how far one vortex at each place splits a pair of waves (planar films with a "
         "vortex_splitting feature, the field vortex_signal), under the paths of the vortices; 'wave' picks the pair.",
-        '  - what = None: the only film_view result, else the only mode_shapes result, else the first stored field, '
-        'else the first curves '
-        '(Results.default_page()); ValueError when an eigenfrequency run kept no mode shapes it could have (api.run(..., html=True) keeps them).',
+        '  - what = None: the page of the whole run, <model stem>_page.html of run --html and show --html: title and '
+        'description, errors and warnings; the film_view results, else the mode_shapes results, else the first stored '
+        'field, of a sweep with a choice of the values whose fields were kept (keep_fields), each named parameter = '
+        'value; of a parameter study its last run, named (no other keeps fields); corners, and a grid or list of '
+        'several parameters, as named points against their limits; every curve and table of the run, derived values '
+        'over the sweep or the one studied parameter first; the derived values, a row per case, with reference, '
+        'relative error, limits met or missed, and the unit where the program knows it (an app output that states one, '
+        'or the unchanged value of a field, result or derived curve). geometry, planes, figure, fields and samples go '
+        'to its picture, max_bytes (default 50 MB) limits the pictures of all cases together: above it each case is '
+        'thinned, then fewer cases are shown, evenly chosen; the page and a warning say so. What cannot be drawn is '
+        'named on the page instead. physics / sweep_index without what: ValueError.',
         '  - what = a mode_shapes result: the complex mode shapes animated on the solid surface (beam, frame, plate, '
         'shell: on the drawn members / slabs) beside the mode frequencies or the band diagram (a sweep: every '
         'successful value, abscissa k a / 2 pi of the Bloch wavenumber, '
@@ -2854,11 +2882,12 @@ def _spec_classes():
 # what a dataclass is for, where one looks for it by other words than its name (the search ranks these first)
 _SPEC_ABOUT = {
     'ParameterStudySpec':
-        'Tolerance analysis (Monte Carlo, yield, corners). How fabrication tolerances (process variation, the spread '
-        'of '
-        'dimensions, materials or settings) change the derived values: many runs over random samples, worst-case '
-        'corners, a grid or a list of several parameters. The report has the mean, standard deviation and percentiles, '
-        'the yield within the limits and the sensitivity to each parameter: Results.parameter_study(). '
+        'Several parameters at once: named cases, grids, tolerance analysis. Method corners compares named cases '
+        '(designs, variants, worst cases), each with its own values of several parameters; grid and list run tables of '
+        'values; monte_carlo and latin_hypercube draw random samples of the fabrication tolerances (process variation, '
+        'the spread of dimensions, materials or settings). limits on derived values say which runs pass or fail. The '
+        'report has every run, and for random samples the mean, standard deviation and percentiles, the yield within '
+        'the limits and the sensitivity to each parameter: Results.parameter_study(). '
         'Results.surrogate() makes a fast approximate model of its runs.'}
 
 
@@ -3117,6 +3146,7 @@ def _expressions_section(physics_types):
         'reserved_names': sorted(RESERVED_NAMES),
         'coordinate_names': sorted(COORDINATE_NAMES),
         'availability': list(_NAME_AVAILABILITY),
+        'text_parameters': list(_TEXT_PARAMETERS),
         'physics_fields': {physics_type.name: {'state': [info.name for info in physics_type.state_fields],
                                                'output': [info.name for info in physics_type.output_fields]}
                            for physics_type in physics_types},
@@ -3468,7 +3498,8 @@ def _param_entry(param):
             'visible_if': [[controller, _plain(accepted)] for controller, accepted in param.visible_if],
             'expands_to': [str(name) for name in param.expands_to], 'ref_kind': param.ref_kind,
             'columns': [[name, unit] for name, unit in param.columns], 'increasing': param.increasing,
-            'space_units': [[space, unit] for space, unit in param.space_units], **soft}
+            'space_units': [[space, unit] for space, unit in param.space_units], **soft,
+            **({'parameter_text': param.parameter_text} if param.parameter_text else {})}
 
 
 def _plain(value):
@@ -3569,9 +3600,10 @@ def _header_blocks(topic_groups, source=''):
          '-m open_sol describe examples WORDS finds it, describe examples lists some to start from, examples/README.md '
          'all of them; many have an analytic reference) to model.json, edit it, run python -m open_sol check '
          'model.json (check.json), then python -m open_sol run '
-         'model.json --figures (summary.json, log.txt, figures/) or --html (a self-contained interactive web page: '
-         'animated vibration modes or the first stored field); --set NAME=EXPR changes a parameter for one check / '
-         'run. Units are SI unless a unit says otherwise; every wavelength is a vacuum wavelength.'],
+         'model.json --figures (summary.json, log.txt, figures/) or --html (a self-contained interactive web page '
+         'of the whole run: description, warnings, fields of every sweep value, curves, values and limits); '
+         '--set NAME=EXPR changes a parameter for one check / run. Units are SI unless a unit says otherwise; '
+         'every wavelength is a vacuum wavelength.'],
         [f'Topics (describe(topic) or python -m open_sol describe <topic>): {rules}. Any other '
          'name or words are looked up: describe flux_monitor, describe heat.convection.h, describe vortex trap light; '
          f'--brief gives a short view, which the command also prints of a text over {SHORT_VIEW_CHARS // 1000} kB '
@@ -3682,6 +3714,7 @@ def _expressions_blocks(section):
                f"({', '.join(section['coordinate_names'])}: time and coordinates; value: the source field in coupling "
                'expressions).'],
               ['### Names available where'], _bullets(section['availability']),
+              ['### Parameters in waveforms'], _bullets(section['text_parameters']),
               ['### Physics field names by physics type']]
     blocks.append([f"- `{name}`: {_field_names_text(names['state'], names['output'])}"
                    for name, names in section['physics_fields'].items()] or ['none'])
@@ -3984,6 +4017,8 @@ def _param_lines(group, shared, material=False, told_by=None):
     if uses:
         facts.append(f"may use {', '.join(uses)}")
     facts += [f'no {text}' for key, text in _DEPENDENCE_NAMES if key in implied and not entry[key]]
+    if 'parameter_text' in entry:
+        facts.append('an expression' if entry['parameter_text'] == 'expression' else 'parameters in {...}')
     if entry['visible_if']:
         facts.append(f"visible when {_visible_text(entry['visible_if'])}")
     if entry['expands_to'] != ([entry['name']] if material else []):

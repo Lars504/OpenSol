@@ -616,6 +616,77 @@ def _circuit_lle_check(name):
     return check
 
 
+def _switched_slab(waveform):
+    """Two-electrode electric_currents_transient slab whose terminal follows `waveform`, swept over t_on."""
+    return ModelSpec(
+        title='Self-test: a waveform with parameters',
+        parameters=[ParameterSpec('t_on', 1e-3), ParameterSpec('V0', 2.0)],
+        domain=DomainSpec(size_x=1e-3, size_y=1e-3),
+        materials=[MaterialSpec('film', properties={'sigma_dc': 1e-3, 'eps_dc': 4.0}, selection=['all'])],
+        physics=[PhysicsSpec('currents', 'electric_currents_transient', settings={'time_step': 1e-4}, features=[
+            FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'voltage', 'voltage': 'V0', 'waveform': waveform}),
+            FeatureSpec('ground', 'ground', ['x_hi'], {})])],
+        meshes=[MeshSpec('triangles', kind='triangles', mode='uniform', dx=5e-4)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(settings={'duration': 5e-3}, sweep=SweepSpec('t_on', [1e-3, 3e-3])))
+
+
+def _check_text_parameters(results_by_name):
+    """Every sub-check pass / fail; error = number of failed sub-checks, tolerance 0."""
+    from ..core.circuit_netlist import parse_netlist
+    from ..core.circuit_sources import parse_source
+    from .braced_text import with_numbers
+    from .schema import get_registry
+    from .validate import validate
+
+    checks, registry = SubChecks(), get_registry()
+
+    def source(text, t_on):
+        return parse_source(with_numbers(text, 'braces', {'t_on': t_on}).split(), 'text')
+
+    for t_on in (0.25, 0.5):
+        times, levels = source('PWL(0 0 {t_on} 1 {t_on + 2*ms} -1)', t_on).pwl
+        checks.add(f'pwl at {t_on}', np.array_equal(times, [0.0, t_on, t_on + 2e-3])
+                   and np.array_equal(levels, [0.0, 1.0, -1.0]), [times, levels])
+        pulse = source('PULSE(0,{2*t_on},1m,0,0,{t_on},1)', t_on).pulse
+        checks.add(f'pulse at {t_on}', tuple(pulse[:7]) == (0.0, 2.0 * t_on, 1e-3, 0.0, 0.0, t_on, 1.0), pulse)
+    plain = 'PULSE(0 1 1m 0 0 2u 1meg)'
+    checks.add('text without braces unchanged', with_numbers(plain, 'braces', {}) is plain)
+    netlist = ('.param VH=3 ; of the netlist, not the model {x\n* {y}\n.subckt load p PARAMS: R={R_load}\n'
+               'R1 p 0 {R}\n.ends\nV1 a 0 PULSE(0 {VH} {t_on} 0 0 1 2)\nX1 a load\nX2 a load R={2*R_load}\n')
+    elements = {element.name: element for element in parse_netlist(with_numbers(
+        netlist, 'netlist', {'R_load': 50.0, 't_on': 0.5, 'VH': 9.0}), 'text').elements}
+    checks.add('netlist', elements['X1.R1'].value == 50.0 and elements['X2.R1'].value == 100.0
+               and elements['V1'].source.pulse[1:3] == (3.0, 0.5), str(elements))
+    for label, text, form in (('time', 'PWL(0 0 {t} 1)', 'braces'), ('suffix', 'PWL(0 0 {t_on}m 1)', 'braces'),
+                              ('open brace', 'PWL(0 0 {t_on 1)', 'braces'),
+                              ('netlist parameter', '.param q=2\nR1 a 0 {q*t_on}\n', 'netlist')):
+        checks.add_raises(f'refuses {label}', lambda text=text, form=form: with_numbers(text, form, {'t_on': 0.5}))
+
+    def errors(waveform, reuse_build=False):
+        spec = _switched_slab(waveform)
+        spec.study.sweep.reuse_build = reuse_build
+        return [issue.message for issue in validate(spec, registry) if issue.level == 'error']
+
+    sound = errors('PWL(0 0 {t_on} 0 4m 1)')
+    checks.add('sweep of a switching time', not sound, sound)
+    late = errors('PWL(0 0 {t_on} 0 2m 1)')
+    checks.add('times out of order at one sweep value', len(late) == 1 and 'sweep value 2' in late[0]
+               and 'PWL times must increase' in late[0], late)
+    unknown = errors('PWL(0 0 {t_of} 0 4m 1)')
+    checks.add('unknown name', len(unknown) == 1 and "'t_of'" in unknown[0] and "'t_on'" in unknown[0], unknown)
+    reused = errors('PWL(0 0 {t_on} 0 4m 1)', reuse_build=True)
+    checks.add('no reused build', any("waveform uses 't_on'" in message for message in reused), reused)
+    renamed = _switched_slab('PWL(0 0 {t_on} 0 {2*hour} 1)')
+    renamed.parameters += [ParameterSpec('hour', 1.0), ParameterSpec('later', 'hour + t_on')]   # of an older file
+    renamed.rename_parameter('t_on', 't_switch', registry)
+    renamed.rename_parameter('hour', 'n_hours', registry)
+    checks.add('rename', renamed.physics[0].features[0].params['waveform'] == 'PWL(0 0 {t_switch} 0 {2*n_hours} 1)'
+               and renamed.parameter('later').expression == 'n_hours + t_switch',
+               renamed.physics[0].features[0].params['waveform'])
+    return checks.result()
+
+
 _COMPLEX_RTOL = 1e-12   # complex intermediates against Python / scipy on the same numbers: round-off only
 # a viscoelastic sphere drag reference (complex shear modulus G, complex wave number lam; SI values of order one)
 _VISCO_PARAMETERS = {'a': 0.7, 'G0': 2.0, 'eta': 0.3, 'w': 1.5, 'mu': 0.4, 'rho': 1.2, 'X': 0.9}
@@ -676,6 +747,10 @@ def _check_expressions_complex(results_by_name):
                 * (1.0 + lam * visco['a'] + lam ** 2 * visco['a'] ** 2 / 9.0)).real
     add('visco_reference_inlined', value(_VISCO_DRAG, visco), expected, _COMPLEX_RTOL)
     add('visco_lam_im', value(f'im{_VISCO_LAM}', visco), lam.imag, _COMPLEX_RTOL)
+    for text, expected in (('3*kV/mm', 3e6), ('2*MV', 2e6), ('5*mV', 5e-3), ('1.5*kA', 1500.0), ('2*kW', 2000.0),
+                           ('200*GPa', 2e11), ('35*MPa', 3.5e7), ('90*minute/hour', 1.5), ('8*hour', 28800.0)):
+        add(f'unit {text}', value(text), expected, _COMPLEX_RTOL)
+    add_raises('parameter_named_as_a_unit_refused', lambda: evaluate_parameters([('hour', 2.0), ('b', '3*hour')]))
     add_raises('complex_parameter_refused', lambda: evaluate_parameters([('w', '2'), ('lam', '1j*w')]))
     add_raises('complex_scalar_refused', lambda: evaluate_scalar('sqrt(-4 + 0j)', {}))
     try:
@@ -895,9 +970,24 @@ ANALYTIC_SELFTEST_CASES = (
                     'the real table) and the principal power of a complex base ((-8 + 0j)**(1/3) vs cmath, pow == '
                     '**), and the refusals: a complex final value (scalar, array, parameter; the message names '
                     're()), complex arguments of comparisons, floor, max and j0, a fractional spherical order, a '
-                    'complex power compared. error = number of failed sub-checks, tolerance 0.',
+                    'complex power compared. Also the units of voltage, current, power, pressure, minute and hour, '
+                    'and a parameter named as one of them (refused). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_expressions_complex,
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='text_parameters',
+        label='Parameters inside waveforms and netlists: values, sweeps, renames, refusals',
+        description='CPU checks without a run of expressions in braces (Param.parameter_text, model.braced_text): PWL '
+                    'and PULSE texts at two values of a parameter against the same text with numbers, a text without '
+                    'braces unchanged (1m = 1e-3), a netlist whose own .param / .subckt parameters in braces stay '
+                    'its own and whose comments are left alone; validation of an electric_currents_transient slab '
+                    'swept over a switching time: sound, a PWL whose times do not increase at the second sweep value '
+                    'only, a reused build, an unknown name; refusals of t, of a suffix behind the braces and of an '
+                    'expression with a netlist parameter; a rename, also of a parameter whose name became a unit. '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_text_parameters,
         max_wall_time=10.0),
     SelfTestCase(
         name='derived_global_expression',

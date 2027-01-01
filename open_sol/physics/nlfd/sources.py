@@ -13,7 +13,8 @@ and the C / C* collocation that keeps the discrete power exchange exact."""
 # density its conjugate on the last face (ChannelFieldStore.wrap_factors), so C* stays the adjoint of C; the sheet sites
 # likewise (sheets.py header): sampling with the source channel's factors, deposit with the target's.
 # Power delivered by P_k to channel k: W_k = (omega_k / 2) sum_c A_c Im(conj(E_k) . P_k) [W/m] (2D: per unit length in
-# z). For a real tensor with full permutation symmetry, sum_k W_k = 0 for any fields once every term of the table acts.
+# z), over the drawn cells (not the ghost cells behind a mirror plane). For a real tensor with full permutation
+# symmetry, sum_k W_k = 0 for any fields once every term of the table acts.
 # Sources never read a channel's FDFDPhysics directly: they read the ChannelFieldStore snapshot (ez E_z, hz E_x / E_y
 # on their faces), captured after each channel solve, so a channel's own solve (SPM, back-action) cannot change what
 # its sources returned for that solve, and the pump-depleted mixing writes the store only (physics.face_fields() inside
@@ -70,21 +71,46 @@ def centres_to_faces(centre_values, axis, periodic, cell_widths, xp=None, wrap_f
 
 class CellAreas:
     """Yee cell areas A_ij = w_x,i w_y,j [m^2] kept separable: float64 (nx,) / (ny,) widths on xp, never the full-grid
-    product (8 B per cell); of_domain: the yee_grid.grid_cell_widths of a domain on its backend."""
+    product (8 B per cell); of_domain: the yee_grid.grid_cell_widths of a domain on its backend, whose ghost cells
+    behind mirror planes do not count in integral and site_shares (they hold the image of the first cell)."""
 
-    def __init__(self, cell_widths, xp):
-        self.widths_x, self.widths_y = (xp.asarray(np.asarray(widths, dtype=np.float64)) for widths in cell_widths)
+    def __init__(self, cell_widths, xp, ghosts=None):
+        widths = [np.asarray(axis_widths, dtype=np.float64) for axis_widths in cell_widths]
+        self.widths_x, self.widths_y = (xp.asarray(axis_widths) for axis_widths in widths)
         self.shape = (self.widths_x.size, self.widths_y.size)
+        self._ghosts = ghosts   # per axis host bool (n,) ghost cells, None without a mirror plane
+        self._edges = [np.cumsum(axis_widths)[:-1] for axis_widths in widths]   # inner edges from the first grid edge
+        counted = widths if ghosts is None else [np.where(ghost, 0.0, axis_widths)
+                                                 for ghost, axis_widths in zip(ghosts, widths)]
+        self._counted_x, self._counted_y = (xp.asarray(axis_widths) for axis_widths in counted)
 
     @classmethod
-    def of_domain(cls, domain):
-        return cls(grid_cell_widths(domain.grid), domain.xp)
+    def of_domain(cls, domain, ghost_faces=()):
+        ghosts = None
+        if ghost_faces:
+            ghosts = [np.zeros(size, dtype=bool) for size in (domain.grid.nx, domain.grid.ny)]
+            for axis, ghost, window in zip('xy', ghosts, domain.physical_window()):
+                if f'{axis}_lo' in ghost_faces:
+                    ghost[:window.start] = True
+                if f'{axis}_hi' in ghost_faces:
+                    ghost[window.stop:] = True
+        return cls(grid_cell_widths(domain.grid), domain.xp, ghosts)
+
+    def site_shares(self, positions):
+        """1.0, or the host float64 (n,) 0 / 1 of sheet sites at host positions (n, 2) [m] from the first grid edge: 0
+        in a ghost cell."""
+        if self._ghosts is None:
+            return 1.0
+        outside = np.zeros(len(positions), dtype=bool)
+        for axis, (ghost, edges) in enumerate(zip(self._ghosts, self._edges)):
+            outside |= ghost[np.searchsorted(edges, positions[:, axis])]
+        return np.where(outside, 0.0, 1.0)
 
     def integral(self, values):
         """float sum_ij A_ij values_ij of a real float64 (nx, ny) array: w_x^T values w_y (host sync)."""
         if values.shape != self.shape:
             raise ValueError(f'CellAreas.integral needs a {self.shape} array, got {values.shape}')
-        return float(self.widths_x @ (values @ self.widths_y))
+        return float(self._counted_x @ (values @ self._counted_y))
 
     def divided(self, values):
         """New (nx, ny) values / A per cell (divided by the two widths in turn)."""
@@ -467,7 +493,7 @@ class NonlinearPolarizationPhasor:
         work = delivered_power(omega, field, self.density(), cell_area, xp)
         if self._sheet_sites:
             work += sheet_site_work(self._sheet_sites, self._sheets, self._store.grid_fields(self.target), omega, xp,
-                                    self._store.wrap_factors[self.target])
+                                    self._store.wrap_factors[self.target], cell_area)
         return work
 
     def magnitude(self):

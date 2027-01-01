@@ -122,12 +122,12 @@ CONTRACTS = (
     Contract('fem_squeeze_film_light', 'fem.squeeze_film imports only fem.mesh at module level (fem.harmonic inside '
              'functions): model.definition_helpers imports its constants', importers=('fem.squeeze_film',),
              scope='module', only=('fem.mesh',)),
-    Contract('model_base', 'model expressions / schema / spec / geometry / curve_chords import only core, each other '
-             'and solvers.roles at module level', scope='module',
+    Contract('model_base', 'model expressions / braced_text / schema / spec / geometry / curve_chords import only core, '
+             'each other and solvers.roles at module level', scope='module',
              importers=('model.expressions', 'model.schema', 'model.spec', 'model.geometry', 'model.curve_chords',
-                        'model.switches'),
+                        'model.braced_text', 'model.switches'),
              only=tree('core') + ('model.expressions', 'model.schema', 'model.spec', 'model.geometry',
-                                  'model.curve_chords', 'model.switches', 'solvers.roles')),
+                                  'model.curve_chords', 'model.braced_text', 'model.switches', 'solvers.roles')),
     Contract('model_analytic', 'model.analytic imports only model.expressions at module level (GUI-thread safe)',
              importers=('model.analytic',), scope='module', only=('model.expressions',)),
     Contract('model_result_views', 'model.result_views (the data of the result views) imports only '
@@ -312,11 +312,12 @@ CONTRACTS = (
     Contract('app_state_headless', 'app_state (the model document and the rules of the GUI) never imports web or api',
              importers=tree('app_state'), never=tree('web', 'api')),
     Contract('api_importers', 'the api package is imported only by the package root, __main__ and mesh_study (web, '
-             'model.selftests_mesh, _progress, _surrogate and _time inside functions)',
+             'model.selftests_film_page, _mesh, _progress, _surrogate and _time inside functions)',
              importers=('*',), never=tree('api'),
              skip=('__init__', '__main__') + tree('api', 'mesh_study'),
              allowed=(('web.*', 'api.*', 'function'),
                       ('method_compare.child', 'api.*', 'function'),   # the process of one case
+                      ('model.selftests_film_page', 'api.*', 'function'),
                       ('model.selftests_mesh', 'api.*', 'function'),
                       ('model.selftests_progress', 'api.*', 'function'),
                       ('model.selftests_surrogate', 'api.*', 'function'),

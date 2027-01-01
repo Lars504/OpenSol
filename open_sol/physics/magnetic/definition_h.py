@@ -901,7 +901,8 @@ def _time_estimate(settings_values, mesh, context):
     items += force_time_items(context.physics_spec, mesh)   # force_calculation: the surface stress per step
     estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
-                                              context.count('duration'), context.count('step_duration'))
+                                              context.count('duration'), context.count('step_duration'),
+                                              context.parameters)
     return te.combine((estimate, te.TimeEstimate((() if substeps is None else (substeps,)), not_estimated=unpriced,
                                                  dt_limit=time_step)))
 

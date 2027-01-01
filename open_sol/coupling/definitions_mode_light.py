@@ -109,10 +109,10 @@ MODE_LIGHT = CouplingType(
                    'along the guide. In a resonator: the circulating power.',
               tip='Optical power in the waveguide. In a ring resonator this is the circulating power, which is much '
                   'larger than the power in the bus.'),
-        Param('waveform', 'str', '', label='Waveform',
+        Param('waveform', 'str', '', label='Waveform', parameter_text='braces',
               help='electric_currents_transient only: SPICE text scaling the power in time, as the waveform of its '
-                   'light_intensity feature, e.g. PULSE(0 1 0 0 0 600 1e9) for 600 s of light; empty: constant from '
-                   't = 0.',
+                   'light_intensity feature, e.g. PULSE(0 1 0 0 0 600 1e9) for 600 s of light, '
+                   'each value also an expression of parameters in braces ({t_light}); empty: constant from t = 0.',
               tip='Time shape of the power in SPICE notation, e.g. PULSE(0 1 0 0 0 600 1e9) for ten minutes of light. '
                   'Empty for light that stays on. Only for the time-dependent electric currents.'),
     ),

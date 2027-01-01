@@ -23,6 +23,7 @@ from .solver_hooks import (AdjointSolver, ArtificialLossSolver, DesignAdjointSol
                            HarmonicAdjointSolver, PulsedDesignSolver, ResonanceTunedSolver)
 from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _LiveFeed, _log_solve_summaries,
                     _scipy_issues, _SnapshotRecorder, _SolverWarnings, _StageProgress, run_clock)
+from .study_nonlinear import tell_depletion
 from .volume_limit import VOLUME_FEASIBLE, VolumeLimit, constrained_ascent, volume_issues
 
 STUDY_NAME = OPTIMIZATION_STUDY
@@ -704,6 +705,8 @@ def _run_optimization(session, values, emit, control, service):
         for solver in pulsed:   # the solvers outlive this run's control
             solver.configure_design_pulses(values['auto_shutoff'], values['max_duration'])
     message = '; '.join(stage_messages)
+    if status == 'completed':
+        tell_depletion(solvers, emit)
     if not problem.snapshot_current and problem.last is not None:   # the state differs from the last snapshot
         recorder.record(final=True, label=f'final: J = {problem.reported(problem.last[1]):.6g}'
                                           f'{problem.unit_text}')

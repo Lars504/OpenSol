@@ -28,7 +28,8 @@ modules.
   Test: selftests_sheets_bloch.
 - The bulk pair C / C* alike: `face_mean_at_centres`, `centres_to_faces` and their transposes in adjoint.py take
   `wrap_factor` (C the source channel's, C* the target's), default 1 = k 0.
-- Weigh by cell areas through `solver.cell_area` (separable widths), never a full-grid area array.
+- Weigh by cell areas through `solver.cell_area` (separable widths), never a full-grid area array: its sums
+  leave out the ghost cells behind a mirror plane.
 
 ## Adding a nonlinear term (bulk, sheet or carrier-like)
 - Collocate and distribute through C / C* or another exact adjoint pair, never `yee_grid.face_average`, which differs at
@@ -43,6 +44,12 @@ modules.
 - One process label per interaction, forward and back-action alike (`mixing._process_name`): else a process scale drops
   half of an interaction.
 - Its buffers go into `_memory_estimate`, and their labels into the solve-method step that makes them (`labels` there).
+
+## Depletion that the undepleted solve leaves out (depletion.py)
+- `depletion_text` is the one wording for every undepleted solve (also em3d harmonic_generation). A new undepleted path
+  calls it with the power it generates and the power its sources send in.
+- A new channel source needs its incident power in `incident_power`, else the work of its current counts. That work is
+  not the incident power of a wave: what the structure reflects changes it.
 
 ## Media and library data (media.py, media_params.py, tensors.py)
 - chi2_medium / chi3_medium share only `media_params.py` with em_fdfd_3d on tetrahedra. Their other params are copies in

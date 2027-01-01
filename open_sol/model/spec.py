@@ -7,7 +7,8 @@ from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 
 from ..core.circuit_netlist import rename_control
 from ..core.constants import FACES, FACES_3D
-from .expressions import (ExpressionError, compile_expression, is_identifier, is_reserved_name,
+from .braced_text import rename_in_text
+from .expressions import (ExpressionError, compile_expression, is_identifier, is_reserved_name, renamable_names,
                           rename_in_definitions, rename_in_expression, reserved_name_message)
 from .schema import (INTERFACE_VARIABLES, MESH_PARAMS, TIME_DEPENDENT_STUDY, get_registry, known_physics,
                      output_field_names, scalar_output_names, state_field_names)
@@ -1315,7 +1316,8 @@ def _expression_names(value) -> frozenset:
 def _rename_value(value, rename):
     """Rename names in an expression string or (nested) list via rename(name) -> new name | None."""
     if isinstance(value, str):
-        for name in sorted(_expression_names(value)):
+        from .analytic import CURVE_FUNCTION_ARITY
+        for name in sorted(renamable_names(value, CURVE_FUNCTION_ARITY)):
             new_name = rename(name)
             if new_name is not None and new_name != name:
                 value = rename_in_expression(value, name, new_name)
@@ -1326,10 +1328,12 @@ def _rename_value(value, rename):
 
 
 def _rename_typed(values, params, kinds, rename):
-    """Rename expression names in the entries of values whose Param kind is in kinds (in place); an expression's own
-    variables shadow parameters."""
+    """Rename expression names in the entries of values whose Param kind is in kinds and in those with a parameter_text
+    (in place); an expression's own variables shadow parameters."""
     for param in params:
-        if param.kind in kinds and param.name in values:
+        if param.parameter_text and isinstance(values.get(param.name), str):
+            values[param.name] = rename_in_text(values[param.name], param.parameter_text, rename)
+        elif param.kind in kinds and param.name in values:
             def renamed(value, own=param.variables):
                 return _rename_value(value, lambda name: None if name in own else rename(name))
             raw = values[param.name]

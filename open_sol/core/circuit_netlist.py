@@ -55,7 +55,9 @@ Every .subckt is checked even when never instantiated.
 
 Parameter references (names only, no expressions): a value position holds a number, a parameter name or {name};
 inside source waveforms (V / I, time-controlled S) {name} and bare parameter names are substituted textually. Names
-are identifiers ([A-Za-z_][A-Za-z0-9_]*) other than the keywords RESERVED_NAMES.
+are identifiers ([A-Za-z_][A-Za-z0-9_]*) other than the keywords RESERVED_NAMES. In a model file braces also take an
+expression of the model's parameters: outer_braces finds these, and the model replaces them by numbers
+(model.braced_text) before parse_netlist reads the text.
 
 Flattening: an instance X1 of a subcircuit contributes its elements as 'X1.<element>' (nested 'X1.X2.<element>')
 and its internal nodes as 'X1.<node>'; pins map to the instance's nodes, '0' / 'gnd' stay ground. K / F / H inside a
@@ -94,6 +96,8 @@ _EQUALS = re.compile(r'\s*=\s*')
 _IDENTIFIER = re.compile(r'[A-Za-z_]\w*')
 _BRACED = re.compile(r'\{\s*([A-Za-z_]\w*)\s*\}')
 _REFERENCE = re.compile(r'\{\s*([A-Za-z_]\w*)\s*\}|(?<![\w.])([A-Za-z_]\w*)')   # {name} or a bare identifier
+_ANY_BRACES = re.compile(r'\{([^{}]*)\}')
+_DECLARED = re.compile(r'([A-Za-z_]\w*)\s*=')   # the names of NAME=value assignments
 _MODEL_TEXT = re.compile(r'([A-Za-z]\w*)\s*(?:\((.*)\))?\s*(.*)', re.DOTALL)
 _SWITCH_WAVEFORM = re.compile(r'(PULSE|PWM)\s*\([^()]*\)', re.IGNORECASE)
 _SWITCH_CONTROL = re.compile(r'(\bCONTROL\s*\(\s*)([A-Za-z_]\w*)(\s*\))', re.IGNORECASE)
@@ -109,6 +113,56 @@ def event_switches(netlist) -> list:
     switch outside the netlist."""
     return [element.name for element in netlist.elements
             if element.kind == 'S' and (element.source is None or isinstance(element.source, SwitchControl))]
+
+
+def outer_braces(text) -> list:
+    """[(start, end, inside, line number)] of the {...} of a netlist text that name no parameter of the netlist itself
+    (.param, .subckt defaults: {name} of those keeps its meaning, scopes as in the header): they are expressions of
+    whoever wrote the netlist. ValueError for an unpaired brace and for an expression that takes a netlist parameter."""
+    found, global_names, local_names, card = [], frozenset(), None, ''
+    lines, start = [], 0
+    for number, raw in enumerate(text.splitlines(keepends=True), start=1):
+        line = raw.split(';', 1)[0].rstrip()
+        if line.strip() and not line.lstrip().startswith('*'):
+            lines.append((number, start, line))
+        start += len(raw)
+    headers = {}   # line number of a .subckt -> the names its header and continuation lines declare
+    for number, _, line in lines:
+        if not line.lstrip().startswith('+'):
+            card, first = line.split()[0].lower(), number
+        names = frozenset(name.upper() for name in _DECLARED.findall(_ANY_BRACES.sub('0', line)))
+        if card == '.param':
+            global_names |= names
+        elif card == '.subckt':
+            headers[first] = headers.get(first, frozenset()) | names
+    earlier = set()   # names of the .param assignments before a brace: a value may name those only
+    for number, start, line in lines:
+        if not line.lstrip().startswith('+'):
+            card = line.split()[0].lower()
+            if card == '.subckt':
+                local_names = headers[number]
+            elif card == '.ends':
+                local_names = None
+        if line.count('{') != line.count('}') or '{' in _ANY_BRACES.sub('', line):
+            raise ValueError(f'line {number}: a brace without its partner in {line.strip()!r}: an expression in braces '
+                             'stands on one line, without braces inside')
+        for match in _ANY_BRACES.finditer(line):
+            if card == '.param':
+                assigned = [name.upper() for name in _DECLARED.findall(_ANY_BRACES.sub('0', line[:match.start()]))]
+                own = earlier.union(assigned[:-1])
+            else:
+                own = global_names if local_names is None or card == '.subckt' else global_names | local_names
+            inside = match.group(1).strip()
+            if inside.upper() in own:
+                continue
+            mixed = sorted(own.intersection(name.upper() for name in _IDENTIFIER.findall(inside)))
+            if mixed:
+                raise ValueError(f'line {number}: {match.group()} takes {mixed[0]!r} of the netlist (.param / .subckt) '
+                                 'in an expression, which only parameters of the model can enter: define it there')
+            found.append((start + match.start(), start + match.end(), inside, number))
+        if card == '.param':
+            earlier.update(name.upper() for name in _DECLARED.findall(_ANY_BRACES.sub('0', line)))
+    return found
 
 
 def rename_control(text, old, new) -> str:
@@ -209,8 +263,8 @@ def _number(token, scope, what) -> float:
     try:
         return scope[name.upper()]
     except KeyError:
-        raise ValueError(f'{what}: unknown parameter {name!r} (defined: {", ".join(sorted(scope)) or "none"})') \
-            from None
+        raise ValueError(f'{what}: unknown parameter {name!r} (defined in the netlist: '
+                         f'{", ".join(sorted(scope)) or "none"}; a parameter of the model goes in braces)') from None
 
 
 def _substitute(tokens, scope, what) -> list:
