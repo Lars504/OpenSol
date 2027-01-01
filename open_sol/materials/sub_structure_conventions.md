@@ -68,6 +68,11 @@ Read the first two sections always, then the section of your kind of data (`grep
   table.
 - Uniaxial entries (`*_z_cut`, eps_zz = n_e^2) carry no nk_table: nk_fit drops the whole optical dict, so a table would
   make them isotropic without a word. Poles are isotropic too, so they get no dispersive entry either.
+- A cut is named for a top view: the optic axis of a `*_z_cut` entry is model z, which in a cross-section (em_modes)
+  runs along the guide. A `*_z_cut_cross_section` entry holds the same film with the axis along y; `*_x_cut`
+  serves both.
+- Entries of one crystal at two wavelengths of a frequency conversion take their indices from the same formulas: a
+  difference of 4e-4 between two sources already moves a poling period by 0.2 %.
 - An undamped pole has gamma exactly 0: only then do the frequency-domain solvers count it as permittivity in subpixel
   smoothing and index couplings (`physics/em/undamped_poles.py`).
 - A dispersive entry stands beside the plain one, joins `DISPERSIVE_FORMULAS` (not `INDEX_FORMULAS`: its eps_r is only

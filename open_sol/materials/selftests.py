@@ -40,6 +40,8 @@ _VARIANT_ABSORPTION = (
 _PLAIN_ABSORPTION = (
     ('silicon', 4.3e-4, 1e-3), ('silica', 4.605e-5, 1e-3), ('silicon_nitride', 8.09e-3, 2e-3),
     ('lithium_niobate_z_cut', 0.0527, 5e-3), ('lithium_tantalate_z_cut', 0.0921, 1e-3),
+    ('lithium_niobate_z_cut_cross_section', 0.0527, 5e-3), ('lithium_niobate_x_cut_775nm', 0.04, 1e-3),
+    ('lithium_niobate_z_cut_775nm', 0.04, 1e-3), ('lithium_niobate_z_cut_cross_section_775nm', 0.04, 1e-3),
     ('gallium_arsenide', 6.5, 1e-3), ('gallium_nitride', 3.914, 2e-3),
     ('aluminum_nitride_z_cut', 1.059, 2e-3), ('pmma', 29.59, 2e-3), ('calcium_fluoride', 3.21e-3, 5e-3),
     ('barium_fluoride', 9.26e-4, 5e-3), ('magnesium_fluoride_z_cut', 6.58e-4, 5e-3),
