@@ -16,7 +16,8 @@ from ..core.memory_estimate import MemoryEstimate
 from ..core.monitors import FieldProbe
 from .assembly3d import (SplitCoefficient, assemble_face_load_3d, assemble_face_mass_3d,
                          assemble_lagrange_gradient_load_3d, assemble_lagrange_load_3d, assemble_lagrange_mass_3d,
-                         assemble_lagrange_stiffness_3d, assemble_point_load_3d, element_integrals_3d)
+                         assemble_lagrange_stiffness_3d, assemble_point_load_3d, element_basis_integrals_3d,
+                         element_integrals_3d)
 from .diffusion import (EdgeCondition as FaceCondition,   # FaceCondition: the same kinds on faces
                         FEMDiffusionPhysicsCommon, FEMDiffusionSystemCommon, KeptTerms, active_dofs, diagonal_csr,
                         direct_factor_item, fem_system_estimate, host_direct_name, lagrange_entries_per_dof,
@@ -197,6 +198,12 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             cached = self._window_faces[face] = window_faces(self.mesh, face)
         return cached
 
+    def _conditions(self):
+        return self._all_face_conditions()
+
+    def _point_powers(self) -> list:
+        return [power for _, _, power in self.point_sources]
+
     def _all_face_conditions(self):
         """(faces, condition, sequence) of the outer faces, then the interfaces."""
         for face, (condition, sequence) in self.face_conditions.items():
@@ -220,6 +227,12 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         return np.union1d(held, others[np.isin(others, self._shell_dofs())])
 
     # ---- assembly ----
+    def _map_rows(self, dofs, elements):
+        return elements   # every mesh element, in order
+
+    def _map_ids(self, dofs):
+        return slice(None)
+
     def row_sum_masses(self, density, elements) -> np.ndarray:
         return assemble_lagrange_load_3d(self.full, np.asarray(density, dtype=np.float64),
                                          elements=np.asarray(elements, dtype=bool))
@@ -257,13 +270,15 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         # terms whose inputs repeat (k in a radiation / sigma(T) loop) are kept, not re-assembled
         terms = [kept.term('stiffness', (active, tensor, self.stretch),
                            lambda: assemble_lagrange_stiffness_3d(full, coefficient, elements=active, degree=degree))]
-        if self.loss_coefficient.any():
-            loss = self.loss_coefficient
-            terms.append(kept.term('loss', (active, loss),
-                                   lambda: assemble_lagrange_mass_3d(full, loss, elements=active)))
+        conducting = active & (tensor != 0.0).any(axis=(1, 2))
+        self._idle = self._find_idle(full, conducting, active, self.periodic,
+                                     lambda elements: element_basis_integrals_3d(full, elements)[:2])
+        self._find_step_edges(conducting)
+        terms.extend(self._loss_terms(kept, active, full.n_dofs,
+                                      lambda loss: assemble_lagrange_mass_3d(full, loss, elements=active)))
         self._capacity_matrix = self._capacity_diagonal = None
         if capacity_over_dt is not None:
-            consistent, diagonal = self._capacity_split(capacity_over_dt, lumped, nodal_capacity, active)
+            consistent, diagonal = self._capacity_split(capacity_over_dt, lumped, nodal_capacity, active, full)
             self._capacity_matrix = kept.term('capacity', (active, consistent),
                                               lambda: assemble_lagrange_mass_3d(full, consistent, elements=active))
             terms.append(self._capacity_matrix)
@@ -276,8 +291,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         storing = active & (self.loss_coefficient > 0.0)
         if capacity_over_dt is not None:
             storing |= active & (capacity_over_dt > 0.0)
-        anchored_dofs = np.zeros(full.n_dofs, dtype=bool)   # anchors by topology (floating_region_count)
-        anchored_dofs[full.element_dofs[storing].ravel()] = True
+        anchored_dofs = self._storing_dofs(full, storing)   # anchors by topology (floating_region_count)
         for index, (faces, condition, _) in enumerate(self._all_face_conditions()):
             faces = self._active_faces(faces) if len(faces) else faces
             if len(faces) and robin_assembled(condition):
@@ -367,7 +381,9 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         full, active = self.full, self.active
         static_load = np.zeros(full.n_dofs)
         if self.loss_coefficient.any():
-            static_load += assemble_lagrange_load_3d(full, self.loss_drive, elements=active)
+            static_load += assemble_lagrange_load_3d(full, self._conducting_share(self.loss_drive), elements=active)
+            if self._idle is not None:
+                static_load += self._idle.sums(self.loss_drive, full.n_dofs)
         for faces, condition, _ in self._all_face_conditions():
             faces = self._active_faces(faces) if len(faces) else faces
             if len(faces) and robin_assembled(condition):
@@ -398,7 +414,9 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
                 raise NotImplementedError(f'{self.label()}: a volume source inside the infinite-element layer is not '
                                           'mapped (keep sources in the modelled region)')
             if density.any():
-                load += assemble_lagrange_load_3d(full, density, elements=self.active)
+                load += assemble_lagrange_load_3d(full, self._conducting_share(density), elements=self.active)
+                if self._idle is not None:
+                    load += self._idle.sums(density, full.n_dofs)
         for faces, condition, _ in self._all_face_conditions():
             if condition.kind == 'neumann' and condition.value != 0.0 and len(faces):
                 self._refuse_interface_facets(faces, 'a boundary flux')
@@ -414,6 +432,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         if self._capacity_diagonal is not None:
             load += self._capacity_diagonal * self.values
         self._solve_reduced(load)
+        self._level_step()
         self._extend_into_shell()
         self.n_solves += 1
 

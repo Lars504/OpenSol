@@ -198,6 +198,10 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   slot raises.
 - A quasi-static solver (dt_limit inf) writes its step as `solver_base.quasi_static_step`, never a copy. A
   time-stepping one declares `long_step`, else the runner refuses every step above dt_limit.
+- A quasi-static solver that solves at every step (`solves_every_step`, no dirty check) starts step(t, dt) with
+  `start_is_solved`, else the start of a run solves and samples t0 twice.
+- A time-stepping solver that computes its initial state does so in `solve_start(t)` (repeatable until the first step,
+  which calls it itself if nobody did): the runner calls it where the snapshot at t0 or another physics reads it.
 - After a slot injection or `materials_changed` of an array it reads, a solver must solve again and count it:
   couplings skip transfers whose source has not moved.
 - Studies reach solvers only by the Protocols of `model/solver_hooks.py` (`isinstance`, never `hasattr`); a new hook is

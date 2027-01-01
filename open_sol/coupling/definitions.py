@@ -15,6 +15,7 @@ from ..model.schema import (OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, CouplingTy
 from ..physics.heat.coupling import DNDT_ARRAYS
 from .coupling_term import CouplingTerm
 from .index_terms import after_source_step, index_slots, physics_and_type, writes_index_slots
+from .slot_sum import LOSS_FIELDS
 from .standard import THERMO_OPTIC_SLOTS, joule_heating, thermo_optic
 
 HEAT_TYPE_NAME = 'heat'
@@ -144,7 +145,8 @@ def _create_field_transfer(ctx, coupling_spec, values, every):
 
     return CouplingTerm(coupling_spec.source, values['source_field'], coupling_spec.target, values['target_slot'],
                         transform, every=every, name=coupling_name,
-                        after_source_step=after_source_step(ctx, coupling_spec, every))
+                        after_source_step=after_source_step(ctx, coupling_spec, every),
+                        initial_transfer=values['source_field'] not in LOSS_FIELDS)
 
 
 # ---- validation helpers (CPU only) ----

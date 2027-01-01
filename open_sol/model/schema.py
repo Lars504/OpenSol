@@ -2398,7 +2398,8 @@ def _convert(param, raw, parameters, state_names, functions=None):
         return raw
     if kind == 'names':
         if not isinstance(raw, (list, tuple)) or not all(isinstance(name, str) for name in raw):
-            raise ValueError(f'expected a list of names, got {short_repr(raw)}')
+            raise ValueError(f'expected a list of names, got {short_repr(raw)}'
+                             + (f': write [{raw!r}]' if isinstance(raw, str) else ''))
         return list(raw)
     if kind == 'expression':
         if isinstance(raw, str):

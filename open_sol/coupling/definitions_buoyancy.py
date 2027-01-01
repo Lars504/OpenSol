@@ -57,7 +57,9 @@ def _create(ctx, coupling_spec, values, every):
                                           values['reference_temperature']),
                           every=every, name=coupling_spec.name, after_source_step=follow)
              for axis in range(n_axes)]
-    return CouplingGroup(terms, every=every, name=coupling_spec.name, after_source_step=follow)
+    group = CouplingGroup(terms, every=every, name=coupling_spec.name, after_source_step=follow)
+    group.initial_transfer = True   # runner.start: the flow starts under the force of the start temperature
+    return group
 
 
 def _writes(vctx, coupling_spec):

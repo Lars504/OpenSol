@@ -98,8 +98,9 @@ class CouplingTerm:
     `flush_transform` (default transform) only at the end-of-run flush; every None = runner.prepare sets max(strides).
     contribution 'sum' / 'index' (E13): the value goes into the term's own `buffer`; a SlotSum injects the slot.
     also_reads: further (physics, field) pairs the transform reads; they join source_fields and the change check.
-    initial_transfer: also transfer once before the first tick of a run (runner._initial_transfers: the target's
-    initial state and first step see the source's state at the start time); not for contributors (a SlotSum term).
+    initial_transfer: also transfer once before the first tick of a run (runner.start: the target's initial state and
+    first step see the source's state at the start time). Index contributors and couplings into quasi-static physics do
+    so without it.
     Source and target on different meshes (S7.2, set_mesh_transfers): source_transfer = the source seen from the
     target mesh (transform there), value_transfer = the transform's result moved from the source mesh."""
 
@@ -113,9 +114,6 @@ class CouplingTerm:
         if contribution not in ('', *CONTRIBUTIONS):
             raise ValueError(f"CouplingTerm contribution must be '' or one of {', '.join(CONTRIBUTIONS)}, got "
                              f"{contribution!r}")
-        if initial_transfer and contribution:
-            raise ValueError(f"coupling '{name}': initial_transfer is not supported on a '{contribution}' contributor "
-                             '(its SlotSum, not the term, is the runner coupling)')
         self.contribution = contribution
         self.initial_transfer = bool(initial_transfer)
         self.buffer = None   # contributor: persistent full-grid float32 copy of the last value (None before one;

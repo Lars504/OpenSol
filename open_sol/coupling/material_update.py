@@ -37,9 +37,18 @@ class DynamicMaterialUpdate:
         # reads physics with stride every: rewrite right after it steps; time only: before the next steps (the runner
         # clock already reads their start time)
         self.after_source_step = bool(self.source_fields)
+        self.initial_transfer = bool(self.source_fields)   # the built value is that of the sources before they solved
         self._changed_names = frozenset(grid_properties)
         self._source_physics = tuple(sorted({physics_name for physics_name, _ in self.source_fields}))
         self._applied_revision = None   # source state_revisions at the last apply_now
+
+    def start_targets(self, physics_by_name) -> frozenset:
+        """The physics besides its sources that read its arrays by their material schema (runner.start: they start
+        after the sources); all that are told of a change when no physics names them."""
+        told = [name for name in physics_by_name if self.notify is None or name in self.notify]
+        readers = frozenset(name for name in told if not self._changed_names.isdisjoint(
+            getattr(physics_by_name[name], 'material_schema', None) or ()))
+        return (readers or frozenset(told)) - frozenset(self._source_physics)
 
     def apply(self, physics_by_name: dict):
         """Cadenced update (the runner picks the ticks); skipped while no source physics solved / stepped since the
@@ -101,10 +110,14 @@ class FieldLawInputs:
         self.every = int(every)
         self.source_fields = frozenset(source_fields)
         self.time_dependent = bool(time_dependent)
+        self.initial_transfer = bool(self.source_fields)
         self.mask = None   # every value counts (a DynamicMaterialUpdate's mask picks the cells that do)
         self.after_source_step = bool(self.source_fields)
         self._source_physics = tuple(sorted({physics_name for physics_name, _ in self.source_fields}))
         self._applied_revision = None
+
+    def start_targets(self, physics_by_name) -> frozenset:
+        return frozenset({self.target})
 
     def apply(self, physics_by_name: dict):
         """Cadenced update, skipped while no source physics changed (unless the law reads t)."""

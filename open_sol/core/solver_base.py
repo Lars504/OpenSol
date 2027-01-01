@@ -63,6 +63,7 @@ class PhysicsSolver(ABC):
     # ONE_LONG_STEP / SUB_STEPS of a solver whose step(t, dt) is valid above dt_limit(); None: it is not (an explicit
     # scheme at its stability limit), so the runner refuses every * dt_sync > dt_limit
     long_step: str | None = None
+    solved_start: float | None = None   # start_is_solved
 
     @abstractmethod
     def prepare(self, domain) -> None:
@@ -79,6 +80,18 @@ class PhysicsSolver(ABC):
     @abstractmethod
     def state(self) -> dict:
         ...
+
+    def solve_start(self, t) -> None:
+        """Time-stepping solvers (dt_limit finite): make the state a run from time t starts from, when the first step
+        would compute it, so state() shows it before; no step, no probe sample (MultiphysicsRunner.start). The first
+        step(t, dt) then starts from it. Nothing to do where state() holds the initial state since finalize."""
+
+    def start_is_solved(self, t, dt) -> bool:
+        """For a quasi-static solver without a dirty check (`solves_every_step`), first thing in step(t, dt): True once
+        for the first time step of a run whose start solved this t already (MultiphysicsRunner.start sets solved_start),
+        a step that would only repeat that solve and its probe sample."""
+        solved, self.solved_start = self.solved_start, None
+        return solved is not None and solved == t and dt is not None and math.isfinite(dt)
 
     def inject_source(self, name: str, array) -> None:
         raise NotImplementedError(

@@ -627,6 +627,10 @@ class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, CurrentSourceHost, O
         if self.circuit is not None:
             self.circuit.reset()
 
+    def solve_start(self, t) -> None:
+        if not self._started:
+            self._start(float(t))
+
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Sub-steps over [t, t + dt] (_sub_steps; fields, probes and terminal values belong to t + dt); dt None / inf:
         only a probe sample at t (end-of-run flush; the initial state when no step ran)."""

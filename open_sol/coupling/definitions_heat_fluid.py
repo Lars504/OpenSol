@@ -58,7 +58,8 @@ def _create(ctx, coupling_spec, values, every):
     n_axes = 3 if getattr(ctx.domain, 'dimensions', 2) == 3 else 2
     return CouplingTerm(coupling_spec.source, 'u_x', coupling_spec.target, _SLOT,
                         FluidVelocity(coupling_spec.name, n_axes), every=every, name=coupling_spec.name,
-                        also_reads=tuple((coupling_spec.source, name) for name in _COMPONENTS[1:n_axes]))
+                        also_reads=tuple((coupling_spec.source, name) for name in _COMPONENTS[1:n_axes]),
+                        initial_transfer=True)
 
 
 def _writes(vctx, coupling_spec):
