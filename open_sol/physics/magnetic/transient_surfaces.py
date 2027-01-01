@@ -41,6 +41,10 @@ from ...fem.interface_layers import edge_local_dofs, edge_positions, edge_trace_
 from .surface_impedance_fit import branch_update
 from .thin_layers import ImpedanceBoundary, ThinGap, ThinLayer, edge_normal_flux_stiffness
 
+# Pieces of net current 0 in a planar applied field (isolate; solver_transient_fem._bind_pieces): E = -dA/dt + v, so
+# every term of a piece acts on a' = A - u, du/dt = v in the step's scheme: u_n+1 = v / c + h_u / (c dt). Its force B a' - L'
+# (L' the history load of a') reads B A - B 1 (v / c) - L with L = L' + B 1 h_u / (c dt), and its row 1 . force = 0.
+
 
 @dataclass(frozen=True, eq=False)
 class FittedImpedanceBoundary(ImpedanceBoundary):
@@ -216,7 +220,41 @@ class TransientSurfaces:
         self.n_dofs = int(n_dofs)
         self.pattern = (None if fem_local is None else
                         FixedPatternCsr(self.n_dofs, [fem_local] + self.groups()))
+        self.n_pieces, self.shift, self.previous_shift = 0, np.zeros(0), np.zeros(0)
+        self.isolate([None] * len(self.terms), 0)
         self.reset()
+
+    def isolate(self, pieces, n_pieces) -> None:
+        """Piece of net current 0 (header) of every edge: per term (k,), -1 none (None: no edge of the term has one). A
+        rebind in mid-run (new materials) keeps u."""
+        if int(n_pieces) != self.n_pieces:
+            self.shift, self.previous_shift = np.zeros(int(n_pieces)), np.zeros(int(n_pieces))
+        self.pieces, self.n_pieces = list(pieces), int(n_pieces)
+        self._columns = None
+        self._node_pieces = []
+        for term, piece in zip(self.terms, self.pieces):
+            nodal = None
+            if piece is not None and term.trace is not None:
+                nodal = np.full(term.nodes.size, -1)
+                nodal[term.node_index] = piece[:, None]
+            self._node_pieces.append(nodal)
+
+    def piece_columns(self, scale) -> tuple:
+        """(CSR (n_dofs, n_pieces) B 1 / c, (n_pieces,) 1 . B 1 / c) of the pieces at c = scale (kept for the last)."""
+        from scipy.sparse import csr_matrix
+        if self._columns is None or self._columns[0] != scale:
+            rows, columns, values = [], [], []
+            for term, piece in zip(self.terms, self.pieces):
+                if piece is not None:
+                    inside = piece >= 0
+                    rows.append(term.local[inside].ravel())
+                    columns.append(np.repeat(piece[inside], term.local.shape[1]))
+                    values.append(term.blocks(scale)[inside].sum(axis=2).ravel() / scale)
+            columns, values = np.concatenate(columns), np.concatenate(values)
+            self._columns = (scale, csr_matrix((values, (np.concatenate(rows), columns)),
+                                               shape=(self.n_dofs, self.n_pieces)),
+                             np.bincount(columns, values, minlength=self.n_pieces))
+        return self._columns[1:]
 
     def groups(self) -> list:
         """The terms' local dofs (k, m) as pattern groups, in term order."""
@@ -237,6 +275,7 @@ class TransientSurfaces:
         self.states = [None if term.fit is None else np.zeros((term.fit.n_branches, term.nodes.size))
                        for term in self.terms]   # (fit None: a periodic-study build, no time step)
         self.previous_states = [None] * len(self.terms)
+        self.shift, self.previous_shift = np.zeros(self.n_pieces), np.zeros(self.n_pieces)
         for term in self.terms:
             term.loss = term.energy = term.dissipated = 0.0
 
@@ -259,14 +298,23 @@ class TransientSurfaces:
         return out
 
     def step_load(self, scale, dt, history, weight, weight_previous) -> tuple:
-        """(history load (n,): D h_A / dt + T u, the impedance branch histories h_zeta per term (None elsewhere)) of
-        a step with c = scale and history = w_n A_n + w_p A_n-1 (the force is apply(A) - load)."""
+        """(history load (n,): D h_A / dt + T u, the impedance branch histories h_zeta per term (None elsewhere), last
+        the pieces' h_u) of a step with c = scale and history = w_n A_n + w_p A_n-1 (the force is apply(A) - load).
+        piece_load: 1 . load of each piece (header)."""
         load = np.zeros(self.n_dofs)
         histories = []
-        for term, states, previous in zip(self.terms, self.states, self.previous_states):
+        shift = weight * self.shift + weight_previous * self.previous_shift
+        padded = np.append(shift, 0.0)   # piece -1: none
+        self.piece_load = np.zeros(self.n_pieces)
+        for term, states, previous, piece, node_piece in zip(self.terms, self.states, self.previous_states, self.pieces,
+                                                             self._node_pieces):
+            local_load = np.zeros(term.local.shape)
             rate_history = history[term.local] / dt
+            if piece is not None:
+                rate_history -= padded[piece][:, None] / dt
+                local_load += term.blocks(scale).sum(axis=2) * padded[piece][:, None] / (scale * dt)
             if term.damping is not None:
-                load += scatter_local(self.n_dofs, term.local, _apply(term.damping, rate_history))
+                local_load += _apply(term.damping, rate_history)
             branch_history = None
             if term.trace is not None:
                 fit = term.fit
@@ -277,23 +325,35 @@ class TransientSurfaces:
                                            'branch states one step back')
                     branch_history = branch_history + weight_previous * previous
                 inverse = 1.0 / (scale + fit.poles)
-                nodal = ((fit.slope + float((fit.residues * inverse).sum())) * history[term.nodes] / dt
+                nodal_history = history[term.nodes] if node_piece is None else history[term.nodes] - padded[node_piece]
+                nodal = ((fit.slope + float((fit.residues * inverse).sum())) * nodal_history / dt
                          - (branch_history * inverse[:, None]).sum(axis=0) / dt)
-                load += scatter_local(self.n_dofs, term.local, _apply(term.trace, nodal[term.node_index]))
+                local_load += _apply(term.trace, nodal[term.node_index])
+            load += scatter_local(self.n_dofs, term.local, local_load)
+            if piece is not None:
+                inside = piece >= 0
+                self.piece_load += np.bincount(piece[inside], local_load[inside].sum(axis=1), minlength=self.n_pieces)
             histories.append(branch_history)
-        return load, histories
+        return load, histories + [shift]
 
-    def accept(self, values, start, history, scale, dt, histories, n_elements) -> tuple:
+    def accept(self, values, start, history, scale, dt, histories, n_elements, drive=None) -> tuple:
         """Book an accepted step: per term the work dA . force(A_n+1), the new stored energy and the right-point loss
-        rate (SurfaceTerm.loss / energy / dissipated, per depth), the branch states moved on. Returns (work, stored
-        change, loss rate) summed over the terms (per depth) and the loss rate per mesh element (n_elements,)."""
+        rate (SurfaceTerm.loss / energy / dissipated, per depth), the branch states moved on. drive: v of the pieces
+        (n_pieces,). Returns (work, stored change, loss rate) summed over the terms (per depth) and the loss rate per
+        mesh element (n_elements,)."""
+        old, shift_history = np.append(self.shift, 0.0), np.append(histories[-1], 0.0)
+        new = old if not self.n_pieces else np.append((drive + histories[-1] / dt) / scale, 0.0)
         work = stored_change = power = 0.0
         heat = np.zeros(int(n_elements))
         new_states = []
-        for term, branch_history in zip(self.terms, histories):
+        for term, branch_history, piece, node_piece in zip(self.terms, histories, self.pieces, self._node_pieces):
             now = values[term.local]
             change = now - start[term.local]
             rate = scale * now - history[term.local] / dt
+            if piece is not None:   # a' = A - u
+                now = now - new[piece][:, None]
+                change = change - (new - old)[piece][:, None]
+                rate = rate - (scale * new - shift_history / dt)[piece][:, None]
             force = np.zeros_like(now)
             energy = 0.0
             edge_loss = np.zeros(now.shape[0])
@@ -308,8 +368,10 @@ class TransientSurfaces:
             states = None
             if term.trace is not None:
                 fit = term.fit
-                states = branch_update(fit, scale, 1.0, scale * values[term.nodes] - history[term.nodes] / dt,
-                                       branch_history, dt)
+                nodal_rate = scale * values[term.nodes] - history[term.nodes] / dt
+                if node_piece is not None:
+                    nodal_rate = nodal_rate - (scale * new - shift_history / dt)[node_piece]
+                states = branch_update(fit, scale, 1.0, nodal_rate, branch_history, dt)
                 local_states = states[:, term.node_index]                       # (b, k, m)
                 force += _apply(term.trace, fit.constant * now + fit.slope * rate + local_states.sum(axis=0))
                 energy += 0.5 * fit.constant * float(np.sum(now * _apply(term.trace, now)))
@@ -329,16 +391,19 @@ class TransientSurfaces:
             heat += np.bincount(term.heated.ravel(), weights=np.repeat(0.5 * edge_loss, 2), minlength=heat.size)
         self.previous_states = self.states
         self.states = new_states
+        self.shift, self.previous_shift = new[:-1], self.shift
         return work, stored_change, power, heat
 
     def state(self) -> dict:
         return {'states': [None if states is None else states.copy() for states in self.states],
                 'previous': [None if states is None else states.copy() for states in self.previous_states],
-                'terms': [(term.loss, term.energy, term.dissipated) for term in self.terms]}
+                'terms': [(term.loss, term.energy, term.dissipated) for term in self.terms],
+                'shifts': (self.shift.copy(), self.previous_shift.copy())}
 
     def restore(self, state) -> None:
-        if len(state['terms']) != len(self.terms):
+        if len(state['terms']) != len(self.terms) or state['shifts'][0].size != self.n_pieces:
             raise ValueError('thin layers / impedance boundaries: the saved state has other surface terms')
+        self.shift, self.previous_shift = (values.copy() for values in state['shifts'])
         for target, saved in ((self.states, state['states']), (self.previous_states, state['previous'])):
             for index, values in enumerate(saved):
                 target[index] = None if values is None else values.copy()

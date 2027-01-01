@@ -398,7 +398,8 @@ class PeriodicSteadyState:
         self.applied = np.zeros(n_orders, dtype=np.complex128)   # f_k of the external field's waveform
         self.coil_currents = {id(coil): np.zeros(n_orders, dtype=np.complex128) for coil in solver.coils}
         self.conductor_drives = {}   # id -> (n_orders,) v of a voltage-driven conductor, net current I (drawn) else
-        for conductor in solver.conductors:
+        self.conductors = [*solver.conductors, *solver._passive]   # + the isolated passive pieces (_bind_pieces)
+        for conductor in self.conductors:
             self.conductor_drives[id(conductor)] = np.zeros(n_orders, dtype=np.complex128)
         for kind, item, orders in spectra:
             for order, value in orders.items():
@@ -1397,7 +1398,7 @@ class PeriodicSteadyState:
             self.coil_currents[id(coil)] = port_currents[:, port].copy()
         drives = self._drives(state.unknowns)
         conductor_drive, conductor_current = {}, {}
-        for conductor in solver.conductors:
+        for conductor in self.conductors:
             key = id(conductor)
             if conductor.drive == 'current':
                 v = drives[:, self.bordered.index(conductor)]
@@ -1422,7 +1423,7 @@ class PeriodicSteadyState:
         supplied = mean_product(self.field_load, rates, orders)
         for port, coil in enumerate(self.port_coils):   # the circuit's power into the field through the coil
             supplied += mean_product(port_currents[:, port], rates @ coil.load, orders)
-        for conductor in solver.conductors:
+        for conductor in self.conductors:
             v, current = conductor_drive[id(conductor)], conductor_current[id(conductor)]
             loss += conductor.conductance * mean_product(v, v, orders) - 2.0 * mean_product(
                 v, rates @ conductor.coupling, orders)
@@ -1455,7 +1456,7 @@ class PeriodicSteadyState:
         self.mean_flux = np.einsum('wcn,kwn->kwc', solver._mean_operator, local)     # (k, w, 2)
         self._dispersive_field = None
         element_drive = np.zeros((orders.size, solver.elements.size), dtype=np.complex128)
-        for conductor in solver.conductors:
+        for conductor in self.conductors:
             element_drive[:, conductor.mask[solver.elements]] = conductor_drive[id(conductor)][:, None]
         self.element_drive = element_drive
         mean_rate = np.einsum('wn,kwn->kw', solver._basis, rates[:, solver._local_dofs]) / solver._measure

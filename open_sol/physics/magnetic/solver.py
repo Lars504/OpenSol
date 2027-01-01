@@ -98,6 +98,7 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
     coordinate_grids = ('cartesian',)       # B, H, coils and face sources read Cartesian cell widths
     _infinite = None                # fem.infinite_elements.TensorInfiniteLayer of set_infinite_elements (planar only)
     _external_field_set = False     # set_external_field ran (no infinite-element layer beside it on rectangular cells)
+    _external_ring_held = None      # (flux (B_x, B_y), host bool window mask of the cells it holds) of that call
 
     def __init__(self, domain, axisymmetric: bool = False, tol: float = 1e-8, max_iter: int = 5000,
                  compute_residual: bool = False, precision: str = 'float64', nonlinear_tolerance: float = 1e-6,
@@ -455,6 +456,7 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
                                       'layer is applied at infinity, which is built on triangle meshes only')
         values, mask = self._external_ring(float(B_x), float(B_y))
         self._external_field_set = True
+        self._external_ring_held = ((float(B_x), float(B_y)), mask)
         system = self.system
         system.set_fixed(self.xp.asarray(mask), self.xp.asarray(values, dtype=system.dtype))
 

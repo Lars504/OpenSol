@@ -1004,9 +1004,10 @@ def _memory_estimate(settings_values, mesh, context):
     if _enabled(context, 'superconductor'):   # the degree-4 rule (6 points) and the live J(E) terms per element
         built_items += (('superconductor rule and power-law terms (host float64, all elements counted)',
                          _SUPERCONDUCTOR_VALUES * FLOAT64_BYTES * elements),)
-        if not is_axisymmetric(settings_values):   # the net-current rows of its pieces
-            built_items += (('superconductor net-current border: the bordered matrix (host)',
-                             FLOAT64_CSR_ENTRY_BYTES * (entries + 2 * dofs)),)
+    if not is_axisymmetric(settings_values) and (_enabled(context, 'superconductor')
+                                                 or _enabled(context, 'external_field')):
+        built_items += (('net-current border of the passive pieces: the bordered matrix (host)',   # (_bind_pieces)
+                         FLOAT64_CSR_ENTRY_BYTES * (entries + 2 * dofs)),)
     if _enabled(context, 'core_loss'):
         # window sums (3), 2 x 16 projection extremes, 8 parameters, 3 densities per element (all elements counted)
         built_items += (('core-loss windows (host float64, all elements counted)', 46 * FLOAT64_BYTES * elements),)
@@ -1501,10 +1502,13 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'face is a validation error. Anchors A. The time-dependent held potential does work: input_energy includes dA_held '
     '. R_held per step, so the bookkeeping closes. Reference point c: on every odd model mirror plane (magnetic '
     'insulation as the mirror of another physics), else on a lone even plane (symmetry), else the lower-left window '
-    'corner. Planar eddy currents of plain sigma_dc material depend on c (the conductors are joined at infinity: a '
-    'slab centred on c carries no net current, one off c does); a solid_conductor holds its own net current and '
-    'removes the dependence, and a superconductor holds a net current of 0 by itself; a conductor off c without either '
-    'is a warning. Mirror planes keep their own condition and the field must fit each (else validation '
+    'corner. Planar, every electrically connected piece of passive metal (superconductors, thin_layer sheets and '
+    'impedance_boundary walls included; objects that touch are one piece) has open ends: its net current is held at 0 '
+    'whatever c is. A piece that reaches an edge where A0 = 0 (an odd plane) has its return current in the image. '
+    'Give a conductor that is part of a closed circuit its current with solid_conductor. Not held, and then a warning '
+    'or, for sheets and walls, an error when the piece is off c: pieces that reach another held face, with '
+    'displacement_current or beside a bem_exterior, and sheets and walls in the periodic_steady_state study. Mirror '
+    'planes keep their own condition and the field must fit each (else validation '
     'error; the build raises naming the plane and component): normal to an even plane (symmetry), along an odd plane, '
     'and two odd planes on one axis with a field along them are refused. With an infinite_elements layer the field is '
     'applied at infinity instead (the total A held only on the insulation faces of the region inside the layer; '
@@ -1683,7 +1687,7 @@ _PHYSICS_DESCRIPTION = (
     'Euler or BDF2 (setting time_scheme) with time_step, a Newton loop per step with a residual line search on the '
     'nonlinear elements (one symmetric factor per iteration; a linear model factorises once per step length). Eddy '
     'currents J = -sigma_dc dA/dt (conductors joined at infinity: no electric scalar potential, so a conductor carries '
-    'a net current), except in solid_conductor features: J = sigma_dc (-dA/dt + g v) with v per conductor from its '
+    'a net current; in a planar external_field the passive ones carry none, see there), except in solid_conductor features: J = sigma_dc (-dA/dt + g v) with v per conductor from its '
     'net current (0: isolated) or voltage. Stranded coils with waveforms (sine, step, sum of sines, expression, a DC '
     'offset, a ramped start) or an external circuit (SPICE-like netlist with diodes, switches and transistors, the '
     'same time scheme; steps land on its source corners and switching events, adaptive_time_step sizes them by the '

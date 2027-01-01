@@ -322,10 +322,11 @@ class SurfaceBlocks:
     """Edge blocks of one 2D surface term: local dofs (k, m) on the solve numbering, complex blocks (k, m, m) (their
     sum is the term's matrix) and per edge the two mesh elements that take half of its loss each as heat (k, 2): the
     window elements on both sides of an interior sheet edge, the element beside an outer face twice, the impedance
-    conductor's own (excluded) element on an object outline."""
+    conductor's own (excluded) element on an object outline; edges: the mesh edge of each block (k,)."""
     local: np.ndarray
     blocks: np.ndarray
     heated: np.ndarray
+    edges: np.ndarray | None = None
 
 
 def layer_blocks(dofs, split, layer, omega, axisymmetric) -> list:
@@ -342,7 +343,7 @@ def layer_blocks(dofs, split, layer, omega, axisymmetric) -> list:
             raise ValueError(f"thin layer '{layer.name}': an interior edge kept one trace (its dofs were not split)")
         block = np.block([[own * mass, -mutual * mass], [-mutual * mass, own * mass]])
         parts.append(SurfaceBlocks(np.concatenate([first, second], axis=1), block,
-                                   dofs.mesh.edge_elements[layer.edges].astype(np.int64)))
+                                   dofs.mesh.edge_elements[layer.edges].astype(np.int64), layer.edges))
     if layer.outer_edges.size:
         backed = backed_admittance(omega, layer.sigma, layer.mu_r, layer.thickness, layer.backing,
                                    layer.stiffness)
@@ -351,7 +352,7 @@ def layer_blocks(dofs, split, layer, omega, axisymmetric) -> list:
         element = dofs.elements[positions].astype(np.int64)
         parts.append(SurfaceBlocks(local, backed * edge_trace_mass(dofs, layer.outer_edges,
                                                                     axisymmetric).astype(np.complex128),
-                                   np.stack([element, element], axis=1)))
+                                   np.stack([element, element], axis=1), layer.outer_edges))
     return parts
 
 
@@ -395,7 +396,7 @@ def impedance_blocks(dofs, element_dofs, boundary, omega, axisymmetric) -> list:
         heated = np.where((other >= 0) & boundary.excluded[np.maximum(other, 0)], other, solved)
     return [SurfaceBlocks(local, surface_admittance(omega, boundary.sigma, boundary.mu_r)
                           * edge_trace_mass(dofs, edges, axisymmetric).astype(np.complex128),
-                          np.stack([heated, heated], axis=1))]
+                          np.stack([heated, heated], axis=1), edges)]
 
 
 def blocks_matrix(parts, n_dofs) -> object:

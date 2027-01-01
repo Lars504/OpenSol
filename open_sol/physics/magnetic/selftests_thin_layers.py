@@ -183,6 +183,12 @@ _SHELL_PSI = 2e-10           # T m^2
 _SHELL_POINTS = {'inside': 0.25e-3, 'outside': 0.65e-3}
 _SHELL_FORMULA_TOLERANCE = 1e-3   # thin FEM vs the thin-shell formula: the outer A = B r / 2 + C / r in P2
 _SHELL_EXACT_TOLERANCE = 0.04     # thin model vs the exact shell [R, R + d]: curvature O(d / R) = 2 %
+# planar: a sheet tube and a solid rod across an applied field, both off the window centre
+_ACROSS_WINDOW, _ACROSS_RADIUS, _ACROSS_THICKNESS = 0.2, 0.01, 1e-4   # m
+_ACROSS_FREQUENCY, _ACROSS_FIELD = 4e3, (6e-4, 8e-4)                  # Hz; T (1 mT along neither axis)
+_ACROSS_CENTRES = {'tube': (0.07, 0.13), 'rod': (0.14, 0.06)}         # m
+_ACROSS_ELEMENT = {'tube': 2e-3, 'rod': 1e-3}                         # m, 10 mm elsewhere
+_ACROSS_TOLERANCE = 0.05   # held window edges 7 radii away and the other body: 4 %; a net current: > 180 %
 
 
 def _shell_frequency(ratio):
@@ -207,7 +213,37 @@ def _shell_specs():
             [*(DerivedValueSpec(f'B_{name}', 'B_abs', [], 'at', point=name) for name in _SHELL_POINTS),
              DerivedValueSpec('B_core', 'B_abs', ['core'], 'max')],
             _SHELL_ELEMENT, axisymmetric=True)
-    return {f'ratio_{ratio:g}': spec(ratio) for ratio in _SHELL_RATIOS}
+    return {**{f'ratio_{ratio:g}': spec(ratio) for ratio in _SHELL_RATIOS}, 'across': _across_spec()}
+
+
+def _across_spec():
+    """Planar copper tube (thin_layer) and copper rod off the centre of a window with an external_field."""
+    circles = [GeometrySpec(name, 'circle', {'cx': x, 'cy': y, 'r': _ACROSS_RADIUS})
+               for name, (x, y) in _ACROSS_CENTRES.items()]
+    spec = _ac_model(
+        'Self-test: thin tube and rod across an applied field (planar, off centre)',
+        [FeatureSpec('applied', 'external_field', ['all'], dict(zip(('B_x', 'B_y'), _ACROSS_FIELD))),
+         FeatureSpec('wall', 'thin_layer', ['tube'], {'thickness': _ACROSS_THICKNESS, 'conductivity': _COPPER,
+                                                     'relative_permeability': 1.0})],
+        [MaterialSpec('copper', properties={'sigma_dc': _COPPER}, selection=['rod'])], circles, _ACROSS_FREQUENCY,
+        [DerivedValueSpec('tube_loss', f'{_MAGNETIC}_wall_loss', [], GLOBAL_DERIVED_OPERATION),
+         DerivedValueSpec('rod_loss', f'{_MAGNETIC}_eddy_loss', [], GLOBAL_DERIVED_OPERATION)], 10e-3)
+    spec.domain = DomainSpec(size_x=_ACROSS_WINDOW, size_y=_ACROSS_WINDOW)
+    spec.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=10e-3, max_ratio=1.25,
+                            refinements=[RefinementSpec(name, size) for name, size in _ACROSS_ELEMENT.items()])]
+    return spec
+
+
+def _across_losses():
+    """{body: W/m} of a cylinder across B: -2 pi f pi R^2 B^2 Im(M) / mu0, M its dipole strength: the thin tube
+    -a / (1 + a), a = j omega mu0 sigma d R / 2; the rod 2 I1(z) / (z I0(z)) - 1, z = (1 + j) R / delta."""
+    from scipy.special import iv
+    omega = 2.0 * math.pi * _ACROSS_FREQUENCY
+    a = 0.5j * omega * MU0 * _COPPER * _ACROSS_THICKNESS * _ACROSS_RADIUS
+    z = cmath.sqrt(1j * omega * MU0 * _COPPER) * _ACROSS_RADIUS
+    strengths = {'tube': -a / (1.0 + a), 'rod': 2.0 * iv(1, z) / (z * iv(0, z)) - 1.0}
+    scale = -omega * math.pi * _ACROSS_RADIUS ** 2 * sum(value ** 2 for value in _ACROSS_FIELD) / MU0
+    return {name: scale * complex(strength).imag for name, strength in strengths.items()}
 
 
 def _shell_thin_ratio(ratio):
@@ -246,6 +282,10 @@ def _check_shell(results_by_name):
         details[f'{ratio:g}'] = {'measured': measured, 'thin_formula': thin, 'exact_shell': exact}
     tolerances = {name: _SHELL_FORMULA_TOLERANCE if name.startswith('formula') else _SHELL_EXACT_TOLERANCE
                   for name in errors}
+    for name, expected in _across_losses().items():
+        measured = _derived_value(results_by_name['across'], f'{name}_loss')
+        errors[f'across_{name}'], tolerances[f'across_{name}'] = _relative(measured, expected), _ACROSS_TOLERANCE
+        details[f'across_{name}'] = {'measured': measured, 'exact': expected}
     return scaled_worst_result(errors, tolerances, shielding_ratios=details)
 
 
@@ -1236,8 +1276,11 @@ THIN_LAYER_AC_CASES = (
                      f'{_SHELL_FORMULA_TOLERANCE:g} (the model solved exactly up to the P2 air field), and against '
                      'the exact shell [R, R + d] (modified Bessel I0 / K0, scipy) relative '
                      f'{_SHELL_EXACT_TOLERANCE:g} (curvature error O(d / R) = 2 %). The maximum of B_abs over the '
-                     f'core is the inside value, relative {_SHELL_FORMULA_TOLERANCE:g}. error = the largest error over '
-                     'its tolerance; tolerance 1.'),
+                     f'core is the inside value, relative {_SHELL_FORMULA_TOLERANCE:g}. across: planar, a copper tube '
+                     f'(thin_layer, d = {_ACROSS_THICKNESS * 1e6:g} um) and a copper rod, both off the window centre, '
+                     'in a uniform external_field: the loss of each against the closed form of a cylinder across a '
+                     f'field, relative {_ACROSS_TOLERANCE:g} (a net current would multiply it: each piece of metal '
+                     'keeps net current 0). error = the largest error over its tolerance; tolerance 1.'),
         specs=_shell_specs, check=_check_shell),
     SelfTestCase(
         name='magnet_ac_fem_impedance_boundary',

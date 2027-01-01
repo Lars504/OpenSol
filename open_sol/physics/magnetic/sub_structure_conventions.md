@@ -801,8 +801,11 @@ Model, mirror planes and network: module header.
   unknown v and a bordered row of net current 0 (`_bind_pieces`, `_border_size`: rows after `_bordered`'s), except
   where its image or Ampere's law on all-natural faces already sets the current. Whoever evaluates a state passes the
   border (`_constitutive(values, border=...)`), or E lacks v.
-- Plain sigma_dc metal off the reference point of a planar external_field carries a net current: a warning names
-  solid_conductor with current 0.
+- Planar external_field: E = -dA/dt + v counts from the reference point c, so a piece without an own v carries a net
+  current set by where it stands (right field inside a closed shell, loss wrong by orders of magnitude). AC
+  (passive_pieces.py) and the transient (`_bind_pieces`) give every passive piece a v and a row of net current 0, sheets
+  and impedance walls included. A new conducting term must join both the labelling and the rows, or it is silently wrong
+  off c: check its loss with the object off the window centre, not its field.
 - Transport currents and 3D superconductors: the H types.
 
 ## H formulation, shared by all H types (h_common.py, h_saturation.py, h_hysteresis.py, definition_h.py)
