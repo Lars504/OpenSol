@@ -23,12 +23,11 @@ from ..core.solver_base import ResultNotApplicable, ResultNotSolved
 from ..io.results_io import (LOG_FILE, RUNNING_FILE, SUMMARY_FILE, field_digest, json_safe, result_digest,
                              write_json)
 from ..io.run_status import RunStatus
-from ..model.analytic import (built_parameters, curve_error, feature_curve_samples, line_cell_curve_values,
-                              parameters_with, sweep_curve_values, sweep_simulated)
 from ..model.builder import build as build_model
 from ..model.conservation import conservation_messages, conservation_record
 from ..model.expressions import error_message
 from ..model.meshing import backend_memory
+from ..model.reference_check import curve_errors, missed_tolerance_warning
 from ..model.schema import Issue, get_registry, node_label, solver_backend, with_gui_run_features
 from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
                            RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, cells_text,
@@ -755,7 +754,7 @@ def _run_summary(results, outcome, collector, stack_dft):
         mesh_records = session.mesh_records() if mesh_records is None else mesh_records
         stored_meshes = field_meshes(session, stored_keys) if stored_meshes is None else stored_meshes
     no_curves = spec is None or study_summary is None
-    curve_errors, sweep_curve_errors = ({}, {}) if no_curves else _curve_errors(results, sweep, study_summary)
+    final_curve_errors, sweep_curve_errors = ({}, {}) if no_curves else _curve_errors(results, study_summary)
     if study_summary is not None:
         t_end = study_summary.get('t_end')
     else:
@@ -803,7 +802,7 @@ def _run_summary(results, outcome, collector, stack_dft):
         'derived': dict.fromkeys(study.get('derived', {}), math.nan) if unsolved else dict(study.get('derived', {})),
         'derived_reference': dict(study.get('derived_reference', {})),
         'derived_error': {} if unsolved else dict(study.get('derived_error', {})),
-        'curve_error': curve_errors,
+        'curve_error': final_curve_errors,
         'derived_curves': {} if no_curves else _derived_curve_records(results),
         'conservation': conservation,
         'fixed_point': study.get('fixed_point'),
@@ -830,6 +829,10 @@ def _run_summary(results, outcome, collector, stack_dft):
     for key in _STUDY_SUMMARY_KEYS:   # study-specific records (describe('results'))
         if study.get(key) is not None:
             summary[key] = json_safe(study[key])
+    missed = missed_tolerance_warning(spec, {**summary, 'status': study.get('status')})
+    if missed is not None and missed not in collector.warnings:   # the log of a GUI run has it
+        collector.add_line('warning', missed)
+        summary['warnings'] = list(collector.warnings)
     summary['files'] = None   # set by results_io.save_results
     return summary
 
@@ -969,38 +972,15 @@ def _recorded_parameters(study_summary):
     return None if recorded is None else {name: float(value) for name, value in recorded.items()}
 
 
-def _curve_errors(results, sweep, study_summary):
-    """(curve_error {name: {max, rms, n_points}}, sweep curve_error {name: [record per sweep value]}) of the spec's
-    analytic curves: feature targets on the final results (and per sweep value), line targets on the field profile,
-    sweep targets over the swept values; a curve that cannot be compared: NaN, n_points 0 and a note."""
-    spec, data = results.spec, results._data
-    parameters = built_parameters(spec, study_summary)
-    final, per_value = {}, {}
-    for curve in spec.analytic_curves:
-        try:
-            if curve.target == 'sweep':
-                if sweep is None:
-                    raise ValueError('the study has no sweep')
-                final[curve.name] = curve_error(sweep_simulated(curve.series, sweep),
-                                                sweep_curve_values(curve.expression, spec, sweep['values']),
-                                                per_point=True)
-            elif curve.target == 'line':
-                profile = results._line_profile(curve, parameters)
-                final[curve.name] = curve_error(profile.samples, line_cell_curve_values(
-                    curve.expression, parameters, profile.start, profile.end, profile.centres, z=profile.height))
-                if profile.note:
-                    final[curve.name]['note'] = profile.note
-            else:
-                if curve.target not in data.results:
-                    raise KeyError(f'no result {curve.target!r} in this run')
-                final[curve.name] = curve_error(*feature_curve_samples(curve, data.results[curve.target], parameters))
-        except Exception as exc:   # text only: one curve must not cost the summary
-            final[curve.name] = _uncompared_curve(exc)
-        if sweep is not None and curve.target not in ('sweep', 'line'):
-            per_value[curve.name] = [_value_curve_error(curve, value_results.get(curve.target),
-                                                        parameters_with(spec, sweep['parameter'], value))
-                                     for value, value_results in zip(sweep['values'], sweep['results'])]
-    return final, per_value
+def _curve_errors(results, study_summary):
+    """reference_check.curve_errors of a run: of its final results and the line profiles its figures show."""
+    data = results._data
+
+    def fetch(key):
+        if key not in data.results:
+            raise KeyError(f'no result {key!r} in this run')
+        return data.results[key]
+    return curve_errors(results.spec, study_summary, fetch, results._line_profile)
 
 
 def _derived_curve_records(results):
@@ -1021,20 +1001,6 @@ def _derived_curve_records(results):
                     record['y_reference'] = np.asarray(xy['series'][reference_series]).tolist()
             records[name] = json_safe(record)
     return records
-
-
-def _value_curve_error(curve, result, parameters):
-    """curve_error record of a feature-target curve on one sweep value's result (None: the value failed)."""
-    try:
-        if result is None:
-            raise KeyError(f'no result {curve.target!r} for this sweep value')
-        return curve_error(*feature_curve_samples(curve, result, parameters))
-    except Exception as exc:   # text only
-        return _uncompared_curve(exc)
-
-
-def _uncompared_curve(exc):
-    return {'max': math.nan, 'rms': math.nan, 'n_points': 0, 'note': _error_text(exc)}
 
 
 def _result_digest_list(results_per_run, collector, what):

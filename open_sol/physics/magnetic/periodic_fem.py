@@ -1602,6 +1602,15 @@ class PeriodicSteadyState:
             total_energy += energy
         return total_loss, total_energy
 
+    def add_loose_currents(self) -> None:
+        """Every harmonic's currents into the solver's loose pieces (_add_loose)."""
+        for position in range(self.orders.size):
+            sheets = [-np.einsum('kij,kj->k', self.surface_blocks[position][index], self.A[position, term.local])
+                      for index, (term, _, _) in enumerate(self.surface_parts)]
+            self.solver._add_loose(self.density[position], sheets, [
+                coil.turns * self.coil_currents[id(coil)][position] for coil in self.solver.coils] + [
+                self.conductor_current[id(conductor)][position] for conductor in self.solver.conductors])
+
     def _dispersive_values(self, A) -> tuple:
         """(loss, stored energy) period means per depth of the laminated cores and litz windings at nodal harmonics
         A, as _surface_values per element block: per order (omega_k / 2) Im(a^H D_k a) and Re(a^H D_k a) / 4, the dc

@@ -356,12 +356,13 @@ _SC_SIGMA, _SC_THICKNESS = 5.8e7, 0.1  # S/m, m
 _SC_CURRENT, _SC_VOLTAGE = 10.0, 1e-3  # A, V (constant from t = 0+)
 _SC_STEP, _SC_STEPS = 1.0, 3           # s: tau = mu0 sigma a^2 ~ 1e-4 s, backward Euler decays as (tau / dt)^n
 _SC_TOLERANCE = 1e-6                   # float64 solves; the transient left after 3 steps ~ 1e-12
+_SC_LOOSE = {'loose': 14e-3, 'freed': 4e-3}   # m: x0 of two more bars like it, their eddy currents gone as its own
 _SC_ROW_TOLERANCE = 1e-9               # the bordered row holds the net current exactly
 
 
 def _sc_spec(drive):
     """The bar under a drive; run voltage: the conductor also selects the air beside the bar (x1 .. 2 x1 - x0), which
-    carries no current (a warning)."""
+    carries no current (a warning); run current: two more bars without a drive, 'freed' held at net current 0."""
     x0, y0, x1, y1 = _SC_BAR
     geometry = [GeometrySpec('bar', 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})]
     selection = ['bar']
@@ -369,16 +370,23 @@ def _sc_spec(drive):
         geometry.append(GeometrySpec('beside', 'rectangle', {'x0': x1, 'y0': y0, 'x1': 2.0 * x1 - x0, 'y1': y1}))
         selection.append('beside')
     params = {'drive': drive, 'current': _SC_CURRENT, 'voltage': _SC_VOLTAGE, 'waveform': 'constant'}
+    features, copper = [FeatureSpec('bar', 'solid_conductor', selection, params)], ['bar']
+    if drive == 'current':
+        geometry += [GeometrySpec(name, 'rectangle', {'x0': start, 'y0': y0, 'x1': start + x1 - x0, 'y1': y1})
+                     for name, start in _SC_LOOSE.items()]
+        copper += list(_SC_LOOSE)
+        features.append(FeatureSpec('freed', 'solid_conductor', ['freed'], {'drive': 'current', 'current': 0.0}))
     return _spec(f'Transient magnetics: solid conductor, {drive} drive', _SC_SIZE,
-                 [FeatureSpec('bar', 'solid_conductor', selection, params)], 0.5e-3,
-                 [MaterialSpec('copper', properties={'sigma_dc': _SC_SIGMA}, selection=['bar'])], geometry,
+                 features, 0.5e-3,
+                 [MaterialSpec('copper', properties={'sigma_dc': _SC_SIGMA}, selection=copper)], geometry,
                  {'time_step': _SC_STEP, 'thickness': _SC_THICKNESS}, _SC_STEPS * _SC_STEP,
                  derived_values=[_scalar_value(_EDDY_LOSS_VALUE, 'eddy_loss')])
 
 
 def _check_sc(results_by_name):
     """R = thickness / (sigma W H); current drive: net current I at every step (bordered row) and, the eddy currents
-    decayed, voltage I R and eddy_loss I^2 R; voltage drive: current V / R and eddy_loss V^2 / R."""
+    decayed, voltage I R and eddy_loss I^2 R, and the warning of the net current in the loose bar alone; voltage drive:
+    current V / R and eddy_loss V^2 / R."""
     x0, y0, x1, y1 = _SC_BAR
     resistance = _SC_THICKNESS / (float(float32_value(_SC_SIGMA)) * (x1 - x0) * (y1 - y0))
     checks = SubChecks()
@@ -391,6 +399,9 @@ def _check_sc(results_by_name):
             checks.add_relative('current_held', current, _SC_CURRENT, _SC_ROW_TOLERANCE)
             checks.add_relative('current_voltage', voltage, _SC_CURRENT * resistance, _SC_TOLERANCE)
             checks.add_relative('current_loss', loss, _SC_CURRENT ** 2 * resistance, _SC_TOLERANCE)
+            told = [text for text in results.summary()['warnings'] if 'carries a net current' in text]
+            checks.add('loose_bar_told', len(told) == 1 and told[0].count('piece around') == 1
+                       and f'around ({_SC_LOOSE["loose"] + 0.5 * (x1 - x0):.4g}, ' in told[0], told)
         else:
             checks.add_relative('voltage_held', voltage, _SC_VOLTAGE, _SC_ROW_TOLERANCE)
             checks.add_relative('voltage_current', current, _SC_VOLTAGE / resistance, _SC_TOLERANCE)
@@ -845,7 +856,8 @@ TRANSIENT_SELFTEST_CASES = (
                      f'{_SC_STEPS} backward-Euler steps of {_SC_STEP:g} s (the eddy currents decay as (tau / dt)^n, '
                      'tau ~ 1e-4 s). Run current (10 A): the net current held by the bordered row at the last step '
                      f'({_SC_ROW_TOLERANCE:g}), voltage I R and eddy_loss I^2 R with R = thickness / (sigma W H) '
-                     f'({_SC_TOLERANCE:g}). Run voltage (1 mV; the conductor also selects the '
+                     f'({_SC_TOLERANCE:g}); of two more bars the one without a feature is told to carry a net current, '
+                     'the one held at 0 A is not. Run voltage (1 mV; the conductor also selects the '
                      'air beside the bar, which carries no current): the current V / R and eddy_loss V^2 / R; both '
                      'runs the resistance result against R.'),
         specs=lambda: {'current': _sc_spec('current'), 'voltage': _sc_spec('voltage')}, check=_check_sc),

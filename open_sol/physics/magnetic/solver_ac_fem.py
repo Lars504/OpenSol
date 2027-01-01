@@ -49,7 +49,8 @@ from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_S
                         PERMITTIVITY_ARRAYS, SATURATION_ARRAY, check_conductivity, check_magnetic_loss,
                         check_vacuum_layer)
 from .motion2d import bind_region, motion_terms, moving_conductor_2d, record_outputs, region_scalars, still_parts
-from .passive_pieces import image_nodes, passive_pieces
+from .passive_pieces import (AC_CURE, LoosePieces, image_nodes, isolated_numbers, passive_pieces,
+                             window_edge_nodes)
 from .saturation import bh_curve
 from .renderer import MAGNETIC_AC_FIELD_INFOS
 from .solver import REMEDY_TEXT
@@ -1601,22 +1602,8 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         system, mesh = self.system, self.domain.mesh
         if self._axisymmetric or system.external_field is None or system.exterior is not None:
             return None
-        metal = sigma_eddy != 0.0 if london is None else (sigma_eddy != 0.0) | (london > 0.0)
-        for coil in self.coils:
-            if coil.conductor == 'solid':
-                metal &= ~coil.elements
-        edges, edge_dofs = [np.zeros(0, dtype=np.int64)], [np.zeros((0, 1), dtype=np.int64)]
-        conducting = [item.edges for item in self._layers if isinstance(item, ImpedanceBoundary)
-                      or (isinstance(item, ThinLayer) and (item.sigma > 0.0 or item.stiffness > 0.0))]
-        if conducting:
-            conducting = np.concatenate(conducting)
-            for part in self._surface_blocks:   # every part has one width: interior sheets twice a wall's
-                inside = np.isin(part.edges, conducting)
-                edges.append(part.edges[inside])
-                edge_dofs.append(part.local[inside])
-        width = max(rows.shape[1] for rows in edge_dofs)
-        edge_dofs = np.concatenate([np.pad(rows, ((0, 0), (0, width - rows.shape[1])), mode='edge')
-                                    for rows in edge_dofs])
+        elements, element_dofs, parts, edge_dofs = self._passive_rows(sigma_eddy, london, surface)
+        edges = np.concatenate([np.zeros(0, dtype=np.int64)] + [part.edges[inside] for part, inside in parts])
         _, fixed, fixed_values = constraints
         ids = system.dofs.global_ids[fixed]
         nodal = ids < mesh.n_points
@@ -1624,11 +1611,61 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         held_nodes[ids[nodal]], values[ids[nodal]] = True, fixed_values[nodal]
         stopped = image_nodes(mesh, system.window_elements, held_nodes, values)
         stopped[mesh.triangles[held].ravel()] = True
+        return passive_pieces(mesh, elements, element_dofs, edges, edge_dofs, stopped)
+
+    def _passive_rows(self, sigma_eddy, london, surface) -> tuple:
+        """Passive metal: (element ids (eddy elements outside the solid coils), their corner dofs (m, 3) on the solve's
+        numbering, [(surface block part, bool rows of its conducting layers and walls)], those rows' dofs (n, k))."""
+        system = self.system
+        metal = sigma_eddy != 0.0 if london is None else (sigma_eddy != 0.0) | (london > 0.0)
+        for coil in self.coils:
+            if coil.conductor == 'solid':
+                metal &= ~coil.elements
+        parts, edge_dofs = [], [np.zeros((0, 1), dtype=np.int64)]
+        conducting = [item.edges for item in self._layers if isinstance(item, ImpedanceBoundary)
+                      or (isinstance(item, ThinLayer) and (item.sigma > 0.0 or item.stiffness > 0.0))]
+        if conducting:
+            conducting = np.concatenate(conducting)
+            for part in self._surface_blocks:   # every part has one width: interior sheets twice a wall's
+                inside = np.isin(part.edges, conducting)
+                parts.append((part, inside))
+                edge_dofs.append(part.local[inside])
+        width = max(rows.shape[1] for rows in edge_dofs)
+        edge_dofs = np.concatenate([np.pad(rows, ((0, 0), (0, width - rows.shape[1])), mode='edge')
+                                    for rows in edge_dofs])
         elements = np.flatnonzero(metal)
         split = None if surface is None else surface.split
         element_dofs = (system.dofs if split is None else split).element_dofs
-        return passive_pieces(mesh, elements, element_dofs[system.dofs.element_position[elements]][:, :3],
-                              np.concatenate(edges).astype(np.int64), edge_dofs, stopped)
+        return elements, element_dofs[system.dofs.element_position[elements]][:, :3], parts, edge_dofs
+
+    def finished_run_warnings(self) -> list:
+        """The loose metal beside coils that carries a net current in the phasor solution shown now (passive_pieces
+        header); nothing in an external field or beside a BEM exterior (their own rules)."""
+        host, system, mesh = self._host, self.system, self.domain.mesh
+        if (host is None or self._potential is None or self._axisymmetric or system.external_field is not None
+                or system.exterior is not None or not host.fixed.size):
+            return []
+        elements, element_dofs, parts, edge_dofs = self._passive_rows(host.sigma_eddy, host.london, self._surface)
+        edges = np.concatenate([np.zeros(0, dtype=np.int64)] + [part.edges[inside] for part, inside in parts])
+        stopped = np.zeros(mesh.n_points, dtype=bool)
+        stopped[window_edge_nodes(mesh, system.window_elements).ravel()] = True
+        stopped[mesh.triangles[system.held_elements()].ravel()] = True   # (host.held: the impedance conductors too)
+        numbers, count = isolated_numbers(element_dofs, edge_dofs, np.concatenate(
+            [stopped[mesh.triangles[elements]].any(axis=1), stopped[mesh.edges[edges]].any(axis=1)]))
+        if not count:
+            return []
+        points = mesh.points[:, :2]
+        loose = LoosePieces(numbers, count, np.concatenate([points[mesh.triangles[elements]].mean(axis=1),
+                                                            points[mesh.edges[edges]].mean(axis=1)]),
+                            np.arange(numbers.size) >= elements.size)
+        total, conduction = ((_host(getattr(self.fields, f'{name}_re')) + 1j * _host(getattr(
+            self.fields, f'{name}_im'))) * self._measure for name in ('J_total', 'J_conduction'))
+        # a sheet's force S a is -K per edge (the reluctance part of a two-sided sheet adds up to 0)
+        sheets = [-np.einsum('kij,kj->k', part.blocks, self._potential[part.local])[inside] for part, inside in parts]
+        loose.add(np.concatenate([conduction[elements], *sheets]),
+                  [complex(total[coil.elements].sum()) for coil in self.coils])
+        text = loose.warning(self._label(), AC_CURE)
+        return [] if text is None else [text]
 
     def _passive_metal(self, pieces, blocks, admittivity, free, fixed, fixed_values, n_dofs) -> _PassiveMetal:
         """Their rows of net current 0: g = (j omega M + S) 1 / (j omega) over the piece (S: the admittance blocks of
