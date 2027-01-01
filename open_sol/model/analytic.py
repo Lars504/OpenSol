@@ -1288,8 +1288,10 @@ def result_curves(result):
         name = str(result.get('component') or 'values')
         series, units = {name: result['values']}, {name: str(result.get('unit', ''))}
         if is_iteration_series(times):
-            return {'': _curve_plot(np.arange(1.0, times.size + 1.0), 'Iteration', '', 'Value', series, units)}
-        return {'': _curve_plot(times, 'Time', 's', 'Value', series, units)}
+            xy = _curve_plot(np.arange(1.0, times.size + 1.0), 'Iteration', '', 'Value', series, units)
+        else:
+            xy = _curve_plot(times, 'Time', 's', 'Value', series, units)
+        return {'': {**xy, 'temperature': True} if result.get('temperature') else xy}
     if kind == 'flux_spectrum':
         series, units = {'power': result['power']}, {'power': str(result.get('unit', 'a.u.'))}
         if 'power_per_cw' in result:

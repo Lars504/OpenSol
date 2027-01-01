@@ -1,6 +1,6 @@
 """Self-tests of the helium film page (viz.film_viewer), of the page of curves and tables (viz.curve_viewer) and of the
-page of a run (viz.run_page) round one: the written page holds the given numbers, large data is thinned and says so, wrong settings are refused. Made-up data, no
-model run, no picture."""
+page of a run (viz.run_page) round one: the written page holds the given numbers, large data is thinned and says so,
+wrong settings are refused; units of derived values. Made-up data, no model run, no picture."""
 import base64
 import dataclasses
 import json
@@ -170,6 +170,7 @@ def _check_curves(_results):
     else:
         checks.add('unknown setting', False, 'accepted')
     _check_run_page(checks, plots, data)
+    _check_derived_units(checks)
     return checks.result()
 
 
@@ -179,15 +180,17 @@ def _check_run_page(checks, plots, data):
     from ..api.run_page import _make_cases
     from ..viz.curve_viewer import write_curve_viewer
     from ..viz.page_common import PageParts
-    from ..viz.run_page import MET, MISSED, Column, Dots, Number, RunPage, write_run_page
+    from ..viz.run_page import MET, MISSED, ByUnit, Column, Dots, Number, RunPage, write_run_page
     parts = PageParts()
     for _ in range(2):
         write_curve_viewer(parts, plots, title='<b>')
     numbers = [Number(1.5, MET), Number(3.0, MISSED), Number(None)]
+    warm = Number(300.0, temperature=True)
     page = RunPage(title='</title><b>', description=('<p>drawn</p>', ''), errors=['<i>lost</i>'],
                    cases=[('T = 1', 0), ('<u>', 1)], case_name='T',
                    dots=[Dots('gap', 'um', None, 2.0, [('<hot>', number) for number in numbers])],
-                   columns=[Column('Run', text=True), Column('gap', 'um')], rows=[['<hot>', number] for number in numbers])
+                   columns=[Column('Run', text=True), Column('gap', 'um'), Column('T', ByUnit('K', '°C'))],
+                   rows=[['<hot>', number, warm] for number in numbers])
     with tempfile.TemporaryDirectory() as folder:
         text = Path(write_run_page(Path(folder) / 'run', page, parts)).read_text('utf-8')
     checks.add('run page: no address of another site', not re.search(r'(src|href)\s*=\s*["\']?(https?:)?//', text))
@@ -198,6 +201,8 @@ def _check_run_page(checks, plots, data):
     template, marker = json.loads(stored[0])['curve_viewer.html']
     checks.add('run page: one template, every part unchanged', template.count(marker) == 1 and len(stored) == 3
                and all(json.loads(part) == data for part in stored[1:]), f'{len(stored)} scripts')
+    checks.add('run page: a temperature in both units', body.count('in-k">300<') == 3 and body.count('in-c">26.85<') == 3
+               and 'in-c">°C<' in body, f"{body.count('26.85')}")
     checks.add('run page: limits in words', body.count('limit met') == 2 and body.count('limit missed') == 2
                and body.count('n/a') >= 2, f"{body.count('limit met')}, {body.count('limit missed')}")
 
@@ -222,6 +227,34 @@ def _check_run_page(checks, plots, data):
     checks.add('run page: a case that fails is named', shown == [0, 2] and 'case 1' in str(notes), f'{shown}, {told}')
 
 
+def _check_derived_units(checks):
+    """Units of derived values (model.derived_units): the value of a field or probe unchanged has its unit and is a
+    temperature, a difference and a formula are not, `unit` goes before both; the sweep has one plot per unit."""
+    from ..api.curve_pages import derived_series_plots, sweep_derived_plots
+    from .derived_units import derived_temperatures, derived_units
+    from .spec import DerivedValueSpec, DomainSpec, ModelSpec, PhysicsSpec
+    spec = ModelSpec(domain=DomainSpec(size_x=1.0, size_y=None), physics=[PhysicsSpec('heat', 'heat')], derived_values=[
+        DerivedValueSpec('hottest', 'T', [], 'max'), DerivedValueSpec('rise', 'T - 300', [], 'max'),
+        DerivedValueSpec('loss', 'T*2', [], 'integral', unit='W/m'), DerivedValueSpec('last', 'values', [], 'last', 'heat.probe'),
+        DerivedValueSpec('change', 'values - 300', [], 'last', 'heat.probe', unit='K'),
+        DerivedValueSpec('reached', 'T', [], 'max', over_time='rises_to', level=310.0),
+        DerivedValueSpec('crossed', 'values', [], 'rises_to', 'heat.probe', level=310.0)])
+    summary = {'results': {'heat.probe': {'kind': 'timeseries', 'unit': 'K', 'temperature': True}}}
+    units, hot = derived_units(spec, summary), derived_temperatures(spec, summary)
+    checks.add('derived units', units == {'hottest': 'K', 'loss': 'W/m', 'last': 'K', 'change': 'K', 'reached': 's',
+                                       'crossed': 's'}
+               and hot == {'hottest', 'last'}, f'{units}, {hot}')
+    sweep = {'parameter': 'p', 'values': [1.0, 2.0], 'derived': {name: [1.0, 2.0] for name in (*units, 'rise')}}
+    drawn = [(sorted(plot.result['series']), plot.result['temperature'])
+             for plot in sweep_derived_plots(sweep, units, hot)]
+    checks.add('derived plots by unit', drawn == [(['hottest', 'last'], True), (['crossed', 'reached'], False),
+                                                  (['loss'], False), (['change'], False), (['rise'], False)], str(drawn))
+    along = derived_series_plots({'kind': 'xy', 'x': [0.0, 1.0], 'y_label': 'Derived value', 'series': sweep['derived']}, units,
+                                 hot)
+    checks.add('derived series by unit', [(sorted(plot.result['series']), plot.result['temperature']) for plot in along] == drawn,
+               str([plot.label for plot in along]))
+
+
 FILM_PAGE_SELFTEST_CASES = (
     SelfTestCase(
         name='curve_page',
@@ -229,7 +262,8 @@ FILM_PAGE_SELFTEST_CASES = (
         description='CPU checks of viz.curve_viewer on a made-up xy and a table result (no model run, no picture): one '
                     'file without outside addresses that holds every number, NaN, inf, empty and text cell and the '
                     'parts of complex curves; an unknown setting is refused. viz.run_page round it: texts escaped, parts '
-                    'unchanged, limits met and missed, fewer cases above the size limit. error = number of failed '
+                    'unchanged, limits met and missed, temperatures in K and degrees C, fewer cases above the size '
+                    'limit. Units of derived values and their sweep plots by unit. error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_curves),

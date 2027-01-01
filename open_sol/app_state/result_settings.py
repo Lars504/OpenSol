@@ -204,6 +204,12 @@ DERIVED_TOLERANCE = Param(
     tip='Largest relative difference to the reference that you accept. A run that misses it says '
         'so in the messages.\n\n'
         'Empty: the value is not checked. Needs a reference.')
+DERIVED_UNIT = Param(
+    'unit', 'str', '', label='Unit',
+    help='unit of the value for tables, curves and the summary; empty = that of the field or result it is unchanged',
+    tip='Unit shown with the value in tables and curves, e.g. W/m. It only labels the value: nothing is converted.\n\n'
+        'Empty: the unit of the field, result or curve when the value is one of its values unchanged, that of the '
+        'time or x axis where a level is reached, else none.')
 DERIVED_CURVE_REFERENCE = Param(
     'reference', 'expression', None, label='Reference', optional=True,
     help='Analytic curve of x and parameters, drawn grey dotted beside the curve; curve_error = max |curve - '
@@ -389,7 +395,7 @@ def derived_form(document, name) -> dict:
     level = (DERIVED_LEVEL,) if derived.over_time in PASSAGES or derived.level is not None else ()
     if global_value:   # no fields, selection or point (validate _check_global_expression)
         scalar_names = scalar_output_names(spec, registry)
-        params = (GLOBAL_DERIVED_EXPRESSION, FIELD_DERIVED_OPERATION, DERIVED_REFERENCE, DERIVED_TOLERANCE,
+        params = (GLOBAL_DERIVED_EXPRESSION, FIELD_DERIVED_OPERATION, DERIVED_UNIT, DERIVED_REFERENCE, DERIVED_TOLERANCE,
                   *over_time, *level)
         names = frozenset(scalar_names) | {'t'} | earlier_names
         hint = ('Computed numbers you can use: ' + ', '.join(sorted(scalar_names)) if scalar_names else '')
@@ -408,7 +414,7 @@ def derived_form(document, name) -> dict:
         field_names = output_field_names(spec, registry)
         scalar_names = scalar_output_names(spec, registry)
         params = (FIELD_DERIVED_EXPRESSION, FIELD_DERIVED_OPERATION, EXCEEDED_SIZE, EXCEEDED_FRACTION,
-                  DERIVED_REFERENCE, DERIVED_TOLERANCE, *over_time, *level)
+                  DERIVED_UNIT, DERIVED_REFERENCE, DERIVED_TOLERANCE, *over_time, *level)
         names = (frozenset(field_names) | frozenset(scalar_names) | COORDINATE_NAMES | earlier_names
                  | (frozenset(INTERFACE_VARIABLES) if interface else frozenset()))
         hint = 'Fields you can use in the expression: ' + ', '.join(sorted(field_names)) if field_names else ''
@@ -435,7 +441,8 @@ def derived_form(document, name) -> dict:
             params.append(DERIVED_LEVEL)
         if source_kind == 'far_field' or derived.wavelength is not None:   # shown elsewhere only to clear it
             params.append(DERIVED_WAVELENGTH)
-        params += [fit_param(derived.operation, derived.degree), DERIVED_DEGREE, DERIVED_REFERENCE, DERIVED_TOLERANCE]
+        params += [fit_param(derived.operation, derived.degree), DERIVED_DEGREE, DERIVED_UNIT, DERIVED_REFERENCE,
+                   DERIVED_TOLERANCE]
         names = frozenset(sample_names or ()) | earlier_names
         hint = ('Sample names: ' + ', '.join(sample_names) if sample_names is not None else
                 'Sample names: x (curves) or row (tables), each series or number column by its name and the other '
@@ -454,7 +461,8 @@ def derived_values(spec, name) -> dict:
             'reference': derived.reference, 'tolerance': derived.tolerance, 'window': derived.window,
             'wavelength': derived.wavelength, 'fit': derived.fit, 'degree': derived.degree,
             'by': derived.by, 'over_time': derived.over_time, 'exceeded_size': derived.exceeded_size,
-            'exceeded_fraction': derived.exceeded_fraction, 'level': derived.level}
+            'exceeded_fraction': derived.exceeded_fraction, 'level': derived.level,
+            'unit': derived.unit}
 
 
 def output_field_entries(registry, spec) -> list:

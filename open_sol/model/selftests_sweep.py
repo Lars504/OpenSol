@@ -381,15 +381,15 @@ def _check_overlay_helpers(_results_by_name):
               'series': {'T_max': [1.0, math.nan]}, 'series_units': {'T_max': ''}}
     data = ResultsData(summary={'status': 'completed', 'derived_series': series,
                                 'sweep': {'parameter': 'P', 'values': [1.0, 2.0], 'derived_series': [series, None]}},
-                       sweep_snapshots=snapshots)
+                       case_snapshots=snapshots)
     with tempfile.TemporaryDirectory() as directory:
         save_results(directory, data)
         loaded = load_results(directory)
-    if [[snapshot.label for snapshot in value] for value in loaded.sweep_snapshots] != \
+    if [[snapshot.label for snapshot in value] for value in loaded.case_snapshots] != \
             [[snapshot.label for snapshot in value] for value in snapshots]:
         failed.append('kept sweep snapshot labels did not round-trip')
     elif not all(np.array_equal(kept.fields['heat.T'].values, original.fields['heat.T'].values)
-                 for kept_value, original_value in zip(loaded.sweep_snapshots, snapshots)
+                 for kept_value, original_value in zip(loaded.case_snapshots, snapshots)
                  for kept, original in zip(kept_value, original_value)):
         failed.append('kept sweep snapshot values did not round-trip')
     loaded_series = loaded.summary['sweep']['derived_series'][0]['series']['T_max']

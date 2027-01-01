@@ -11,6 +11,7 @@ from .analytic import (FFT_SERIES, RATIO_SERIES, built_parameters, curve_error, 
                        feature_curve_samples, field_plane_height, is_segment_3d, line_cell_curve_values, line_endpoints,
                        line_plane, misses_tolerance, parameters_with, snapshot_index, split_key, sweep_curve_values,
                        sweep_simulated)
+from .derived_units import derived_units
 from .expressions import error_message
 from .field_data import analysis_data
 from .interface_sampling import interface_line_profile, line_curve_field_keys
@@ -135,7 +136,8 @@ def missed_tolerance_warning(spec, summary):
     if spec is None or summary.get('status') not in ('completed', 'partial'):
         return None
     derived, curves = comparison_entries(spec, summary)
-    texts = [_derived_text(entry, summary) for entry in derived
+    units = derived_units(spec, {})   # of the model alone: a GUI run and its saved report write the same text
+    texts = [_derived_text(entry, summary, units.get(entry['name'], '')) for entry in derived
              if misses_tolerance(entry['error'], entry['tolerance'])]
     texts += [_curve_text(entry, summary) for entry in curves if misses_tolerance(entry['error'], entry['tolerance'])
               and entry.get('series') not in NO_TOLERANCE_SERIES]
@@ -146,19 +148,20 @@ def missed_tolerance_warning(spec, summary):
             '(the error falls as they get finer); if it stays, the reference may not hold for these parameters')
 
 
-def _derived_text(entry, summary):
+def _derived_text(entry, summary, unit):
     errors, at, count = entry.get('per_value_error'), '', ''
+    unit = f' {unit}' if unit else ''
     value, reference, error = entry['value'], entry['reference'], entry['error']
     if errors is not None:
         index, at, count = _worst_run(errors, entry['tolerance'], summary)
         value, reference, error = (float(column[index]) for column in (value, reference, errors))
     name = f"derived value '{entry['name']}'"
     if not math.isfinite(value):
-        return f"{name} has no value{at}{'' if math.isnan(reference) else f', reference {reference:.6g}'}{count}"
+        return f"{name} has no value{at}{'' if math.isnan(reference) else f', reference {reference:.6g}{unit}'}{count}"
     if not math.isfinite(error):
-        return f'{name} is {value:.6g}{at}, but its reference has no value{count}'
+        return f'{name} is {value:.6g}{unit}{at}, but its reference has no value{count}'
     kind = 'relative error' if reference != 0.0 else 'error'
-    return (f"{name} is {value:.6g}{at}, reference {reference:.6g}, {kind} {error:.3g} (tolerance "
+    return (f"{name} is {value:.6g}{unit}{at}, reference {reference:.6g}{unit}, {kind} {error:.3g} (tolerance "
             f"{entry['tolerance']:.3g}){count}")
 
 

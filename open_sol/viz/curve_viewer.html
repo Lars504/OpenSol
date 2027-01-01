@@ -163,7 +163,7 @@ button:disabled, select:disabled { opacity: 0.45; cursor: default; }
 .embedded .app { padding: 0; min-height: 0; }
 .embedded .main { height: 480px; }
 .embedded .main.flat { height: auto; }
-.embedded #title, .embedded #subtitle, .embedded #theme { display: none; }
+.embedded #title, .embedded #subtitle, .embedded #theme, .embedded #fs_temperature_unit { display: none; }
 @media (max-width: 860px) { .main { grid-template-columns: minmax(0, 1fr) 224px; } .side { padding: 10px; } }
 @media (max-width: 700px) {
   .app { padding: 8px; gap: 8px; }
@@ -230,7 +230,9 @@ button:disabled, select:disabled { opacity: 0.45; cursor: default; }
       <button id="reset" title="Show all of the data (R, or a double-click on the plot)
 Drag to move · Scroll to zoom (over an axis: that axis) · Shift-drag for a box">Reset view</button>
       <button id="logx" title="Logarithmic x axis; values at or below zero are left out (X)">Log x</button>
-      <button id="logy" title="Logarithmic y axis; values at or below zero are left out (Y)">Log y</button></div>
+      <button id="logy" title="Logarithmic y axis; values at or below zero are left out (Y)">Log y</button>
+      <select id="fs_temperature_unit" title="Unit of the temperatures on this page; data and CSV stay in K">
+        <option value="K">K</option><option value="C">°C</option></select></div>
     <div class="spacer"></div>
     <div class="group">
       <button id="settingsbtn" title="Texts, axis limits, background, PNG size">Settings</button>
@@ -285,8 +287,11 @@ function valuesOf(column) {                   // as in the result; NaN where a c
   if (!column.values) column.values = f64(column.data);
   return column.values;
 }
-function scaledBy(values, scale) { if (scale === 1) return values; const out = new Float64Array(values.length);
-  for (let i = 0; i < values.length; i++) out[i] = values[i] / scale; return out; }
+function scaledBy(values, scale, shift = 0) { if (scale === 1 && !shift) return values; const out = new Float64Array(values.length);
+  for (let i = 0; i < values.length; i++) out[i] = values[i] / scale - shift; return out; }
+function shownIn(part, scale, unit) {        // { scale, shift, unit } of a panel or column: shown = value / scale - shift
+  return part.temperature && fig.temperature_unit === 'C' ? { scale: 1, shift: ZERO_CELSIUS, unit: '°C' } : { scale, shift: 0, unit };
+}
 function rowNumbers(plot) { return Float64Array.from({ length: Math.ceil(plot.n_rows / plot.step) }, (_, i) => i * plot.step); }
 
 const VIEW = PLOTS.map((plot) => ({          // the reader's choices per entry of the Show list
@@ -296,13 +301,14 @@ let shown = 0;                               // index of the shown entry
 const plotNow = () => PLOTS[shown], viewNow = () => VIEW[shown];
 
 function layoutOf(plot, view) {
-  // what is drawn: { xText, xName, xUnit, xScale, points, panels: [{ label, unit, scale, series: [{ name, label, color, dash, x, y }] }] }
-  // with x, y as shown (value / scale); a table's from the columns chosen, rows ordered by x
+  // what is drawn: { xText, xName, xUnit, xScale, points, panels: [{ label, unit, scale, shift, series: [{ name, label, color, dash, x, y }] }] }
+  // with x, y as shown (value / scale - shift); a table's from the columns chosen, rows ordered by x
   if (plot.kind === 'xy') {
     if (!plot.layout) plot.layout = { xText: plot.x_text, xName: plot.x_label, xUnit: plot.x_unit, xScale: plot.x_scale, points: plot.points,
-      panels: plot.panels.map((P) => ({ label: P.label, unit: P.unit, scale: P.scale, series: P.series.map((s) => {
+      panels: plot.panels.map((P) => { const as = shownIn(P, P.scale, P.unit);
+        return { label: as.shift ? P.label.replace(/ \([^()]*\)$/, '') + ' (' + as.unit + ')' : P.label, ...as, series: P.series.map((s) => {
         const [x, y] = s.data ? s.data.map(f64) : [valuesOf(plot.columns[s.x]), valuesOf(plot.columns[s.y])];
-        return { name: s.name, label: s.label, color: s.color, dash: s.dash, x: scaledBy(x, plot.x_scale), y: scaledBy(y, P.scale) }; }) })) };
+        return { name: s.name, label: s.label, color: s.color, dash: s.dash, x: scaledBy(x, plot.x_scale), y: scaledBy(y, as.scale, as.shift) }; }) }; }) };
     return plot.layout;
   }
   const C = view.x >= 0 ? plot.columns[view.x] : null, raw = C ? valuesOf(C) : rowNumbers(plot);
@@ -324,7 +330,7 @@ function columnColor(plot, k) {               // a column keeps its colour whate
   const at = drawable.indexOf(k); return DATA.series_colors[(at < 0 ? drawable.length : at) % DATA.series_colors.length]; }
 
 // ---------- Picture settings (keys and rules: viz.page_common.figure_settings) ----------
-const FIGURE_STYLE = { font_size: 12, title_size: 15, title: 'top_left', background: 'theme', export_scale: 2 };
+const FIGURE_STYLE = { font_size: 12, title_size: 15, title: 'top_left', background: 'theme', export_scale: 2, temperature_unit: 'K' };
 const FIGURE_CHOICES = DATA.figure_rules.choices, FIGURE_RANGES = DATA.figure_rules.ranges;
 const FIGURE_LENGTHS = DATA.figure_rules.lengths, FIGURE_VALUES = DATA.figure_rules.values, FIGURE_COLORS = DATA.figure_rules.colors;
 const FILE_KEYS = ['x_min', 'x_max', 'y_min', 'y_max'], FIGURE_DEFAULTS = { ...FIGURE_STYLE, x_min: null, x_max: null, y_min: null, y_max: null };
@@ -395,12 +401,12 @@ function followLegend(k, state) {            // a click on the legend switches t
   state.series.forEach((s) => { const key = hiddenKey(k, s.name); if (s.visible === hidden.has(key)) { changed = true; if (s.visible) hidden.delete(key); else hidden.add(key); } });
   if (changed) buildSeriesList();
 }
-function limitsFor(axis, scale) { return ['_min', '_max'].map((end) => fig[axis + end] === null ? null : fig[axis + end] / scale); }
+function limitsFor(axis, scale, shift = 0) { return ['_min', '_max'].map((end) => fig[axis + end] === null ? null : fig[axis + end] / scale - shift); }
 function applyLimits() {
   // the axis limits of the settings (stored in the units of the result); y: the first panel. A pair that leaves nothing is marked
   if (!panels.length) return;
   const bad = { x: false, y: false };
-  panels.forEach((P, k) => { const ok = P.plot.setAxes({ limits: { x: limitsFor('x', layout.xScale), y: k ? [null, null] : limitsFor('y', P.spec.scale) } });
+  panels.forEach((P, k) => { const ok = P.plot.setAxes({ limits: { x: limitsFor('x', layout.xScale), y: k ? [null, null] : limitsFor('y', P.spec.scale, P.spec.shift) } });
     if (!ok.x) bad.x = true; if (!ok.y) bad.y = true; });
   for (const k of FILE_KEYS) $('fs_' + k).classList.toggle('bad', bad[k[0]]);
 }
@@ -505,9 +511,9 @@ function prepared(plot) {
   for (const c of plot.columns) {
     const missing = new Set(c.missing || []), bounds = new Set(c.bounds || []);
     if (c.kind === 'text') { columns.push({ name: c.name, unit: c.shown_unit, csvUnit: c.unit, kind: 'text', cells: c.cells, empty: (i) => c.cells[i] === null, text: (i) => c.cells[i] === null ? NOTHING : c.cells[i], csv: (i) => c.cells[i] === null ? '' : c.cells[i] }); continue; }
-    const values = valuesOf(c), empty = (i) => i >= values.length || missing.has(i), digits = c.kind === 'number' ? digitsOf(values) : 6;
-    const text = (i) => empty(i) ? NOTHING : c.kind === 'bool' ? String(values[i] !== 0) : (bounds.has(i) ? '> ' : '') + (c.kind === 'integer' ? String(values[i]) : number(values[i] / c.scale, digits));
-    columns.push({ name: c.name, unit: c.shown_unit, csvUnit: c.unit, kind: c.kind, values, empty, text,
+    const values = valuesOf(c), empty = (i) => i >= values.length || missing.has(i), digits = c.kind === 'number' ? digitsOf(values) : 6, as = shownIn(c, c.scale, c.shown_unit);
+    const text = (i) => empty(i) ? NOTHING : c.kind === 'bool' ? String(values[i] !== 0) : (bounds.has(i) ? '> ' : '') + (c.kind === 'integer' ? String(values[i]) : number(values[i] / as.scale - as.shift, digits));
+    columns.push({ name: c.name, unit: as.unit, csvUnit: c.unit, kind: c.kind, values, empty, text,
       csv: (i) => empty(i) ? '' : c.kind === 'bool' ? String(values[i] !== 0) : (bounds.has(i) ? '> ' : '') + (Number.isFinite(values[i]) ? String(values[i]) : number(values[i], 6)) });
   }
   for (const c of columns) { let longest = Math.max(c.unit.length + 2, Math.min(c.name.length, 22)); const every = Math.max(1, Math.floor(n / 400));
@@ -564,10 +570,11 @@ async function copyCsv() {
 
 // ---------- Picture settings panel ----------
 function scaleOf(k) { return k[0] === 'x' ? layout.xScale : layout.panels.length ? layout.panels[0].scale : 1; }   // result units per panel number
+function shiftOf(k) { return k[0] === 'y' && layout.panels.length ? layout.panels[0].shift || 0 : 0; }
 function syncSettings() {
   const state = panels.length ? panels[0].plot.viewState() : {};
   for (const k of SETTING_KEYS) { const e = $('fs_' + k); if (document.activeElement === e) continue;
-    e.value = fig[k] === null ? '' : FILE_KEYS.includes(k) ? number(fig[k] / scaleOf(k), 7) : String(fig[k]); }
+    e.value = fig[k] === null ? '' : FILE_KEYS.includes(k) ? number(fig[k] / scaleOf(k) - shiftOf(k), 7) : String(fig[k]); }
   for (const [axis, range] of [['x', state.xrange], ['y', state.yrange]]) ['_min', '_max'].forEach((end, i) => { $('fs_' + axis + end).placeholder = range ? number(range[i], 4) : ''; });
   $('xunit').textContent = 'x axis' + (layout.xUnit ? ' (' + layout.xUnit + ')' : ''); const y = layout.panels[0]; $('yunit').textContent = 'y axis' + (y && y.unit ? ' (' + y.unit + ')' : '');
   $('fs_text').value = JSON.stringify(Object.fromEntries(SETTING_KEYS.filter((k) => fig[k] !== FIGURE_DEFAULTS[k]).map((k) => [k, fig[k]])), null, 0).replace(/,"/g, ', "').replace(/":/g, '": ');
@@ -580,14 +587,19 @@ function applySettings() {
 for (const k of SETTING_KEYS) $('fs_' + k).addEventListener('change', (event) => {
   const e = event.target, text = e.value.trim(); let v;
   if (k in FIGURE_CHOICES) v = FIGURE_CHOICES[k].includes(text) ? text : +text;
-  else v = text === '' ? null : Number((+text * (FILE_KEYS.includes(k) ? scaleOf(k) : 1)).toPrecision(12));
+  else v = text === '' ? null : Number((FILE_KEYS.includes(k) ? (+text + shiftOf(k)) * scaleOf(k) : +text).toPrecision(12));
   if (v === null && FIGURE_DEFAULTS[k] !== null) { e.value = String(fig[k]); return; }
   if (!validSetting(k, v)) { e.classList.add('bad'); return; }
-  e.classList.remove('bad'); fig[k] = v; e.blur(); applySettings();
+  e.classList.remove('bad'); fig[k] = v; e.blur(); if (k === 'temperature_unit') showTemperatureUnit(v); else applySettings();
 });
+function showTemperatureUnit(unit) {          // the curves and the table of temperatures again in K or °C; the CSV stays in K
+  fig.temperature_unit = unit; for (const plot of PLOTS) plot.layout = plot.table = null;
+  build(); buildSeriesList(); buildTable(); syncSide(); applySettings(); }
+const TEMPERATURES = PLOTS.some((plot) => (plot.panels || []).some((P) => P.temperature));
+$('fs_temperature_unit').hidden = !TEMPERATURES;
 $('settingsbtn').onclick = () => { $('settings').hidden = !$('settings').hidden; if (!$('settings').hidden) syncSettings(); };
 $('settingsclose').onclick = () => { $('settings').hidden = true; };
-$('fs_reset').onclick = () => { Object.assign(fig, FIGURE_DEFAULTS); for (const [k, v] of Object.entries(DATA.figure || {})) if (k in FIGURE_DEFAULTS && (shown === 0 || !FILE_KEYS.includes(k))) fig[k] = v; applySettings(); resetView(); };
+$('fs_reset').onclick = () => { Object.assign(fig, FIGURE_DEFAULTS); for (const [k, v] of Object.entries(DATA.figure || {})) if (k in FIGURE_DEFAULTS && (shown === 0 || !FILE_KEYS.includes(k))) fig[k] = v; showTemperatureUnit(fig.temperature_unit); resetView(); };
 $('fs_copy').onclick = () => copySettings();
 movablePanel($('settings'), $('settingshead'));
 
@@ -633,8 +645,10 @@ window.addEventListener('keydown', (e) => {
 const mq = window.matchMedia('(prefers-color-scheme: dark)');
 if (mq.addEventListener) mq.addEventListener('change', themeChanged);
 // shown inside the web GUI's Viewer panel: the app's theme ({open_sol_theme}) from the parent page, not stored
-window.addEventListener('message', (event) => { const theme = event.data && event.data.open_sol_theme;
-  if (event.source !== window.parent || event.origin !== window.origin || (theme !== 'light' && theme !== 'dark')) return;
+window.addEventListener('message', (event) => { const theme = event.data && event.data.open_sol_theme, unit = event.data && event.data.open_sol_temperature;
+  if (event.source !== window.parent || event.origin !== window.origin) return;
+  if (TEMPERATURES && (unit === 'K' || unit === 'C') && unit !== fig.temperature_unit) showTemperatureUnit(unit);
+  if (theme !== 'light' && theme !== 'dark') return;
   document.documentElement.dataset.theme = theme; themeChanged(); });
 select(0);
 window.curveViewer = { plots: PLOTS, view: VIEW, figure: fig, select, layout: () => layout, panels: () => panels, csvText, picture, resetView };

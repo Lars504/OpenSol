@@ -205,8 +205,9 @@ def _add_tolerance_checks(checks):
     table = {'label': ['a', 'b', 'c'], 'derived': {'far': [2.0, 3.0, math.nan]}, 'reference': {'far': 3 * [2.0]},
              'error': {'far': [0.0, 0.5, math.nan]}}
     spec.derived_values, spec.analytic_curves = spec.derived_values[:1], []
+    spec.derived_values[0].unit = 'W/m'
     text = missed_tolerance_warning(spec, {**summary, 'parameter_study': {'table': table}}) or ''
-    checks.add('worst_run_named', "'far' is 3 in run 'b'" in text and '2 missed in 3 runs (1 without a value)' in text,
+    checks.add('worst_run_named', "'far' is 3 W/m in run 'b', reference 2 W/m" in text and '2 missed in 3 runs (1 without a value)' in text,
                text)
     checks.add('silent', missed_tolerance_warning(spec, {**summary, 'status': 'cancelled'}) is None
                and missed_tolerance_warning(spec, {**summary, 'derived_error': {'far': 0.1}}) is None)

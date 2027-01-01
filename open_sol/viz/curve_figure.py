@@ -2,15 +2,16 @@
 legend; the GUI preview follows it on screen) and save_curve_figure of plain curve data at a given physical size,
 optionally over a SceneData (RGBA images, texts, a colour bar: the GUI canvas)."""
 import math
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 
 import numpy as np
 
 TICK_DIRECTIONS = ('in', 'out')
 LEGEND_LOCATIONS = ('best', 'upper right', 'upper left', 'lower left', 'lower right', 'outside right', 'none')
 SCALE_BAR_LOCATIONS = ('lower left', 'lower right')
+TEMPERATURE_UNITS = ('K', 'C')
 _CHOICES = {'tick_direction': TICK_DIRECTIONS, 'legend_location': LEGEND_LOCATIONS,
-            'scale_bar_location': SCALE_BAR_LOCATIONS}
+            'scale_bar_location': SCALE_BAR_LOCATIONS, 'temperature_unit': TEMPERATURE_UNITS}
 _MINOR_TICK_LENGTH = 2.0 / 3.0   # minor / major tick length (as plot.js draws them)
 # scale bar geometry in pt, shared by the GUI preview and the export (scale_bar_layout)
 SCALE_BAR_MARGIN = 9.0       # corner of the shown content (else of the view) to the scale bar's box
@@ -55,6 +56,9 @@ class PlotStyle:
     scale_bar_box: bool = False      # background-coloured box behind the bar and its text
     dpi: int = 600                  # raster formats only
     transparent: bool = False
+    temperature_unit: str = 'K'      # absolute temperatures on screen and in figures: 'K' | 'C' (data stay in K)
+    axis_view: dict = field(default_factory=dict)   # scene plots only, app_state.figure_view: limits and tick steps [m]
+    colorbar_step: float = 0.0       # scene plots only: colour bar tick step in the field's unit
 
     def bar_color(self) -> str:
         """Colour of the scale bar itself: its own, else the scale bar text colour."""

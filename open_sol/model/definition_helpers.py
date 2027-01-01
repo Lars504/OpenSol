@@ -1535,7 +1535,7 @@ def make_point_probe(quantity, unit):
         return solver.add_probe(*cells[0])   # (ix, iy), 3D (ix, iy, iz)
 
     def probe_result_callback(session, solver, probe, feature_spec, options):
-        return probe_result(probe, unit=unit)
+        return probe_result(probe, unit=unit, temperature=quantity == 'temperature')
     return apply_probe, probe_result_callback
 
 

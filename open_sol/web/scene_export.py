@@ -159,8 +159,9 @@ def _colorbar(app, req):
     _, field, cells, style, _ = app.scene_field.snapshot()
     if field is None:
         raise ValueError('colorbar: no field is shown')
-    scale = scene_api._color_query(req, field, cells, style)
-    return field_colorbar(shown_colormap(field, style.colormap), scale)
+    scale = scene_api._color_query(app, req, field, cells, style)
+    return field_colorbar(shown_colormap(field, style.colormap), scale,
+                          app.app_settings.plot_style('canvas_plot_style').colorbar_step)
 
 
 def _post_export(app, req):

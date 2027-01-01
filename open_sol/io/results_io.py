@@ -163,7 +163,8 @@ class ResultsData:
     sector_results: list = field(default_factory=list)  # per parity sector (summary parity_sectors labels), the same
     sector_combined_results: dict = field(default_factory=dict)   # the drawn source's (core.mirror.combine_sector_result)
     snapshots: list = field(default_factory=list)       # session.Snapshot
-    sweep_snapshots: list = field(default_factory=list) # per sweep value [session.Snapshot] (SweepSpec.keep_fields)
+    case_snapshots: list = field(default_factory=list)  # per sweep value, or per run of a parameter study,
+                                                        # [session.Snapshot] (keep_fields of the sweep or study)
     log_lines: list = field(default_factory=list)
     spec: ModelSpec | None = None
     figure_files: list = field(default_factory=list)    # relative 'figures/<name>.png'
@@ -226,7 +227,8 @@ def _kind_digest(result, max_intensity):
         values = _float_vector(result['values'])
         return {'kind': kind, 'component': result.get('component'), 'unit': result.get('unit'),
                 'n_samples': int(values.size), 't_start': _element(times, 0), 't_stop': _element(times, -1),
-                'min': _reduce(values, np.min), 'max': _reduce(values, np.max), 'final': _element(values, -1)}
+                'min': _reduce(values, np.min), 'max': _reduce(values, np.max), 'final': _element(values, -1),
+                **({'temperature': True} if result.get('temperature') else {})}
     if kind == 'flux_spectrum':
         wavelength = _float_vector(result['wavelength'])
         power = _float_vector(result['power'])
@@ -599,7 +601,7 @@ def _results_arrays(data):
                              for index, snapshot in enumerate(data.snapshots)]
     metadata['sweep_snapshots'] = [[_snapshot_entries(snapshot, f'sweep_snapshot/{value}/{index}/', arrays, digests)
                                     for index, snapshot in enumerate(snapshots)]
-                                   for value, snapshots in enumerate(data.sweep_snapshots)]
+                                   for value, snapshots in enumerate(data.case_snapshots)]
     return arrays, metadata
 
 
@@ -901,7 +903,7 @@ def _read_arrays(path, data):
         array_names = set(npz.files)
         data.snapshots = [_read_snapshot(entries, f'snapshot/{index}/', npz, array_names, grids)
                           for index, entries in enumerate(metadata['snapshots'])]
-        data.sweep_snapshots = [[_read_snapshot(entries, f'sweep_snapshot/{value}/{index}/', npz, array_names, grids)
+        data.case_snapshots = [[_read_snapshot(entries, f'sweep_snapshot/{value}/{index}/', npz, array_names, grids)
                                  for index, entries in enumerate(value_entries)]
                                 for value, value_entries in enumerate(metadata['sweep_snapshots'])]
 

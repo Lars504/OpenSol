@@ -16,6 +16,7 @@ from ..model.definition_helpers import is_axisymmetric
 from ..model.field_data import CUTS_ARE_SAMPLED, display_data, finer_picture, phase_animates, phasor_partner
 from ..model.geometry import bounding_box, domain_map, domain_size, domain_size_z, expand_entities, resolve_geometry
 from ..model.meshing import physics_settings
+from ..model.parameter_study import run_label
 from ..model.scene_3d import build_scene, plane_outlines
 from ..model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
                             NONLINEAR_VIBRATION_STUDY, OPTOMECHANICAL_STUDIES, get_registry, with_gui_run_features)
@@ -284,11 +285,12 @@ def _nearest_held_cuts(snapshot, key, planes):
 
 class ResultsPages:
     """export_html and its page builders, a base of Results: they read the run through its methods and attributes
-    (spec, session, is_live, field, result, field_names, sweep_value_results, _sweep_summary, _field_matches,
+    (spec, session, is_live, field, result, field_names, sweep_value_results, run_results, run_index, _sweep_summary,
+    _study_summary, _field_matches,
     _field_lookup_error, _stored_snapshots, _scene_planes, _state_spec, _built_parameters, _data)."""
 
     def export_html(self, path, what=None, physics=None, title=None, geometry=True, planes=None, figure=None,
-                    fields=None, max_bytes=None, sweep_index=None, samples=None) -> str:
+                    fields=None, max_bytes=None, sweep_index=None, samples=None, run=None) -> str:
         """Write a self-contained web page (no network: hand-written WebGL2, data embedded) to turn, zoom and colour
         in a browser; returns the written path (.html added when missing). what: a field ('physics.component' or a
         component unique among field_names(), narrowed by physics) -> viz.field_viewer: every stored snapshot holding
@@ -331,8 +333,8 @@ class ResultsPages:
         2 million numbers a page): every k-th row, and long curves by their extremes, as the page then says
         (figure: curve_viewer.CURVE_FIGURE_KEYS).
         None: the page of the whole run (api.run_page): title and description, errors and warnings, the film_view
-        results, else the mode_shapes results, else the first stored field, of a sweep with a choice of the values whose
-        fields were kept, then every curve and the table of the derived values; geometry, planes, figure, fields and
+        results, else the mode_shapes results, else the first stored field, of a sweep or a parameter study with a
+        choice of the values or runs whose fields were kept, then every curve and the table of the derived values; geometry, planes, figure, fields and
         samples go to its field player, max_bytes limits its players together (run_page.MAX_PAGE_BYTES: coarser or fewer
         cases, which the page says and a RuntimeWarning too). geometry (field pages):
         the model objects (built parameters) go on the page, the outlines on every map / cut plane and in 3D the
@@ -344,13 +346,14 @@ class ResultsPages:
         panel opens with (viz.page_common.figure_settings: font sizes, colour and axis limits, colour bar and label
         places, PNG size; a mode_shapes page takes viz.mode_player.MODE_FIGURE_KEYS of them). sweep_index (field
         pages): the kept snapshots and geometry of that sweep value instead of the last one's (sweep_value_results);
-        of a curve or table result only that value's. samples (3D fields on tetrahedra): the cuts with that many points
+        of a curve or table result only that value's. run (field pages): the same of one run of a parameter study, by its
+        name or number (run_results). samples (3D fields on tetrahedra): the cuts with that many points
         along the longest window side, sampled from the live or a kept solution; ValueError where only a coarser stored
         cut is left (never interpolated). The page thins a cut of more than viz.field_viewer.MAX_LAYER_CELLS points and
         says so."""
         if what is None:
-            if physics is not None or sweep_index is not None:
-                raise ValueError('physics= / sweep_index= need what=: without it the page shows the whole run')
+            if physics is not None or sweep_index is not None or run is not None:
+                raise ValueError('physics= / sweep_index= / run= need what=: without it the page shows the whole run')
             written, told = write_results_page(self, path, title, geometry, max_bytes, planes=planes, figure=figure,
                                                fields=fields, samples=samples)
             for _, text in told:
@@ -361,15 +364,22 @@ class ResultsPages:
         if sweep_index is not None and self._swept_curves(what) and not self._field_matches(what, physics):
             self._check_curve_options(what, planes, fields, max_bytes)
             return write_curve_page(self, path, what, title or '', figure, sweep_index)
-        if sweep_index is not None:
+        if sweep_index is not None or run is not None:
+            if sweep_index is not None and run is not None:
+                raise ValueError('give sweep_index= or run=: no run has both a sweep and a parameter study')
             if what in self._result_kinds() and not self._field_matches(what, physics):
-                raise ValueError(f'sweep_index= shows a stored field, curve or table of one sweep value, not {what!r}')
+                raise ValueError('run= shows a stored field of one run of a parameter study; the results of its '
+                                 f'features, as {what!r}, are kept of the last run only' if sweep_index is None else
+                                 f'sweep_index= shows a stored field, curve or table of one sweep value, not {what!r}')
             if fields is not None or max_bytes is not None:
                 raise ValueError('fields= / max_bytes= choose the kept groups of a mode_shapes page, not of a field')
-            sweep = self._sweep_summary()
-            value_results = self.sweep_value_results(sweep_index)
-            value_title = f"{self._page_title(title)} ({sweep['parameter']} = {float(sweep['values'][sweep_index]):.6g})"
-            return value_results.export_html(path, what, physics=physics, title=value_title, geometry=geometry,
+            if run is not None:
+                case_results, case = self.run_results(run), run_label(self._study_summary(), self.run_index(run))
+            else:
+                sweep, case_results = self._sweep_summary(), self.sweep_value_results(sweep_index)
+                case = f"{sweep['parameter']} = {float(sweep['values'][sweep_index]):.6g}"
+            value_title = f'{self._page_title(title)} ({case})'
+            return case_results.export_html(path, what, physics=physics, title=value_title, geometry=geometry,
                                              planes=planes, figure=figure, samples=samples)
         kinds = self._result_kinds()
         field_keys = self._field_matches(what, physics)
@@ -574,7 +584,7 @@ class ResultsPages:
             unfolded = bool(getattr(fields[0], 'unfolded', False))
             source = ('current state' if self.is_live else 'saved state') + note
         quantity = ViewerQuantity(label=info.label, unit=info.shown_unit, signed=bool(info.signed),
-                                  phase=str(info.parity or '').startswith('phase_'))
+                                  phase=str(info.parity or '').startswith('phase_'), temperature=info.temperature)
         if not phase_animates(info):   # a '_re' / '_im' name on a field the phase cannot animate
             for frame in frames:
                 for layer in frame.layers:

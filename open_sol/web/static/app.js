@@ -155,6 +155,7 @@ async function httpError(res) {
   try { const j = JSON.parse(body); message = j.error || j.message || body; traceback = j.traceback || ''; } catch (_) { /* plain text */ }
   const err = new Error(`HTTP ${res.status} ${res.statusText}${message ? ': ' + message : ''}`);
   err.traceback = traceback;
+  err.reason = message;   // the server's own words, for a message beside the field it refuses
   return err;
 }
 /* a server path for a query string: encodeURIComponent, except a lone U+DC80..U+DCFF (Python's surrogateescape of a

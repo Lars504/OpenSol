@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from ..core.wavelengths import wavelength_label
-from .common import color_limits, length_unit, normalised_db, plane_text, time_unit
+from .common import color_limits, length_unit, nearly_uniform, normalised_db, plane_text, time_unit
 from .visualization import (_STYLE, WAVELENGTH_UNIT, _ascii_unit, _blank, _contour_color, _draw_far_field_panel,
                             _draw_flux_panel, _draw_map, _draw_timeseries, _extent_length_unit, _new_figure, _with_unit,
                             dft_map_edges, field_data_axes, field_data_edges)
@@ -83,7 +83,9 @@ def save_field_figure(field_data, path, title='', show_mesh=False, contours=0, v
     mesh = getattr(field_data, 'mesh', '')
     named = f'mesh {mesh}' if show_mesh and mesh else ''
     further = (_time_text(field_data.time_label), named, _plane_text(field_data),
-               f'mode shape at {info.normalised}' if info.normalised else '')
+               f'mode shape at {info.normalised}' if info.normalised else '',
+               'nearly uniform: no contour lines' if contours and nearly_uniform(*color_limits(
+                   field_data.values, info.signed)) and getattr(field_data, 'triangulation', None) is not None else '')
     parts = [info.label] + [text for text in further if text]
     if np.ndim(field_data.values) == 2 and np.shape(field_data.values)[1] == 1:   # a 1D model: a curve, not a sliver
         return _save_field_curve(field_data, path, title or '  |  '.join(parts))

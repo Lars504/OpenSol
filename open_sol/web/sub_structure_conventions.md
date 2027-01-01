@@ -92,7 +92,13 @@ Mirrors of Python, change both sides:
 Drawing and export:
 - Draw through the recording primitives (`strokeRun`, `strokePoints`, `drawSymbol`, `drawText`, `drawImageAt`,
   `fillBox`, `strokeBox`, `drawMesh`): anything else is missing from Export plot. Overlays are left out on purpose.
-- A new drawn PlotStyle field needs canvas.js and scene_export together.
+- A new drawn PlotStyle field needs canvas.js and scene_export together (a field of the colour bar also
+  `plot_export.field_colorbar`, which the Field tab's Export figure uses).
+- Typed limits and tick steps (`PlotStyle.axis_view`, `colorbar_step`) go only through `POST /api/scene/figure_view`:
+  `app_state.figure_view` refuses wrong ones with a message. They are kept in metres per axis name and can miss the
+  next model: canvas.js and scene_export then leave them out, and the Figure box says so.
+- Degrees C are display only: data, limits sent to the server's colour scale and exported data stay in K.
+  `canvas_field.shown_zero` is the one rule of which field is shifted; a log scale stays in K.
 - Use `pixelRatio`, never `window.devicePixelRatio`: that changes on a move to another screen before the canvas store is
   resized.
 - Mesh lines arrive normalised and are stroked untransformed: canvas transforms are float32 in some browsers, and an
@@ -125,8 +131,7 @@ Views, tools, edits:
   events carry no click count: use `pointer.clicks`.
 - Quality colours belong to the mesh object (`app.mesh_quality`, keyed by identity) and stay out of exports.
 
-Open points: the Figure box of the canvas has no typed x / y limits, tick steps or colour bar tick step (the view is the
-zoom). File > Export layout and Import layout are not yet driven in a browser.
+Open point: File > Export layout and Import layout are not yet driven in a browser.
 
 ## Canvas animation and movies (animation_api, animation.js)
 - ONE prepared animation per process, of the shown field. Never post an animation frame to `/api/scene/field`: that

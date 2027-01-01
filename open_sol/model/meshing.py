@@ -43,6 +43,7 @@ from .schema import (MESH_KIND_DEFAULTS, MESH_PARAMS, DomainRequirements, array_
 from .spec import REFINEMENT_PLACES
 from .boundary_locator import conformal_memory_estimate
 from .definition_helpers import dynamic_material_values
+from .kept_fields import kept_field_items
 from .subpixel_geometry import subpixel_memory_estimate
 
 MAX_MESH_CELLS = 400_000_000
@@ -3060,7 +3061,8 @@ def estimate_memory(spec, parameters, registry=None, mesh_estimate=None, by_mesh
     """CPU MemoryEstimate of building and running the spec, summed over its used meshes (each: MaterialGrid arrays of
     the types on it, build caches, state-dependent material updates, coupling arrays into its physics, every physics'
     and enabled feature's memory_estimate on it (none: 0 bytes); labels prefixed "mesh '<name>'" when several) plus
-    the grid transfers of cross-mesh couplings. mesh_estimate: {name: estimate}, or one estimate of the default mesh;
+    the grid transfers of cross-mesh couplings and the fields kept of every run of a sweep or parameter study.
+    mesh_estimate: {name: estimate}, or one estimate of the default mesh;
     missing ones are estimated. by_mesh: a dict that receives {name: MemoryEstimate} per mesh (transfers excluded);
     by_physics: {physics name: MemoryEstimate} of the physics' own and its features' estimates (the time recipes'
     array traffic). shapes: the caller's resolve_geometry (None = resolved here); plain_roles: of
@@ -3082,6 +3084,8 @@ def estimate_memory(spec, parameters, registry=None, mesh_estimate=None, by_mesh
     parts.append(MemoryEstimate.from_items(
         (f"grid transfer '{record['coupling']}' ({record['source_mesh']} -> {record['target_mesh']}, "
          f"{record['kind']})", record['bytes']) for record in transfers))
+    kept = kept_field_items(spec, parameters, registry, meshes)
+    parts.append(MemoryEstimate.from_items((), host_items=kept).labelled('model'))
     return combine(parts, build_cache_bytes=build_cache_bytes)
 
 

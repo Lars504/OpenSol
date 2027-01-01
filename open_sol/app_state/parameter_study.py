@@ -3,6 +3,7 @@ edit, the settings as text tables (one line per parameter, correlation, corner o
 Parameter study result tab (summary 'parameter_study'): info line, tables and plots. Its form is web.forms_schema's."""
 import re
 
+from ..model.kept_fields import KEPT_RUNS
 from ..model.parameter_study import CORNERS, GRID, LIST, histogram_xy, scatter_xy, study_conflicts, yield_text
 from ..model.result_views import count_text
 from ..model.sampling import DISTRIBUTIONS, SAMPLING_METHODS
@@ -48,6 +49,10 @@ SAMPLES_TIP = ('Number of random runs. A yield is known to about ±10 % from 100
                'confidence).')
 SEED_TIP = 'Start of the random numbers: the same seed gives the same samples again.'
 NOMINAL_TIP = 'First run the model at its nominal values. This run is listed but not counted in the statistics.'
+KEEP_RUN_FIELDS_LABEL = 'Keep fields of every run'
+KEEP_RUN_FIELDS_TIP = ('Keep the stored snapshots of every run, not only those of the last one: the Field tab, the Viewer '
+                       f'and the result page then show each of them. Of more than {KEPT_RUNS} runs only {KEPT_RUNS} evenly '
+                       'chosen ones keep them. Uses host memory and disk space for each run.')
 REUSE_TIP = ('Build the model once and only change the loads and settings for each run. Works when the varied '
              'parameters change only values the build can re-set; any other use is reported as an error.')
 MAX_SAMPLES_EDIT, MAX_SEED = 100_000, 2 ** 31 - 1
@@ -311,8 +316,8 @@ def parameter_study_info(report) -> tuple:
     return f"{method}{seed}: {report['message']}.", CONVERGED_COLOR if complete else NOT_CONVERGED_COLOR
 
 
-def statistics_rows(report) -> list:
-    """STATISTICS_COLUMNS rows, one per derived value; the yield of all limits together last."""
+def statistics_rows(report, units=None) -> list:
+    """STATISTICS_COLUMNS rows, one per derived value (units: {name: unit}); the yield of all limits together last."""
     if not report:
         return []
     yields = report['yield'] or {'results': {}}
@@ -320,7 +325,8 @@ def statistics_rows(report) -> list:
     for name, record in report['statistics'].items():
         percentiles = record.get('percentiles') or {}
         limit = yields['results'].get(name)
-        rows.append([name, str(record['n']),
+        unit = (units or {}).get(name)
+        rows.append([f'{name} ({unit})' if unit else name, str(record['n']),
                      *(table_number(record.get(key)) for key in ('mean', 'std', 'standard_error', 'min')),
                      *(table_number(percentiles.get(key)) for key in ('5', '50')), table_number(percentiles.get('95')),
                      table_number(record.get('max')),
@@ -360,13 +366,19 @@ def unused_run_rows(report) -> list:
     return rows
 
 
-def parameter_study_plots(report) -> list:
-    """[(name, xy)]: the histogram of every derived value, then every derived value against every parameter."""
+def parameter_study_plots(report, units=None, temperatures=()) -> list:
+    """[(name, xy)] (units {derived value: unit} and temperatures of model.derived_units): the histogram of every derived value, then every derived value against every parameter."""
     if not report:
         return []
     results, parameters = list(report['statistics']), list(report['names'])
     sampled = report['seed'] is not None
-    plots = [(f'Spread of {name}', histogram_xy(report, name)) for name in results] if sampled else []
-    plots += [(f'{name} over {parameter}', scatter_xy(report, name, parameter))
-              for name in results for parameter in parameters]
+    units = units or {}
+    plots = ([(f'Spread of {name}', histogram_xy(report, name, units.get(name, ''))) for name in results]
+             if sampled else [])
+    for name in results:
+        for parameter in parameters:
+            xy = scatter_xy(report, name, parameter, units.get(name, ''))
+            if xy is not None and name in temperatures:
+                xy['temperatures'] = tuple(xy['series'])
+            plots.append((f'{name} over {parameter}', xy))
     return [(name, xy) for name, xy in plots if xy is not None]

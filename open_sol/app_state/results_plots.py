@@ -9,10 +9,11 @@ import numpy as np
 
 from ..model.analytic import FFT_SERIES, RATIO_SERIES, feature_curve, is_wavelength_xy
 from ..model.expressions import ExpressionError, error_message
+from ..viz.common import CELSIUS
 
 METRES_PER_NM = 1e-9   # every wavelength axis and label of the results views is in nm
 WAVELENGTH_AXIS_LABEL = 'Wavelength (nm)'
-NO_AXIS_UNITS = frozenset({'', '1', 'a.u.', 'dB', 'deg'})   # shown in the label instead of SI-prefixed axis units
+NO_AXIS_UNITS = frozenset({'', '1', 'a.u.', 'dB', 'deg', CELSIUS})   # shown in the label instead of SI-prefixed axis units
 PLOT_FILE_TYPES = (('PDF document', '.pdf'), ('SVG drawing', '.svg'), ('EPS figure', '.eps'), ('PNG image', '.png'))
 EXPORT_ERRORS = (OSError, ValueError, RuntimeError, TypeError, KeyError)   # RuntimeError: e.g. a font matplotlib lacks
 ALL_COMPARED_PLOTS = 'All plots (each over the plot of the same name)'   # Compare data choice of a multi-plot file
@@ -108,8 +109,9 @@ def unit_group_text(unit, names):
 
 
 def exportable_xy(xy):
-    """xy without series_x: a series on other abscissae goes onto the sorted union of every x, NaN off its own
+    """xy without series_x (and 'temperatures', a mark for the screen): a series on other abscissae goes onto the sorted union of every x, NaN off its own
     samples (exact values in one table); an x repeated within a series is repeated in the union, so no sample is lost."""
+    xy = {key: value for key, value in xy.items() if key != 'temperatures'}
     series_x = xy.get('series_x')
     if not series_x:
         return xy
