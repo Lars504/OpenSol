@@ -269,6 +269,11 @@ _STEADY_DETUNING = math.sqrt(3.0)          # of omega_1 / Q: twice the smallest 
 _STEADY_LEVELS = (0.0, 0.3, 1.0, 3.0)      # 1 = the geometric mean of the two switching drives, 0 = at rest
 _STEADY_TOLERANCE = 4e-5                   # amplitudes, phases, drives: the pressure is constant per cell (1e-5)
 _STEADY_GROWTH_TOLERANCE = 1e-4            # of alpha
+# a third run at a Q where the linewidth is near the rounding of omega^2: over the frequency, with d the detuning and X the
+# shift by the stretching in linewidths, (d - X)^2 + 1/4 = X_p / (4 X): the largest shift X_p and one fold below it
+_SHARP_Q = 1e9
+_SHARP_SHIFT = 20.0                        # X_p
+_SHARP_TOLERANCE = 3e-4                    # measured 5e-5
 
 
 def _steady_numbers() -> dict:
@@ -314,6 +319,16 @@ def _steady_states(numbers, level, frequency) -> list:
     return states
 
 
+def _sharp_numbers() -> dict:
+    """Pressure of the run at _SHARP_Q, and the detuning [linewidths] and the amplitude [m] of its lower fold."""
+    largest = math.sqrt(2.0 * _SHARP_SHIFT / (_steady_numbers()['cubic'] * _SHARP_Q)) * _omega0()
+    shifts = np.linspace(1e-3, 0.99, 200001) * _SHARP_SHIFT
+    detunings = shifts + np.sqrt(0.25 * (_SHARP_SHIFT / shifts - 1.0))
+    fold = int(np.argmin(detunings))
+    return {'pressure': _AREAL_DENSITY * _omega0() ** 2 * largest / _SHARP_Q, 'detuning': float(detunings[fold]),
+            'amplitude': largest * math.sqrt(shifts[fold] / _SHARP_SHIFT)}
+
+
 def _steady_specs():
     numbers = _steady_numbers()
     material = {**_FILM, 'sheet_youngs_modulus': _STRETCHING * (1.0 - _POISSON ** 2), 'plate_poisson_ratio': _POISSON,
@@ -322,7 +337,15 @@ def _steady_specs():
                 FeatureSpec(_PROBE, 'field_probe', ['middle']), FeatureSpec('states', 'steady_states')]
     common = {'third_harmonic': False, 'state_tolerance': 1e-6, 'snapshots': 'last'}
     frequency = numbers['frequency']
+    sharp = {name: value for name, value in material.items() if name != 'rayleigh_alpha'}
+    sharp['loss_factor'] = 1.0 / _SHARP_Q
+    push = FeatureSpec('load', 'pressure_load', ['all'], {'pressure': _sine(_sharp_numbers()['pressure'])})
     return {
+        'sharp': _string('steady states of a driven string of very high Q', sharp, {}, StudySpec(
+            type=NONLINEAR_VIBRATION_STUDY,
+            settings={**common, 'sweep': 'frequency', 'frequency_range': 'resonance', 'window_modes': 1, 'n_points': 2,
+                      'detuning_start': -1.0, 'detuning_stop': 0.5 * _SHARP_SHIFT, 'search_isolated': False}),
+            [push, features[-1]]),
         'drive': _string('steady states of a driven string', material, {}, StudySpec(
             type=NONLINEAR_VIBRATION_STUDY,
             settings={**common, 'frequency_range': 'resonance', 'detuning': numbers['detuning'], 'window_modes': 1,
@@ -334,12 +357,17 @@ def _steady_specs():
 
 
 def _check_steady(results_by_name):
-    numbers = _steady_numbers()
+    numbers, sharp = _steady_numbers(), _sharp_numbers()
     errors = dict.fromkeys(('number of states', 'amplitude', 'phase', 'stable', 'growth rate', 'switching drives',
                             'drive frequency'), 0.0)
     tables = {}
-    for name, results in results_by_name.items():
-        table = tables[name] = results.result(_PHYSICS, 'states')
+    table = results_by_name['sharp'].result(_PHYSICS, 'states')
+    folds = [row for row in (dict(zip(table['columns'], row)) for row in table['rows']) if row['fold']]
+    errors['fold at high Q'] = 1.0 if len(folds) != 1 else max(
+        abs(folds[0]['detuning'] / sharp['detuning'] - 1.0),
+        abs(folds[0]['largest_displacement'] / sharp['amplitude'] - 1.0))
+    for name in ('drive', 'frequency'):
+        table = tables[name] = results_by_name[name].result(_PHYSICS, 'states')
         rows = [dict(zip(table['columns'], row)) for row in table['rows']]
         rows = [row for row in rows if not row['fold']]
         expected = [state for level, frequency in sorted({(row['drive_level'], row['frequency']) for row in rows})
@@ -360,7 +388,8 @@ def _check_steady(results_by_name):
     expected = [drive * _AREAL_DENSITY / numbers['pressure'] for _, drive in _steady_folds(numbers)]
     measured = [tables['drive']['switch_on_level'], tables['drive']['switch_off_level']]
     errors['switching drives'] = max(abs(value / other - 1.0) for value, other in zip(measured, expected))
-    tolerances = {'number of states': 0.5, 'amplitude': _STEADY_TOLERANCE, 'phase': _STEADY_TOLERANCE, 'stable': 0.5,
+    tolerances = {'fold at high Q': _SHARP_TOLERANCE, 'number of states': 0.5, 'amplitude': _STEADY_TOLERANCE,
+                  'phase': _STEADY_TOLERANCE, 'stable': 0.5,
                   'growth rate': _STEADY_GROWTH_TOLERANCE, 'switching drives': _STEADY_TOLERANCE,
                   'drive frequency': _STEADY_TOLERANCE}
     return scaled_worst_result(errors, tolerances, switching_drives=measured, expected_drives=expected)
@@ -459,7 +488,9 @@ MEMBRANE_TRANSIENT_CASES = (
         'nonlinear_vibration study at rest and three drive levels, the frequency as detuning from the resonance the run '
         'finds (to its share of the linewidth), and at three typed frequencies: every state (number, amplitude, phase '
         f'to {_STEADY_TOLERANCE:g}, stable or not, growth rate to {_STEADY_GROWTH_TOLERANCE:g} alpha) and both switching '
-        'drives against the cubic equation of one harmonic, which the string obeys exactly.',
+        'drives against the cubic equation of one harmonic, which the string obeys exactly. Third run: loss_factor '
+        f'{1.0 / _SHARP_Q:g} and a sweep of the frequency: detuning and amplitude of the fold below the bent resonance to '
+        f'{_SHARP_TOLERANCE:g}.',
         _steady_specs, _check_steady),
     SelfTestCase(
         'membrane_time_port_absorbing', 'Membrane: time-domain port between absorbing rings',

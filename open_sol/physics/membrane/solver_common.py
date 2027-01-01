@@ -31,7 +31,7 @@ from ...fem.resonance_search import solve_resonances_at_targets, solve_resonance
 from ...fem.reduced_outputs import field_policy, wants_fields
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .bending_loss import (FINE_MESH, LAYER_CONSEQUENCE, LAYER_REFUSE, LAYER_WARN, LOW_TENSION, LOW_TENSION_SHARE,
-                           layer_text)
+                           SLACK_LOSS_REFUSE, layer_text)
 from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BENDING_LOSS_ARRAY, BETA_ARRAY, COEFFICIENT_ARRAYS, COUPLED_PRESSURE_SLOT,
                         COUPLED_TENSION_SLOTS, DENSITY_ARRAY, FILM_BENDING_ARRAY, LOSS_ARRAY, MEMBRANE_SCHEMA, POISSON_ARRAY, SHEET_MODULUS_ARRAY,
                         TENSION_ARRAYS)
@@ -53,8 +53,14 @@ SLACK_CONSEQUENCE = 'modes, motion and loss near the compressed film are mesh no
 CORNER_ADVICE = 'round the corners'
 SEAM_JUMP = 0.03         # rms jump of T n across a periodic pair / mean tension: relaxed periodic cells, a / 8: 0.014 at most,
 #                          a / 20: 0.012, a / 40: 0.005 (cut through holes or not); cells whose solid was on rollers: 0.08 to 0.36
-LISTED_MODES = 6         # in the warning of _judge_low_tension
+LISTED_MODES = 6         # in the warnings about the loss of modes
 RESONANCE_LABEL = 'membrane'                      # names the resonances in the eigen-solve summary
+
+
+def _modes_text(found) -> str:
+    """'f Hz (share %), ...' of [(frequency [Hz], share)]."""
+    modes = ', '.join(f'{frequency:.6g} Hz ({100.0 * min(share, 1.0):.0f} %)' for frequency, share in found[:LISTED_MODES])
+    return modes + (f' and {len(found) - LISTED_MODES} more' if len(found) > LISTED_MODES else '')
 
 
 @dataclass(frozen=True, eq=False)
@@ -100,6 +106,7 @@ class MembraneCoefficients:
     bending_loss: np.ndarray
     film_bending: np.ndarray
     tension_field: object = None   # tension_field.TensionField where the tension varies inside a material, else None
+    at_rest: bool = False   # that field is the stress of a solid alone: in equilibrium, free edges without a force
 
     @property
     def viscous(self) -> bool:
@@ -237,6 +244,7 @@ class MembraneBase(PhysicsSolver):
         # time domain: loads by time function {key: (function or None = 1, [(kind, payload)])}, initial values
         # [(element mask, displacement, velocity)], energy monitors, time-domain ports, the stepper and what is shown
         self._load_groups = {}
+        self._coupled_points = None      # set_coupled_tension_points (replaced, never written in place)
         self._coupled_pressure = None    # coupled_pressure slot: host float64 [Pa] per element (None: no coupling)
         self._initial_values = []
         self.energy_monitors = []
@@ -247,11 +255,12 @@ class MembraneBase(PhysicsSolver):
         self._probe_columns = {}         # probe name -> column of the stepper's output rows
         self._time_step_text = ''        # what the log says about the fitted time step (_fit_time_step)
         self._dilution = None            # (eigen solve, factors) of dilution_factors
-        self._low_tension_told = False
+        self._low_tension_told = self._bending_told = False
         self._reruns = 0                 # study runs before this one on the kept build (reset_records)
         self._unresolved_text = ''       # places of _check_unresolved_tension that _warn_film_loss has not told yet
         self._material_index = None      # material number per element (_material_numbers)
         self._material_names = []
+        self._judge = None               # (system, coefficients, bending_check.BendingJudge) of a driven sweep
         self._bent = None                # (system, plate bending form) of _bending_operator, kept in a reused sweep
         self._region_systems = {}        # domain_energy: mask key -> (system, region stiffness, region mass)
         self._duffing = None             # (eigen solve, stretching, rows) of duffing_rows
@@ -345,6 +354,16 @@ class MembraneBase(PhysicsSolver):
         if bool(self.xp.array_equal(values, target)):   # a kept background solid hands over the same tension again
             return
         self.xp.copyto(target, values)
+        self._coupled_points = None   # those of the old tension (set_coupled_tension_points follows the slots)
+        self._coefficients_dirty = True
+
+    def set_coupled_tension_points(self, values) -> None:
+        """The coupled tension [N/m] inside the elements, (n_elements, 6, 3) (xx, yy, xy) at the P2 nodes of each, beside
+        its slots (written first); None: one value per element is all there is."""
+        kept = self._coupled_points
+        if values is kept or (values is not None and kept is not None and np.array_equal(values, kept)):
+            return
+        self._coupled_points = values
         self._coefficients_dirty = True
 
     def _set_coupled_pressure(self, values) -> None:
@@ -473,6 +492,8 @@ class MembraneBase(PhysicsSolver):
                                                   bending, poisson, alpha, beta, bending_loss, film_bending,
                                                   self._tension_field(np.stack(material_tension, axis=1),
                                                                       np.stack(coupled_tension, axis=1), hole))
+        if self._coefficients.tension_field is not None and not np.any(material_tension):
+            self._coefficients = replace(self._coefficients, at_rest=True)
         self._coefficients_dirty = False
         self._coefficients_applied = False
         self._drop_derived_operators()   # those of the old coefficients
@@ -573,7 +594,8 @@ class MembraneBase(PhysicsSolver):
                 f'{self._places_text(field.stepped)}', 'the loss of the kink there is right only where the edges of the '
                 'mesh follow the step (else it changes from mesh to mesh by tens of percent): draw the film on one side '
                 'of the step as an object of its own', key=(self.name, 'tension step'))
-        if field.unresolved.size < UNRESOLVED_ELEMENTS:
+        # a plate under the solid's own stress converges at a sharp corner too: bending_check judges what is left
+        if field.unresolved.size < UNRESOLVED_ELEMENTS or (self.bending and self._coupled_points is not None):
             return
         text = f'the tension changes faster than the mesh can follow {self._places_text(field.unresolved)}'
         if not self.bending:
@@ -673,9 +695,9 @@ class MembraneBase(PhysicsSolver):
         self._drop_derived_operators()
 
     def _drop_derived_operators(self) -> None:
-        """Forget the operators built from the system and its coefficients: the regions of domain_energies and the
-        stretching (its in-plane factor freed)."""
-        self._region_systems, self._bent = {}, None
+        """Forget the operators built from the system and its coefficients: the regions of domain_energies, the judge of the
+        bending loss and the stretching (its in-plane factor freed)."""
+        self._region_systems, self._bent, self._judge = {}, None, None
         kept, self._stretching = self._stretching, None
         if kept is not None and kept[1] is not None:
             kept[1].release()
@@ -761,6 +783,7 @@ class MembraneBase(PhysicsSolver):
                                                    buckling_cause=self.buckling_cause, **self._region_filters())
         self.selected_resonance = None
         self._judge_low_tension(self.eigen_solve)
+        self._judge_bending(self.eigen_solve)
         return self.eigen_solve
 
     def solve_eigenfrequencies_targets(self, n_resonances, target_frequencies):
@@ -792,6 +815,7 @@ class MembraneBase(PhysicsSolver):
                 count_below.release()
         self.selected_resonance = None
         self._judge_low_tension(self.eigen_solve)
+        self._judge_bending(self.eigen_solve)
         return self.eigen_solve
 
     def _shift_solver(self, system):
@@ -888,6 +912,7 @@ class MembraneBase(PhysicsSolver):
         if system.fields_current:
             self._add_power_balance(system, system.solution, frequency)
             self._judge_low_tension(None, 2.0 * math.pi * frequency)
+            self._judge_bending(None, 2.0 * math.pi * frequency)
         else:
             self._power_balance.skip(NO_FIELD_REASON)
             self._warn_film_loss([], None)
@@ -917,7 +942,7 @@ class MembraneBase(PhysicsSolver):
         self.eigen_solve = self.steady_states = None
         self.selected_resonance = self.response_frequency = None
         self.reset_frequency_response()
-        self._low_tension_told = False
+        self._low_tension_told = self._bending_told = False
         self._reruns += 1
 
     # --- power balance (solver_hooks.ConservationSolver) ------------------------
@@ -985,6 +1010,7 @@ class MembraneBase(PhysicsSolver):
             grid = self.domain.materials
             present = set(grid.property_names())
             state['slots'] = {name: host_copy(self.fields[name]) for name in COUPLED_TENSION_SLOTS}
+            state['coupled_points'] = self._coupled_points
             state['coupled_pressure'] = None if self._coupled_pressure is None else self._coupled_pressure.copy()
             state['materials'] = {name: host_copy(getattr(grid, name)) for name in COEFFICIENT_ARRAYS
                                   if name in present}
@@ -1004,6 +1030,8 @@ class MembraneBase(PhysicsSolver):
             if not np.array_equal(to_host(target), values):
                 write_host_into(target, values)
                 self._coefficients_dirty = True
+        if 'coupled_points' in state:
+            self.set_coupled_tension_points(state['coupled_points'])
         if state.get('coupled_pressure') is not None:
             self._set_coupled_pressure(state['coupled_pressure'])
 
@@ -1407,7 +1435,8 @@ class MembraneBase(PhysicsSolver):
 
     def _judge_low_tension(self, solve, omega=None) -> None:
         """Warn (once) when much of a film's bending loss lies where the tension is too low for the film without bending:
-        T^2 < D rho_s omega^2 / LOW_TENSION, i.e. waves not long against sqrt(D / T). solve: its resonances, None: the
+        T^2 < D rho_s omega^2 / LOW_TENSION, i.e. waves not long against sqrt(D / T); refuse resonances of which more than
+        SLACK_LOSS_REFUSE lies where the film is slack or the bending holds it more than the tension. solve: its resonances, None: the
         driven solution of the system at omega [rad/s]."""
         coefficients = self._read_coefficients()
         if self.bending or not coefficients.bending_lossy or self._low_tension_told:
@@ -1419,7 +1448,7 @@ class MembraneBase(PhysicsSolver):
         lossy = coefficients.film_bending * coefficients.bending_loss
         strength = coefficients.film_bending * coefficients.density
         inside = (lossy > 0.0) & self._solved_elements() & self._stretch_window() & ~coefficients.hole
-        found, place, total = [], None, None
+        found, lame, place, total = [], [], None, None
         for omega, field in states:
             low = inside & ((lowest <= 0.0) | (LOW_TENSION * lowest ** 2 < strength * omega ** 2))
             if not low.any():
@@ -1435,7 +1464,27 @@ class MembraneBase(PhysicsSolver):
             if share > LOW_TENSION_SHARE:
                 found.append((omega / (2.0 * math.pi), share))
                 place = np.flatnonzero(low)[np.argmin(lowest[low])]
+                slack = low & ((lowest <= 0.0) | (lowest ** 2 < strength * omega ** 2))
+                if solve is not None and slack.any():
+                    part = self._free_block(system, self._film_loss_form(
+                        system, coefficients, coefficients.bending_loss * slack, layers=False))
+                    share = float(np.real(np.vdot(vector, part @ vector))) / lost
+                    if share > SLACK_LOSS_REFUSE:
+                        lame.append((omega / (2.0 * math.pi), share))
+        if lame:
+            model_check_of(self.domain).refuse(
+                f'{self._label()}: {BENDING_LOSS_ARRAY}: {len(lame)} of {len(states)} resonances, {_modes_text(lame)}, lose the '
+                f'share in brackets in film that is slack, compressed or held by less tension than its bending '
+                f'(T^2 < D rho_s omega^2), lowest {self._places_text(np.array([place]))}. A film without bending has no right '
+                f'curvature there, so these Q factors mean nothing: use {BENDING_ARRAY} (a plate) in place of '
+                f'{FILM_BENDING_ARRAY}, or raise the tension there',
+                'their Q factors and loss rates are wrong by a factor, often by orders of magnitude',
+                key=(self.name, 'slack loss', self._reruns))
         self._warn_film_loss(found, place, None if solve is None else len(states))
+
+    def _judge_bending(self, solve, omega=None) -> None:
+        """Judge how much of the bending loss of each resonance (solve None: of the driven solution at omega [rad/s]) is
+        false (triangles: bending_check.py)."""
 
     def _warn_film_loss(self, found, place, count=None) -> None:
         """One warning about the closed-form loss of a film where it fails: found [(frequency [Hz], share of its bending loss
@@ -1447,10 +1496,8 @@ class MembraneBase(PhysicsSolver):
         told, advice = [], f'use {BENDING_ARRAY} (a plate) in place of {FILM_BENDING_ARRAY}'
         if found:
             self._low_tension_told = True
-            modes = ', '.join(f'{frequency:.6g} Hz ({100.0 * share:.0f} %)' for frequency, share in found[:LISTED_MODES])
-            more = f' and {len(found) - LISTED_MODES} more' if len(found) > LISTED_MODES else ''
             who = 'the motion at' if count is None else f'{len(found)} of {count} resonances,'
-            told.append(f'{who} {modes}{more}, lose the share in brackets in film whose tension is too low to be solved '
+            told.append(f'{who} {_modes_text(found)}, lose the share in brackets in film whose tension is too low to be solved '
                         f'without bending, lowest {self._places_text(np.array([place]))}')
         if corners:
             told.append(corners)

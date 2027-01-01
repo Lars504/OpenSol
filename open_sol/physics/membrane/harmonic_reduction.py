@@ -12,6 +12,12 @@ and the growth rates of a state (HarmonicReduction). Used by steady_states.py.""
 # <-> l and (ij) <-> (kl). With a = x + j y: S_kl = 1/4 Re(a_i conj a_j) G_ijkl (from N0), D_kl = 1/8 a_i a_j G_ijkl (from
 # 1/2 N2), F1 = S a + D conj(a). One in-plane solve per pair; a new shape adds pairs, the old ones are kept.
 #
+# Frequencies go in as the detuning d = omega - reference, T = (K - reference^2 M) - (2 reference d + d^2) M + j omega C + X:
+# with omega itself the rounding of K - omega^2 M and of omega, 1e-16 of it, changes from step to step and is 1e-7 of a
+# linewidth at Q = 1e9, more than a curve can be followed with. Formed once, at a reference on the resonance, it is a
+# constant shift. Its products K v - reference^2 M v are formed in extended precision (at_reference): they cancel down to a
+# linewidth, and the rounding of K v is 1e4 times that of the result on a fine mesh.
+#
 # Growth: in the frame of the drive W(t) changes slowly, T(omega - j d/dt) ~ T - j T' d/dt: -j T'(omega) dW/dt = -(T W + F1 -
 # s f), T' = dT/domega = j C - 2 omega M + X'. A disturbance grows as exp(lambda t), lambda the eigenvalues of (j T')^-1 J
 # with the real-split Jacobian J (F1 holds conj W, so J is linear over the reals only). Without stretching lambda = j
@@ -46,6 +52,7 @@ class DrivenOperator:
             self.weights = np.maximum(self.weights, 1e-12 * self.weights.max())
         self.omega_low = float(omega_low)
         self.omega_high = float(omega_low if omega_high is None else omega_high)
+        self.reference = 0.5 * (self.omega_low + self.omega_high)   # [rad/s] of the detunings (module header)
         self.has_ports = system.frequency_terms(self.omega_low)[0] is not None
         if drive_scale is not None and not self.has_ports:
             raise ValueError(f'{system.label()}: a drive given as incident power needs a port')
@@ -109,9 +116,16 @@ class DrivenOperator:
         values = lagrange_weights(self.nodes, omega)
         return values, values @ differentiation_matrix(self.nodes) if len(self.nodes) > 1 else np.zeros(1)
 
-    def apply(self, omega, vector) -> np.ndarray:
-        """T(omega) W with the exact port terms."""
-        result = self.stiffness @ vector - omega * omega * (self.mass @ vector)
+    def at_reference(self, vectors) -> np.ndarray:
+        """(K - reference^2 M) of free-dof columns, summed in extended precision (module header)."""
+        wide = np.asarray(vectors).astype(np.clongdouble if np.iscomplexobj(vectors) else np.longdouble)
+        result = self.stiffness @ wide - np.longdouble(self.reference) ** 2 * (self.mass @ wide)
+        return result.astype(np.complex128 if np.iscomplexobj(result) else np.float64)
+
+    def apply(self, detuning, vector) -> np.ndarray:
+        """T(reference + detuning) W with the exact port terms."""
+        omega = self.reference + detuning
+        result = self.at_reference(vector) - detuning * (2.0 * self.reference + detuning) * (self.mass @ vector)
         if self.damping is not None:
             result = result + 1j * omega * (self.damping @ vector)
         if self.has_ports:
@@ -162,7 +176,7 @@ class HarmonicReduction:
         self.force_tensor = np.zeros((0, 0, 0, 0))
         self._gradients = []                    # per shape (rows, points) on the run backend
         self._tensions = []                     # N of each shape alone, R(1/2 grad v x grad v)
-        self._kept = {}                         # the last linear() per omega
+        self._kept = {}                         # the last linear() per detuning
 
     @property
     def size(self) -> int:
@@ -195,13 +209,14 @@ class HarmonicReduction:
         new = new / self.split_norm(new)
         first = self.size
         self.basis = np.concatenate((self.basis, new), axis=1)
-        self._project()
+        self.project()
         self._grow_tensor(first)
         return new.shape[1]
 
-    def _project(self) -> None:
+    def project(self) -> None:
+        """The matrices of the basis at the operator's reference."""
         operator, basis = self.operator, self.basis
-        self._stiffness = basis.T @ (operator.stiffness @ basis)
+        self._at_reference = basis.T @ operator.at_reference(basis)
         self.mass = basis.T @ (operator.mass @ basis)
         self._damping = None if operator.damping is None else basis.T @ (operator.damping @ basis)
         self._load = basis.T @ operator.load
@@ -244,12 +259,14 @@ class HarmonicReduction:
         return self.basis.T @ (self.operator.weights.reshape((-1,) + (1,) * (np.ndim(vectors) - 1)) * vectors)
 
     # ---- the equation ----
-    def linear(self, omega) -> tuple:
-        """(T, dT/domega, f, df/domega) on the basis at omega (drive level 1)."""
-        kept = self._kept.get(omega)
+    def linear(self, detuning) -> tuple:
+        """(T, dT/domega, f, df/domega) on the basis at reference + detuning (drive level 1)."""
+        kept = self._kept.get(detuning)
         if kept is not None:
             return kept
-        matrix = self._stiffness - omega * omega * self.mass
+        reference = self.operator.reference
+        omega = reference + detuning
+        matrix = self._at_reference - detuning * (2.0 * reference + detuning) * self.mass
         derivative = -2.0 * omega * self.mass
         load, load_derivative = self._load, np.zeros(self.size, dtype=np.complex128)
         if self._damping is not None:
@@ -261,8 +278,8 @@ class HarmonicReduction:
             derivative = derivative + np.tensordot(slopes, self._port_matrices, axes=1)
             load = load + values @ self._port_loads
             load_derivative = slopes @ self._port_loads
-        self._kept = {omega: (matrix.astype(np.complex128), derivative.astype(np.complex128), load, load_derivative)}
-        return self._kept[omega]
+        self._kept = {detuning: (matrix.astype(np.complex128), derivative.astype(np.complex128), load, load_derivative)}
+        return self._kept[detuning]
 
     def stretching_terms(self, a) -> tuple:
         """(S real, D complex) of a state (module header): F1 = S a + D conj(a)."""
@@ -296,10 +313,10 @@ class HarmonicReduction:
         slope_y = 1j * steady - 1j * double + 0.5 * (yx + 1j * yy).T + 1j * turned
         return steady @ a + double @ a.conj(), slope_x, slope_y
 
-    def growth_rates(self, omega, slope_x, slope_y, vectors=False):
+    def growth_rates(self, detuning, slope_x, slope_y, vectors=False):
         """Eigenvalues lambda [1/s] (2 m,) of a state from its slopes (module header), rightmost first; with vectors
         also their real-split columns."""
-        matrix, derivative = self.linear(omega)[:2]
+        matrix, derivative = self.linear(detuning)[:2]
         jacobian = np.concatenate((matrix + slope_x, 1j * matrix + slope_y), axis=1)
         flow = np.linalg.solve(1j * derivative, jacobian)
         split = np.concatenate((flow.real, flow.imag))

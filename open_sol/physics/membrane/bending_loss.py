@@ -45,6 +45,10 @@ LAYER_REFUSE = 8.0
 # 0.05: 4 %, 0.11: 5 %, 0.26: 10 %, 0.58: 50 %, 0.89: 84 %
 LOW_TENSION = 0.1
 LOW_TENSION_SHARE = 0.15
+# share of a mode's bending loss where the film is slack or k sqrt(D / T) > 1, above which its Q is refused: round holes and
+# evenly stretched films 0 to 0.1 (Q right within 5 %); cells with square holes 0.5 (Q 45 % too low); ribbons with slack
+# shoulders 0.8 to 0.9 (Q 2 to 10^4 x too low)
+SLACK_LOSS_REFUSE = 0.5
 FINE_MESH = 5e-3         # eta_b (l / h)^2 above which Q of a film rises: 2.6e-3: 0.2 to 0.9 %, 1e-2: 2 to 9 % too high
 LAYER_CONSEQUENCE = 'every Q factor, loss rate and resonant amplitude that rests on the bending loss is wrong'
 

@@ -217,7 +217,8 @@ _PARAMS = (
                'state; one more factorisation. Above 5 % of the displacement a warning says so.',
           tip='Checks how much the film moves at three times the drive frequency, which this study otherwise neglects.'),
     Param('max_steps', 'int', 5000, label='Most steps per curve', min=100,
-          help='Steps along one curve (cheap ones, on a small basis); an error when they do not reach the end.',
+          help='Steps along one curve (cheap ones, on a small basis); an error when they do not reach the end, which says '
+               'whether more steps would help.',
           tip='Upper limit on the steps along one curve.'),
     Param('snapshots', 'choice', 'all', label='Stored fields', choices=SNAPSHOT_CHOICES,
           choice_labels=(('all', 'Every state'), ('stable', 'Stable states'), ('folds', 'Switching points'),

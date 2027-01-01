@@ -22,10 +22,15 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   kinks the film must enter there, as a clamp or as a kink (`_apply_bending_loss`), else its loss is missing without a sign.
 - The tension arrays hold one value per element, at its centre. A term that integrates or samples the tension (stiffness,
   loss, cuts, seams, indicators) takes `MembraneCoefficients.tension_at` / `tension_tensor_at`; the arrays alone are for
-  pictures, summaries and tests of sign. `tension_field` is None where every material holds one tension: that path must
+  pictures, summaries and tests of sign. A coupling that has the stress at the P2 nodes of its elements hands it over too
+  (`set_coupled_tension_points`, after the slots): only a tension in equilibrium on the mesh leaves a tilted film
+  unbent, and smoothing element values is not in equilibrium at slanted free edges (Q 200 x too low).
+  `tension_field` is None where every material holds one tension: that path must
   stay free of callables (speed, bit-identical results).
 - `_ready_system` judges the resting tension before every study (`_check_slack_film`): a film compressed over a
-  large area is refused. A model that needs such a film sets bending_stiffness.
+  large area is refused. A model that needs such a film sets bending_stiffness. After every solve with a bending loss
+  `_judge_low_tension` and `_judge_bending` (`bending_check.py`) judge the loss itself: resonances are refused, driven
+  motion only warned about. A new eigen or driven solve path calls both.
 - `lossy` means loss_factor alone (the dtype of T and of film port guides); a test for "K is complex" also asks
   `bending_lossy`, in the estimates `_complex_stiffness`.
 - A new method that adds a condition, load or port calls `_discard_system`: the next solve rebuilds. A changed
@@ -87,6 +92,8 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
 - The curve is followed on a small basis, never on the mesh; every reported state is then checked in the full equation.
   A new term of the driven film (load, port, damping) enters `DrivenOperator` (T, dT/domega, load): the check of the
   mesh residual does not see a term missing there, since both sides use the operator.
+- Frequencies enter the reduction, the follower and `DrivenOperator.apply` as detunings from `DrivenOperator.reference` (on the
+  resonance), never as omega: at Q = 1e9 the rounding of omega^2 M is felt. `SteadyState.omega` is for output and ports.
 - Two error measures, both needed: at high Q a relative error of W of 1e-4 can still be a linewidth of frequency.
 - Growth rates come from the eigenvalues, a fold from the turning of the curve. The number of growing real eigenvalues
   must change at a fold and nowhere else; the follower halves its step until it does, or reports a crossing. Do not

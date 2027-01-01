@@ -91,7 +91,7 @@ def _loss_unset(level, instead=(), covered_by=()):
         'mechanical loss', ('mechanical_loss_factor',),
         'the vibration is not damped there, so the Q factor and the amplitude at a resonance leave it out',
         'Set mechanical_loss_factor (about 1 / Q of the material); 0 says that no loss is meant.',
-        instead=instead, covered_by=covered_by, level=level, concerns=_stiff)
+        instead=instead, covered_by=covered_by, level=level, concerns=_stiff, solved_only=True)
 
 
 def _expansion_unset(instead=_EXPANSION, covered_by=()):
@@ -117,7 +117,7 @@ def solid_unset_values(features, linear=True) -> tuple:
         UnsetValue('dielectric loss', ('dielectric_loss_tangent',),
                    'the piezoelectric material has no dielectric loss, so the admittance and the Q factor leave it out',
                    'Set dielectric_loss_tangent (1e-4 to 1e-2); 0 says that no loss is meant.',
-                   level=_piezoelectric_level, concerns=_is_piezoelectric))
+                   level=_piezoelectric_level, concerns=_is_piezoelectric, solved_only=True))
 
 
 PLATE_UNSET_VALUES = (   # plate, shell; the layers bring their own constants

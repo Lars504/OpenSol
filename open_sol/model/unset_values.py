@@ -16,7 +16,10 @@ def unset_value_issues(vctx, physics_spec, physics_type, settings_values, painte
     issues = []
     reported = {} if reported is None else reported
     written = _overwritten_slots(vctx, physics_spec)
+    solved = vctx.spec.study.solves(physics_spec.name)
     for entry in physics_type.unset_values:
+        if entry.solved_only and not solved:
+            continue
         level = 'warning' if entry.level is None else entry.level(vctx, physics_spec, settings_values)
         if not level or written.intersection(entry.slots):
             continue

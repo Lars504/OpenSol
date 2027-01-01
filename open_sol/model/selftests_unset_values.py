@@ -26,6 +26,15 @@ def _em(*features):
     return PhysicsSpec('em', 'em_fdfd_ez', features=list(features))
 
 
+def _prestress_spec(solved):
+    """A solid beside a film whose modes are sought; solved: StudySpec.solved_physics."""
+    film = {'youngs_modulus': 250e9, 'poisson_ratio': 0.23, 'rho': 3100.0, 'tension': 50.0, 'areal_density': 1.5e-4,
+            'loss_factor': 0.0}
+    spec = _spec(film, [PhysicsSpec('solid', 'solid_mechanics'), PhysicsSpec('film', 'membrane')])
+    spec.mesh.kind, spec.study.solved_physics = 'triangles', solved
+    return spec
+
+
 def _cases():
     """(case name, spec, expected {start of the message after 'no ': level})."""
     heat = PhysicsSpec('heat', 'heat', features=[FeatureSpec('held', 'temperature', ['x_lo'], {'T': 300.0})])
@@ -34,6 +43,8 @@ def _cases():
     green = PhysicsSpec('em', 'em_fdfd_ez', settings={'wavelength': 780e-9})
     permittivity, absorption = "permittivity set for 'core':", "absorption set for 'core':"
     return (
+        ('loss_of_a_solved_solid', _prestress_spec([]), {"mechanical loss set for 'core':": 'warning'}),
+        ('loss_of_a_background_solid', _prestress_spec(['film']), {}),
         ('unset_eps_r', _spec({'k': 1.0}, _em()), {permittivity: 'warning'}),
         ('unset_eps_r_under_a_conductor', _spec({'k': 1.0}, _em(metal)), {}),
         ('unset_loss', _spec({'eps_r': 4.0}, _em()), {absorption: 'warning'}),   # mu_r and eps_zz stay silent
@@ -79,7 +90,8 @@ UNSET_VALUES_SELFTEST_CASES = (
         label='Messages about unset material values',
         description='CPU validation runs (model.unset_values): an unset eps_r and an unset absorption of em_fdfd_ez '
                     '(resonances and a driven solve; once for two physics), the library absorption of silica at 780 nm '
-                    'and an unset k of heat are named with their material; an explicit 0, a material under a '
+                    'and an unset k of heat are named with their material, the mechanical loss of a solid only where the '
+                    'study solves its vibration (not for a static background); an explicit 0, a material under a '
                     'pec_domain, rho in a steady solve and the neutral '
                     'mu_r and eps_zz stay silent. error = number of failed cases, tolerance 0.',
         specs=lambda: {},

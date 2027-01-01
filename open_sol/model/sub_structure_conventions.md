@@ -116,7 +116,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - A property that a present type drops, though it changes the physics, is declared in
   `PhysicsType.ignored_material_properties`; a type makes no such check of its own (`check_materials` is the one place).
 - The opposite, a property a type reads that nothing sets, is a `schema.UnsetValue` in `PhysicsType.unset_values`
-  (`unset_values` module; one message per physics and entry, materials grouped). Declare one only where the default is
+  (`unset_values` module; one message per physics and entry, materials grouped; `solved_only` for a damping that a
+  background physics of the study does not read). Declare one only where the default is
   an assumption that changes the result (absorption: always a warning); a property without an entry is silent. Several
   physics that read one gap name a material once. An explicit 0 counts as set: never test the value for "set". Errors
   for values the type cannot run without stay in the type's validate.
