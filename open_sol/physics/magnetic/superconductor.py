@@ -26,7 +26,6 @@ import math
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.interpolate import RegularGridInterpolator
 
 SUPERCONDUCTOR_FEATURE = 'superconductor'
 REGULARISATION = 1e-3        # E_0 / E_c of the cubic below E_0
@@ -201,6 +200,7 @@ class CriticalCurrentTable:
         self.axes = axes
         self.used = [column for column in range(3) if axes[column].size > 1]
         values = values[tuple(slice(None) if axis.size > 1 else 0 for axis in axes)]
+        from scipy.interpolate import RegularGridInterpolator
         self._interpolate = (RegularGridInterpolator([axes[column] for column in self.used], values) if self.used
                              else None)
         self._constant = None if self.used else float(values)

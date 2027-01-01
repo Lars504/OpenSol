@@ -153,7 +153,6 @@ from collections import namedtuple
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.sparse import csr_array, vstack
 
 from ...core.backend import to_host
 from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
@@ -1372,6 +1371,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         the held-edge profile of its current and mirror images per unit drawn current (0 beside infinite elements: the
         layer carries the field, the outer surface holds 0); the external circuit's port columns of the conductors
         with drive 'circuit' (circuit_ports)."""
+        from scipy.sparse import csr_array, vstack   # lazy
         taken = np.zeros(self.elements.size, dtype=np.int64)     # 1 + the number of the feature that holds it
         support = np.zeros(self.dofs.n_dofs, dtype=np.int64)
         features = {id(region): number for number, region in enumerate(self.transport_regions(), start=1)}
