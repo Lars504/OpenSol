@@ -129,12 +129,47 @@ def _title_checks(add):
         [title, kept_title])
 
 
+def _figure_checks(add):
+    """Colour bar ticks at a typed step and in degrees C; the typed limits and steps of the axes, refused ones named."""
+    import dataclasses
+
+    from ..app_state.canvas_field import color_scale, colorbar_ticks, field_readout, field_title
+    from ..app_state.figure_view import axis_view_entry, colorbar_step
+    from .spec import ModelSpec
+    values = np.linspace(293.15, 343.15, 16).reshape(4, 4)
+    field = _field(values, 1e-3)
+    field = dataclasses.replace(field, info=dataclasses.replace(field.info, temperature=True))
+    scale = color_scale(field, values, None, fixed_low=30.0, celsius=True)
+    ticks = colorbar_ticks(scale.low, scale.high, step=12.5, zero=scale.zero)
+    add('celsius_scale', abs(scale.low - 303.15) < 1e-9 and [text for _, text in ticks] == ['37.5', '50.0', '62.5']
+        and abs(ticks[0][0] - 310.65) < 1e-9, ticks)
+    log = color_scale(field, values, None, fixed_low=300.0, color_log=True, celsius=True)
+    add('log_scale_in_kelvin', log.zero == 0.0 and abs(10.0 ** log.low - 300.0) < 1e-9)
+    add('too_many_ticks_automatic', len(colorbar_ticks(0.0, 1.0, step=1e-3)) < 12)
+    add('celsius_texts', field_title(field, ModelSpec(), zero=scale.zero).startswith('heat: Temperature (°C)')
+        and field_readout(field, values, (0.0, 1e-3, 0.0, 1e-3), None, 1e-5, 1e-5, scale.zero) == 'Temperature = 20 °C')
+    extent = (0.0, 0.03)
+    entry = axis_view_entry('x', ['5', '', '2.5'], 1e-3, 'mm', extent)
+    add('axis_entry', entry[1] is None and np.allclose([entry[0], entry[2]], [5e-3, 2.5e-3]), entry)
+    for name, texts, words in (('above', ['20', '10', ''], 'must be below'), ('outside', ['40', '50', ''], 'nothing to show'),
+                               ('ticks', ['', '', '1e-5'], 'ticks'), ('negative', ['', '', '-1'], 'above 0'),
+                               ('text', ['a', '', ''], 'not a number')):
+        try:
+            accepted = axis_view_entry('x', texts, 1e-3, 'mm', extent)
+        except ValueError as exc:
+            add(f'refused_{name}', words in str(exc) and str(exc).startswith('x: '), str(exc))
+        else:
+            add(f'refused_{name}', False, accepted)
+    add('colorbar_step', colorbar_step('', 0.0, 1.0, False, 'K') == 0.0 and colorbar_step('0.25', 0.0, 1.0, False, 'K') == 0.25)
+
+
 def _check_canvas_view(_results_by_name):
     """Failed sub-checks of the canvas view rules (error = their count, tolerance 0)."""
     checks = SubChecks()
     _window_checks(checks.add)
     _mesh_checks(checks.add)
     _title_checks(checks.add)
+    _figure_checks(checks.add)
     return checks.result()
 
 
@@ -151,7 +186,8 @@ CANVAS_VIEW_SELFTEST_CASES = (
                     'darker, a zoom to 10 cells draws lines and no shade, 10 cells over 500 px draw 22 lines; '
                     'element edges shorter than MESH_LINE_MIN_PX shade and long ones stay lines in their set; the 3D '
                     'preview cut-plane title is the canvas field title with the snapshot moment, a non-time label '
-                    'kept. error = number of failed sub-checks, tolerance 0.',
+                    'kept; a typed tick step and degrees C on the colour bar, title and readout; typed axis '
+                    'limits and steps, and the refused ones. error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_canvas_view,
         max_wall_time=60.0),

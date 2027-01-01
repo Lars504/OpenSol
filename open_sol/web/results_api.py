@@ -18,7 +18,7 @@ and the Viewer tab's field page. Session reads go to the worker through app.work
   POST /api/results/compare_file {path, tags}
   POST /api/results/export_{field,volume,figure,curves,result,derived} {..., path}
   POST /api/results/export_html {field | what, dft?, kept?, fields?}; GET /page/<id>   the Viewer tab's page (its
-                                            iframe; kept: the sweep value index whose kept fields it shows)
+                                            iframe; kept: the index of the sweep value or run whose fields it shows)
   POST /api/results/export_profile {request, path}   Raw profile of a Line profile view request
   POST /api/results/keep_adapted_mesh {}              Convergence: the last level's meshes become model meshes
   POST /api/results/use_fitted {}                     Estimation: the parameters set to the fitted values
@@ -41,14 +41,15 @@ from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES, 
                                       RESULTS_VIEWER_LARGE, RESULTS_VIEWER_STALE, RESULTS_VIEWER_TIP,
                                       RESULTS_VIEWER_WRITING, file_stem, film_view_keys, mode_page_groups,
                                       mode_shape_keys, page_path, page_target)
+from ..app_state.canvas_field import shown_zero
 from ..app_state.results_field import (COLORMAPS, FIELD_DEFAULT_COLORMAP, colormap_table,
                                        derived_export_table, derived_rows, evaluate_derived_with_definitions,
                                        field_color_levels, field_export_text,
-                                       frames_range, kept_snapshot_list, kept_snapshots, kept_sweep_values,
-                                       labelled_field,
+                                       frames_range, kept_case_texts, kept_cases, kept_snapshot_list,
+                                       kept_snapshots, labelled_field, last_case,
                                        plane_centres,
                                        plane_choices, raw_result_problem, replay_frames_text, replay_rate_text,
-                                       results_sweep_value,
+                                       results_case_values, run_labelled,
                                        snapshot_label, snapshot_moment, snapshot_plane, snapshot_start,
                                        stored_snapshot_problem,
                                        unstored_cut_message, volume_export_text, PLANE_AXIS_LABELS)
@@ -83,7 +84,7 @@ _TABLE_SUFFIXES = ('.npz', '.csv')
 _PLOT_SUFFIXES = ('.pdf', '.svg', '.eps', '.png')
 # tooltips and fixed texts of the Results tabs (JS shows them as given)
 _TEXTS = {name.lower(): getattr(module, name) for module, names in (
-    (results_field, ('PLANE_AXIS_TIP', 'PLANE_POSITION_TIP', 'UNFOLD_TIP', 'SHOW_MESH_TIP', 'SWEEP_VALUE_TIP',
+    (results_field, ('PLANE_AXIS_TIP', 'PLANE_POSITION_TIP', 'UNFOLD_TIP', 'SHOW_MESH_TIP',
                      'PLAY_TIP', 'FIXED_LIMITS_TIP', 'EXPORT_VOLUME_TIP', 'EXPORT_TABLE_TIP', 'NO_SNAPSHOTS')),
     (results_tabs, ('RESULT_LIST_TIP', 'SPECTRUM_SHOW_TIP', 'SPECTRUM_PLOT_TIP', 'DFT_NOTE', 'DFT_TIP', 'TABLE_X_TIP',
                     'XY_SERIES_TIP', 'POLAR_TITLE', 'SPECTRUM_SHOW_CHOICES')),
@@ -225,7 +226,7 @@ class _ResultsRoutes:
     # ---- GET /api/results ----
     def _views(self, app, req):
         """Every choice the Results tabs show for the current run: physics / field choices, cut planes, snapshots and
-        kept sweep values, the result keys of each tab (hidden tabs: none), far-field / DFT choices, banners."""
+        kept sweep values or runs, the result keys of each tab (hidden tabs: none), far-field / DFT choices, banners."""
         state = self._state
         state.sync()
         bridge = _bridge_snapshot(app)
@@ -258,10 +259,11 @@ class _ResultsRoutes:
                           'convergence': convergence_report(study) is not None,
                           'estimation': estimation_report(study) is not None,
                           'parameter_study': parameter_study.parameter_study_report(study) is not None},
+                 'kept_texts': dict(zip(('caption', 'slider', 'tip'), kept_case_texts(study), strict=True)),
                  'keys': tabs, 'colormaps': [FIELD_DEFAULT_COLORMAP, *COLORMAPS], 'texts': _TEXTS,
                  'derived_series': bool((study or {}).get('derived_series')),
                  'profile_choices': [{'curve': name, 'label': label} for name, label in choices],
-                 **_study_views(study, names_spec)}
+                 **_study_views(study, names_spec, state.derived_units(names_spec))}
         if build is None:
             reply.update(message=lost_reason and out_of_date_text(None, lost_reason) or _NO_BUILD, message_error=False,
                          physics=[], fields=[], film_views=[], planes=None, snapshots=None,
@@ -288,14 +290,14 @@ class _ResultsRoutes:
                                                                  study.get('snapshot_labels') or [],
                                                                  study.get('live_snapshot')),
             kept_values=[{'label': label, 'index': index,
-                          'parameter': None if index is None else study['sweep']['parameter'],
-                          'value': None if index is None else float(study['sweep']['values'][index]),
-                          # the session holds this very value (not after a failed or cancelled last value)
-                          'session': index is None or (index == study['sweep_index']
-                                                       and bool(study['snapshot_times'])),
+                          # of a sweep (the canvas slider asks by them)
+                          'parameter': None if index is None or not study.get('sweep') else study['sweep']['parameter'],
+                          'value': None if index is None or not study.get('sweep') else float(
+                              study['sweep']['values'][index]),
+                          'session': index is None or index == last_case(study),
                           'snapshots': None if index is None else _snapshots_json(
                               *kept_snapshot_list(kept_snapshots(study, index)))}
-                         for label, index in kept_sweep_values(study)],
+                         for label, index in kept_cases(study)],
             far_field={key: wavelength_labels(results.get(split_key(key))) for key in tabs['far_field']},
             dft={key: {'wavelengths': wavelength_labels(results.get(split_key(key))),
                        'quantities': [list(choice) for choice in dft_intensity_choices(results.get(split_key(key)))]}
@@ -352,8 +354,8 @@ class _ResultsRoutes:
             try:
                 field = nearest_snapshot_cut(kept[query.snapshot], key, plane)
             except (KeyError, IndexError) as exc:
-                return None, f'This snapshot of the sweep value holds no {key}: {error_message(exc)}'
-            field = labelled_field(field, study, query.snapshot, kept)
+                return None, f'This snapshot of the sweep value or run holds no {key}: {error_message(exc)}'
+            field = run_labelled(labelled_field(field, study, query.snapshot, kept), study, query.kept)
             return field.native_cells() if native_export else field, ''
         _refuse_session(bridge, self._state)
         field = app.worker_call(_read_snapshot, query.snapshot, key, plane, _shown_cut_samples(app))
@@ -469,15 +471,16 @@ class _ResultsRoutes:
                 'sweep_value': self._sweep_value(bridge, query)}
 
     def _sweep_value(self, bridge, query):
-        """[parameter, value] of a finished sweep's shown results (results_field.results_sweep_value: the kept value,
-        else the session's), None otherwise; the canvas field view draws that value's geometry."""
+        """[[parameter, value], ...] of the shown results of a finished sweep or parameter study
+        (results_field.results_case_values: the kept value or run, else the session's), None otherwise; the canvas field
+        view draws the geometry at them."""
         study = bridge.last_study_summary
-        if not (study or {}).get('sweep') or query.live is not None:
+        if not study or query.live is not None:
             return None
         with self._state.lock:
             parameters = None if self._state.parameters is None else dict(self._state.parameters)
-        shown = results_sweep_value(study, query.kept, parameters)
-        return None if shown is None else [shown[0], shown[1]]
+        shown = results_case_values(study, query.kept, parameters)
+        return None if shown is None else [list(pair) for pair in shown]
 
     # ---- GET /api/results/frames, frame ----
     def _frames(self, app, req):
@@ -557,6 +560,8 @@ class _ResultsRoutes:
         else:
             frames = app.worker_call(_snapshot_frames, key, plane, cut_samples)
         frames = [labelled_field(frame, study, index, kept) for index, frame in enumerate(frames)]
+        if kept is not None:
+            frames = [run_labelled(frame, study, query.kept) for frame in frames]
         replay = {'key': self._replay_key(query), 'frames': frames, 'range': frames_range(frames),
                   'build': bridge.last_build_summary, 'study': study, 'cut_samples': cut_samples}
         with self._replay_lock:
@@ -612,7 +617,7 @@ class _ResultsRoutes:
                 dict(state.parameters) if state.parameters is not None else None)
         if parameters is None and bridge.results_spec is not None:
             parameters = state.curve_parameters(bridge, spec)
-        rows = derived_rows(spec, registry, stored, parameters, derived_operation_text)
+        rows = derived_rows(spec, registry, stored, parameters, state.derived_units(spec), derived_operation_text)
         return {'available': True, 'rows': [{'texts': list(texts), 'tips': {str(column): tip for column, tip in
                                                                             tips.items() if tip}}
                                             for texts, tips, _numbers in rows]}
@@ -637,7 +642,8 @@ class _ResultsRoutes:
         refusal = _session_refusal(bridge, self._state)
         context = self._context(app, bridge, refusal)
         compared, files = self._files.resolve(body.get('compared'))
-        return view_payload(app, build_view(context, body), compared, files)
+        return view_payload(app, build_view(context, body), compared, files,
+                            celsius=app.app_settings.plot_style('curve_plot_style').temperature_unit == 'C')
 
     def _context(self, app, bridge, refusal):
         """results_views.build_context with the Field tab's read (a drawn line profile reads the field it was drawn
@@ -728,7 +734,8 @@ class _ResultsRoutes:
             stored = dict(self._state.derived_values)
         parameters = None if bridge.results_spec is None else self._state.curve_parameters(bridge, spec)
         try:
-            table = derived_export_table(derived_rows(spec, registry, stored, parameters, derived_operation_text))
+            table = derived_export_table(derived_rows(spec, registry, stored, parameters,
+                                                      self._state.derived_units(spec), derived_operation_text))
         except ValueError as exc:
             raise _Refused(str(exc)) from None
         return self._write_result(app, bridge, table, path)
@@ -786,7 +793,9 @@ class _ResultsRoutes:
         if not (isinstance(levels, list) and len(levels) == 2):
             raise ValueError('export_figure needs levels=[low, high] (the shown colour limits)')
         limits = body.get('limits') or {}   # the Figure box's, as strings: canvas.js colorQuery {low?, high?, log?}
-        save_field_figure(app, path, field, field_title(field, spec, _level_text(bridge, field, spec)), cmap,
+        celsius = app.app_settings.plot_style('canvas_plot_style').temperature_unit == 'C' and limits.get('log') != '1'
+        title = field_title(field, spec, _level_text(bridge, field, spec), zero=shown_zero(field, celsius))
+        save_field_figure(app, path, field, title, cmap,
                           [float(value) for value in levels], body.get('view') or {},
                           fixed_low=_color_limit(limits, 'low'), fixed_high=_color_limit(limits, 'high'),
                           color_log=limits.get('log') == '1')
@@ -819,15 +828,15 @@ class _ResultsRoutes:
             raise ValueError("export_html needs what='physics.component' | 'physics.feature' or field=")
         mode_keys = set(mode_shape_keys(build.feature_results))
         kept = body.get('kept')
-        if what in mode_keys:
+        if what in mode_keys and not study.get('parameter_study'):
             kept = None   # a mode page holds every sweep value already
         if kept is not None:
             if what in film_keys:
-                raise _Refused('The film view is kept for the last sweep value only: choose the current results.')
+                raise _Refused('The film view is kept of the last sweep value or run only: choose the current results.')
             if what != field_key:
-                raise _Refused('DFT maps are kept for the last sweep value only: choose the current results.')
+                raise _Refused('DFT maps are kept of the last sweep value or run only: choose the current results.')
             if not kept_snapshots(study, int(kept)):
-                raise _Refused('That sweep value has no kept fields: choose another one.')
+                raise _Refused('That sweep value or run has no kept fields: choose another one.')
             kept = int(kept)
             problem = stored_snapshot_problem(study, *split_key(field_key), 'all', True)
             if problem:
@@ -847,7 +856,8 @@ class _ResultsRoutes:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             try:
                 return export_session_html(path, what, spec, session, build, study, log_entries, model_file,
-                                           physics=physics, fields=fields, max_bytes=size_cap, sweep_index=kept)
+                                           physics=physics, fields=fields, max_bytes=size_cap, **({'run': kept} if study.get('parameter_study')
+                                                                  else {'sweep_index': kept}))
             except ModePageTooLarge as too_large:   # nothing written: the browser chooses the groups
                 return {str(name): int(size) for name, size in too_large.sizes.items()}
         written = app.worker_call(export)
@@ -862,7 +872,7 @@ class _ResultsRoutes:
             if page_id is None:
                 page_id = str(len(self._pages) + 1)
                 self._page_ids[written], self._pages[page_id] = page_id, written
-        label = '' if kept is None else next(text for text, index in kept_sweep_values(study) if index == kept)
+        label = '' if kept is None else next(text for text, index in kept_cases(study) if index == kept)
         return {'available': True, 'too_large': False, 'what': f'{what}, {label}' if label else what,
                 'path': written, 'page_id': page_id,
                 'url': f'{PAGE_PREFIX}{page_id}'}
@@ -906,7 +916,7 @@ class _ResultsRoutes:
         return {'available': True, 'message': message}
 
 
-def _study_views(study, spec):
+def _study_views(study, spec, units):
     """Parity sectors, Convergence, Estimation and Parameter study tab contents of a study summary (app_state
     results_text / results_study / parameter_study), the refinement level line and the adapted meshes of the last
     level (OS 'results_meshes')."""
@@ -931,7 +941,7 @@ def _study_views(study, spec):
                            'data': estimation_data_rows(estimation),
                            'can_use': bool(estimation and estimation.get('fitted'))},
             'parameter_study': {'info': spread_text, 'color': spread_color,
-                                'statistics': parameter_study.statistics_rows(spread),
+                                'statistics': parameter_study.statistics_rows(spread, units),
                                 'sensitivity': parameter_study.sensitivity_rows(spread),
                                 'unused': parameter_study.unused_run_rows(spread)}}
 

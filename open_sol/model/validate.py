@@ -26,6 +26,7 @@ from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_N
 from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, evaluates_to, holds_azimuthal_order,
                                  is_axisymmetric, merged_materials, mesh_kind_of, ring_angle_conflict)
 from .definition_sensor import needed_derived_values
+from .derived_units import UNIT_LENGTH
 from .interface_sampling import interface_selection, partner_component
 from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, POLAR_CURVE_KIND, POLAR_CURVE_MOST, PRINTED_KIND,
                        SAMPLED_KINDS, SHEET_KIND, SPLINE_MAX_VERTICES, VARIED_KIND,
@@ -2339,6 +2340,7 @@ class _Validator:
         """StudySpec.parameter_study: model.parameter_study's checks (what it cannot run with, parameters, sets,
         limits), reuse_build, and the model problems its parameter sets bring (checked_runs): errors of sets the
         user listed, warnings of random samples (such a run is listed as failed)."""
+        from .kept_fields import KEPT_RUNS
         from .parameter_study import checked_runs, resolve_parameter_study   # only models with one load it
         from .spec import ParameterStudySpec
         if not isinstance(parameter_study, ParameterStudySpec):
@@ -2358,7 +2360,9 @@ class _Validator:
         if resolved is None:
             return
         self.info(path, f'parameter study: {len(resolved.labels):,} runs of the study'
-                        + ('' if parameter_study.reuse_build else ', each with its own build'))
+                        + ('' if parameter_study.reuse_build else ', each with its own build')
+                        + (f', {KEPT_RUNS} evenly chosen ones keep their fields'
+                           if parameter_study.keep_fields and len(resolved.labels) > KEPT_RUNS else ''))
         self._check_reuse(path, parameter_study)
         if not self._sweep_base_ok():
             return
@@ -2989,6 +2993,9 @@ class _Validator:
                 if message is not None:
                     self.error(path, f'{what}: {message}')
             self._check_tolerance(path, derived.tolerance)
+            if not isinstance(derived.unit, str) or len(derived.unit) > UNIT_LENGTH or not derived.unit.isprintable():
+                self.error(path, f"unit: a text of at most {UNIT_LENGTH} characters, e.g. 'W/m', got "
+                                 f'{short_repr(derived.unit)}')
             if derived.tolerance is not None and derived.reference is None:
                 self.warning(path, 'tolerance: applies to derived_error, which needs a reference; set one or clear '
                                    'the tolerance')

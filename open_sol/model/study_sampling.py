@@ -5,8 +5,10 @@ import math
 from dataclasses import replace
 
 from ..core import run_times
+from ..core.gpu_memory import format_bytes
 from ..core.memory_shortage import worst_shortage
 from .expressions import evaluate_parameters
+from .kept_fields import KeptFields, kept_run_indices
 from .parameter_study import RUN_STATES, report_message, resolve_parameter_study, study_report
 from .schema import refusal_issue, resolve_values
 from .study import (LogEvent, Progress, StudyFailed, _append_derived_row, _build_and_run, _build_takes_every_value,
@@ -64,6 +66,10 @@ class _ParameterStudy:
                       'error': {name: [] for name in self.reference_names}}
         self.session, self.reused_session, self.warm_state = None, None, None
         self.started, self.builds, self.runs = False, 0, []
+        keep = spec.study.parameter_study.keep_fields is True   # of these runs the snapshots are kept
+        self.kept_runs = kept_run_indices(self.count) if keep else []
+        self.kept_fields = KeptFields(lambda text: emit(LogEvent('warning', text)), 'run')
+        self.snapshots = []                         # per row of the table: the kept host Snapshots
         self.summary, self.run_index = None, None   # of the last computed run
         self.last_live = False                      # the last run was computed: its session is the live one
         self.failure, self.out_of_memory = None, False
@@ -74,6 +80,9 @@ class _ParameterStudy:
         self.emit(LogEvent('info', f'parameter study: {self.count} runs over {", ".join(self.resolved.names)} '
                                    f'({self.resolved.method}'
                                    + (f', seed {self.resolved.seed})' if self.resolved.sampled else ')')))
+        if 0 < len(self.kept_runs) < self.count:
+            self.emit(LogEvent('info', f'parameter study: the stored fields are kept of {len(self.kept_runs)} evenly '
+                                       f'chosen runs of the {self.count}, the derived values of all'))
         cancelled = False
         for index in range(self.count):
             if index > 0 and self.control.checkpoint_cancelled(self.service):
@@ -165,6 +174,8 @@ class _ParameterStudy:
             self.table[key].append(entry)
         for name, value in values.items():
             self.table['parameters'][name].append(value)
+        self.snapshots.append(self.kept_fields.take(self.session.snapshots)
+                              if status != _FAILED and index in self.kept_runs else [])
         _append_derived_row(self.table, self.derived_names, self.reference_names, self.spec,
                             parameter_set_spec(self.spec, values) if self.reference_names else self.spec, derived)
 
@@ -197,9 +208,13 @@ class _ParameterStudy:
                                            'lower': _bound(marginal.lower), 'upper': _bound(marginal.upper)}
                                     for name, marginal in resolved.marginals.items()},
                   'correlations': resolved.correlations, 'builds': self.builds, 'run_index': self.run_index,
+                  'kept_fields': [index for index, snapshots in enumerate(self.snapshots) if snapshots],
                   **study_report(resolved, self.table, n_rows < self.count), 'table': self.table}
         report['message'] = report_message(report)
-        summary['parameter_study'] = report
+        if report['kept_fields']:
+            self.emit(LogEvent('info', f"parameter study: stored fields of {len(report['kept_fields'])} runs kept "
+                                       f'({format_bytes(self.kept_fields.stored_bytes)})'))
+        summary['parameter_study'], summary['run_snapshots'] = report, self.snapshots
         self.emit(LogEvent('info', f"parameter study: {report['message']}"))
         return summary
 

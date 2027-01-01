@@ -8,6 +8,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .common import ZERO_CELSIUS
 from .page_common import data_text, write_page
 
 TEMPLATE_FILE = 'run_page.html'
@@ -19,25 +20,34 @@ MET, MISSED, UNKNOWN = 'met', 'missed', 'unknown'
 
 @dataclass
 class Number:
-    """A number of a table: value (None or nan: 'n/a'), verdict MET | MISSED | UNKNOWN against its limits or ''."""
+    """A number of a table: value (None or nan: 'n/a'), verdict MET | MISSED | UNKNOWN against its limits or '';
+    temperature: an absolute one in K, which the page also shows in degrees C."""
     value: float | None
     verdict: str = ''
+    temperature: bool = False
+
+
+@dataclass
+class ByUnit:
+    """A text beside temperatures (a unit, limits): what it reads with them in K and in degrees C."""
+    kelvin: str
+    celsius: str
 
 
 @dataclass
 class Column:
-    """Head of a table column: its name, a small second line (the unit, the limits), text: words, not numbers."""
+    """Head of a table column: its name, a small second line (the unit, the limits: str or ByUnit), text: words, not numbers."""
     name: str
-    small: str = ''
+    small: str | ByUnit = ''
     text: bool = False
 
 
 @dataclass
 class Dots:
     """One quantity of runs that have names: rows [(run, Number)], drawn as a point each over one axis with its
-    limits."""
+    limits; small: its unit and limits in words, as Column.small."""
     name: str
-    unit: str
+    small: str | ByUnit
     lower: float | None
     upper: float | None
     rows: list
@@ -47,7 +57,8 @@ class Dots:
 class RunPage:
     """What the page shows, plain data. description: (first paragraph, the rest), safe HTML. cases [(label, part index)]
     of the field player, case_name what they differ in; field_notes, curve_notes, table_notes, footer: texts. curves: the
-    part index of the curve page or None; dots [Dots]; columns [Column] and rows [[str | Number]] of the values."""
+    part index of the curve page or None; dots [Dots]; columns [Column] and rows [[str | ByUnit | Number]] of the
+    values. temperature_unit: 'K' | 'C' the page opens with, None = the one the browser remembers (K at first)."""
     title: str
     facts: list = field(default_factory=list)
     description: tuple = ('', '')
@@ -63,6 +74,7 @@ class RunPage:
     rows: list = field(default_factory=list)
     table_notes: list = field(default_factory=list)
     footer: list = field(default_factory=list)
+    temperature_unit: str | None = None
 
 
 def write_run_page(path, page, parts) -> str:
@@ -77,7 +89,9 @@ def write_run_page(path, page, parts) -> str:
     sections = [_header(page), _messages('error', page.errors), _messages('warning', page.warnings), _player(page),
                 _dots(page.dots), _curves(page), _values(page),
                 f"<footer>{_notes(page.footer, '')}</footer>" if page.footer else '']
-    scripts = [f'<script type="application/json" id="templates">{data_text(parts.templates)}</script>']
+    scripts = [f'<script type="application/json" id="opening">{data_text({"temperature": page.temperature_unit})}'
+               '</script>',
+               f'<script type="application/json" id="templates">{data_text(parts.templates)}</script>']
     scripts += [f'<script type="application/json" id="part-{index}" data-page="{template}">{data}</script>'
                 for index, (template, data) in enumerate(parts.parts)]
     return write_page(path, ''.join([before, html.escape(page.title), head, '\n'.join(filter(None, sections)), middle,
@@ -98,6 +112,19 @@ def limits_text(lower, upper) -> str:
     return '' if upper is None else f'at most {number_text(upper)}'
 
 
+def _text(value) -> str:
+    """HTML of a str, Number (without its verdict) or ByUnit: temperatures in both units, of which the page shows one."""
+    if isinstance(value, Number):
+        kelvin = number_text(value.value)
+        if not value.temperature or value.value is None:
+            return html.escape(kelvin)
+        value = ByUnit(kelvin, number_text(round(value.value - ZERO_CELSIUS, 9)))
+    if isinstance(value, ByUnit):
+        return (f'<span class="in-k">{html.escape(value.kelvin)}</span>'
+                f'<span class="in-c">{html.escape(value.celsius)}</span>')
+    return html.escape(value)
+
+
 def _notes(texts, css=' class="note"') -> str:
     return ''.join(f'<p{css}>{html.escape(text)}</p>' for text in texts)
 
@@ -107,7 +134,9 @@ def _header(page):
     about = first + (f'<details><summary>More about the model</summary>{rest}</details>' if rest else '')
     return (f'<header><div><h1>{html.escape(page.title)}</h1><p class="facts">'
             f'{html.escape(" · ".join(page.facts))}</p></div>'
-            '<button id="theme" title="Light / dark">Theme</button></header>'
+            '<div class="buttons"><select id="temperature" hidden title="Unit of the temperatures on this page; the data '
+            'stay in K, a difference such as a rise too"><option value="K">K</option><option value="C">°C</option>'
+            '</select><button id="theme" title="Light / dark">Theme</button></div></header>'
             + (f'<div class="about">{about}</div>' if about else ''))
 
 
@@ -154,7 +183,7 @@ def _number(number) -> str:
     """The number with its verdict in words."""
     words = {MET: 'limit met', MISSED: 'limit missed', UNKNOWN: 'not known'}
     mark = f'<span class="mark {number.verdict}">{words[number.verdict]}</span>' if number.verdict else ''
-    return html.escape(number_text(number.value)) + mark
+    return _text(number) + mark
 
 
 def _dots(plots):
@@ -173,13 +202,13 @@ def _dots(plots):
         band = (f'<i style="left:{ends[0]:.2f}%;width:{ends[1] - ends[0]:.2f}%"></i>' if limits else '') + ''.join(
             f'<b style="left:{place(value):.2f}%"></b>' for value in limits)
         rows = ''.join(
-            f'<div class="row" title="{html.escape(f"{run}: {number_text(number.value)}", quote=True)}">'
-            f'<div>{html.escape(run)}</div><div class="track">{band}'
+            f'<div class="row" title="{html.escape(f"{run}: {number_text(number.value)}", quote=True)}'
+            + (' K">' if number.temperature else '">')
+            + f'<div>{html.escape(run)}</div><div class="track">{band}'
             + (f'<span class="{number.verdict}" style="left:{place(number.value):.2f}%"></span>'
                if number.value is not None and math.isfinite(number.value) else '')
             + f'</div><div>{_number(number)}</div></div>' for run, number in plot.rows)
-        small = ', '.join(filter(None, [plot.unit, limits and f'limit: {limits_text(plot.lower, plot.upper)}']))
-        blocks.append(f'<div class="card dots"><h3>{html.escape(plot.name)} <small>{html.escape(small)}</small></h3>'
+        blocks.append(f'<div class="card dots"><h3>{html.escape(plot.name)} <small>{_text(plot.small)}</small></h3>'
                       f'<div class="rows">{rows}</div></div>')
     if not blocks:
         return ''
@@ -190,9 +219,9 @@ def _values(page):
     if not page.rows:
         return ''
     head = ''.join(f'<th{" class=text" if column.text else ""}>{html.escape(column.name)}'
-                   f'<small>{html.escape(column.small)}</small></th>' for column in page.columns)
+                   f'<small>{_text(column.small)}</small></th>' for column in page.columns)
     rows = ''.join('<tr>' + ''.join(
-        f'<td>{_number(cell)}</td>' if isinstance(cell, Number) else f'<td class="text">{html.escape(cell)}</td>'
+        f'<td>{_number(cell)}</td>' if isinstance(cell, Number) else f'<td class="text">{_text(cell)}</td>'
         for cell in row) + '</tr>' for row in page.rows)
     return (f'<section><div class="bar"><h2>Derived values</h2></div>{_notes(page.table_notes)}<div class="card scroll">'
             f'<table class="values"><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div></section>')

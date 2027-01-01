@@ -24,6 +24,8 @@ from pathlib import Path
 from ..app_state.defaults import SETTINGS_APPLICATION, SETTINGS_FOLDER
 from ..app_state.examples import EXAMPLES_DIR, ExampleCatalog, examples_menu_tree  # noqa: F401 (re-exported)
 from ..app_state.examples import is_example_file
+from ..app_state.figure_view import check_axis_view
+from ..app_state.plot_style_form import SHARED_FIELDS
 from ..core.local_data import local_data_folder
 from ..core.shared_file import exclusive_lock, file_version, retry_on_windows_sharing
 from ..model.expressions import error_message
@@ -145,6 +147,10 @@ def _check_style_entries(key, value):
         elif isinstance(default, (int, float)):
             valid = (isinstance(entry, (int, float)) and not isinstance(entry, bool) and math.isfinite(entry)
                      and (not isinstance(default, int) or float(entry).is_integer()))
+        elif isinstance(default, dict):
+            valid = isinstance(entry, dict)
+            if valid:
+                check_axis_view(entry)
         else:
             valid = isinstance(entry, str)
         if not valid or getattr(PlotStyle.from_dict({name: entry}), name) != type(default)(entry):
@@ -293,7 +299,7 @@ class AppSettings:
 
     def set(self, key, value):
         """Replace a key's value (None: back to its default); dict-valued keys merge per entry, a None entry removes
-        it (a plot style field back to its default)."""
+        it (a plot style field back to its default). A SHARED_FIELDS entry of a plot style goes to both of them."""
         setting = _check_key(key)
         if value is None or not setting.merge:
             return self.update(key, lambda _current: value)
@@ -308,6 +314,11 @@ class AppSettings:
                 else:
                     stored[name] = entry
             return stored
+        shared = {name: entry for name, entry in value.items() if name in SHARED_FIELDS} if key in PLOT_STYLE_KEYS else {}
+        for other in PLOT_STYLE_KEYS if shared else ():
+            if other != key:
+                self.update(other, lambda current: {**current, **{
+                    name: _STYLE_DEFAULTS[name] if entry is None else entry for name, entry in shared.items()}})
         return self.update(key, merged)
 
     # ---- recent files ----

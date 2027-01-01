@@ -25,7 +25,7 @@ FORMAT = 'open_sol.curve_viewer'
 FORMAT_VERSION = 1
 # Plot settings of page_common this page offers (axis limits in the units of the result, y on the first panel)
 CURVE_FIGURE_KEYS = ('font_size', 'title_size', 'title', 'x_min', 'x_max', 'y_min', 'y_max', 'background',
-                     'export_scale')
+                     'export_scale', 'temperature_unit')
 MAX_ROWS = 20_000              # rows of a table on the page; of a longer one every k-th, with a note
 MAX_TABLE_NUMBERS = 2_000_000  # rows x columns of the tables of a page, shared by its plots
 MAX_CURVE_POINTS = 20_000      # of a curve with more samples: the extremes of as many stretches as fit
@@ -112,7 +112,7 @@ def _xy_entry(plot, n_plots):
     shared = x_column(layout['x_label'], x)
     units = result.get('series_units') or {}
     for panel in layout['panels']:
-        entries = []
+        entries, temperature = [], bool(result.get('temperature')) and units.get(panel['series'][0][0]) == 'K'
         for position, (name, words, abscissa, values, dashes) in enumerate(panel['series']):
             if abscissa.shape != values.shape:
                 raise ValueError(f'series {name!r} has {values.size} values over {abscissa.size} abscissae')
@@ -121,6 +121,7 @@ def _xy_entry(plot, n_plots):
                      'x': x_column(f"{layout['x_label']} of {name}", abscissa) if name in own_x else shared}
             columns.append(_number_column(name, str(units.get(name, '')), values, step, panel['scale'],
                                           panel['unit']))
+            columns[-1].update({'temperature': True} if temperature else {})
             entry['y'] = len(columns) - 1
             kept = _thinned(abscissa, values, limit)
             if kept is None and step > 1:
@@ -130,7 +131,8 @@ def _xy_entry(plot, n_plots):
                 thinned += kept.size < values.size
             entries.append(entry)
             places[name] = (entries, entry)
-        panels.append({'label': panel['label'], 'unit': panel['unit'], 'scale': panel['scale'], 'series': entries})
+        panels.append({'label': panel['label'], 'unit': panel['unit'], 'scale': panel['scale'], 'series': entries,
+                       'temperature': temperature})
     if thinned:
         notes.append(f"{'The curve is' if n_series == 1 else f'{thinned} of {n_series} curves are'} drawn through the "
                      f'lowest and highest of neighbouring samples (about {limit:,} points at most), so every peak '

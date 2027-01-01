@@ -8,6 +8,8 @@ import numpy as np
 
 _RATIO_THRESHOLD = 1e-30   # relative: dt-weighted flux spectra are ~1e-40 in absolute terms
 _MAX_PROFILE_SAMPLES = 4000
+CELSIUS = '°C'
+ZERO_CELSIUS = 273.15        # K at 0 degrees C; pages and GUI show an absolute temperature in either, the data are in K
 MESH_LINES_MAX_EDGES = 400_000   # triangle_mesh_lines: above this, only region / boundary / curved edges are kept
 
 
@@ -52,6 +54,15 @@ def color_limits(values, signed, vmax=None):
     if not vmax > vmin:
         vmax = vmin + (abs(vmin) * 1e-3 or 1.0)
     return vmin, vmax
+
+
+NEARLY_UNIFORM = 1e-4   # of the largest |value|: a field that varies by less gets no automatic contour lines
+
+
+def nearly_uniform(vmin, vmax) -> bool:
+    """True where [vmin, vmax] spans less than NEARLY_UNIFORM of its largest |value|: its contour lines would show
+    rounding and the tolerance of the solver (figures and the field page draw none, and say so)."""
+    return vmax - vmin <= NEARLY_UNIFORM * max(abs(vmin), abs(vmax))
 
 
 def safe_ratio(values, reference):

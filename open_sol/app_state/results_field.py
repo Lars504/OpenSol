@@ -14,8 +14,10 @@ COLORMAPS = ('viridis', 'inferno', 'magma', 'plasma', 'cividis', 'turbo', 'RdBu_
 PLANE_AXIS_LABELS = {'x': 'Side (yz at x)', 'y': 'Front (xz at y)', 'z': 'Horizontal (xy at z)'}   # cut axis choice
 NO_SNAPSHOTS = 'No snapshots'
 CURRENT_SWEEP_VALUE = 'Current results (last value)'
-DERIVED_EXPORT_COLUMNS = ('name', 'expression', 'operation', 'value', 'reference', 'relative_error', 'tolerance')
-DERIVED_HEADERS = ('Name', 'Expression', 'Operation', 'Value', 'Reference', 'Relative error', 'Tolerance')
+CURRENT_RUN = 'Current results (last run)'
+DERIVED_EXPORT_COLUMNS = ('name', 'expression', 'operation', 'value', 'unit', 'reference', 'relative_error',
+                          'tolerance')
+DERIVED_HEADERS = ('Name', 'Expression', 'Operation', 'Value', 'Unit', 'Reference', 'Relative error', 'Tolerance')
 PLANE_AXIS_TIP = ('3D models: direction of the cut through the field.\n\n'
                   '- Horizontal (z): the layout seen from above, at one height.\n'
                   '- Front (y) and Side (x): vertical cuts through the layer stack.\n\n'
@@ -34,6 +36,9 @@ SHOW_MESH_TIP = ("Draw the cell lines of the mesh the shown field lives on (its 
 SWEEP_VALUE_TIP = ('Sweeps that keep the fields of every value: the sweep value whose stored snapshots the slider '
                    'shows.\n\nThe first entry is the current results (the last value); the others are read from the '
                    'kept snapshots.')
+RUN_TIP = ('Parameter studies: the run whose stored snapshots are shown, with its own geometry and mesh.\n\nThe first '
+           'entry is the current results (the last run). Of many runs only evenly chosen ones keep their fields, as the '
+           'log says.')
 PLAY_TIP = ('Replay the stored snapshots of the selected field in order, one frame per tick.\n\n'
             "Snapshots are evenly spaced in simulated time (the study's output interval), "
             'so the replay runs in linear time; only the last frame (the final state) can follow a shorter or, once '
@@ -166,6 +171,16 @@ def labelled_field(field_data, summary, index, kept=None):
     return field_data.relabelled(moment)
 
 
+def run_labelled(field_data, summary, index):
+    """field_data of a kept run of a parameter study with the run's name before its moment ('foam_20mm, t = 5 s'), so
+    that titles and exported figures say which run they show; of a sweep value: as it is."""
+    study = (summary or {}).get('parameter_study')
+    if not study:
+        return field_data
+    moment = moment_text(field_data.time_label, field_data.time) if field_data.time_label else ''
+    return field_data.relabelled(', '.join(part for part in (study['table']['label'][index], moment) if part))
+
+
 def snapshot_start(times, live):
     """Slider position of a new snapshot list: `live` (the snapshot holding the live state) when valid, else the
     last."""
@@ -173,12 +188,16 @@ def snapshot_start(times, live):
     return live if live is not None and 0 <= live <= last else last
 
 
-def kept_sweep_values(summary):
-    """[(label, sweep value index or None)] of the Field tab's sweep value choice: the session first, then every
-    value whose snapshots the sweep kept; one entry (hidden) without kept values."""
-    sweep = (summary or {}).get('sweep') or {}
-    kept = sweep.get('snapshots') or []
-    choices = [(CURRENT_SWEEP_VALUE, None)]
+def kept_cases(summary):
+    """[(label, index or None)] of the Field tab's choice of a sweep value or of a run of a parameter study: the session
+    first, then every case whose snapshots were kept; one entry (hidden) without any."""
+    summary = summary or {}
+    study, kept = summary.get('parameter_study'), _case_snapshots(summary)
+    choices = [(CURRENT_RUN if study else CURRENT_SWEEP_VALUE, None)]
+    if study:
+        from ..model.parameter_study import run_label
+        return choices + [(run_label(study, index), index) for index, snapshots in enumerate(kept) if snapshots]
+    sweep = summary.get('sweep') or {}
     values = [float(value) for value in sweep.get('values') or []]
     for index, (value, snapshots) in enumerate(zip(values, kept)):
         if snapshots:
@@ -187,12 +206,34 @@ def kept_sweep_values(summary):
     return choices
 
 
-def kept_snapshots(summary, value_index):
-    """Kept host Snapshots of sweep value value_index (None: the session's, so None)."""
-    if value_index is None:
-        return None
-    kept = ((summary or {}).get('sweep') or {}).get('snapshots') or []
-    return kept[value_index] if value_index < len(kept) else None
+def kept_case_texts(summary):
+    """(caption, caption of the Viewer's slider, tooltip) of that choice."""
+    summary = summary or {}
+    if summary.get('parameter_study'):
+        return 'Run', 'Run:', RUN_TIP
+    parameter = (summary.get('sweep') or {}).get('parameter')
+    return 'Sweep value', f'Sweep {parameter}:' if parameter else '', SWEEP_VALUE_TIP
+
+
+def last_case(summary):
+    """Index of the sweep value or run whose state the session holds, None without one (also after a failed or
+    cancelled last one)."""
+    summary = summary or {}
+    study = summary.get('parameter_study')
+    index = study['run_index'] if study else summary.get('sweep_index')
+    kept = _case_snapshots(summary)
+    return index if summary.get('snapshot_times') and index is not None and index < len(kept) else None
+
+
+def _case_snapshots(summary):
+    """Per sweep value or run of a parameter study its kept host Snapshots, [] without any."""
+    return (summary or {}).get('run_snapshots') or ((summary or {}).get('sweep') or {}).get('snapshots') or []
+
+
+def kept_snapshots(summary, case):
+    """Kept host Snapshots of a sweep value or run (None: the session's, so None)."""
+    kept = _case_snapshots(summary)
+    return None if case is None or case >= len(kept) else kept[case]
 
 
 def kept_snapshot_list(kept):
@@ -202,17 +243,27 @@ def kept_snapshot_list(kept):
             flagged[-1] if flagged else None)
 
 
-def results_sweep_value(summary, value_index, session_parameters):
-    """(parameter, value) of the shown results of a sweep: the chosen kept value, else the session's value (its last
-    value; None until the session parameters are known); None without a sweep."""
-    sweep = (summary or {}).get('sweep') or {}
-    parameter, values = sweep.get('parameter'), sweep.get('values') or []
-    if parameter is None:
-        return None
-    if value_index is not None and value_index < len(values):
-        return parameter, float(values[value_index])
-    if session_parameters is not None and parameter in session_parameters:
-        return parameter, float(session_parameters[parameter])
+def results_case_values(summary, case, session_parameters):
+    """((parameter, value), ...) of the shown results of a sweep or parameter study: those of the chosen kept value or
+    run, else the session's (the last value's or run's; None until the session parameters are known); None for any
+    other study."""
+    summary = summary or {}
+    study, sweep = summary.get('parameter_study'), summary.get('sweep') or {}
+    if study:
+        columns = study['table']['parameters']
+        index = study['run_index'] if case is None else case
+        if all(index < len(column) for column in columns.values()):   # not the run a cancel stopped
+            return tuple((name, float(column[index])) for name, column in columns.items())
+        names = list(columns)
+    else:
+        parameter, values = sweep.get('parameter'), sweep.get('values') or []
+        if parameter is None:
+            return None
+        if case is not None and case < len(values):
+            return ((parameter, float(values[case])),)
+        names = [parameter]
+    if session_parameters is not None and all(name in session_parameters for name in names):
+        return tuple((name, float(session_parameters[name])) for name in names)
     return None
 
 
@@ -286,11 +337,12 @@ def curves_by_name(spec):
     return {curve.name: curve for curve in spec.derived_curves}
 
 
-def derived_rows(spec, registry, stored_values, parameters, operation_label=str):
-    """[(texts, tips, numbers)] per derived value of spec (the document's current definitions): the seven table texts,
-    {column: tooltip} and the export row (name, expression, operation, value, reference, relative error, tolerance;
-    None where unknown). stored_values: {name: (definition, value, error text or None)} of the last evaluation;
-    parameters: the session's (references), None = no session; operation_label: the operation key's text."""
+def derived_rows(spec, registry, stored_values, parameters, units, operation_label=str):
+    """[(texts, tips, numbers)] per derived value of spec (the document's current definitions): the eight table texts,
+    {column: tooltip} and the export row (name, expression, operation, value, unit, reference, relative error,
+    tolerance; None where unknown). stored_values: {name: (definition, value, error text or None)} of the last evaluation;
+    parameters: the session's (references), None = no session; units: model.derived_units of the values;
+    operation_label: the operation key's text."""
     from ..app_state.mesh_texts import several_meshes
     from ..model.result_views import derived_expression_text, derived_reference_check, operation_text
     curves = curves_by_name(spec)
@@ -322,16 +374,18 @@ def derived_rows(spec, registry, stored_values, parameters, operation_label=str)
             reference = math.nan
         expression_text = derived_expression_text(derived)
         texts = (derived.name, expression_text, operation_text(derived, operation_label), value_text,
-                 reference_text, error_text, tolerance_text)
-        numbers = (derived.name, expression_text, operation_text(derived),
-                   *(float(number) if math.isfinite(number) else None for number in (value, reference, error)),
+                 units.get(derived.name, ''), reference_text, error_text, tolerance_text)
+        value, reference, error = (float(number) if math.isfinite(number) else None
+                                   for number in (value, reference, error))
+        numbers = (derived.name, expression_text, operation_text(derived), value, units.get(derived.name, ''),
+                   reference, error,
                    None if derived.tolerance is None else float(derived.tolerance))
         mesh_tip = ''
         if derived.source is None and several_meshes(spec):
             mesh_name = evaluation_mesh(spec, registry, derived.expression)
             mesh_tip = (f"Evaluated on mesh '{mesh_name}' (the mesh of the first physics the expression names); "
                         'fields of other meshes are interpolated onto it.')
-        rows.append((texts, {1: mesh_tip, 3: value_tip, 4: reference_tip}, numbers))
+        rows.append((texts, {1: mesh_tip, 3: value_tip, 5: reference_tip}, numbers))
     return rows
 
 

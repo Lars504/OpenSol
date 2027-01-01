@@ -12,12 +12,11 @@ import base64
 import binascii
 import math
 import os
-from dataclasses import fields
 
 import numpy as np
 
 from ..app_state.canvas_field import color_scale, color_values, colorbar_ticks, colormap_lut
-from ..app_state.plot_style_form import controls_definitions
+from ..app_state.plot_style_form import MAX_FIXED_TICKS, controls_definitions
 from ..app_state.results_plots import axis_tick_strings
 from ..viz.curve_figure import (LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks,
                                 ColorbarData, CurveData, ImageLayer, PlotStyle, SceneData, save_curve_figure)
@@ -39,7 +38,7 @@ _VIEW_SERIES_KEYS = {'name', 'label', 'color', 'width', 'dash', 'marker', 'marke
 _DATA_KEYS = {'name', 'x', 'y'}
 _TICK_KEYS = {'major', 'major_labels', 'minor', 'minor_labels', 'step', 'minor_steps'}
 _AXIS_PART_KEYS = {'labels': {'x', 'y', 'y2', 'title'}, 'scales': {'x', 'y', 'y2'}, 'ticks': {'x', 'y', 'y2'}}
-_STYLE_FIELDS = {style_field.name: style_field for style_field in fields(PlotStyle)}
+_STYLE_DEFAULTS = PlotStyle().to_dict()
 
 
 def register(app):
@@ -117,9 +116,9 @@ def _style(screen_style, overrides, legend, title):
     screen put it (plot.js picks the corner), a hidden one stays hidden; the plot title unless the style has one."""
     values = {}
     for what, source in (('view_state.style', screen_style), ('style', overrides)):
-        _check_keys(source, _STYLE_FIELDS, what)
+        _check_keys(source, _STYLE_DEFAULTS, what)
         for key, value in source.items():
-            default = getattr(PlotStyle, key)
+            default = _STYLE_DEFAULTS[key]
             accepted = (float, int) if isinstance(default, float) else type(default)
             if isinstance(value, bool) != isinstance(default, bool) or not isinstance(value, accepted):
                 raise ValueError(f'{what}.{key} must be a {type(default).__name__}, not {value!r}')
@@ -268,30 +267,56 @@ def _bool(value, what):
 FIELD_FIGURE_SIZE = (640.0, 480.0)   # CSS px when the browser sends no view size
 
 
-def field_colorbar(cmap, scale):
+def field_colorbar(cmap, scale, step=0.0):
     """ColorbarData of a field shown in the colormap cmap over a canvas_field.ColorScale, with the canvas' ticks
-    (linear values; a log scale: spaced in log10)."""
+    (linear values; a log scale: spaced in log10; step: PlotStyle.colorbar_step)."""
     lut = colormap_lut(cmap).astype(np.float64) / 255.0
-    ticks = colorbar_ticks(scale.low, scale.high, scale.log)
+    ticks = colorbar_ticks(scale.low, scale.high, scale.log, step=step, zero=scale.zero)
     positions = tuple(10.0 ** position if scale.log else position for position, _ in ticks)
     low, high = (10.0 ** scale.low, 10.0 ** scale.high) if scale.log else (scale.low, scale.high)
     return ColorbarData(lut=np.column_stack((lut, np.ones(len(lut)))), low=float(low), high=float(high), log=scale.log,
                         ticks=AxisTicks(major=positions, major_labels=tuple(text for _, text in ticks)))
 
 
+def _limited(entry, low, high):
+    """(low, high) [m] (None: no extent) of a drawn field's axis with the limits of its PlotStyle.axis_view entry; limits beyond the field
+    (typed for another model) are not used, as on the canvas."""
+    if not low < high:   # a 1D field has no second axis
+        return None
+    bottom = low if not entry or entry[0] is None else entry[0]
+    top = high if not entry or entry[1] is None else entry[1]
+    return (bottom, top) if bottom < top and bottom < high and top > low else (low, high)
+
+
+def _stepped_ticks(value_range, entry, scale):
+    """AxisTicks at the tick step [m] of a PlotStyle.axis_view entry, None (automatic) without one or with more than
+    MAX_FIXED_TICKS of them."""
+    step = entry[2] if entry and value_range else None
+    if not step:
+        return None
+    low, high = value_range
+    if high - low > MAX_FIXED_TICKS * step:
+        return None
+    first, last = math.ceil(low / step - 1e-9), math.floor(high / step + 1e-9)
+    major = tuple(index * step for index in range(first, last + 1))
+    return AxisTicks(major=major, major_labels=tuple(axis_tick_strings(major, scale, step)))
+
+
 def save_field_figure(app, path, field, title, cmap, levels, view, fixed_low=None, fixed_high=None, color_log=False):
     """Write a field map in the colours of the canvas: its display image coloured by cmap over levels [low, high] (the
     field's own or a replay's fixed limits) with the Figure box's colour limits and log scale on top (canvas_field
     .color_scale, as the canvas), the colour bar, equal aspect, the shown view range (view: {xrange, yrange, width,
-    height} in m / CSS px; missing: the whole field) and the canvas plot style (app_settings 'canvas_plot_style')."""
+    height} in m / CSS px; missing: the style's axis limits, else the whole field) and the canvas plot style
+    (app_settings 'canvas_plot_style': tick steps, temperature unit)."""
     from ..app_state.canvas_scene import display_grid
     from ..viz.common import length_unit
     values, extent, native = display_grid(field)
     if not levels[1] > levels[0]:
         raise ValueError(f'colour limits must rise, got {levels}')
+    style = app.app_settings.plot_style('canvas_plot_style')
     scale = color_scale(field, values, native, color_range=levels, symmetric=False, fixed_low=fixed_low,
-                        fixed_high=fixed_high, color_log=color_log)
-    colorbar = field_colorbar(cmap, scale)
+                        fixed_high=fixed_high, color_log=color_log, celsius=style.temperature_unit == 'C')
+    colorbar = field_colorbar(cmap, scale, style.colorbar_step)
     lut, low, high = colorbar.lut, scale.low, scale.high
     scaled = np.clip((color_values(np.asarray(values, dtype=np.float64), scale.log_floor) - low) / (high - low), 0.0,
                      1.0)
@@ -301,11 +326,13 @@ def save_field_figure(app, path, field, title, cmap, levels, view, fixed_low=Non
     x0, x1, y0, y1 = extent
     metres, unit = length_unit(max(abs(x1 - x0), abs(y1 - y0)) or 1e-6)
     u_name, v_name = (str(axis) for axis in field.axes)
+    x_range, y_range = (_range(view[key], key) if view.get(key) is not None else
+                        _limited(style.axis_view.get(name), min(ends), max(ends))
+                        for key, name, ends in (('xrange', u_name, (x0, x1)), ('yrange', v_name, (y0, y1))))
     axes = AxesData(x_label=f'{u_name} ({unit})', y_label=f'{v_name} ({unit})',
-                    x_range=None if view.get('xrange') is None else _range(view['xrange'], 'xrange'),
-                    y_range=None if view.get('yrange') is None else _range(view['yrange'], 'yrange'),
-                    x_scale=1.0 / metres, y_scale=1.0 / metres)
-    style = app.app_settings.plot_style('canvas_plot_style')
+                    x_range=x_range, y_range=y_range, x_scale=1.0 / metres, y_scale=1.0 / metres,
+                    x_ticks=_stepped_ticks(x_range, style.axis_view.get(u_name), 1.0 / metres),
+                    y_ticks=_stepped_ticks(y_range, style.axis_view.get(v_name), 1.0 / metres))
     if not style.title:
         style.title = title
     width = _positive(view.get('width', FIELD_FIGURE_SIZE[0]), 'view.width')

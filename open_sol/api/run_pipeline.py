@@ -27,6 +27,7 @@ from ..model.analytic import (built_parameters, curve_error, feature_curve_sampl
                               parameters_with, sweep_curve_values, sweep_simulated)
 from ..model.builder import build as build_model
 from ..model.conservation import conservation_messages, conservation_record
+from ..model.derived_units import derived_units
 from ..model.expressions import error_message
 from ..model.meshing import backend_memory
 from ..model.schema import Issue, get_registry, node_label, solver_backend, with_gui_run_features
@@ -666,13 +667,13 @@ def save_session_run(directory, spec, session, build_summary, study_summary, log
 
 def export_session_html(path, what, spec, session, build_summary, study_summary, log_entries, model_file=None,
                         physics=None, geometry=True, planes=None, figure=None, fields=None, max_bytes=None,
-                        sweep_index=None) -> str:
+                        sweep_index=None, run=None) -> str:
     """Write the web page of Results.export_html(path, what, physics, geometry=, planes=, figure=, fields=,
-    max_bytes=, sweep_index=) for a live session its caller built and ran (the GUI worker, on its thread); the session stays open.
+    max_bytes=, sweep_index=, run=) for a live session its caller built and ran (the GUI worker, on its thread); the session stays open.
     Other arguments as save_session_run; returns the written path."""
     with _session_results(spec, session, build_summary, study_summary, log_entries, model_file, False) as results:
         return results.export_html(path, what, physics=physics, geometry=geometry, planes=planes, figure=figure,
-                                   fields=fields, max_bytes=max_bytes, sweep_index=sweep_index)
+                                   fields=fields, max_bytes=max_bytes, sweep_index=sweep_index, run=run)
 
 
 def session_run_data(spec, session, build_summary, study_summary, log_entries, model_file=None):
@@ -743,7 +744,9 @@ def _run_summary(results, outcome, collector, stack_dft):
     sweep = study.get('sweep')
     if sweep is not None:
         data.sweep_results = list(sweep['results'])
-        data.sweep_snapshots = [list(snapshots) for snapshots in sweep.get('snapshots') or []]
+        data.case_snapshots = [list(snapshots) for snapshots in sweep.get('snapshots') or []]
+    elif study.get('run_snapshots'):
+        data.case_snapshots = [list(snapshots) for snapshots in study['run_snapshots']]
     sectors = study.get('parity_sectors')
     if sectors is not None:
         data.sector_results = list(sectors['results'])
@@ -801,6 +804,8 @@ def _run_summary(results, outcome, collector, stack_dft):
         'memory': _memory_record(build_summary),
         'failed_build_memory': None if collector.build_failure is None else collector.build_failure.build_memory,
         'derived': dict.fromkeys(study.get('derived', {}), math.nan) if unsolved else dict(study.get('derived', {})),
+        'derived_units': {} if study_summary is None else derived_units(
+            spec, {'fields': field_digests, 'results': result_digests}),
         'derived_reference': dict(study.get('derived_reference', {})),
         'derived_error': {} if unsolved else dict(study.get('derived_error', {})),
         'curve_error': curve_errors,

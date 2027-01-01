@@ -49,6 +49,11 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              ticks / histogram texts)
   GET  /api/scene/figure_style the Figure style (app_settings 'canvas_plot_style', the Figure box edits it): {style:
                              every PlotStyle field, scale_bar: the bar's style and layout constants (_scale_bar_style)}
+  POST /api/scene/figure_view {axes: {name: {texts: [lowest, highest, tick step] as typed in the shown unit, extent:
+                             [low, high] m of the whole model}}, scale [m per shown unit], unit, colorbar_step: as typed
+                             | null, levels: {low, high, log} of the drawn colour bar | null} -> {style}: stored in
+                             'canvas_plot_style' (axis_view, colorbar_step; the other axes keep theirs), or 400 with
+                             app_state.figure_view's message
   POST /api/scene/build_mesh (view query) {}: Build mesh of the view's active mesh at its shown sweep values
                              (mesh_api's ElementMeshStore) -> {refusal}
 Edit routes (tools, ROI commit, clicks, draw tools): scene_edit; Export plot and the 3D preview: scene_export (both
@@ -72,10 +77,12 @@ import numpy as np
 from ..app_state import canvas_texts
 from ..app_state.canvas_edit import (DRAW_COLOR, PROFILE_COLOR, ROI_COLOR, default_profile_line, roi_geometry,
                                      roi_target)
-from ..app_state.results_field import results_sweep_value
+from ..app_state.results_field import results_case_values
 from ..app_state.results_study import adapted_mesh_estimates
 from ..app_state.canvas_field import (color_indices, color_scale, colorbar_ticks, colormap_lut, dark_field,
-                                      field_readout, field_title, shown_colormap, view_image, view_window)
+                                      field_readout, field_title, shown_colormap, shown_unit, shown_zero, view_image,
+                                      view_window)
+from ..app_state.figure_view import axis_view_entry, colorbar_step
 from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, INFO_BOX_MAX_FRACTION, MIN_FRAME_FRACTION,
                                       SCALE_BAR_TOLERANCE,
                                       VIEW_AXES,
@@ -133,6 +140,7 @@ def register(app):
     app.route('GET', '/api/scene/mesh_view', _get_mesh_view, exact=True)
     app.route('POST', '/api/scene/build_mesh', _post_build_mesh, exact=True)
     app.route('GET', '/api/scene/figure_style', _get_figure_style, exact=True)
+    app.route('POST', '/api/scene/figure_view', _post_figure_view, exact=True)
     with app.doc_lock:
         app.document.replaced.connect(app.scene_field.clear)
         app.document.replaced.connect(lambda *args: _set_running(app, None))
@@ -196,7 +204,8 @@ class _FieldState:
         self.field = None
         self.cells = None             # canvas_scene.field_cells of the field: view images, hover, colour limits
         self.style = FieldStyle()
-        self.sweep_value = None       # (parameter, value) of the shown results (a finished sweep's), None = the model
+        self.sweep_value = None       # ((parameter, value), ...) of the shown results (a finished sweep's or a run of a
+                                      # parameter study), None = the model
         self._query = None            # the POST /api/scene/field body (a results field query: animation_api's reads)
 
     def set(self, field, cells, style, sweep_value=None, query=None):
@@ -370,13 +379,13 @@ class _Shown:
     adapted: object = None        # the results' mesh refinement level estimate of the shown mesh (None: the model's)
     level_text: str = ''          # 'mesh refinement level k' of `adapted`
     generation: int = 0           # app.document_generation (canvas.js drops its view choices on a new document)
-    results_value: tuple | None = None   # field view: (parameter, value) of the shown sweep results
+    results_values: tuple | None = None   # field view: ((parameter, value), ...) of the shown sweep results or run
 
 
 def _shown(app, view) -> _Shown:
     """Evaluate the document in the canvas view: inputs read under doc_lock (spec copied), evaluated outside it,
     cached (EvaluatedModel caches preview masks: the same cached model serves concurrent requests)."""
-    field_key, field, cells, style, results_value = app.scene_field.snapshot()
+    field_key, field, cells, style, results_values = app.scene_field.snapshot()
     running = app.scene_running.get()
     has_field = field is not None
     if view.mode != 'field':
@@ -395,7 +404,7 @@ def _shown(app, view) -> _Shown:
         mesh_name = mesh_name or mesh_of_node(spec, node) or document.default_mesh_name()
         axes = sweep_axes(spec)
         choice = valid_choice(view.choice, axes)
-        sweep_value = shown_sweep_value(axes, choice, view.mode, running, results_value)
+        sweep_value = shown_sweep_value(axes, choice, view.mode, running, results_values)
         estimates = value_estimates(document, sweep_value)
         # the evaluation reads the shown field's plane (view, cut, layer) and display extent only: a new frame of the
         # same plane (live fields, replay) reuses the model
@@ -432,7 +441,7 @@ def _shown(app, view) -> _Shown:
     return _Shown(model, view, spec, registry, node, wanted_view, field_key, has_field, field, cells,
                   style.colormap, axes, choice, parameters, status, drawing, element_status, running, field_drawing,
                   adapted, level_text if adapted is not None else '', generation,
-                  results_value if field is not None else None)
+                  results_values if field is not None else None)
 
 
 # ---- JSON ----
@@ -505,7 +514,7 @@ def _scene_json(app, shown):
     if mode == 'field':
         legend.append(html.escape(canvas_texts.FIELD_VIEW_HINT if field is not None else canvas_texts.NO_FIELD_TEXT))
         if field is not None:
-            base['title'] = field_title(field, spec, shown.level_text)
+            base['title'] = field_title(field, spec, shown.level_text, zero=shown_zero(field, _celsius(app)))
     if not valid:
         return base
     lines = _Polylines()
@@ -568,6 +577,25 @@ def _get_figure_style(app, req):
     return {'style': style.to_dict(), 'scale_bar': _scale_bar_style(style)}
 
 
+def _post_figure_view(app, req):
+    body = req.json if isinstance(req.json, dict) else {}
+    scale, unit = _finite(body.get('scale'), 'scale'), str(body.get('unit') or 'm')
+    if not scale > 0.0:
+        raise ValueError(f'scale must be above 0, got {scale}')
+    changes = {}
+    if body.get('axes'):
+        axes = {str(name): axis_view_entry(str(name), entry['texts'], scale, unit,
+                                           tuple(_finite(value, 'extent') for value in entry['extent']))
+                for name, entry in body['axes'].items()}
+        kept = {**app.app_settings.plot_style('canvas_plot_style').axis_view, **axes}
+        changes['axis_view'] = {name: entry for name, entry in kept.items() if any(part is not None for part in entry)}
+    if body.get('colorbar_step') is not None:
+        levels = body.get('levels') or {'low': 0.0, 'high': 0.0, 'log': False}
+        changes['colorbar_step'] = colorbar_step(body['colorbar_step'], float(levels['low']), float(levels['high']),
+                                                 bool(levels['log']), str(levels.get('unit') or ''))
+    return {'style': app.app_settings.set('canvas_plot_style', changes)}
+
+
 def _scale_bar_style(style):
     """The canvas_plot_style's scale bar (sizes in pt) and the layout constants of viz.curve_figure.scale_bar_layout /
     scale_bar_origin, which canvas.js mirrors."""
@@ -594,19 +622,19 @@ def _sweep_json(shown):
     """Sweep slider rows, Model values and Build mesh state, the size / memory line (None without a sweep)."""
     if not shown.axes:
         return None
-    results_value = shown.results_value
-    rows = slider_rows(shown.axes, shown.choice, shown.parameters, shown.running, results_value)
+    results_values = shown.results_values
+    rows = slider_rows(shown.axes, shown.choice, shown.parameters, shown.running, results_values)
     values_of = dict(shown.axes)
-    swept = None if results_value is None else results_value[0]   # its slider picks the shown results' sweep value
+    shown_names = dict(results_values or ())   # their slider picks the shown results' sweep value
     status = shown.sweep_status
     return {'running': None if shown.running is None else list(shown.running),
             'rows': [{'parameter': row.parameter, 'count': row.count, 'index': row.index, 'text': row.text,
                       'enabled': row.enabled, 'values': list(values_of[row.parameter]),
-                      'results': row.parameter == swept,
-                      'tip': (RESULTS_SLIDER_TIP if row.parameter == swept else SLIDER_TIP).format(
+                      'results': row.parameter in shown_names,
+                      'tip': (RESULTS_SLIDER_TIP if row.parameter in shown_names else SLIDER_TIP).format(
                           parameter=row.parameter)} for row in rows],
             'choice': shown.choice,
-            'model_values': results_value is None and model_values_enabled(shown.choice, shown.running),
+            'model_values': results_values is None and model_values_enabled(shown.choice, shown.running),
             'model_values_tip': MODEL_VALUES_TIP, 'build_mesh_tip': BUILD_MESH_TIP,
             'status': None if status is None else {'text': status.text, 'over': status.over,
                                                    'build_mesh': status.build_mesh,
@@ -974,7 +1002,8 @@ def _get_readout(app, req):
     detail = ''
     if mode == 'field' and shown.cells is not None:
         cells = shown.cells
-        detail = field_readout(shown.field, cells.values, cells.extent, cells, x, y)
+        detail = field_readout(shown.field, cells.values, cells.extent, cells, x, y,
+                               shown_zero(shown.field, _celsius(app)))
     elif mode == 'mesh' and model.cells is not None:
         detail = canvas_texts.mesh_readout(model, x, y)
     elif mode == 'geometry' and model.preview is not None:
@@ -996,9 +1025,10 @@ def _post_toggle(app, req):
 # ---- field view ----
 def _post_field(app, req):
     """{the GET /api/results/field query of the field results.js shows (physics, component, plane, snapshot, kept,
-    unfold, live, dft, ...), colormap, symmetric, color_range (FieldStyle), sweep_value: [parameter, value] | null}:
+    unfold, live, dft, ...), colormap, symmetric, color_range (FieldStyle), sweep_value:
+    [[parameter, value], ...] | null}:
     read that field as the Field tab does (app.read_results_field: its reads and refusals) and show it in the canvas
-    field view, its geometry at the sweep value of the results."""
+    field view, its geometry at the sweep value or the run of the results."""
     body = req.json if isinstance(req.json, dict) else {}
     style = _field_style(body)   # bad values refused before the worker read
     with app.doc_lock:   # a New / Open during the read clears the shown field: this read is then not shown
@@ -1009,17 +1039,18 @@ def _post_field(app, req):
         return {'available': False, 'message': str(refused)}
     sweep_value = body.get('sweep_value')
     if sweep_value is not None:
-        if not (isinstance(sweep_value, list) and len(sweep_value) == 2 and isinstance(sweep_value[0], str)):
-            raise ValueError(f'sweep_value must be [parameter, value], got {sweep_value!r}')
-        sweep_value = (sweep_value[0], float(sweep_value[1]))
+        if not (isinstance(sweep_value, list) and all(
+                isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str) for pair in sweep_value)):
+            raise ValueError(f'sweep_value must be [[parameter, value], ...], got {sweep_value!r}')
+        sweep_value = tuple((name, float(value)) for name, value in sweep_value)
     else:
         kept = body.get('kept')
         bridge = app.results_bridge()   # none after a New / Open: no old sweep value
         study, results_spec = bridge.last_study_summary, bridge.results_spec
         # a kept sweep value's snapshots: that value; the session of a finished sweep: its last value, which the study
-        # summary's parameters record (results_field.results_sweep_value; a running sweep's value wins anyway)
+        # summary's parameters record (results_field.results_case_values; a running sweep's value wins anyway)
         session_parameters = None if results_spec is None else built_parameters(results_spec, study)
-        sweep_value = results_sweep_value(study, None if kept in (None, '') else int(kept), session_parameters)
+        sweep_value = results_case_values(study, None if kept in (None, '') else int(kept), session_parameters)
     cells = field_cells(field)
     with app.doc_lock:   # checked and set under the lock: document.replaced (scene_field.clear) runs under it
         if app.document_generation != generation:
@@ -1037,16 +1068,20 @@ def _post_field_style(app, req):
     return {'key': key}
 
 
-def _color_query(req, field, cells, style):
+def _celsius(app):
+    return app.app_settings.plot_style('canvas_plot_style').temperature_unit == 'C'
+
+
+def _color_query(app, req, field, cells, style):
     """canvas_field.ColorScale of the shown field (every one of its cells counts) in its FieldStyle with the client's
     Figure colour limits (low / high / log)."""
     return color_scale(field, cells.values, None, color_range=style.color_range, symmetric=style.symmetric,
                        fixed_low=_float_query(req, 'low', required=False),
                        fixed_high=_float_query(req, 'high', required=False),
-                       color_log=(req.query or {}).get('log') in ('1', 'true'))
+                       color_log=(req.query or {}).get('log') in ('1', 'true'), celsius=_celsius(app))
 
 
-def _field_image_title(app, field, reduction):
+def _field_image_title(app, field, reduction, zero):
     """The scene reply's field title of this field (its mesh's refinement level text included) with the reduction of
     the view image: canvas.js shows the image's own, so title and image are one frame of a live run. Reads mesh names
     only: no spec copy."""
@@ -1057,7 +1092,7 @@ def _field_image_title(app, field, reduction):
     with app.doc_lock:
         spec = app.document.spec
         shown = level_text if field_mesh_name(field, spec) in adapted_meshes else ''
-        return field_title(field, spec, shown, reduction)
+        return field_title(field, spec, shown, reduction, zero)
 
 
 def _view_pixels(req):
@@ -1085,7 +1120,7 @@ def field_image_reply(app, req, key, field, cells, style, color_range=None):
     if color_range is not None:
         style = replace(style, color_range=(float(color_range[0]), float(color_range[1])))
     view_range, pixels = _view_pixels(req)
-    scale = _color_query(req, field, cells, style)
+    scale = _color_query(app, req, field, cells, style)
     window = view_window(cells, view_range, pixels)
     image, reduction = None, getattr(field, 'reduction', None)
     if window is not None:
@@ -1097,9 +1132,12 @@ def field_image_reply(app, req, key, field, cells, style, color_range=None):
             'extent': [float(v) for v in cells.extent],
             'lut': _array_ref(app, colormap_lut(name)), 'colormap': name, 'low': scale.low, 'high': scale.high,
             'log': scale.log, 'auto_low': scale.auto_low, 'auto_high': scale.auto_high,
-            'auto_texts': [f'{value:.4g}' for value in (scale.auto_low, scale.auto_high)],   # placeholders
-            'limits_invalid': scale.limits_invalid, 'ticks': colorbar_ticks(scale.low, scale.high, scale.log),
-            'title': _field_image_title(app, field, reduction), 'axes': list(field.axes),
+            'auto_texts': [f'{value - scale.zero:.4g}' for value in (scale.auto_low, scale.auto_high)],   # placeholders
+            'limits_invalid': scale.limits_invalid, 'unit': shown_unit(field, scale.zero),
+            'temperature': bool(field.info.temperature),
+            'ticks': colorbar_ticks(scale.low, scale.high, scale.log, zero=scale.zero,
+                                    step=app.app_settings.plot_style('canvas_plot_style').colorbar_step),
+            'title': _field_image_title(app, field, reduction, scale.zero), 'axes': list(field.axes),
             'field': f'{field.physics}.{field.component}', 'plane': None if field.plane is None else list(field.plane),
             'profile_default': [list(point) for point in default_profile_line(cells.extent)]}
 

@@ -121,11 +121,13 @@ def sweep_plots(sweep):
             for quantity in quantities]
 
 
-def sweep_xy(sweep, quantity_kind, name, series):
+def sweep_xy(sweep, quantity_kind, name, series, units=None, temperatures=()):
     """(xy or None, value_results) of one sweep_quantities entry: scalars vs the swept parameter (derived, final), table
     bands '<column>_<k>' (series = the column), or one curve per swept value (result key and series, derived series
     name: analytic.sweep_overlay_xy; ValueError for a table the bands cannot be built from). value_results: per-value
-    curves {curve name: (parameter value, that value's result)}, None for scalars and tables."""
+    curves {curve name: (parameter value, that value's result)}, None for scalars and tables. units {derived value:
+    unit} and temperatures (names) of model.derived_units. Curves of an absolute temperature in K are named in the
+    xy's 'temperatures'."""
     parameter, parameter_values = sweep['parameter'], np.asarray(sweep['values'], dtype=np.float64)
     in_order = bool(sweep.get('continued'))
     per_value_results = list(sweep.get('results') or [])[:parameter_values.size]
@@ -139,24 +141,29 @@ def sweep_xy(sweep, quantity_kind, name, series):
                         in_order), None
     if quantity_kind in ('derived', 'final'):
         if quantity_kind == 'derived':
-            scalars, curve_name, unit = sweep['derived'][name], name, ''
+            scalars, curve_name, unit = sweep['derived'][name], name, (units or {}).get(name, '')
+            temperature = name in temperatures
         else:   # last sample of each value's timeseries (NaN where a value has none)
             results = [(per_value or {}).get(name) for per_value in per_value_results]
             scalars = [final_value(result) for result in results]
             curve_name = f'{name} (final value)'
             unit = next((result.get('unit', '') for result in results if isinstance(result, dict)), '')
+            temperature = any(result.get('temperature') for result in results if isinstance(result, dict))
         xy = sweep_derived_xy(parameter, parameter_values, {curve_name: scalars}, in_order)
         values = xy['series'][curve_name]
         finite = np.isfinite(values)
         return curve_xy([(curve_name, xy['x'][finite], values[finite], unit)], parameter, '', curve_name,
-                        in_order), None
+                        in_order, temperatures=(curve_name,) if temperature else ()), None
     if quantity_kind == 'series':   # each value's derived_series xy, its series `name`
         results, series = list(sweep.get('derived_series') or []), name
     else:
         results = [(per_value or {}).get(name) for per_value in per_value_results]
     xy, value_indices = sweep_overlay_xy(parameter, parameter_values, results, series)
     value_results = {curve: (float(parameter_values[index]), results[index]) for curve, index in value_indices.items()}
-    return (None if xy is None else sorted_xy(xy)), value_results
+    if xy is None:
+        return None, value_results
+    hot = tuple(curve for curve, (_value, result) in value_results.items() if result.get('temperature'))
+    return dict(sorted_xy(xy), temperatures=hot), value_results
 
 
 # ---- derived values / curves ----

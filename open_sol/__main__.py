@@ -195,6 +195,9 @@ def _build_parser():
                                   'diagram) or a film_view result (a helium film with its waves, vortices and '
                                   'thickness) or a result of curves or a table (also sweep_derived, '
                                   'parameter_study and the like: curves over the table of values, with CSV)')
+    show_parser.add_argument('--run', metavar='NAME',
+                             help='results directory of a parameter study: --figures (into <out>/figures/<NAME>) and '
+                                  '--html with --what FIELD show this run, by its name or 0-based number')
     show_parser.add_argument('--fields', metavar='LIST',
                              help="with --html of a mode_shapes result: the kept fields the page colours by besides "
                                   "the displacement, comma-separated stress / strain, or 'none' (default every "
@@ -974,6 +977,8 @@ def _show(args):
             or args.samples is not None) and args.html is None:
         print('open_sol: --what, --fields, --samples and --no-geometry apply with --html only', file=sys.stderr)
         return 2
+    if args.run is not None and not (args.figures or args.what is not None):
+        return _usage_error('--run applies with --figures, or with --html and --what')
     if args.times is not None and (not path.is_dir() or args.json):
         return _usage_error('--times applies to a results directory, without --json')
     if path.is_dir():
@@ -1029,17 +1034,30 @@ def _show_results(path, args):
     print(f"{'results' if run_status is None else 'earlier results in'} {path}", file=stream)
     for line in _summary_lines(summary):
         print(f'  {line}', file=stream)
+    shown, folder, run = results, out_dir / 'figures', None
+    if args.run is not None:
+        try:
+            labels = results.parameter_study()['table']['label']
+            run = results.run_index(int(args.run) if args.run.isdecimal() and args.run not in labels else args.run)
+            shown = results.run_results(run)
+        except (IndexError, KeyError, ValueError) as exc:
+            print(f'open_sol: {error_message(exc)}', file=sys.stderr)
+            return 1
+        run_name = re.sub(r'[^\w.+=-]+', '_', labels[run])
+        folder /= run_name
     if args.figures:   # the figures of api.run(figures=True); --series only where the result has it
-        for name, draw in results._figure_jobs(args.series, vectors=args.vectors):
-            _write_figure(name, draw, out_dir / 'figures' / f'{name}.png', stream)
+        for name, draw in shown._figure_jobs(args.series, vectors=args.vectors):
+            _write_figure(name, draw, folder / f'{name}.png', stream)
     status = 0
     if args.html is not None:
         try:
-            html_path = Path(args.html) if args.html else out_dir / results.page_file_name(args.what)
+            html_path = Path(args.html or out_dir / results.page_file_name(args.what))
+            if run is not None and not args.html:
+                html_path = html_path.with_stem(f'{html_path.stem}_{run_name}')
             fields = None if args.fields is None else [name.strip() for name in args.fields.split(',')
                                                         if name.strip() and name.strip() != 'none']
             web_page = results.export_html(html_path, args.what, geometry=not args.no_geometry, fields=fields,
-                                           samples=args.samples)
+                                           samples=args.samples, run=run)
             print(f'  web page {web_page}', file=stream)
         except (OSError, ValueError, KeyError) as exc:
             print(f'open_sol: no web page: {error_message(exc)}', file=sys.stderr)
@@ -1562,10 +1580,11 @@ def _summary_lines(summary):
         lines.append(f"mesh {cells_text(build['nx'], build['ny'], build.get('nz'), build['n_cells'])}, "
                      f"{dt_text}built in {_number(build['build_seconds'])} s")
     references, errors = summary.get('derived_reference') or {}, summary.get('derived_error') or {}
+    units = {name: f' {unit}' for name, unit in (summary.get('derived_units') or {}).items()}
     for name, value in (summary.get('derived') or {}).items():
         comparison = (f' (reference {_number(references[name])}, relative error {_number(errors.get(name))})'
                       if name in references else '')
-        lines.append(f'{name} = {_number(value)}{comparison}')
+        lines.append(f"{name} = {_number(value)}{units.get(name, '')}{comparison}")
     for name, record in (summary.get('curve_error') or {}).items():
         lines.append(f'curve {name}: {_curve_error_text(record)}')
     for name, record in (summary.get('derived_curves') or {}).items():
@@ -1575,7 +1594,7 @@ def _summary_lines(summary):
     if sweep:
         lines.append(f"sweep {sweep['parameter']}: " + ', '.join(_number(value) for value in sweep['values']))
         for name, values in sweep['derived'].items():
-            lines.append(f'  {name}: ' + ', '.join(_number(value) for value in values))
+            lines.append(f'  {name}: ' + ', '.join(_number(value) for value in values) + units.get(name, ''))
             for label, key in (('reference', 'reference'), ('relative error', 'error')):
                 table = sweep.get(key) or {}
                 if name in table:
@@ -1588,7 +1607,7 @@ def _summary_lines(summary):
         lines.append(f"parameter study ({parameter_study['method']}): {parameter_study['message']}")
         for name, record in parameter_study['statistics'].items():
             lines.append(f'  {name}: ' + ', '.join(f'{key} {_number(record[key])}' for key in (
-                'mean', 'std', 'min', 'max') if record.get(key) is not None))
+                'mean', 'std', 'min', 'max') if record.get(key) is not None) + units.get(name, ''))
         lines += [f'  {line}' for line in _chosen_run_lines(parameter_study)]
     for kind, digests in (('field', summary.get('fields')), ('result', summary.get('results'))):
         for key, digest in (digests or {}).items():
@@ -1668,7 +1687,7 @@ def _digest_text(digest):
     if digest.get('normalised'):
         digest = {**digest, 'unit': _unit_text(digest)}
     return ', '.join(f'{key} {_number(value)}' for key, value in digest.items()
-                     if key not in ('kind', 'physics', 'component', 'label', 'normalised')
+                     if key not in ('kind', 'physics', 'component', 'label', 'normalised', 'temperature')
                      and not isinstance(value, (list, dict)))
 
 

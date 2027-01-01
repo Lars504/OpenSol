@@ -139,9 +139,10 @@ input[type="range"].short { width: 70px; }
                                       cover the canvas and take its pointer input */
 body.present .controls, body.present header p, body.present .resetview, body.present .settings, body.present .grip { display: none; }
 body.present .app { padding: 10px; gap: 10px; }
-/* .embedded: shown inside the page of a run (viz.run_page), which has the title and the Theme button */
+/* .embedded: shown inside the page of a run (viz.run_page), which has the title, the Theme button
+   and the unit of temperatures */
 .embedded .app { padding: 0; }
-.embedded header h1, .embedded #theme { display: none; }
+.embedded header h1, .embedded #theme, .embedded #fs_temperature_unit { display: none !important; }
 @media (max-width: 820px) {
   .app, body.present .app { height: auto; grid-template-rows: auto auto auto; }
   .view { aspect-ratio: 4 / 3; }
@@ -257,6 +258,8 @@ Drag to rotate · Right- or Shift-drag to pan · Scroll to zoom · Double-click 
       <select id="cmap" title="Colour map (diverging for signed fields)"></select>
       <select id="scale" title="Colour limits: over every frame, or of the shown frame">
         <option value="all">All frames</option><option value="frame">This frame</option></select>
+      <select id="fs_temperature_unit" title="Unit of the temperature on this page; the data stay in K">
+        <option value="K">K</option><option value="C">°C</option></select>
       <button id="log" aria-pressed="false" title="Logarithmic colour scale (non-negative fields)">Log</button>
       <select id="decades" title="Decades shown on the log scale">
         <option value="2">2 dec</option><option value="3" selected>3 dec</option><option value="4">4 dec</option>
@@ -345,7 +348,8 @@ if (!DATA) { $('empty').hidden = false; $('empty').textContent = 'No field data 
 document.title = DATA.title || 'Field viewer';
 $('title').textContent = DATA.title || 'Field viewer';
 $('subtitle').textContent = DATA.subtitle || '';
-const Q = DATA.quantity;
+const Q = DATA.quantity;                   // unit: as shown (syncTemperatureUnit); DATA_UNIT: of the data
+const DATA_UNIT = Q.unit || '';
 const SIGNED = !!Q.signed;
 const FRAMES = DATA.frames;
 const NF = FRAMES.length;
@@ -364,7 +368,7 @@ const AX = { x: 0, y: 1, z: 2 };
 // like a magnitude, over its own range: symmetric limits would leave half the map unused
 const DIVERGING = SIGNED && (Math.max(DATA.range[0], -DATA.range[1]) < -0.02 * Math.max(Math.abs(DATA.range[0]), Math.abs(DATA.range[1]))
   || (DATA.mirrors || []).some((M) => M.sign < 0));
-const LOG_OK = !DIVERGING && DATA.range[1] > 0 && DATA.range[0] >= 0;
+const LOG_OK = !DIVERGING && !Q.temperature && DATA.range[1] > 0 && DATA.range[0] >= 0;   // (degrees have no logarithm)
 // the kind of quantity picks the opening colour map (each kind remembers the user's own choice) and, for densities
 // spanning decades, the log scale
 const SCALAR_KIND = (() => {
@@ -385,7 +389,7 @@ const LENGTH_SCALE = DATA.length_scale || 1;   // m per length unit of the page
 const FIGURE_STYLE = { font_size: 11, title_size: 26, title: 'top_left', colorbar: 'right', colorbar_length: null,
   horizontal_axis: 'bottom', vertical_axis: 'left', scale_bar: 'on', scale_bar_color: 'auto', legend_color: 'auto',
   background: 'theme', export_scale: 1, contour_labels: 'on', contour_label_every: 'auto', contour_color: 'auto',
-  contour_width: 1.6 };
+  contour_width: 1.6, temperature_unit: 'K' };
 // the rules come from Python (viz.page_common FIGURE_CHOICES / _RANGES / _LIMITS / _LENGTHS), the defaults are the page's
 const FIGURE_CHOICES = DATA.figure_rules.choices;
 const FIGURE_RANGES = DATA.figure_rules.ranges;
@@ -397,8 +401,16 @@ const FILE_KEYS = [...LIMIT_KEYS, ...FIGURE_LENGTHS, ...FIGURE_VALUES];   // val
 function fieldUnitKey(k) { return k.startsWith('color') || FIGURE_VALUES.includes(k); }   // kept only for the same quantity
 const FIGURE_DEFAULTS = Object.assign({}, FIGURE_STYLE, Object.fromEntries(FILE_KEYS.map((k) => [k, null])));
 const LIMITS_STORE = 'limits:' + pagePath();
-function quantityKey() { return Q.label + '|' + (Q.unit || ''); }
+function quantityKey() { return Q.label + '|' + DATA_UNIT; }
 const fig = openingFigure();
+syncTemperatureUnit();
+function syncTemperatureUnit() {
+  // the unit absolute temperatures are shown in (the Plot setting temperature_unit); true when it changed
+  const celsius = !!Q.temperature && fig.temperature_unit === 'C', changed = celsius !== (temperatureShift !== 0);
+  temperatureShift = celsius ? ZERO_CELSIUS : 0;
+  Q.unit = celsius ? '°C' : DATA_UNIT;
+  return changed;
+}
 function scaleBarOffered() { return PLANAR && fig.scale_bar === 'on'; }   // one plane (a 3D view keeps its axes); face-on or tilted
 
 // layer geometry: positions (n, 3) in length units, triangles, optional edges for mesh lines
@@ -576,7 +588,7 @@ function decodeCodes(F, texts) {
     for (let k = 0; k < q.length; k++) {
       const c = q[k];
       if (c === -32768) { a[2 * k] = 0; a[2 * k + 1] = 0; continue; }
-      a[2 * k] = L0 == null ? F.lo + (c + 32767) * step : (c === -32767 ? F.lo : Math.pow(10, L0 + (c + 32767) * LS));
+      a[2 * k] = (L0 == null ? F.lo + (c + 32767) * step : (c === -32767 ? F.lo : Math.pow(10, L0 + (c + 32767) * LS))) - temperatureShift;
       a[2 * k + 1] = 1;
     }
     return a;
@@ -585,7 +597,8 @@ function decodeCodes(F, texts) {
 function limits() {
   // shown colour limits [lo, hi]: the automatic ones unless the Plot settings give a colour minimum / maximum (a
   // signed field with one of them stays symmetric; a log scale needs a positive minimum, else the decades below hi)
-  const auto = autoLimits(), lo = fig.color_min, hi = fig.color_max;
+  const auto = autoLimits();
+  const [lo, hi] = [fig.color_min, fig.color_max].map((v) => v === null ? null : v - temperatureShift);
   if (lo === null && hi === null) return auto;
   let out;
   if (DIVERGING && (lo === null || hi === null)) { const m = Math.abs(lo === null ? hi : lo); out = [-m, m]; }
@@ -595,7 +608,7 @@ function limits() {
 }
 function autoLimits() {
   // colour limits [lo, hi] of the data and the Range slider (log: hi and the decades below it)
-  let [lo, hi] = state.scale === 'frame' ? shownFrameRange() : DATA.range;
+  let [lo, hi] = state.scale === 'frame' ? shownFrameRange() : DATA.range.map((v) => v - temperatureShift);
   if (DIVERGING) { const m = Math.max(Math.abs(lo), Math.abs(hi)) * state.range || 1; return [-m, m]; }
   if (state.log && LOG_OK) { const top = Math.max(hi * state.range, 1e-300); return [top * Math.pow(10, -state.decades), top]; }
   hi = lo + (hi - lo) * state.range;
@@ -810,7 +823,7 @@ function fitDistance() { const fov = 30 * Math.PI / 180, tan = Math.tan(fov / 2)
   const r = 0.5 * Math.hypot(span[0], span[1], span[2]) || 1;
   const h = r / tan, w = r / (tan * Math.min(aspect, 1.0));
   cam.dist = Math.max(h, w) * (PLANAR ? 0.92 : 0.86);
-  if (!PLANAR) fitBoxCorners(); }
+  if (!PLANAR) fitBoxCorners(); else if (state.revolve) fitBoxCorners(span, cam.target.slice()); }
 
 // ---------- drawing ----------
 let themeColors = null;
@@ -2302,7 +2315,7 @@ function drawVolume(view, proj, lo, hi, logScale) {
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, volMapTex); gl.uniform1i(volUni.uAxisMap, 1);
   const d = eyeDir(); gl.uniform3fv(volUni.uEye, cam.target.map((t, i) => t + cam.dist * d[i]));
   const F = FRAMES[state.frame];
-  gl.uniform1f(volUni.uOffset, F.volume_offset); gl.uniform1f(volUni.uScale, F.volume_scale);
+  gl.uniform1f(volUni.uOffset, F.volume_offset - temperatureShift); gl.uniform1f(volUni.uScale, F.volume_scale);
   gl.uniform1f(volUni.uLo, lo); gl.uniform1f(volUni.uHi, hi);
   gl.uniform1i(volUni.uLog, logScale ? 1 : 0); gl.uniform1i(volUni.uSigned, SIGNED ? 1 : 0);
   gl.uniform1f(volUni.uDensity, renderScale > 1 || recorder || video || volumePinned ? VOL_DENSITY[1] : volumeDensity);
@@ -2355,7 +2368,7 @@ function volumeStartLevels() {
     const every = Math.max(1, Math.floor(count * frames.length / 200000));
     for (let k = 0; k < count; k += every) {
       if (VOL.masked && HALF[bits[stepIn * k + 1]] < 0.5) continue;
-      const v = F.volume_offset + F.volume_scale * HALF[bits[stepIn * k]];
+      const v = F.volume_offset - temperatureShift + F.volume_scale * HALF[bits[stepIn * k]];
       if (isFinite(v)) picked.push(SIGNED ? Math.abs(v) : v);
     }
   }
@@ -2524,7 +2537,10 @@ function updateReadout() {
   if (flowShown()) parts.push((flowState.style === 'arrows' ? 'arrows: ' : 'streaks: ') + FLOW.label.toLowerCase());
   waveReadout(parts);
   if (MOTION && motionGain() > 0) parts.push(motionText());
+  if (state.contours && nearlyUniform() && !contourStepGiven()) parts.push('nearly uniform: no contour lines');
+  const before = headingHeight();
   heading.meta = parts.join('  ·  ');
+  if (headingHeight() !== before && !cam.moved && !tween) fitDistance();   // more or fewer lines
   $('framev').textContent = NF > 1 ? (state.frame + 1) + ' / ' + NF : '';
   const [lo, hi] = autoLimits();
   $('fs_color_min').placeholder = String(Number(lo.toPrecision(3)));   // grey: the automatic value
@@ -2557,13 +2573,24 @@ function applySettings(boundsChanged) {
   if (boundsChanged || !cam.moved) fitDistance();
   updateReadout(); syncControls(); syncSettings();
 }
+function showTemperatureUnit(unit) {
+  // K or C, from the select or the page of a run: values, colour scale and contour lines again in that unit
+  fig.temperature_unit = unit;
+  if (syncTemperatureUnit()) { frameCache.clear(); contourCache = null; uploadFrame(); syncUnitHeads(); }
+  applySettings(false);
+}
 bindSettings((k) => {
   if (k === 'scale_bar') state.axes = !scaleBarOffered();   // the bar stands in for the axes (the Axes button brings them back)
   if (k === 'colorbar') homePart(MOVABLE.colorbar);         // a new place: the drag offset belonged to the old one
-  applySettings(/^[xyz]_/.test(k));
+  if (k === 'temperature_unit') showTemperatureUnit(fig.temperature_unit);
+  else applySettings(/^[xyz]_/.test(k));
 });
-$('fs_colorhead').textContent = 'Colour limits' + (Q.unit ? ' (' + Q.unit + ')' : '');
-$('fs_contourhead').textContent = 'Contour lines' + (Q.unit ? ' (' + Q.unit + ')' : '');
+function syncUnitHeads() {
+  $('fs_colorhead').textContent = 'Colour limits' + (Q.unit ? ' (' + Q.unit + ')' : '');
+  $('fs_contourhead').textContent = 'Contour lines' + (DATA_UNIT ? ' (' + DATA_UNIT + ')' : '');   // a step is a difference
+}
+syncUnitHeads();
+$('fs_temperature_unit').style.display = Q.temperature ? '' : 'none';
 $('fs_axishead').textContent = 'Axis limits (' + lengthUnit + ')';
 $('fs_scalehead').textContent = 'Scale bar (' + lengthUnit + ')';
 // what needs one plane seen face-on (axis label sides, the scale bar) is offered for planar views only; the material
@@ -2615,6 +2642,7 @@ $('fs_reset').onclick = () => {
   state.axes = !scaleBarOffered();
   Object.values(MOVABLE).forEach(homePart);   // the dragged colour bar, material legend and scale bar too
   setPlotScale(1);                             // and the plot size of the corner grip
+  showTemperatureUnit(fig.temperature_unit);
   applySettings(true);
 };
 $('fs_copy').onclick = copySettings;
@@ -3069,11 +3097,11 @@ function waveTick(dt) {
 function shownFrameRange() {
   // [lo, hi] of the shown frame; while a time frame blends into the next, blended too (the colour scale glides
   // instead of jumping once per snapshot)
-  const F = FRAMES[state.frame];
-  if (!(SMOOTH_OK && wave.mixB > 0)) return [F.lo, F.hi];
+  const F = FRAMES[state.frame], range = (lo, hi) => [lo - temperatureShift, hi - temperatureShift];
+  if (!(SMOOTH_OK && wave.mixB > 0)) return range(F.lo, F.hi);
   const G = FRAMES[(state.frame + 1) % NF], b = wave.mixB;
-  if (F.empty || G.empty) return [F.lo, F.hi];
-  return [F.lo + (G.lo - F.lo) * b, F.hi + (G.hi - F.hi) * b];
+  if (F.empty || G.empty) return range(F.lo, F.hi);
+  return range(F.lo + (G.lo - F.lo) * b, F.hi + (G.hi - F.hi) * b);
 }
 function waveReadout(parts) {
   // heading: the phase a still phasor page shows (a moving page names the animation once)
@@ -3140,6 +3168,12 @@ function niceStep(lo, hi, count) {
   const raw = (hi - lo) / Math.max(count, 1), p = Math.pow(10, Math.floor(Math.log10(raw)));
   return [1, 2, 5, 10].map((m) => m * p).find((s) => s >= raw * (1 - 1e-9));
 }
+function nearlyUniform() {
+  // values that vary by less than NEARLY_UNIFORM of the largest one (viz.common: rounding, or next to nothing): no
+  // automatic contour lines, which would be ragged; a contour step of the Plot settings draws them all the same
+  const [lo, hi] = state.scale === 'frame' ? shownFrameRange() : autoLimits();
+  return hi - lo <= DATA.nearly_uniform * Math.max(Math.abs(lo + temperatureShift), Math.abs(hi + temperatureShift));
+}
 function contourStepGiven() { return fig.contour_step !== null && !(state.log && LOG_OK); }   // the Plot settings step applies
 function labelMultiple(step, target) {
   // contour lines per labelled one for a given step: the multiple of step that is a round number (1, 2, 2.5, 5 x 10^n)
@@ -3176,7 +3210,7 @@ function contourLevels(lo, hi, logScale) {
   return { c0: Math.floor(a / (step * major)) * step * major, step, major };
 }
 function setContourUniforms(lo, hi, logScale, view, proj) {
-  const C = state.contours ? contourLevels(lo, hi, logScale) : null;
+  const C = state.contours && (contourStepGiven() || !nearlyUniform()) ? contourLevels(lo, hi, logScale) : null;
   gl.uniform1i(uni.uContour, C ? 1 : 0);
   placeContourLabels(C, lo, hi, logScale, view, proj);
   gl.uniform1i(uni.uLabCount, contourLabels.length);
@@ -3447,7 +3481,7 @@ function syncScalars() {
   $('contours').setAttribute('aria-pressed', String(state.contours));
   $('contourn').value = state.contourDensity; $('contourn').disabled = !state.contours || contourStepGiven();
 }
-$('contours').onclick = () => { state.contours = !state.contours; store(CONTOUR_STORE, state.contours ? 'on' : 'off'); syncScalars(); };
+$('contours').onclick = () => { state.contours = !state.contours; store(CONTOUR_STORE, state.contours ? 'on' : 'off'); updateReadout(); syncScalars(); };
 $('contourn').onchange = (e) => { state.contourDensity = e.target.value; store('contour_density', state.contourDensity); };
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
@@ -3497,8 +3531,10 @@ const mq = window.matchMedia('(prefers-color-scheme: dark)');
 if (mq.addEventListener) mq.addEventListener('change', () => readTheme());
 // shown inside the web GUI's Results Viewer tab: the app's theme ({open_sol_theme}) from the parent page, not stored
 window.addEventListener('message', (event) => {
-  const theme = event.data && event.data.open_sol_theme;
-  if (event.source !== window.parent || event.origin !== window.origin || (theme !== 'light' && theme !== 'dark')) return;
+  if (event.source !== window.parent || event.origin !== window.origin) return;
+  const theme = event.data && event.data.open_sol_theme, unit = event.data && event.data.open_sol_temperature;
+  if (Q.temperature && (unit === 'K' || unit === 'C') && unit !== fig.temperature_unit) showTemperatureUnit(unit);
+  if (theme !== 'light' && theme !== 'dark') return;
   document.documentElement.dataset.theme = theme;
   readTheme();
 });

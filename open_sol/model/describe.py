@@ -489,6 +489,11 @@ _SPEC_FIELD_HELP = {
     'ParameterStudySpec.reuse_build': 'true: build once and run every set on that build, as SweepSpec.reuse_build '
                                       'and with its rules for every varied parameter. false (default): one build per '
                                       'set (sets with the same geometry keep the element mesh).',
+    'ParameterStudySpec.keep_fields': 'true (default): every run keeps its stored snapshots, so that the run page, the '
+                                      'GUI and Results.run_results(name) show each design with its own geometry and '
+                                      'mesh. Of more than 40 runs only 40 evenly chosen ones do, the first and last '
+                                      'included (the log names it; parameter_study kept_fields lists them); past 1 GB '
+                                      "in total only each run's final snapshot (a warning). false: the last run only.",
     'VariedParameterSpec.name': 'Model parameter name (ParameterSpec.name).',
     'VariedParameterSpec.distribution': "'normal' (spread = standard deviation), 'uniform' (nominal +- spread), "
                                         "'truncated_normal' (normal cut at lower / upper) or 'lognormal' (always "
@@ -797,6 +802,10 @@ _SPEC_FIELD_HELP = {
     'DerivedValueSpec.tolerance': 'Optional number >= 0 or null: largest accepted derived_error (relative, absolute '
                                   'for a zero reference; a sweep: at every value). Used only by selftest --examples, '
                                   'which fails the example above it; null = reported, never failed.',
+    'DerivedValueSpec.unit': "Unit of the value, a short text such as 'W/m', shown beside it in tables, curves and the "
+                             "summary; nothing is converted. '' (default) = the unit of the field, result or derived "
+                             'curve when expression and operation leave its values as they are (T, mean), else '
+                             'unknown. Curves of one unit share a plot, a value of unknown unit gets its own.',
     'AnalyticCurveSpec.name': 'Identifier, unique among analytic curves.',
     'AnalyticCurveSpec.target': "Simulated curve to draw over: 'physics.feature' of an enabled feature with a "
                                 f"{', '.join(CURVE_RESULT_KINDS)} result, 'sweep' (the Sweep tab: versus the swept "
@@ -1229,7 +1238,8 @@ _RESULTS_NOTES = (
         'checkbox input (at most 64 runs, in DIR/runs/run_<k>) and writes one self-contained page with a control per '
         'input, laid out by AppSpec.layout when given (default DIR/<model stem>_app.html; api.app_page); '
         '--list prints the inputs and outputs only. Exit 1 when a run did not complete or an output failed.',
-        'show PATH [--out DIR] [--figures] [--series NAME] [--vectors streamlines|arrows] [--html [FILE]] [--what NAME] [--fields LIST] '
+        'show PATH [--out DIR] [--figures] [--series NAME] [--vectors streamlines|arrows] [--run NAME] [--html [FILE]] '
+        '[--what NAME] [--fields LIST] '
         '[--samples N] [--no-geometry] [--times csv|json] '
         '[--set NAME=EXPR ...] '
         '[--backend '
@@ -1249,7 +1259,8 @@ _RESULTS_NOTES = (
         'shown or hidden on the page, unless --no-geometry; a mode page takes the kept stress / strain, --fields '
         'stress,strain | stress | strain | none choosing them; --samples N (3D field on tetrahedra) refuses unless the '
         'saved cuts have N points along the longest window side: a saved run is never interpolated, study cut_samples '
-        'stores finer ones); --times (results directory) prints the '
+        'stores finer ones); --run NAME (a parameter study): --figures, into <out>/figures/<NAME>/, and --html --what '
+        'FIELD show that run, by its name or number; --times (results directory) prints the '
         'measured times of the run and writes run_times.csv / run_times.json into <out>; exit 1 when there is nothing '
         'to show.',
         'circuit CIRCUIT.json [--analysis spectrum|link] [--out DIR] [--json]: run a photonic circuit file '
@@ -1494,7 +1505,8 @@ _RESULTS_NOTES = (
         'share of this build. failed_build_memory: null, or of the last failed build {breakdown [[build stage, '
         'bytes]], total_bytes, peak_bytes, budget, failed_owner (the stage that raised), estimate}.',
         'derived {name: value} at the end of the run (along it: derived_series, below; the largest or smallest over '
-        'every step: derived_extremes); derived_reference {name: reference} and derived_error '
+        'every step: derived_extremes); derived_units {name: unit} of those whose unit is known '
+        '(DerivedValueSpec.unit); derived_reference {name: reference} and derived_error '
         '{name: relative error} of the derived values with a reference; sweep null or {parameter, values, derived '
         '{name: [value per sweep value]}, '
         'reference {name: [reference per sweep value]} and error {name: [relative error per sweep value]} (derived '
@@ -1587,7 +1599,7 @@ _RESULTS_NOTES = (
         '{label, kind (nominal | sample | corner | grid | list), status (completed | not_converged | failed), message, '
         'memory_shortage [null or as in summary.json], '
         'parameters {name: [value per run]}, derived, reference, error {name: [value per run]}, within_limits}, '
-        'message}. Failed and not converged runs are in no statistic; fraction counts them as outside the limits, '
+        'kept_fields [runs whose stored snapshots are kept: Results.run_results], message}. Failed and not converged runs are in no statistic; fraction counts them as outside the limits, '
         'computed leaves them out; the nominal run is in the table only.',
         'parity_sectors null or (study setting parity_sectors) {faces [mirror faces], labels [sector label per run, '
         "the model's own signs last], status [per sector], combined (derived holds the quadratic-total combination), "
@@ -1914,7 +1926,8 @@ _RESULTS_NOTES = (
         '|E_y|^2) at every wavelength.',
         'sweep/<index>/<physics>.<feature>/<key> (and .../<key>/<name>) per sweep value, sector/<index>/... alike '
         'per parity sector; sweep_snapshot/<value index>/<snapshot index>/... as snapshot/<index>/... per kept '
-        'snapshot of a keep_fields sweep (metadata sweep_snapshots [[snapshot entry] per value]); '
+        'snapshot of a keep_fields sweep or parameter study (metadata sweep_snapshots [[snapshot entry] per value or '
+        'run]); '
         'snapshot/<index>/<physics>.<component>/values per snapshot (snapshots are saved only here), plus '
         '.../x_centers and .../y_centers (float64 cell centres, m) when the values sit on the native window cells '
         '(native polar / spherical cells also .../mapped_x and .../mapped_y, the float64 drawing-plane centres); '
@@ -2263,6 +2276,7 @@ _RESULTS_NOTES = (
         'sweep_gaps(key) [dict per gap]',
         '  - sweep_richardson(name) fit dict | sweep_field(index, name) FieldData | sweep_value_results(index) '
         'Results',
+        '  - of a parameter study: run_results(run) Results | run_field(run, name) FieldData of a run by name or number',
         '  - sector_result(key) [dict per parity sector] | convergence(), parameter_study() report dicts | '
         'surrogate() Surrogate',
         '  - Files: figure(what, path) | scene_figure(path) | sweep_figure(quantity, path) | export_html(path) | '
@@ -2331,11 +2345,17 @@ _RESULTS_NOTES = (
         'Results.sweep_value_results(index) -> CPU-only Results of one value of a keep_fields sweep: its stored '
         'fields and snapshots, the model at that value. It has no feature results: the tables and curves of every '
         "sweep value come from sweep_result('physics.feature')[index] of the whole run, with or without keep_fields.",
+        'Results.run_results(run) -> CPU-only Results of one run of a parameter study with keep_fields, run = its name '
+        "(the corner's name, 'nominal', 'sample 3', 'set 2', 'point 4') or 0-based number: its stored fields and "
+        'snapshots, the model at its parameter values (figure, field, export_html). run_field(run, name, snapshot=-1, '
+        'physics=None, plane=None, native=False) -> FieldData, as sweep_field; run_index(run) -> its number. An unknown '
+        'name or a run that kept no fields: ValueError naming those there are. Feature results are kept of the last run.',
         "Results.export_html(path, what=None, physics=None, title=None, geometry=True, planes=None, figure=None, "
-        'fields=None, max_bytes=None, sweep_index=None, samples=None) -> the written .html path: a self-contained web '
+        'fields=None, max_bytes=None, sweep_index=None, samples=None, run=None) -> the written .html path: a self-contained web '
         'page (no network, WebGL2; PNG and video export), live, closed or loaded alike; other result kinds raise '
         "ValueError. sweep_index: a stored field of a keep_fields sweep shows that value's kept snapshots and geometry "
-        "instead of the last value's; a curve or table result only that value's.",
+        "instead of the last value's; a curve or table result only that value's. run: a stored field of that run of a parameter study, by name "
+        'or number.',
         "  - what = a field ('physics.component' or a unique component; physics narrows it): every stored snapshot holding "
         "it is a frame (time snapshots play, labelled ones get a slider; a '<base>_re' / '_im' pair is animated "
         'over one period, Re / Im[A exp(j wt)]), else the current / saved state. 2D: a map (2D Cartesian flow / '
@@ -2367,15 +2387,15 @@ _RESULTS_NOTES = (
         "vortex_splitting feature, the field vortex_signal), under the paths of the vortices; 'wave' picks the pair.",
         '  - what = None: the page of the whole run, <model stem>_page.html of run --html and show --html: title and '
         'description, errors and warnings; the film_view results, else the mode_shapes results, else the first stored '
-        'field, of a sweep with a choice of the values whose fields were kept (keep_fields), each named parameter = '
-        'value; of a parameter study its last run, named (no other keeps fields); corners, and a grid or list of '
+        'field, of a sweep or parameter study with a choice of the values or runs whose fields were kept (keep_fields), '
+        'each named parameter = value or by the name of the run, with its own geometry; corners, and a grid or list of '
         'several parameters, as named points against their limits; every curve and table of the run, derived values '
         'over the sweep or the one studied parameter first; the derived values, a row per case, with reference, '
         'relative error, limits met or missed, and the unit where the program knows it (an app output that states one, '
-        'or the unchanged value of a field, result or derived curve). geometry, planes, figure, fields and samples go '
+        'DerivedValueSpec.unit, or the unchanged value of a field, result or derived curve). geometry, planes, figure, fields and samples go '
         'to its picture, max_bytes (default 50 MB) limits the pictures of all cases together: above it each case is '
         'thinned, then fewer cases are shown, evenly chosen; the page and a warning say so. What cannot be drawn is '
-        'named on the page instead. physics / sweep_index without what: ValueError.',
+        'named on the page instead. physics / sweep_index / run without what: ValueError.',
         '  - what = a mode_shapes result: the complex mode shapes animated on the solid surface (beam, frame, plate, '
         'shell: on the drawn members / slabs) beside the mode frequencies or the band diagram (a sweep: every '
         'successful value, abscissa k a / 2 pi of the Bloch wavenumber, '
@@ -2415,7 +2435,10 @@ _RESULTS_NOTES = (
         "'#rrggbb', 'alpha': 0 .. 1}} (each key optional; colour of its outlines, edges, see-through surfaces and "
         'legend swatch; alpha the opacity of its surfaces (Glass faces, 3D bodies of revolution; default see-through), 1 draws '
         'them solid, 0 hides the material; '
-        'ValueError for a name not drawn on the page).',
+        'ValueError for a name not drawn on the page), temperature_unit \'K\' | \'C\' (field pages, pages of curves and '
+        'the page of the run; default \'K\', then the one the browser remembers: absolute temperatures shown in degrees C, '
+        'display only; color_min / color_max and contour_step stay in K here, and so do data, CSV and differences '
+        'such as a rise).',
         'Stored states (live, closed and loaded alike): snapshots() -> [(time, label, [physics.component keys])] '
         '(frequency_domain: one per wavelength, field() holds only the last); snapshot_field(index, name, '
         'physics=None, plane=None, native=False) -> FieldData of one snapshot, float32 on the native window '
@@ -2493,7 +2516,7 @@ _RESULTS_NOTES = (
         'save_arrays=True) -> directory: writes the run directory run(out_dir=) would of a live session its caller '
         'built and ran (the GUI worker); the session stays open; log_entries = [(clock text, level, message)].',
         'export_session_html(path, what, spec, session, build_summary, study_summary, log_entries, model_file=None, '
-        'physics=None, geometry=True, planes=None, figure=None, fields=None, max_bytes=None, sweep_index=None) -> '
+        'physics=None, geometry=True, planes=None, figure=None, fields=None, max_bytes=None, sweep_index=None, run=None) -> '
         'the written path: '
         'Results.export_html of such a '
         'live session '

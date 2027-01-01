@@ -8,13 +8,15 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..viz.common import color_limits, time_unit
+from ..viz.common import CELSIUS, ZERO_CELSIUS, color_limits, time_unit
 from ..viz.visualization import DARK_CMAPS
 from ..model.field_data import DISPLAY_REDUCTIONS, display_data
 from ..viz.display_reduce import plans_reduction, reduce_to_pixels
 from .canvas_scene import DISPLAY_PIXELS_MAX, display_reduction
 from .form_text import display_label
 from .mesh_texts import field_mesh_name, several_meshes
+from .plot_style_form import MAX_FIXED_TICKS
+from .results_plots import tick_places
 
 VIEW_MARGIN = 0.125            # view images: the visible range padded by this fraction of the view per side
 COLORBAR_TICKS = 6             # about this many colour bar ticks
@@ -32,17 +34,30 @@ def finest_cell(centers, lo, hi):
 @dataclass
 class ColorScale:
     """Colour levels of a shown field: low / high on the colour scale (log10 values with log_floor set), the field's
-    own limits (auto_low / auto_high: the Figure box shows them) and whether the user's limits were refused."""
+    own limits (auto_low / auto_high: the Figure box shows them), whether the user's limits were refused, and the field
+    value its labels count from (shown_zero; everything else here is in the field's own unit)."""
     low: float
     high: float
     log_floor: float | None
     auto_low: float
     auto_high: float
     limits_invalid: bool = False
+    zero: float = 0.0
 
     @property
     def log(self):
         return self.log_floor is not None
+
+
+def shown_zero(field_data, celsius):
+    """Field value that reads 0 on screen: 273.15 K for an absolute temperature shown in degrees C, else 0."""
+    return ZERO_CELSIUS if celsius and field_data.info.temperature else 0.0
+
+
+def shown_unit(field_data, zero=0.0):
+    """Unit of the values shown from `zero` (shown_zero); '' without one."""
+    unit = CELSIUS if zero else field_data.info.shown_unit
+    return '' if unit == '1' else unit
 
 
 def is_symmetric(field_data, symmetric=None):
@@ -51,18 +66,20 @@ def is_symmetric(field_data, symmetric=None):
 
 
 def color_scale(field_data, values, native, color_range=None, symmetric=None, fixed_low=None, fixed_high=None,
-                color_log=False):
+                color_log=False, celsius=False):
     """ColorScale of a field shown as `values` (display_grid; native: its NativeCells, every native cell counts):
     limits of color_range (a replay's [min, max] over every frame) instead of the field's own when given, symmetric
     about 0 per is_symmetric; fixed_low / fixed_high (the user's colour limits) replace either end while low < high
     (else limits_invalid); color_log: log scale when high > 0, starting at the smallest positive value, at least a
-    decade below the highest."""
+    decade below the highest. celsius: an absolute temperature is labelled, and fixed_low / fixed_high are given, in
+    degrees C (a log scale stays in K)."""
     limit_values = native.values if native is not None else values
     low, high = color_limits(limit_values if color_range is None else color_range,
                              is_symmetric(field_data, symmetric))
     auto_low, auto_high = low, high
-    chosen_low = low if fixed_low is None else float(fixed_low)
-    chosen_high = high if fixed_high is None else float(fixed_high)
+    zero = shown_zero(field_data, celsius and not color_log)
+    chosen_low = low if fixed_low is None else float(fixed_low) + zero
+    chosen_high = high if fixed_high is None else float(fixed_high) + zero
     invalid = False
     if chosen_low < chosen_high:
         low, high = chosen_low, chosen_high
@@ -77,7 +94,7 @@ def color_scale(field_data, values, native, color_range=None, symmetric=None, fi
             low = min(low, high * 0.1)
         log_floor = low
         low, high = math.log10(low), math.log10(high)
-    return ColorScale(low, high, log_floor, auto_low, auto_high, invalid)
+    return ColorScale(low, high, log_floor, auto_low, auto_high, invalid, zero)
 
 
 def color_values(values, log_floor):
@@ -234,13 +251,14 @@ def _count_text(count):
 _DISPLAY_GRID = object()   # field_title's default reduction: the one of canvas_scene.display_grid's image
 
 
-def field_title(field_data, spec, level_text='', reduction=_DISPLAY_GRID):
+def field_title(field_data, spec, level_text='', reduction=_DISPLAY_GRID, zero=0.0):
     """'physics: label (unit)  |  time  |  mesh  |  level  |  reduction' title of a shown field (plain text); spec:
     the document's (names the mesh when it has several); level_text: the results' mesh refinement level ('' without);
     reduction: the DisplayReduction of the shown image (a canvas view image's: view_image; default: the display grid's,
-    canvas_scene.display_reduction), its reduction_text shown when a pixel shows several cells."""
+    canvas_scene.display_reduction), its reduction_text shown when a pixel shows several cells; zero: shown_zero."""
     info = field_data.info
-    unit = f' ({info.shown_unit})' if info.shown_unit not in ('', '1') else ''
+    unit = shown_unit(field_data, zero)
+    unit = f' ({unit})' if unit else ''
     moment = field_moment(field_data)
     moment = f'  |  {moment}' if moment else ''
     mesh_name = field_mesh_name(field_data, spec) if several_meshes(spec) else ''
@@ -253,9 +271,10 @@ def field_title(field_data, spec, level_text='', reduction=_DISPLAY_GRID):
     return f'{field_data.physics}: {info.label}{unit}{moment}{mesh_text}{level}{reduced}'
 
 
-def field_readout(field_data, values, extent, native, x, y):
+def field_readout(field_data, values, extent, native, x, y, zero=0.0):
     """'label = value unit' of the field under (x, y) [m] (native cells: the containing cell), '' outside; a shown
-    display image (model.field_data.display_data: peak / mean pixels, no cell values) adds its reduction_text."""
+    display image (model.field_data.display_data: peak / mean pixels, no cell values) adds its reduction_text; zero:
+    shown_zero."""
     x0, x1, y0, y1 = extent
     if not (x0 <= x <= x1 and y0 <= y <= y1):
         return ''
@@ -266,10 +285,11 @@ def field_readout(field_data, values, extent, native, x, y):
         n_x, n_y = values.shape
         value = values[min(int((x - x0) / (x1 - x0) * n_x), n_x - 1), min(int((y - y0) / (y1 - y0) * n_y), n_y - 1)]
     info = field_data.info
-    unit = f' {info.shown_unit}' if info.shown_unit not in ('', '1') else ''
+    unit = shown_unit(field_data, zero)
+    unit = f' {unit}' if unit else ''
     reduction = display_data(field_data).reduction
     reduced = f'  ({reduction_text(reduction)})' if reduction is not None and reduction.mode in DISPLAY_REDUCTIONS else ''
-    return f'{info.label} = {float(value):.4g}{unit}{reduced}'
+    return f'{info.label} = {float(value) - zero:.4g}{unit}{reduced}'
 
 
 # ---- colour bar ticks ----
@@ -285,7 +305,7 @@ def uniform_tick_strings(values, scale, spacing):
     else:
         exponent = math.floor(math.log10(largest))
     unit = 10.0 ** exponent
-    places = max(0, math.ceil(-math.log10(step / unit) - 1e-9))
+    places = tick_places(step / unit)
     suffix = f'e{exponent}' if exponent else ''
     # a float-noise zero tick reads '0', not '-0.0e-5'
     return ['0' if abs(value) < 1e-6 * step else f'{value / unit:.{places}f}{suffix}' for value in scaled]
@@ -312,15 +332,18 @@ def _nice_step(span, count):
     return next(factor for factor in (1.0, 2.0, 5.0, 10.0) if factor * power >= raw) * power
 
 
-def colorbar_ticks(low, high, log=False, count=COLORBAR_TICKS):
+def colorbar_ticks(low, high, log=False, count=COLORBAR_TICKS, step=0.0, zero=0.0):
     """[(position on the colour scale, text)] of about `count` round ticks over [low, high] (log: log10 values, ticks
-    at whole decades when there are enough of them), texts by uniform_tick_strings / log_tick_strings."""
+    at whole decades when there are enough of them), texts by uniform_tick_strings / log_tick_strings. Linear: at
+    multiples of step when given (automatic above MAX_FIXED_TICKS of them), labelled from zero (shown_zero)."""
     if not (math.isfinite(low) and math.isfinite(high)) or high <= low:
         return []
-    step = _nice_step(high - low, count)
     if log:
-        step = max(1.0, round(step)) if high - low >= 2.0 else step
-    first = math.ceil(low / step - 1e-9)
-    positions = [index * step for index in range(first, math.floor(high / step + 1e-9) + 1)]
+        step = _nice_step(high - low, count)
+        step, zero = max(1.0, round(step)) if high - low >= 2.0 else step, 0.0
+    elif not (step > 0.0 and high - low <= MAX_FIXED_TICKS * step):
+        step = _nice_step(high - low, count)
+    first = math.ceil((low - zero) / step - 1e-9)
+    positions = [index * step for index in range(first, math.floor((high - zero) / step + 1e-9) + 1)]
     texts = log_tick_strings(positions, 1.0) if log else uniform_tick_strings(positions, 1.0, step)
-    return list(zip(positions, texts))
+    return [(position + zero, text) for position, text in zip(positions, texts)]

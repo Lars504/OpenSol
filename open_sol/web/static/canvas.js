@@ -392,6 +392,8 @@
         : kept;
       const newKey = !field || field.key !== data.key;
       field = { key: data.key, data, lut, look, images };
+      limitZero = shownZero();
+      refreshViewForms();
       // the drawn levels as placeholders, a red outline on both limits while low >= high (they are ignored)
       [ui.low.placeholder, ui.high.placeholder] = data.auto_texts;
       for (const input of [ui.low, ui.high]) input.style.borderColor = data.limits_invalid ? 'var(--error)' : '';
@@ -510,6 +512,7 @@
     // the view settles (VIEW_DELAY_MS)
     clearTimeout(imageTimer);
     if (!view) return;
+    refreshViewForms();
     imageTimer = setTimeout(() => {
       if (scene && scene.valid) {
         loadMaterialView();
@@ -803,14 +806,30 @@
     // the frame tight to the box (placePlot), the box over the whole frame (unequal scales where the frame could not
     // follow the box); 1D models: a line of zero height gets the u scale
     if (!box) return;
-    const [u0, u1, v0, v1] = box;
-    const width = Math.max(u1 - u0, 1e-30), height = v1 - v0;
-    const flat = !(height > 1e-9 * width);
-    boxAspect = scene && scene.stretched || flat ? null : height / width;
+    const flat = flatBox(box), [axisU, axisV] = scene && scene.axes || [];
+    const [u0, u1] = limitedRange(axisU, box[0], box[1]), [v0, v1] = limitedRange(axisV, box[2], box[3]);
+    boxAspect = scene && scene.stretched || flat ? null : (v1 - v0) / (u1 - u0);
     placePlot();
     const rect = plotRect();
-    const s = rect.w / (width * (1 + 2 * FIT_PAD));
-    view = { cx: 0.5 * (u0 + u1), cy: 0.5 * (v0 + v1), s, t: flat ? s : rect.h / (height * (1 + 2 * FIT_PAD)) };
+    const s = rect.w / (u1 - u0);
+    view = { cx: 0.5 * (u0 + u1), cy: 0.5 * (v0 + v1), s, t: flat ? s : rect.h / (v1 - v0) };
+  }
+
+  function flatBox([u0, u1, v0, v1]) { return !(v1 - v0 > 1e-9 * Math.max(u1 - u0, 1e-30)); }
+
+  function axisEntry(axis) { return (figure && figure.style.axis_view[axis]) || [null, null, null]; }
+
+  function limitsMiss(axis, low, high) {
+    // the typed limits of this axis show no part of low..high: typed for another model, not used
+    const [first, last] = axisEntry(axis), bottom = first === null ? low : first, top = last === null ? high : last;
+    return (first !== null || last !== null) && !(bottom < top && bottom < high && top > low);
+  }
+
+  function limitedRange(axis, low, high) {
+    // the shown range [m] of an axis: its typed limits (Figure box), a free side FIT_PAD beyond the box
+    const pad = FIT_PAD * Math.max(high - low, 1e-30);
+    const [first, last] = limitsMiss(axis, low, high) ? [null, null] : axisEntry(axis);
+    return [first === null ? low - pad : first, last === null ? high + pad : last];
   }
 
   function placePlot() {
@@ -1440,10 +1459,18 @@
     try {
       const data = await OS.api('/api/scene/figure_style');
       if (!ctx) return;
+      const before = figure && figure.style;
       figure = { style: data.style, scale_bar: data.scale_bar, margins: null };
       figure.margins = frameMargins(data.style);
       ui.axes.checked = !data.style.scale_bar;
-      placePlot();
+      const changed = (name) => JSON.stringify(before ? before[name] : null) !== JSON.stringify(data.style[name]);
+      if (changed('axis_view') && scene && scene.fit) { fitBox(scene.fit.box); scheduleImage(); } else placePlot();
+      if (changed('temperature_unit') || changed('colorbar_step')) {   // the server writes the labels
+        convertColorLimits();
+        frameCacheView = '';
+        if (field) loadField();
+      }
+      refreshViewForms();
       draw();
     } catch (error) {
       OS.showError(`Model view figure style: ${error.message || error}`);
@@ -1457,10 +1484,118 @@
                            filter: tools.plot_export_suffixes });
   }
 
+  // ---- typed view (the Figure box' first group: PlotStyle.axis_view / colorbar_step, app_state.figure_view)
+  const ZERO_CELSIUS = 273.15;
+  let limitZero = 0;                // K that reads 0 in the typed colour limits (canvas_field.shown_zero)
+  const viewForms = [];             // {refresh()} of every Figure box
+
+  function shownZero() {
+    return field && field.data.temperature && figure && figure.style.temperature_unit === 'C' && !ui.log.checked
+      ? ZERO_CELSIUS : 0;
+  }
+
+  function convertColorLimits() {   // the typed colour limits keep their value when the unit of the labels changes
+    const zero = shownZero();
+    for (const input of zero !== limitZero ? [ui.low, ui.high] : []) {
+      const text = input.value.trim(), value = Number(text);
+      if (text && Number.isFinite(value)) input.value = String(Number((value + limitZero - zero).toFixed(9)));
+    }
+    limitZero = zero;
+  }
+
+  function refreshViewForms() { for (const form of viewForms) form.refresh(); }
+
+  function viewForm(tips) {
+    // limits and tick step of both shown axes, the colour bar's tick step; each typed value is checked and stored by
+    // the server (POST /api/scene/figure_view), a refused one stays red with the message under the rows
+    const grid = document.createElement('div'), message = document.createElement('div'), box = document.createElement('fieldset');
+    const legend = document.createElement('legend');
+    legend.textContent = 'View';
+    grid.className = 'osp-grid';
+    message.style.color = 'var(--error)';
+    message.setAttribute('role', 'alert');
+    const cell = (text) => { const span = document.createElement('span'); span.textContent = text; return span; };
+    const input = (label, title, commit) => {
+      const edit = document.createElement('input');
+      edit.type = 'text'; edit.size = 8; edit.title = title; edit.setAttribute('aria-label', label);
+      edit.addEventListener('change', commit);
+      return edit;
+    };
+    const put = (edit, text) => {
+      if (document.activeElement !== edit && !edit.classList.contains('osp-bad')) edit.value = text;
+    };
+    const mark = (edits, bad) => { for (const edit of edits) edit.classList.toggle('osp-bad', bad); };
+    const send = async (body, edits) => {
+      try {
+        const reply = await OS.post('/api/scene/figure_view', { scale: scene.scale, unit: scene.unit, ...body });
+        mark(edits, false);
+        message.textContent = '';
+        figureStore.accept(reply.style);
+      } catch (error) {
+        mark(edits, true);
+        message.textContent = error.reason || error.message || String(error);
+      }
+    };
+    const rows = [0, 1].map((k) => {
+      const row = { name: cell(''), unit: cell('') };
+      const commit = () => {
+        const axis = scene.axes[k], extent = scene.fit.box.slice(2 * k, 2 * k + 2);
+        send({ axes: { [axis]: { texts: row.edits.map((edit) => edit.value), extent } } }, row.edits);
+      };
+      const where = k ? 'vertical' : 'horizontal';
+      row.edits = [input(`Lowest ${where} value`, tips.scene_limit.replace('{axis}', `${where} value`), commit),
+                   input(`Highest ${where} value`, tips.scene_limit.replace('{axis}', `${where} value`), commit),
+                   input(`Tick step of the ${where} axis`, tips.scene_step.replace('{axis}', where), commit)];
+      return row;
+    });
+    const bar = { name: cell('Colour bar'), unit: cell('') };
+    const levels = () => (field ? { low: field.data.low, high: field.data.high, log: field.data.log, unit: field.data.unit } : null);
+    bar.edit = input('Tick step of the colour bar', tips.colorbar_step,
+                     () => send({ colorbar_step: bar.edit.value, levels: levels() }, [bar.edit]));
+    const clear = document.createElement('button');
+    clear.type = 'button'; clear.textContent = 'Automatic';
+    clear.title = 'Clear the limits and tick steps of every view';
+    clear.addEventListener('click', () => {
+      mark([...rows[0].edits, ...rows[1].edits, bar.edit], false);
+      message.textContent = '';
+      figureStore.reset(['axis_view', 'colorbar_step']).catch(() => {});
+    });
+    const parts = (row) => [row.name, ...row.edits, row.unit];
+    grid.append(cell(''), cell('Lowest'), cell('Highest'), cell('Tick step'), cell(''), ...parts(rows[0]), ...parts(rows[1]),
+                bar.name, cell(''), cell(''), bar.edit, bar.unit);
+    box.append(legend, grid, message, clear);
+    const shown = (value, scale) => (value === null ? '' : String(Number((value / scale).toPrecision(9))));
+    function refresh() {
+      const ready = !!(scene && scene.valid && scene.fit && scene.fit.box && figure && view);
+      for (const edit of [...rows[0].edits, ...rows[1].edits, bar.edit]) edit.disabled = !ready;
+      if (!ready) return;
+      const range = viewWindow(), missed = [];
+      rows.forEach((row, k) => {
+        const axis = scene.axes[k], entry = axisEntry(axis);
+        for (const part of parts(row)) part.hidden = k === 1 && flatBox(scene.fit.box);
+        row.name.textContent = axis; row.unit.textContent = scene.unit;
+        row.edits.forEach((edit, j) => put(edit, shown(entry[j], scene.scale)));
+        [k ? range.v0 : range.u0, k ? range.v1 : range.u1].forEach((value, j) => {
+          row.edits[j].placeholder = String(Number((value / scene.scale).toPrecision(4)));
+        });
+        row.edits[2].placeholder = 'automatic';
+        if (limitsMiss(axis, ...scene.fit.box.slice(2 * k, 2 * k + 2))) missed.push(axis);
+      });
+      put(bar.edit, figure.style.colorbar_step ? String(figure.style.colorbar_step) : '');
+      bar.edit.placeholder = 'automatic';
+      bar.unit.textContent = field ? field.data.unit : '';
+      const bad = [...rows[0].edits, ...rows[1].edits, bar.edit].some((edit) => edit.classList.contains('osp-bad'));
+      if (!bad) message.textContent = missed.length ? `The limits of ${missed.join(' and ')} show no part of this model: not used.` : '';
+    }
+    viewForms.push({ refresh });
+    refresh();
+    return box;
+  }
+
   function figureBox(container) {
     // one more Figure box over the shared style (the export file is the canvas', kept in step across the boxes)
     const box = OSPlot.createControls(container, {
-      store: figureStore, mode: 'scene', onExport: exportPlot,
+      store: figureStore, mode: 'scene', onExport: exportPlot, viewForm,
       chooseExport: askFigurePath,
       onExportPath: (path) => { exportFile = path; for (const other of figureBoxes) other.setExportPath(path); },
     });
@@ -1472,14 +1607,14 @@
   function axisTicks() {
     // {x, y} ticks of the shown axes (OSPlot.computeTicks), in metres, labelled in scene units
     // (results_plots.axis_tick_strings' mirror: scene_export checks the texts)
-    const S = figure.style, rect = plotRect(), scale = 1 / scene.scale;
+    const S = figure.style, rect = plotRect(), scale = 1 / scene.scale, [u, v] = scene.axes;
     const [u0, v0] = toWorld(rect.x, rect.y + rect.h), [u1, v1] = toWorld(rect.x + rect.w, rect.y);
     ctx.save();
     ctx.font = fontOf(S.tick_label_size);
     const line = 1.2 * S.tick_label_size * PX_PER_PT;
     const text = (vertical) => ({ width: (t) => ctx.measureText(t).width, line, vertical });
-    const ticks = { x: OSPlot.computeTicks(u0, u1, rect.w, false, scale, text(false), S.minor_ticks, 0),
-                    y: OSPlot.computeTicks(v0, v1, rect.h, false, scale, text(true), S.minor_ticks, 0) };
+    const ticks = { x: OSPlot.computeTicks(u0, u1, rect.w, false, scale, text(false), S.minor_ticks, axisEntry(u)[2] || 0),
+                    y: OSPlot.computeTicks(v0, v1, rect.h, false, scale, text(true), S.minor_ticks, axisEntry(v)[2] || 0) };
     ctx.restore();
     return ticks;
   }
@@ -2530,6 +2665,7 @@
       figureBox(q('[data-role="figure-box"]'));
       loadFigure();
     }).catch((error) => OS.showError(`Model view figure: ${error.message || error}`));
+    ui.log.addEventListener('change', convertColorLimits);
     for (const input of [ui.log, ui.low, ui.high]) input.addEventListener('change', () => { if (field) loadField(); });
     ui.viewSelect.addEventListener('change', () => {
       const name = ui.viewSelect.value;

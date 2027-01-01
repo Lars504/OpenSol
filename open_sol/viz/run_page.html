@@ -40,6 +40,8 @@ button, select { font: inherit; font-size: 13px; color: var(--ink); background: 
 button:hover, select:hover { border-color: var(--ink-3); }
 button:disabled { opacity: 0.45; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+:root:not([data-temperature="C"]) .in-c, :root[data-temperature="C"] .in-k { display: none; }
+header .buttons { display: flex; gap: 8px; }
 header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .facts, .note { margin: 3px 0 0; color: var(--ink-3); font-size: 13px; overflow-wrap: anywhere; }
 .about { color: var(--ink-2); max-width: 88ch; overflow-wrap: anywhere; }
@@ -101,14 +103,19 @@ footer { color: var(--ink-3); font-size: 13px; overflow-wrap: anywhere; } footer
 const $ = (id) => document.getElementById(id);
 const TEMPLATES = JSON.parse($('templates').textContent);    // { file: [page text, the marker its data replace] }
 const media = matchMedia('(prefers-color-scheme: dark)');
-function saved(value) { try { if (value === undefined) return localStorage.getItem('run_page.theme');
-  localStorage.setItem('run_page.theme', value); } catch (e) { return null; } return null; }
+function saved(what, value) { try { if (value === undefined) return localStorage.getItem('run_page.' + what);
+  localStorage.setItem('run_page.' + what, value); } catch (e) { return null; } return null; }
 const theme = () => document.documentElement.dataset.theme || (media.matches ? 'dark' : 'light');
-if (['light', 'dark'].includes(saved())) document.documentElement.dataset.theme = saved();
+if (['light', 'dark'].includes(saved('theme'))) document.documentElement.dataset.theme = saved('theme');
+document.documentElement.dataset.temperature = (JSON.parse($('opening').textContent).temperature || saved('temperature')) === 'C' ? 'C' : 'K';
 const frames = { view: $('view'), curves: $('curves') };
-function tellTheme(frame) { if (frame) frame.contentWindow.postMessage({ open_sol_theme: theme() }, '*'); }
+const unit = () => document.documentElement.dataset.temperature;   // 'K' | 'C' of the absolute temperatures, here and in the players
+function tellTheme(frame) { if (frame) frame.contentWindow.postMessage({ open_sol_theme: theme(), open_sol_temperature: unit() }, '*'); }
 function tellAll() { tellTheme(frames.view); tellTheme(frames.curves); }
-$('theme').onclick = () => { document.documentElement.dataset.theme = theme() === 'dark' ? 'light' : 'dark'; saved(theme()); tellAll(); };
+$('theme').onclick = () => { document.documentElement.dataset.theme = theme() === 'dark' ? 'light' : 'dark'; saved('theme', theme()); tellAll(); };
+$('temperature').value = unit();
+$('temperature').hidden = !document.querySelector('.in-c') && ![...document.querySelectorAll('[data-page]')].some((part) => /"temperature": ?true/.test(part.textContent));
+$('temperature').onchange = (event) => { document.documentElement.dataset.temperature = event.target.value; saved('temperature', unit()); tellAll(); };
 media.addEventListener('change', tellAll);
 
 function show(name, part) {

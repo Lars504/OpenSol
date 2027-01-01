@@ -96,6 +96,8 @@ rules: web sub file (Plots: Export plot), app_state sub file (sharing of PlotSty
 - Keys, choices, ranges and checks are the `FIGURE_*` of page_common.py; a page reads them from `DATA.figure_rules`.
 - A new setting also needs its default in the page's `FIGURE_STYLE`, an `fs_<key>` input and a line in describe's
   export_html entry, whose defaults are prose. It joins `MODE_FIGURE_KEYS` only with input and default on the mode page.
+- `temperature_unit` shifts only what `FieldInfo.temperature` / the result key `temperature` marks as absolute; levels,
+  limits, contours and remembered values stay in K inside the page and are converted where text is written or read.
 - Values in the unit of the field are remembered per file only for the same quantity (`fieldUnitKey`). On the mode page
   they are fractions of the largest value of the mode.
 - `FIGURE_MATERIALS` has no input or default of that kind: field_viewer keeps it in `matStyle`. Read a material colour

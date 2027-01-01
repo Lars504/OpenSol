@@ -26,6 +26,7 @@ FIGURE_CHOICES = {
     'export_scale': (1, 2, 4),                                                   # PNG pixels per screen pixel
     'contour_labels': ('on', 'off'),                                             # values written into labelled lines
     'contour_label_every': ('auto', 1, 2, 3, 4, 5, 10),                          # contour lines per labelled one
+    'temperature_unit': ('K', 'C'),                                              # shown absolute temperatures
 }
 FIGURE_RANGES = {'font_size': (6.0, 40.0), 'title_size': (8.0, 72.0),            # CSS px
                  'colorbar_length': (0.1, 1.0),                                  # fraction of the view side

@@ -7,6 +7,7 @@ from ..core.sparameters import has_sparameters, sparameters_from_result
 from ..model.analytic import (FAR_FIELD_DB_FLOOR, FAR_FIELD_SERIES, feature_curve, numeric_table_columns,
                               result_curves, sweep_derived_xy, sweep_overlay_xy, sweep_series_choices,
                               sweep_table_xy, sweep_value_curve, table_xy)
+from ..model.derived_units import derived_temperatures, derived_units
 from ..model.expressions import error_message
 from ..model.parameter_study import table_rows
 from ..viz.common import normalised_db
@@ -84,17 +85,19 @@ def _is_one_sample(plot) -> bool:
         np.size(x) < 2 for x in (plot.result.get('series_x') or {}).values())
 
 
-def sweep_derived_plots(sweep, units=None) -> list:
-    """The derived values of a sweep table over the swept parameter, those of one unit ({name: unit}) on one plot each
-    when they differ; without units all on one."""
+def sweep_derived_plots(sweep, units, temperatures) -> list:
+    """The derived values of a sweep table over the swept parameter: a plot for each unit ({name: unit}), the absolute
+    temperatures apart from other values in K, and a plot for each value of unknown unit."""
     found = {}
     for name, values in sweep['derived'].items():
-        found.setdefault((units or {}).get(name, ''), {})[name] = values
+        unit = units.get(name, '')
+        found.setdefault((unit, name in temperatures, '' if unit else name), {})[name] = values
     plots = []
-    for unit, derived in found.items():
+    for (unit, temperature, _name), derived in found.items():
         xy = {**sweep_derived_xy(sweep['parameter'], sweep['values'], derived, in_order=bool(sweep.get('continued'))),
-              'y_label': 'Derived value', 'series_units': dict.fromkeys(derived, unit)}
-        words = 'Derived values' if len(found) == 1 else ', '.join(derived)
+              'y_label': next(iter(derived)) if len(derived) == 1 else 'Derived value',
+              'series_units': dict.fromkeys(derived, unit), 'temperature': temperature}
+        words = 'Derived values' if len(found) == 1 and len(derived) > 1 else ', '.join(derived)
         plots.append(CurvePlot(f"{words} vs {sweep['parameter']}", xy, warnings=_failures(sweep)))
     return plots
 
@@ -121,7 +124,8 @@ def write_line_field_page(results, path, key, title='', figure=None) -> str:
         series[name] = np.asarray(field_data.values)[:, 0]
     axes = getattr(states[0][1], 'axes', ('x', 'y'))
     xy = {'kind': 'xy', 'x': x, 'x_label': axes[0], 'x_unit': 'm', 'y_label': info.label, 'series': series,
-          'series_units': dict.fromkeys(series, info.shown_unit), 'series_x': series_x}
+          'series_units': dict.fromkeys(series, info.shown_unit), 'series_x': series_x,
+          'temperature': info.temperature}
     return write_curve_viewer(path, [CurvePlot(info.label, xy, notes=notes)], title=title or results._page_title('') or info.label,
                               subtitle=f'{key} (open_sol)', figure=figure)
 
@@ -154,11 +158,13 @@ def _plots(results, what) -> list:
     if what == 'parameter_study':
         report = summary['parameter_study']
         columns, rows = table_rows(report)
-        table = {'kind': 'table', 'columns': columns, 'units': [''] * len(columns), 'rows': rows}
+        units = derived_units(results.spec, summary)
+        table = {'kind': 'table', 'columns': columns, 'units': [units.get(name, '') for name in columns], 'rows': rows}
         return [CurvePlot('Runs of the parameter study', table, warnings=_texts(report.get('warnings')))] + [
             CurvePlot(f'Spread of {name}', xy) for name, xy in results._spread_plots()]
     if what == 'sweep_derived':
-        return sweep_derived_plots(summary['sweep'])
+        return sweep_derived_plots(summary['sweep'], derived_units(results.spec, summary),
+                                   derived_temperatures(results.spec, summary))
     if what == 'derived_series':
         return [CurvePlot('Derived values along the study', summary['derived_series'])]
     if what.startswith('sweep_series_') and summary.get('sweep'):

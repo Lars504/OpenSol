@@ -49,11 +49,11 @@ def chosen_sweep_value(axes, choice, running=None):
     return pairs or None
 
 
-def shown_sweep_value(axes, choice, mode, running=None, results_value=None):
+def shown_sweep_value(axes, choice, mode, running=None, results_values=None):
     """((parameter, value), ...) the canvas shows: the running sweep's, else in the field view the shown results'
-    sweep value (results_value: (parameter, value)), else the sliders'; None = the document's parameters."""
-    if running is None and mode == 'field' and results_value is not None:
-        return (tuple(results_value),)
+    values (results_values: ((parameter, value), ...)), else the sliders'; None = the document's parameters."""
+    if running is None and mode == 'field' and results_values is not None:
+        return tuple(results_values)
     return chosen_sweep_value(axes, choice, running)
 
 
@@ -79,20 +79,21 @@ class SliderRow:
     enabled: bool
 
 
-def slider_rows(axes, choice, parameters, running=None, results_value=None):
+def slider_rows(axes, choice, parameters, running=None, results_values=None):
     """SliderRows of the sweep sliders (at the model value: the nearest sweep value's position); a running sweep moves
-    its parameter's slider and disables them all. parameters: the document's evaluated parameters; results_value:
-    (parameter, value) of the results the field view shows (its slider stands there), None in the other views."""
-    rows = []
+    its parameter's slider and disables them all. parameters: the document's evaluated parameters; results_values:
+    ((parameter, value), ...) of the results the field view shows (the slider of one stands there), None in the other
+    views."""
+    rows, shown = [], dict(results_values or ())
     for parameter, values in axes:
         index = choice.get(parameter)
         if running is not None and running[0] == parameter:
             index = nearest_index(values, running[1])
             number = f'{index + 1} of {len(values)}' if values.count(values[index]) == 1 else ''   # repeated: unknown
             text = f'running value {number}: {running[1]:.6g}'.replace(' :', ':')
-        elif running is None and results_value is not None and results_value[0] == parameter:
-            index = nearest_index(values, results_value[1])
-            text = f'results at {results_value[1]:.6g}'
+        elif running is None and parameter in shown:
+            index = nearest_index(values, shown[parameter])
+            text = f'results at {shown[parameter]:.6g}'
         elif index is None:
             model_value = parameters.get(parameter)
             numeric = isinstance(model_value, (int, float))

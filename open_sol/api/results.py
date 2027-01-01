@@ -26,15 +26,17 @@ from ..model.analytic import (CURVE_RESULT_KINDS, FFT_SERIES, RATIO_SERIES, band
                               field_plane_height, is_segment_3d, line_curve, line_endpoints, line_plane,
                               snapshot_index, split_key, sweep_derived_xy, sweep_overlay_xy, sweep_quantities,
                               sweep_richardson, sweep_table_xy, table_xy)
+from ..model.derived_units import derived_temperatures, derived_units
 from ..model.field_data import CUTS_ARE_SAMPLED, finer_picture
 from ..model.interface_sampling import interface_line_profile, line_curve_field_keys, projected_info
+from ..model.kept_fields import KEPT_RUNS
 from ..model.parameter_study import histogram_xy, table_rows
 from ..io.run_status import read_run_status, run_status_lines
 from ..model.scene_3d import build_scene, object_cut_targets
 from ..model.schema import get_registry
 from ..model.session import (PICTURE_READ, VOLUME_MAX_BYTES, analysis_data, display_data, live_snapshot_index,
                              stored_line_profile)
-from ..model.study import LogEvent, not_solved_text, release_session, sweep_value_spec
+from ..model.study import LogEvent, not_solved_text, parameter_set_spec, release_session
 from ..model.study_sectors import ordered_sector_specs
 from ..model.surrogate_study import surrogate_from_report
 from ..viz.common import line_profile, plane_text
@@ -85,7 +87,7 @@ def _stored_cut_index(snapshot, plane):
 
 @dataclass(frozen=True, eq=False)
 class _SnapshotRecord:
-    """A snapshot's FieldData in the place of a saved FieldRecord (sweep_value_results)."""
+    """A snapshot's FieldData in the place of a saved FieldRecord (_case_results)."""
     data: object
 
     def field_data(self):
@@ -225,7 +227,7 @@ class Results(ResultsPages):
         self._left_out = {}                 # result key -> why the run summary has no such result (reason text)
         self._told_unfinished = False       # _check_solved has warned
         self._cut_targets = None            # scene_3d.object_cut_targets of the built model
-        self._is_sweep_value = False        # made by sweep_value_results: fields without feature results
+        self._one_case_text = ''            # of _case_results, fields without feature results: what a read of one says
         self.build_sequence = None
         if session is not None:
             self.build_sequence = next(_BUILD_SEQUENCE)
@@ -406,9 +408,8 @@ class Results(ResultsPages):
         key = f'{physics}.{feature}'
         stored = self._data.results.get(key)
         if stored is None:
-            if self._is_sweep_value:
-                raise KeyError(f'the Results of one sweep value holds fields only: take {key!r} of that value from '
-                               f"the Results of the whole run, sweep_result({key!r})[index]")
+            if self._one_case_text:
+                raise KeyError(self._one_case_text.format(key=key))
             swept = any(key in value_results for value_results in self._data.sweep_results)
             raise KeyError(f"no saved result {key!r}{self._left_out_text(key)}{self._outcome_text()}; saved: "
                            f"{', '.join(self._data.results) or 'none'}"
@@ -572,10 +573,13 @@ class Results(ResultsPages):
     def parameter_study(self) -> dict:
         """Copy of the report of a StudySpec.parameter_study run (describe('results'): table of the runs, statistics,
         yield, sensitivity); KeyError without one."""
+        return copy.deepcopy(self._study_summary())
+
+    def _study_summary(self):
         report = self._data.summary.get('parameter_study')
         if not report:
             raise KeyError(f'the run has no parameter study (StudySpec.parameter_study){self._outcome_text()}')
-        return copy.deepcopy(report)
+        return report
 
     def surrogate(self, results=None, **options):
         """model.surrogate_study.Surrogate fitted to the runs of a parameter study: a fast approximate model of its
@@ -588,41 +592,99 @@ class Results(ResultsPages):
     def sweep_field(self, index, name, snapshot=-1, physics=None, plane=None, native=False):
         """FieldData of a kept snapshot (SweepSpec.keep_fields) of sweep value index (summary()['sweep']['values']
         order); snapshot, name, physics, plane and native as in snapshot_field; live, closed or loaded alike."""
-        kept = self._data.sweep_snapshots
-        if not kept:
-            raise KeyError('no kept sweep snapshots: run the sweep with keep_fields true')
-        if not -len(kept) <= index < len(kept):
-            raise IndexError(f'sweep value index {index} out of range for {len(kept)} sweep values')
-        snapshots = kept[index]
-        if not -len(snapshots) <= snapshot < len(snapshots):
-            raise IndexError(f'snapshot {snapshot} out of range for the {len(snapshots)} kept snapshots of sweep value '
-                             f'{index}{self._outcome_text()}')
-        return self._snapshot_entry_field(snapshots[snapshot], name, physics, plane, native)
+        return self._kept_field(*self._kept_sweep_value(index), snapshot, name, physics, plane, native)
 
     def sweep_value_results(self, index) -> 'Results':
         """CPU-only Results of sweep value index from its kept snapshots (SweepSpec.keep_fields): its stored fields and
         snapshots with the model at that value; no feature results: those are in sweep_result(key)[index] of this
         Results."""
-        kept = self._data.sweep_snapshots
-        if not kept:
-            raise KeyError('no kept sweep snapshots: run the sweep with keep_fields true')
-        if not 0 <= index < len(kept):
-            raise IndexError(f'sweep value index {index} out of range for {len(kept)} sweep values')
-        snapshots = kept[index]
-        if not snapshots:
-            raise ValueError(f'sweep value index {index} kept no snapshots (it failed, or none were stored)'
-                             + self._outcome_text())
-        if self.spec is None:
-            raise ValueError('a sweep value needs the model spec of the run (missing from this run directory)')
+        if index < 0:
+            raise IndexError(f'sweep value index {index}: count from 0')
+        snapshots, case = self._kept_sweep_value(index)
         sweep = self._sweep_summary()
+        return self._case_results(snapshots, case, {sweep['parameter']: sweep['values'][index]},
+                                  'the Results of one sweep value holds fields only: take {key!r} of that value from '
+                                  'the Results of the whole run, sweep_result({key!r})[index]')
+
+    def run_index(self, run) -> int:
+        """Row (0-based) in the table of a parameter study of the run with the name `run` (its label: a corner's name,
+        'nominal', 'sample 3', ...; ValueError with the names for an unknown one or one that several runs have), or
+        `run` itself as a number."""
+        labels = self._study_summary()['table']['label']
+        if isinstance(run, int) and not isinstance(run, bool):
+            if not -len(labels) <= run < len(labels):
+                raise IndexError(f'run {run} out of range for the {len(labels)} runs of the parameter study')
+            return run % len(labels)
+        found = [index for index, label in enumerate(labels) if label == run]
+        if len(found) != 1:
+            names = ', '.join(map(repr, labels[:20])) + (f' and {len(labels) - 20} more' if len(labels) > 20 else '')
+            raise ValueError(f'{len(found)} runs are named {run!r}: give the number of one, {found}' if found else
+                             f'no run is named {run!r}; the runs of this parameter study: {names}')
+        return found[0]
+
+    def run_field(self, run, name, snapshot=-1, physics=None, plane=None, native=False):
+        """FieldData of a kept snapshot (ParameterStudySpec.keep_fields) of a run of a parameter study, by its name or
+        number (run_index); snapshot, name, physics, plane and native as in snapshot_field; live, closed or loaded
+        alike."""
+        return self._kept_field(*self._kept_run(self.run_index(run)), snapshot, name, physics, plane, native)
+
+    def run_results(self, run) -> 'Results':
+        """CPU-only Results of one run of a parameter study, by its name or number (run_index), from its kept snapshots
+        (ParameterStudySpec.keep_fields): its stored fields and snapshots with the model at its parameter values, for
+        field, figure and export_html; no feature results, which are kept of the last run only. Its derived values are
+        in rows('parameter_study')."""
+        index = self.run_index(run)
+        snapshots, case = self._kept_run(index)
+        values = {name: column[index] for name, column in self._study_summary()['table']['parameters'].items()}
+        return self._case_results(snapshots, case, values,
+                                  'the Results of one run of a parameter study holds fields only: {key!r} is kept of '
+                                  'the last run, in the Results of the whole study')
+
+    def _kept_sweep_value(self, index) -> tuple:
+        """(kept snapshots, name of the case in a message) of a sweep value."""
+        kept = self._data.case_snapshots
+        if not kept or not self._data.summary.get('sweep'):
+            raise KeyError('no kept sweep snapshots: run the sweep with keep_fields true')
+        if not -len(kept) <= index < len(kept):
+            raise IndexError(f'sweep value index {index} out of range for {len(kept)} sweep values')
+        return kept[index], f'sweep value {index}'
+
+    def _kept_run(self, index) -> tuple:
+        """(kept snapshots, name of the case in a message) of a run of a parameter study."""
+        study, kept = self._study_summary(), self._data.case_snapshots
+        if not kept:
+            raise KeyError('no kept fields of the runs: run the parameter study with keep_fields true')
+        table = study['table']
+        case = f"run {table['label'][index]!r}"
+        if not kept[index]:
+            held = ', '.join(repr(table['label'][other]) for other in study['kept_fields'][:20])
+            raise ValueError(f'{case} kept no fields ('
+                             + ('it failed' if table['status'][index] == 'failed' else
+                                f"of more than {KEPT_RUNS} runs only evenly chosen ones do, or none were stored")
+                             + f"); they are kept of {held or 'no run'}{' ...' * (len(study['kept_fields']) > 20)}")
+        return kept[index], case
+
+    def _kept_field(self, snapshots, case, snapshot, name, physics, plane, native):
+        if not -len(snapshots) <= snapshot < len(snapshots):
+            raise IndexError(f'snapshot {snapshot} out of range for the {len(snapshots)} kept snapshots of {case}'
+                             + self._outcome_text())
+        return self._snapshot_entry_field(snapshots[snapshot], name, physics, plane, native)
+
+    def _case_results(self, snapshots, case, values, results_text) -> 'Results':
+        """Results of one case of a sweep or parameter study, at the parameters {name: value}; results_text: what a
+        read of a feature result says."""
+        if not snapshots:
+            raise ValueError(f'{case} kept no snapshots (it failed, or none were stored){self._outcome_text()}')
+        if self.spec is None:
+            raise ValueError(f'{case} needs the model spec of the run (missing from this run directory)')
         state = next((snapshot for snapshot in reversed(snapshots) if snapshot.live), snapshots[-1])
-        value_spec = sweep_value_spec(self.spec, sweep['parameter'], sweep['values'][index])
+        case_spec = parameter_set_spec(self.spec, values)
         data = ResultsData(summary={}, fields={key: _SnapshotRecord(field_data)
                                                for key, field_data in state.fields.items()},
-                           snapshots=list(snapshots), spec=value_spec)
-        value_results = Results(self.status, value_spec, None, None, None, list(self.log), data=data)   # log: warnings
-        value_results._is_sweep_value = True
-        return value_results
+                           snapshots=list(snapshots), spec=case_spec)
+        case_results = Results(self.status, case_spec, None, None, None, list(self.log), data=data)   # log: warnings
+        case_results._one_case_text = results_text
+        return case_results
 
     def sweep_figure(self, quantity, path, series=None, title='') -> str:
         """PNG of a sweep: quantity 'physics.feature' = that result per swept value, one curve each
@@ -631,8 +693,13 @@ class Results(ResultsPages):
         sweep = self._sweep_summary()
         parameter, values = sweep['parameter'], sweep['values']
         if quantity == 'derived':
-            xy = (dict(sweep_derived_xy(parameter, values, sweep['derived'],
-                                        in_order=bool(sweep.get('continued'))), y_label='Derived value')
+            units = derived_units(self.spec, self._data.summary)
+            temperatures = derived_temperatures(self.spec, self._data.summary)   # apart from rises, both in K
+            differences = any(units.get(name) == 'K' and name not in temperatures for name in sweep['derived'])
+            xy = (dict(sweep_derived_xy(parameter, values, sweep['derived'], in_order=bool(sweep.get('continued'))),
+                       series_units={name: units.get(name, '') for name in sweep['derived']},
+                       series_apart=[name for name in sweep['derived'] if name not in units
+                                     or differences and name in temperatures])
                   if sweep['derived'] else None)
             heading = f'Derived values vs {parameter}'
         elif quantity.startswith(_DERIVED_SERIES_QUANTITY):
@@ -731,7 +798,8 @@ class Results(ResultsPages):
         report = self._data.summary.get('parameter_study')
         if not report or 'sample' not in report['table']['kind']:
             return []
-        plots = [(name, histogram_xy(report, name)) for name in report['statistics']]
+        units = derived_units(self.spec, self._data.summary)
+        plots = [(name, histogram_xy(report, name, units.get(name, ''))) for name in report['statistics']]
         return [(name, xy) for name, xy in plots if xy is not None]
 
     def _sweep_figure_jobs(self, series=None):
