@@ -181,6 +181,12 @@ class ImpressedCurrents:
         return ImpressedPoint(sum(level * drive.load for drive, level in levels),
                               sum(level * drive.current for drive, level in levels))
 
+    def intensity(self, time=0.0):
+        """I (n_elements,) [W/m^2] of all the lights at `time` (None: dark)."""
+        levels = ((drive, self._level(drive, time)) for drive in self.drives() if drive.intensity is not None)
+        parts = [level * drive.intensity for drive, level in levels if level != 0.0]
+        return sum(parts) if parts else None
+
     def photo_levels(self, time=0.0) -> tuple:
         """((index in drives(), level), ...) of the lights that add a conductivity at `time`; () in the dark."""
         self.refresh()

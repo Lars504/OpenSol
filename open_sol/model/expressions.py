@@ -154,7 +154,8 @@ FUNCTION_DESCRIPTIONS = {   # function -> one-line signature and meaning (descri
     'hopping_factor': 'hopping_factor(E, T, W, B, E_ref, T_ref): conductivity of an insulator by hopping between '
                       'traps, over its value at field E_ref [V/m] and temperature T_ref [K]: exp(-W/k (1/T - '
                       '1/T_ref)) * (sinh(B E)/(B E)) / (sinh(B E_ref)/(B E_ref)), activation energy W [eV], field '
-                      'coefficient B [m/V]; e.g. sigma_dc = sigma_ref * hopping_factor(currents_E_abs, heat_T, W, B, E_ref, T_ref)',
+                      'coefficient B [m/V]; e.g. sigma_dc = sigma_ref * hopping_factor(currents_E_abs, heat_T, W, B, E_ref, '
+                      'T_ref)',
     'exponential_factor': 'exponential_factor(E, T, beta, alpha, E_ref, T_ref): exp(beta (E - E_ref) + alpha (T - '
                           'T_ref)), the conductivity of an insulator over its value at E_ref [V/m], T_ref [K] by '
                           'exponential field (beta [m/V]) and temperature (alpha [1/K]) coefficients',

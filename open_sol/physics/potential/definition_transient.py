@@ -81,12 +81,18 @@ from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANS
                                EXTERIOR_CURRENT_SCALAR, INITIAL_STATES, OPTIONAL_FERRO_SCHEMA,
                                TRANSIENT_PROBE_COMPONENTS, TRANSIENT_SOURCE_KEYS, TRANSIENT_SOURCE_UNITS,
                                TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS, TRANSIENT_TERMINAL_UNITS,
-                               TRANSIENT_TOTALS, transient_field_names)
+                               TRANSIENT_LEAK_KEYS, TRANSIENT_LEAK_UNITS, TRANSIENT_TOTALS, TRAP_FIELD_INFOS,
+                               transient_field_names)
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
 from .piezoresistive import OPTIONAL_PIEZORESISTIVE_SCHEMA, RESISTIVITY_CHANGE_SLOT
-from .photovoltaic import IMPRESSED_CURRENT_FEATURE, LIGHT_INTENSITY_FEATURE, OPTIONAL_LIGHT_SCHEMA
+from .photovoltaic import IMPRESSED_CURRENT_FEATURE, LIGHT_INTENSITY_FEATURE, OPTIONAL_LIGHT_SCHEMA, PHOTOVOLTAIC_ARRAYS
 from .pyroelectric import OPTIONAL_PYROELECTRIC_SCHEMA, TEMPERATURE_CHANGE_FEATURE
 from .definition_space_charge import hand_material_parts, space_charge_features
+from .charge_traps import OPTIONAL_TRAP_SCHEMA
+from .definition_charge_traps import (CHARGE_TRAP_MATERIAL_PROPERTIES, SCALARS_HELP as TRAP_SCALARS_HELP,
+                                      TRAP_CARRIER_PARAM, TRAP_CARRIER_SETTING, TrapWork, charge_trap_issues,
+                                      charge_trap_scalar_names, compensations, surface_compensation_feature,
+                                      trapped_materials)
 from .renderer import SPACE_CHARGE_FIELD_INFOS
 from .solver import CURRENTS_POCKELS_SCHEMA, OPTIONAL_SEEBECK_SCHEMA, SEEBECK_ARRAY, SEEBECK_COUPLING, SEEBECK_SLOT
 
@@ -215,7 +221,8 @@ _NONLINEAR_PARAMS = (
           tip='Most Newton iterations per step before the step is retried shorter.'),
 )
 _SETTINGS = (_GEOMETRY_PARAM, _TIME_STEP_PARAM, _TIME_SCHEME_PARAM, *_step_params(), _INITIAL_PARAM, _THICKNESS_PARAM,
-             DISCRETIZATION_PARAM, *DISPERSION_FIT_SETTINGS, *_NONLINEAR_PARAMS, FERRO_MODEL_PARAM)
+             DISCRETIZATION_PARAM, *DISPERSION_FIT_SETTINGS, *_NONLINEAR_PARAMS, FERRO_MODEL_PARAM,
+             TRAP_CARRIER_PARAM)
 
 
 # ---- feature callbacks ----
@@ -298,6 +305,16 @@ def _apply_temperature_change(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
     return solver.add_temperature_change(feature_spec.name, mask, ctx.eval_field(values['delta_T'], mask=mask),
                                          _waveform(values))
+
+
+def _apply_compensation(ctx, solver, feature_spec, values, selection):
+    if values['time_constant'] is None:
+        raise ValueError(f"surface compensation '{feature_spec.name}' needs a time constant")
+    return solver.add_surface_leak(feature_spec.name, _boundary_entities(ctx, selection), values['time_constant'])
+
+
+def _compensation_result(session, solver, leak, feature_spec, options):
+    return _series_table(solver, leak.name, TRANSIENT_LEAK_KEYS, TRANSIENT_LEAK_UNITS)
 
 
 def _source_result(session, solver, source, feature_spec, options):
@@ -431,7 +448,10 @@ def _validate_transient(vctx, physics_spec, settings_values):
     issues.extend(ferroelectric_issues(vctx))
     issues.extend(_field_law_issues(vctx, physics_spec))
     issues.extend(pyroelectric_issues(vctx, physics_spec))
-    issues.extend(photovoltaic_issues(vctx, physics_spec))
+    issues.extend(photovoltaic_issues(vctx, physics_spec, trapped_materials(vctx, settings_values)))
+    issues.extend(charge_trap_issues(vctx, physics_spec, settings_values, sorted({
+        material.name for material, law in field_laws(vctx.spec, vctx.registry, physics_spec.name) if law.solved}),
+        PHOTOVOLTAIC_ARRAYS))
     mesh = vctx.mesh
     axisymmetric = is_axisymmetric(settings_values)
     if mesh is not None and mesh.kind == TETRAHEDRON_MESH and axisymmetric:
@@ -548,7 +568,7 @@ def _create(ctx, physics_spec, values):
         initial=values['initial'], host_solver=ctx.solvers(physics_spec.name)['linear'],
         nonlinear_tolerance=values['nonlinear_tolerance'],
         nonlinear_max_iterations=values['nonlinear_max_iterations'], ferroelectric_model=values[FERRO_MODEL_SETTING],
-        dispersion_fit=fit)
+        dispersion_fit=fit, trap_carrier=values[TRAP_CARRIER_SETTING])
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     apply_periodic_conditions(ctx, physics_spec, solver)
     apply_contact_layers(ctx, physics_spec, solver, 'transient')
@@ -712,8 +732,9 @@ def _memory_estimate(settings_values, mesh, context):
     corners = _has_circuit(physics_spec) or bool(_sources(context.spec, physics_spec))
     ferro_elements = ferroelectric_element_count(context.spec, mesh)
     law_item = field_law_memory_item(context, mesh, order)
+    traps = TrapWork(context.spec, settings_values, mesh, order)
     factors = kept_factor_count(scheme, adaptive, corners, settings_values['initial'],
-                                hysteresis=ferro_elements > 0 or law_item is not None)
+                                hysteresis=ferro_elements > 0 or law_item is not None or bool(traps))
     seebeck = _seebeck_coupled(context.spec, physics_spec)
     strained = piezoresistive_coupled(context)
     duration = _study_duration(context.spec, context.registry, context.parameters)
@@ -743,10 +764,13 @@ def _memory_estimate(settings_values, mesh, context):
     kept = f' x {factors} kept step lengths' if factors > 1 else ''
     fill = mesh_factor_entries(mesh, order, dofs, periodic=closed_axes(
         context.physics_spec, 3 if mesh.kind == TETRAHEDRON_MESH else 2))
+    symmetric = not traps and not compensations(physics_spec)
+    stored = entries * traps.entry_ratio
     factor_items = tuple((f'{label}{kept}', factors * size) for label, size in host_ldlt_factor_items(
-        context, 'SuperLU L + U factors (float64, FEM counted fill)', fill, dofs, entries, value_bytes=FLOAT64_BYTES))
-    cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, value_bytes=FLOAT64_BYTES,
-                                      dimensions=dimensions)
+        context, 'SuperLU L + U factors (float64, FEM counted fill)', fill * traps.fill_ratio, dofs, stored,
+        value_bytes=FLOAT64_BYTES, symmetric=symmetric))
+    cudss = cudss_ldlt_estimate_items(context, dofs, stored, _OPERATOR_PROPERTY_NAMES, value_bytes=FLOAT64_BYTES,
+                                      dimensions=dimensions, symmetric=symmetric)
     for group in ('run_items', 'external_items'):   # every kept operator holds its own cuDSS factor and copies
         cudss[group] = [(f'{label}{kept}', factors * size) for label, size in cudss[group]]
     host_items = factor_items + parts['host_items'] + dispersion_items(context.spec, elements, dimensions)
@@ -759,6 +783,8 @@ def _memory_estimate(settings_values, mesh, context):
         host_items += gradient_load_estimates(mesh, order,
                                               'pyroelectric load temporaries (host float64, per transfer)')[0]
     host_items += drive_memory_items(context, mesh, order, dofs, entries)
+    if traps:
+        host_items += traps.memory_items(entries)
     estimate = MemoryEstimate.from_items(parts['device_items'], host_items=host_items, **cudss)
     parts = [estimate]
     if strained:
@@ -936,6 +962,9 @@ def _time_estimate(settings_values, mesh, context):
                                              + ferro_substep_values(dimensions, settings_values[FERRO_MODEL_SETTING])
                                              * FLOAT64_BYTES * rows * substeps),
                                numpy_calls(int(newton * 60))), per_step=True),)
+    traps = TrapWork(context.spec, settings_values, mesh, order)
+    if traps:
+        items += (traps.time_item(entries),)
     host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
     system = dict(unknowns=unknowns, nnz=entries, value_bytes=FLOAT64_BYTES, dimensions=dimensions, **host)
     reuse = (ferro_elements and not linear_solver_cudss(context.solvers)
@@ -949,6 +978,8 @@ def _time_estimate(settings_values, mesh, context):
         linear = context.solver_work('linear', solves=work['solves'], solves_kind='guess', per_step=True,
                                      factorizations=work['factorizations'], factorizations_kind='guess',
                                      factorizations_per_step=True, **system)
+    elif traps:
+        linear = context.solver_work('linear', **{**system, **traps.solver_work()})
     elif newton:   # field laws, cuDSS (no kept-factor re-solve) or a tolerance below its floor: a factor per iteration
         linear = context.solver_work('linear', solves=newton, solves_kind='guess', per_step=True,
                                      factorizations=newton, factorizations_kind='guess', factorizations_per_step=True,
@@ -989,6 +1020,7 @@ def _scalar_outputs(settings_values, physics_spec):
     names.extend(current_scalar_names(physics_spec, 'transient'))
     names.extend(contact_layer_scalar_names(physics_spec, 'transient'))
     names.extend(current_shell_scalar_names(physics_spec, 'transient'))
+    names.extend(charge_trap_scalar_names(physics_spec, settings_values))
     if has_infinite_elements(physics_spec):
         names.append(EXTERIOR_CURRENT_SCALAR)
     return tuple(names)
@@ -1105,8 +1137,12 @@ _PHYSICS_DESCRIPTION = (
     'photoconductivity: J_cond = (sigma_dc + s I) E + b I + J_0, the slow charging of a photorefractive crystal; the '
     'factor of each light level is kept (two levels), a light that changes continuously costs a factorisation per '
     'step. Lithium niobate charges over eps0 eps_dc / (sigma_dc + s I), seconds to hours: set time_step to about a '
-    'twentieth of that, or use adaptive_time_step. On a moving mesh (moving_mesh_deformation) d/dt (C(x) V) + G(x) V '
-    '= I with the charge moving with the '
+    'twentieth of that, or use adaptive_time_step. Charge traps (trap_carrier with trap_density, '
+    'trap_filled_density, trap_dark_conductivity, trap_temperature): conductivity, photoconductivity and photovoltaic '
+    'current follow the local filling of a defect level, the carriers also diffuse, and the field stops growing when '
+    'the traps are used up. surface_compensation: charge from the surroundings cancels the surface charge of a '
+    'pyroelectric or charged crystal with a time constant. On a moving mesh (moving_mesh_deformation) d/dt (C(x) V) + '
+    'G(x) V = I with the charge moving with the '
     'mesh nodes: an isolated electrode keeps its charge (V follows the gap), a held one draws the motional current '
     'V dC/dt.')
 _PHYSICS_SUMMARY = ('Switching and relaxation transients of currents in conductors and lossy dielectrics: terminal '
@@ -1197,6 +1233,7 @@ _FEATURES = (
     TRANSIENT_FORCE_FEATURE,   # force_calculation per step (forces.py)
     TRANSIENT_BREAKDOWN_FEATURE,   # breakdown_integral per step, the worst kept (breakdown_time.py)
     symmetry_feature(_SETTINGS, MIRRORED_SOURCES),   # mirror planes (MirrorHost)
+    surface_compensation_feature(_apply_compensation, _compensation_result, _GRIDS),   # charge from the surroundings
     *space_charge_features('transient'),   # free charge: table, curve along a boundary (definition_space_charge)
 )
 
@@ -1216,18 +1253,19 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
     # the same sigma_dc / eps_dc, dielectric dispersion and piezoresistive Params and arrays (dispersion stepped as
     # pole ODEs), electric_currents' seebeck, plus the ferroelectric hysteresis set (this type only)
     material_properties=(*ELECTRIC_CURRENTS_AC.material_properties, *_SEEBECK_PARAMS, *FERRO_MATERIAL_PROPERTIES,
-                         *pyroelectric_params(), *POCKELS_MATERIAL_PROPERTIES, *PHOTOVOLTAIC_MATERIAL_PROPERTIES),
+                         *pyroelectric_params(), *POCKELS_MATERIAL_PROPERTIES, *PHOTOVOLTAIC_MATERIAL_PROPERTIES,
+                         *CHARGE_TRAP_MATERIAL_PROPERTIES),
     unset_values=CURRENTS_TRANSIENT_UNSET_VALUES,
     material_schema=dict(ELECTRIC_CURRENTS_AC.material_schema),
     # dispersion / ferroelectric arrays, when a material sets one; S and the piezoresistive coefficients, allocated
     # by heat_currents_seebeck / solid_currents_piezoresistive (target_material_arrays)
     optional_material_schema={**OPTIONAL_DISPERSION_SCHEMA, **OPTIONAL_FERRO_SCHEMA, **OPTIONAL_SEEBECK_SCHEMA,
                               **OPTIONAL_PIEZORESISTIVE_SCHEMA, **OPTIONAL_PYROELECTRIC_SCHEMA,
-                              **OPTIONAL_LIGHT_SCHEMA, **CURRENTS_POCKELS_SCHEMA},
+                              **OPTIONAL_LIGHT_SCHEMA, **CURRENTS_POCKELS_SCHEMA, **OPTIONAL_TRAP_SCHEMA},
     source_slots=_SOURCE_SLOTS,
     state_fields=tuple(CURRENTS_TRANSIENT_FIELD_INFOS.values()),
     output_fields=tuple({**CURRENTS_TRANSIENT_FIELD_INFOS, **CURRENTS_TRANSIENT_3D_FIELD_INFOS,
-                         **SPACE_CHARGE_FIELD_INFOS}.values()),
+                         **SPACE_CHARGE_FIELD_INFOS, **TRAP_FIELD_INFOS}.values()),
     supported_studies=(TIME_DEPENDENT_STUDY,),
     default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 1e-4}},
     uses_dispersion=False,   # the builder's em pole tables (family 'em'); the material tables: apply_pole_tables
@@ -1241,7 +1279,7 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
     scalar_outputs=with_force_scalars(with_transient_breakdown_scalars(_scalar_outputs)),
     scalar_outputs_dimensions=True,   # force scalars: planar 2D lists force_x / _y, torque_z only
     scalar_outputs_help=_SCALARS_HELP + CURRENT_SCALARS_HELP['transient'] + FILM_SCALARS_HELP['transient']
-    + SHELL_SCALARS_HELP['transient']
+    + SHELL_SCALARS_HELP['transient'] + TRAP_SCALARS_HELP
     + force_scalars_help(None, ' At the latest step (instantaneous); 2D planar here the whole device (x thickness: N, '
                                'N m), not per unit depth.')
     + TRANSIENT_BREAKDOWN_SCALARS_HELP,
