@@ -9,7 +9,7 @@ import numpy as np
 from ....core.constants import EPS0
 from ....core.metric import ring_angle
 from ..body_of_revolution import BORMaterials, axis_class, distinct_orders, merge_order_solves
-from ..fem_bor import (FEM_BOR_SIZE_REMEDY, FEMBORAssembly, element_means, fem_bor_layout, nodal_fields,
+from ..fem_bor import (FEM_BOR_SIZE_REMEDY, FEMBORAssembly, bor_index, element_means, fem_bor_layout, nodal_fields,
                        resonance_coefficients, solve_fem_bor_resonances, window_electric_energy)
 from ..harmonic import shown_phasor_fields
 from ..renderer_bor import BORRenderer
@@ -86,6 +86,7 @@ class FEMBORPhysics(MultiShiftResonances, TriangleEMPhysics):
         issue = self._size_issue(layout)
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'eigenfrequency solve: {issue[1]}')
+        layout = self._layer_resolved(layout, bor_index(materials, self.mesh.n_elements), omega)
         assembly = FEMBORAssembly(layout, materials, omega)
         solves = [solve_fem_bor_resonances(assembly.system(order), n_resonances, eigen_solver=self.eigen_solver,
                                            shift_request=self.shift_request)

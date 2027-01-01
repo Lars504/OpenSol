@@ -210,6 +210,19 @@ def _flat_spec():
         mesh=MeshSpec(mode='uniform', dx=_CELL), study=StudySpec(type=STATIONARY_STUDY))
 
 
+def _own_permittivity(spec):
+    """(whether what a coupling writes into one of two waves on one mesh stays there, the values) on a build of spec."""
+    from ..model.builder import build
+    session = build(spec)
+    try:
+        first, second = (session.physics[name] for name in (_EM, 'second'))
+        first.inject_source('eps_xx_update', session.context.xp.full(first.domain.materials.eps_xx.shape, 9.0))
+        values = [float(solver.domain.materials.eps_xx[0, 0]) for solver in (first, second)]
+    finally:
+        session.close()
+    return values[0] == 9.0 and math.isclose(values[1], _EPS_O, rel_tol=1e-6), values
+
+
 def _check_rules(results_by_name):
     """Errors of field_component 'z' in 2D and of off-diagonal eps_dc in 3D; no error of the em_fdtd_3d modulator's
     static part; the eps_xx / eps_yy arrays the coupling allocates."""
@@ -228,7 +241,9 @@ def _check_rules(results_by_name):
     shared.physics.append(PhysicsSpec('second', 'em_fdfd_hz'))
     shared.couplings = [CouplingSpec(name, _COUPLING, _ELECTROSTATICS, target, params={'field_component': 'x'})
                         for name, target in (('pockels', _EM), ('again', 'second'))]
-    checks.add('shared_index_refused', bool(errors(shared, ('coupling', 'again'), 'counted twice')))
+    checks.add('two_waves_on_one_mesh', not errors(shared, ('coupling',)),   # each keeps its own permittivity
+               value=errors(shared, ('coupling',)))
+    checks.add('own_permittivity', *_own_permittivity(shared))
     for path in (('coupling', 'pockels'), ('physics', _ELECTROSTATICS), ('material', 'crystal')):
         found = errors(_fdtd_spec(), path)
         checks.add(f'fdtd_{path[0]}_accepted', not found, value=found)
@@ -265,12 +280,12 @@ POCKELS_3D_CASES = (
     SelfTestCase(
         name='pockels_3d_rules', label='Pockels coupling in 3D: validation and allocated arrays',
         description=(
-            "CPU check (validation only): field_component 'z' in a 2D model is an error; 3D electrostatics on the box "
-            'grid of em_fdtd_3d with a Pockels coupling has no error at the coupling, the electrostatics or the '
-            'crystal, but one at the material for a non-zero eps_dc_yz; a mirror plane normal to the driving field '
-            'warns unless an electrode lies on it; two wave physics on one mesh, each with the coupling, are an error; '
-            'an em_fdtd_3d target gets the eps_xx and '
-            'eps_yy arrays with the coupling and none without it (isotropic materials).'),
+            "CPU check (validation and one small build): field_component 'z' in a 2D model is an error; 3D "
+            'electrostatics on the box grid of em_fdtd_3d with a Pockels coupling has no error at the coupling, the '
+            'electrostatics or the crystal, but one at the material for a non-zero eps_dc_yz; a mirror plane '
+            'normal to the driving field warns unless an electrode lies on it; two wave physics on one '
+            'mesh, each with the coupling, are accepted and keep their own permittivity; an em_fdtd_3d target gets '
+            'the eps_xx and eps_yy arrays with the coupling and none without it (isotropic materials).'),
         specs=no_runs, check=_check_rules),
     SelfTestCase(
         name='pockels_3d_eme_phase', label='3D electro-optic phase shift: electrostatics + em_eme_3d',

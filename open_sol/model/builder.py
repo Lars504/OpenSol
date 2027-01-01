@@ -1,5 +1,6 @@
 """Builds a validated ModelSpec into solvers (Domain, materials, physics, features, couplings) -> Session, on the
 run backend (schema.solver_backend: cupy arrays on the gpu, numpy on the cpu; `ctx.xp` / `domain.xp`)."""
+import copy
 import math
 import re
 import time
@@ -13,12 +14,14 @@ from ..core import gpu_memory, host_memory, run_times
 from ..core.backend import array_module_of, cp, to_host
 from ..core.box_values import BoxValues
 from ..core.constants import DTYPE
+from ..core.domain import mesh_domain, own_materials_domain
 from ..core.build_progress import BuildProgress
 from ..core.kernels import axis_first_reduce
 from ..core.memory_shortage import NotEnoughMemoryError, shortage_of, worst_shortage
 from ..core.model_check import ModelCheck, model_check_of
 from ..core.picklable_error import PicklableError
 from ..coupling.coupling_term import TransferredPhysics, state_revisions
+from ..coupling.index_terms import own_permittivity_arrays
 from ..coupling.material_update import DynamicMaterialUpdate, FieldLawInputs, TimeDependentUpdate
 from ..materials import effective_material_data
 from ..simulation import Simulation
@@ -141,6 +144,8 @@ class _SharedBuild:
         # target-shaped buffer per (physics, field)
         self.transfer_views = {}
         self.contexts = weakref.WeakValueDictionary()   # mesh name -> BuildContext
+        # physics name -> its own BuildContext (own_materials), held by the one of its mesh
+        self.own_contexts = weakref.WeakValueDictionary()
 
 
 class BuildContext:
@@ -158,6 +163,7 @@ class BuildContext:
         self._shared = shared if shared is not None else _SharedBuild(log)
         self.mesh_name = domain.mesh_name
         self._shared.contexts[self.mesh_name] = self
+        self.own_contexts = ()          # those of own_materials on this mesh (strong references)
         self.other_meshes = {}           # first mesh's context: the other meshes' contexts (strong references)
         self.study_type = spec.study.type
         self.material_regions = []
@@ -243,8 +249,21 @@ class BuildContext:
 
     def for_physics(self, physics_name):
         """The BuildContext of the mesh physics_name runs on: its domain, masks and eval_field act on that mesh, the
-        model-wide state is shared; this context itself in a one-mesh build."""
+        model-wide state is shared; this context itself in a one-mesh build, but for a physics that keeps its own
+        permittivity (own_materials)."""
+        own = self._shared.own_contexts.get(physics_name)
+        if own is not None:
+            return own
         return self.context_of_mesh(self.mesh_of_physics(physics_name))
+
+    def own_materials(self, physics_name, names):
+        """Give physics_name (on this mesh) its own material arrays `names`: for_physics then returns a context like
+        this one whose domain holds them."""
+        own = copy.copy(self)
+        own.domain = own_materials_domain(self.domain, names)
+        own.own_contexts = ()
+        self.own_contexts += (own,)
+        self._shared.own_contexts[physics_name] = own
 
     def transfer(self, kind, source_mesh, target_mesh, axisymmetric=False):
         """Cached GridTransfer ('interpolate' | 'conservative') between two meshes of this build
@@ -594,7 +613,8 @@ class BuildContext:
         (dynamic material updates keep their own reference to the masks they write)."""
         self.domain.release_coordinate_grids()
         self.masks.release()
-        self.material_index = None
+        for context in (self, *self.own_contexts):
+            context.material_index = None
         for region in self.material_regions:
             region.mask = None
 
@@ -877,6 +897,10 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
                 if law is not None and ctx.mesh_of_physics(law.physics) == mesh_name:
                     for array in grid_properties:   # until its solver writes it (contact layers ask what conducts)
                         mesh_ctx.domain.materials.assign(array, region.mask, 1.0)
+    for name, arrays in own_permittivity_arrays(spec, registry).items():
+        mesh_name = ctx.mesh_of_physics(name)
+        with ledger.track(_mesh_owner('materials', mesh_name, several)), _issue_at(('physics', name)):
+            contexts[mesh_name].own_materials(name, arrays)
     # igor 1.5: interface geometry once per mesh, owned by the honouring solvers only (each averages its current eps)
     smoothed_physics, _ = subpixel_smoothing_physics(spec, registry)
     averaged_physics = interface_cells_physics(spec, registry)   # those that also take the interface cells
@@ -1140,7 +1164,7 @@ def _follow_material(ctx, region, name, param, owned_arrays, raw_value):
             materials.assign(array, mask, value)
         sim = shared.sim
         for physics_name, solver in sim.runner.physics.items():
-            if sim.domain_of(physics_name) is domain:
+            if mesh_domain(sim.domain_of(physics_name)) is domain:
                 solver.materials_changed(changed)
 
     shared.parameter_followers.append(ParameterFollower(f"material '{region.name}' {name}", [raw_value], [None],
@@ -1532,6 +1556,13 @@ def _transfer_key(kind, source_mesh, target_mesh, axisymmetric):
     return source_mesh, target_mesh, kind, bool(axisymmetric) and kind == 'conservative'
 
 
+def _coupling_context(ctx, target, source):
+    """The BuildContext a coupling between physics of one mesh is created in: that of the partner with its own
+    permittivity, the target's (which the coupling writes) before the source's."""
+    contexts = [ctx.for_physics(name) for name in (target, source)]
+    return next((context for context in contexts if mesh_domain(context.domain) is not context.domain), contexts[0])
+
+
 def _create_coupling(ctx, coupling_spec):
     coupling_type = ctx.registry.coupling_type(coupling_spec.type)
     if coupling_type.create is None:
@@ -1549,11 +1580,12 @@ def _create_coupling(ctx, coupling_spec):
         raise ValueError(f'every must be an integer >= 1, got {coupling_spec.every!r}')
     source_mesh, target_mesh = (ctx.mesh_of_physics(coupling_spec.source), ctx.mesh_of_physics(coupling_spec.target))
     if source_mesh == target_mesh:
-        return coupling_type.create(ctx.context_of_mesh(source_mesh), coupling_spec, values, every)
+        return coupling_type.create(_coupling_context(ctx, coupling_spec.target, coupling_spec.source), coupling_spec,
+                                    values, every)
     # S7.2: the create runs on the mesh of the transform ('field': target, 'value': source), its terms get the transfer
     side = transform_side(coupling_type)
-    coupling = coupling_type.create(ctx.context_of_mesh(target_mesh if side == 'target' else source_mesh),
-                                    coupling_spec, values, every)
+    coupling = coupling_type.create(ctx.for_physics(coupling_spec.target if side == 'target'
+                                                    else coupling_spec.source), coupling_spec, values, every)
     axisymmetric = bool(getattr(ctx.sim.physics[coupling_spec.target], 'axisymmetric', False))
     transfer = ctx.transfer(transfer_kind(coupling_type), source_mesh, target_mesh, axisymmetric)
     # one TransferredPhysics per physics for every term of every coupling through this transfer

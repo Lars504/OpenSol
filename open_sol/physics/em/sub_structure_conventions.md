@@ -597,9 +597,11 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
 ## em_modes on triangles (`fem_modes`, `solvers/modes_fem`)
 - ModePhysics and FEMModePhysics share `modes_2d._ModeStudyMixin`, and FEMMode has the attributes that `mode_overlap`
   reads: a change there keeps both working. n_group is Hellmann-Feynman here and tracked on Yee.
-- An element layer of the PML ring longer than about one wavelength (quadratic; half for linear) carries modes of its own
-  that crowd the default shift: `resolved_ring_layout` lowers kappa_max for em_modes. Every other user of `PMLRing` gives
-  the stretch it wants.
+- An element layer of the PML ring stretched over more than half a wavelength (quadratic; a quarter for linear) reflects
+  the wave it should absorb, and carries modes of its own that crowd the default shift. Every solve on elements takes
+  its kappa_max from `layer_resolution` (`TriangleEMPhysics._layer_resolved`, `FEMPhysics3D.shell_at`), per face, at its
+  own omega and materials; whatever reads the solution (ports, fields, budgets) uses that solve's layout, not the
+  kept one.
 - The pencil is complex symmetric, as those of fem_conical and fem_bor. Conjugated tests, or full tensors with a
   non-diagonal stretch, lose the LDL^T and the _mixed polish.
 - A change of the pencil or the polish rule changes `memory_estimates.fem_modes_polished` (memory and time).

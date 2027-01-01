@@ -11,7 +11,7 @@ import numpy as np
 
 from .core import gpu_memory
 from .core.backend import array_module_of
-from .core.domain import Domain
+from .core.domain import Domain, mesh_domain
 from .core.model_check import model_check_of
 from .core.monitors import PROBE_PARK_ROWS, park_probe_rows
 from .physics.em import EMPhysics, BoundaryConfig
@@ -82,12 +82,12 @@ class Simulation:
     # ---------------------------------------------------------- multi-physics
 
     def add_physics(self, name: str, solver, every: int = 1, domain=None):
-        """Attach solver on `domain` (one of sim.domains; None: the solver's own `domain` when it is one, else
-        sim.domain)."""
+        """Attach solver on `domain` (one of sim.domains, or own_materials_domain of one; None: the solver's own
+        `domain` when it is one, else sim.domain)."""
         if domain is None:
             own = getattr(solver, 'domain', None)
             domain = own if any(own is candidate for candidate in self.domains) else self.domain
-        elif not any(domain is candidate for candidate in self.domains):
+        elif not any(mesh_domain(domain) is candidate for candidate in self.domains):
             raise ValueError(f"physics '{name}': its domain is not one of the simulation's domains")
         grid = domain.coordinates.grid
         if grid not in solver.coordinate_grids:
@@ -126,7 +126,7 @@ class Simulation:
         domain = self.domain if domain is None else domain
         materials = domain.materials
         on_domain = {name: solver for name, solver in self._physics_by_name.items()
-                     if self._physics_domains[name] is domain}
+                     if mesh_domain(self._physics_domains[name]) is domain}
         if not (isinstance(mask, domain.xp.ndarray) and mask.dtype == np.bool_
                 and mask.shape == (materials.nx, materials.ny)):
             raise ValueError(f'add_material needs a bool backend mask of the full grid {(materials.nx, materials.ny)} '

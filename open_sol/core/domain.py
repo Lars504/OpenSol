@@ -1,5 +1,6 @@
 """Domain: a 2D tensor grid (uniform or graded) with its MaterialGrid, per-side PML padding, cartesian or polar window
 coordinates, cell masks and the run backend."""
+import copy
 import math
 
 import numpy as np
@@ -9,6 +10,20 @@ from .grid import Grid2D, edges_from_widths, uniform_cell_count
 from .mesh import MeshConfig, NonUniformGrid2D
 from .material_grid import MaterialGrid
 from .metric import CARTESIAN, Coordinates
+
+
+def own_materials_domain(domain, names):
+    """The same mesh as `domain` (tensor or element: cells and caches shared) for one physics that keeps its own
+    material arrays `names` (MaterialGrid.with_own); mesh_domain gives `domain` back."""
+    own = copy.copy(domain)
+    own.materials = domain.materials.with_own(names)
+    own._mesh_domain = domain
+    return own
+
+
+def mesh_domain(domain):
+    """The Domain of the mesh that `domain` belongs to: itself, or the one own_materials_domain was made from."""
+    return getattr(domain, '_mesh_domain', domain)
 
 
 class TensorDomainBase:

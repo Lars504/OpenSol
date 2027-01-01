@@ -48,6 +48,8 @@ MAX_MESH_CELLS = 400_000_000
 MAX_AXIS_CELLS = 50_000
 MESH_ESTIMATE_ERRORS = (ValueError, KeyError, ArithmeticError)   # estimate_mesh failures that are model errors
 _REFINEMENT_RTOL = 1e-9         # a refinement applies only when finer than base_dx * (1 - rtol)
+FEWEST_RING_LAYERS = 8          # default element layers of a triangle mesh's absorbing ring: pml_cells, no fewer
+RING_FINEST_STEP = 0.25         # element layers of a light wave's absorbing ring: at least this x h_max (_ring_steps)
 _MODE_LABELS = dict(next(param.choice_labels for param in MESH_PARAMS if param.name == 'mode'))   # for notes
 # auto mode without an EM physics on the mesh (S7.8 physics-controlled rule): base = longest side / 50, objects of the
 # mesh's physics refined to their smallest side / 4; lattice Boltzmann types uniform at the smallest side / 16
@@ -158,7 +160,9 @@ class TriangleSizing:
     growth: float                 # maximum element growth rate (> 1)
     curvature_factor: float       # element size along circle / ellipse edges <= this x the radius of curvature
     object_sizes: dict            # geometry object -> maximum element size in / along / at it [m] (< h_max only)
-    pml_widths: dict              # FACES face -> absorbing ring thickness [m]: cpml_npml x h_max on cpml faces, else 0
+    # FACES face -> absorbing ring thickness [m], 0 without one: pml_cells x h_max
+    # (light waves: x _ring_steps)
+    pml_widths: dict
     pml_layers: int               # structured element layers across each ring side
     mesher: str                   # 'builtin' | 'gmsh'
     wavelength_min: float | None = None   # auto mode: as MeshEstimate
@@ -1891,6 +1895,11 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
     h_min = _smallest_size(label, mesh['h_min'], float(h_max), [] if graded_builtin else typed_sizes)
     size_points = quantised_size_points(size_rows, h_min, dimensions)
     pml_widths = {face: int(sides.get(face, 0)) * float(h_max) for face in faces}
+    pml_layers = mesh['pml_layers'] or max(FEWEST_RING_LAYERS, *(sides[face] for face in FACES))
+    if (not three_d or swept) and hasattr(requirements.boundary_config, 'cpml_sides'):   # structured ring of light
+        steps = _ring_steps(shapes, object_sizes, float(h_max), [float(size) for size in domain_size(spec, parameters)],
+                            mirror_axes)
+        pml_widths.update({face: sides[face] * steps[face] for face in FACES})
     for axis in mirror_axes:
         if pml_widths[f'{axis}_lo'] != pml_widths[f'{axis}_hi']:
             raise ValueError(f'{label}: mirror_{axis} needs equal absorbing rings on {axis}_lo and {axis}_hi (now '
@@ -1906,7 +1915,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
     sizing = sizing_class(
         h_max=float(h_max), h_min=h_min, growth=float(mesh['max_ratio']),
         curvature_factor=float(mesh['curvature_factor']), object_sizes=object_sizes,
-        pml_widths=pml_widths, pml_layers=int(mesh['pml_layers']), mesher=mesh['mesher'],
+        pml_widths=pml_widths, pml_layers=int(pml_layers), mesher=mesh['mesher'],
         geometry_order=_geometry_order(label, mesh, three_d, swept),
         wavelength_min=None if auto is None else auto.wavelength_min,
         wavelength_source='' if auto is None else auto.wavelength_source, auto_rule='' if auto is None else auto.rule,
@@ -2135,6 +2144,27 @@ def _absorbing_cells(boundary_config, faces=FACES):
     if cpml_sides is None:
         return {face: int(boundary_config.npml_sides.get(face, 0)) for face in faces}
     return {face: int(boundary_config.cpml_npml) if cpml_sides.get(face) else 0 for face in faces}
+
+
+def _ring_steps(shapes, object_sizes, h_max, lengths, mirror_axes) -> dict:
+    """{face: element size [m] its absorbing ring for light waves counts its thickness in}: the smallest element
+    size of the objects reaching the face (their medium continues into the ring, where the wave is as short as beside
+    it), at least RING_FINEST_STEP x h_max, which it is without such an object. Mirrored faces share the finer one."""
+    steps = dict.fromkeys(FACES, h_max)
+    slack = 1e-9 * max(lengths)
+    for name, size in object_sizes.items():
+        if name not in shapes or GEOMETRY_KINDS[shapes[name].kind].entity_kind != 'domain':
+            continue
+        x0, y0, x1, y1 = bounding_box(name, shapes)
+        if min(x1, lengths[0]) <= max(x0, 0.0) or min(y1, lengths[1]) <= max(y0, 0.0):
+            continue
+        for face, reaches in (('x_lo', x0 <= slack), ('x_hi', x1 >= lengths[0] - slack),
+                              ('y_lo', y0 <= slack), ('y_hi', y1 >= lengths[1] - slack)):
+            if reaches:
+                steps[face] = min(steps[face], max(float(size), RING_FINEST_STEP * h_max))
+    for axis in mirror_axes:
+        steps[f'{axis}_lo'] = steps[f'{axis}_hi'] = min(steps[f'{axis}_lo'], steps[f'{axis}_hi'])
+    return steps
 
 
 def triangle_size_field(sizing, shapes, x_centres, y_centres) -> np.ndarray:
@@ -3417,12 +3447,18 @@ def material_array_names(spec, present_types) -> list:
 
 def _model_arrays_estimate(spec, registry, mesh, present_types, names=None, parked=frozenset()):
     """Model-level device arrays of one mesh: the present types' MaterialGrid arrays (material_array_names; without
-    `parked`, which the parking solver's estimate books), value + mask per state-dependent material property
-    (DynamicMaterialUpdate), one transfer array per enabled coupling into its physics; run items: fixed-point and
-    solution-feedback copies, the stored-cut plane fetches of 3D snapshots. names: the physics on the mesh (None: every
-    physics, one mesh)."""
+    `parked`, which the parking solver's estimate books), those a wave physics keeps for itself (coupling.index_terms),
+    value + mask per state-dependent material property (DynamicMaterialUpdate), one transfer array per enabled coupling
+    into its physics; run items: fixed-point and solution-feedback copies, the stored-cut plane fetches of 3D
+    snapshots. names: the physics on the mesh (None: every physics, one mesh)."""
+    from ..coupling.index_terms import own_permittivity_arrays   # the coupling package imports this one
+    from ..physics.em.index_reference import REFERENCE_INDEX_ARRAYS
     n_cells = int(mesh.n_cells)
-    arrays = [name for name in material_array_names(spec, present_types) if name not in parked]
+    allocated = material_array_names(spec, present_types)
+    arrays = [name for name in allocated if name not in parked]
+    n_own = sum(name in allocated or name in REFERENCE_INDEX_ARRAYS.values()
+                for physics, own in own_permittivity_arrays(spec, registry).items()
+                if names is None or physics in names for name in own)
     n_all_updates = n_updates = _state_dependent_property_count(spec, registry)
     if names is not None:   # several meshes: the updates of properties a type on this mesh reads
         n_updates = _state_dependent_property_count(
@@ -3449,6 +3485,7 @@ def _model_arrays_estimate(spec, registry, mesh, present_types, names=None, park
                                           for curve in spec.analytic_curves if curve.target == 'line'))
     return MemoryEstimate.from_items((
         (f'material arrays ({len(arrays)} x float32)', FLOAT32_BYTES * len(arrays) * n_cells),
+        (f'permittivity of the waves a coupling changes apart ({n_own} x float32)', FLOAT32_BYTES * n_own * n_cells),
         (f'state-dependent material updates ({n_updates})', (FLOAT32_BYTES + BOOL_BYTES) * n_updates * n_cells),
         (f'coupling transfer arrays ({n_couplings}, approximate)', FLOAT32_BYTES * n_couplings * n_cells),
     ), host_items=(('pictures of the cut planes (study cut_samples, upper bound)', cut_bytes),

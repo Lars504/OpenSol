@@ -188,14 +188,13 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
                'with one float64 refinement per solve, ARPACK to 1e-6, beta^2 from float64 Rayleigh quotients, error ~ '
                'the square of the vector error). Materials one value per element (at its centroid). pec / '
                'antisymmetric faces fix tangential E on the window edge, pmc / symmetric are natural (mirror plane = '
-               'window edge, no ghost); a cpml face gets mesh pml_layers structured element layers, pml_cells x the '
-               'maximum element size thick, pml_* stretch, pec outer side (pml_kappa_max 1 suits leaky modes, a '
-               'large one evanescent tails; it is lowered where a stretched element would exceed half (linear) or one '
-               '(quadratic) wavelength of the densest material there, which gives modes of single elements: the run log '
-               'names the value used); pec_domain removes its elements (E = 0 on their outline). On triangles '
-               'periodic faces, bend_radius, bend_overlap, a line_block shifted solver and thermal_noise '
-               '/ optomechanics / quantum_noise studies are validation errors; no subpixel smoothing or conformal '
-               'boundaries.',
+               'window edge, no ghost); a cpml face gets mesh pml_layers structured element layers, pml_* '
+               'stretch, pec outer side (pml_kappa_max 1 suits leaky modes, a large one evanescent tails; it is '
+               'lowered where a stretched element would exceed a quarter (linear) or half (quadratic) wavelength of '
+               'the densest material there, which gives modes of single elements: the run log names the value used); '
+               'pec_domain removes its elements (E = 0 on their outline). On triangles periodic faces, '
+               'bend_radius, bend_overlap, a line_block shifted solver and thermal_noise / optomechanics / '
+               'quantum_noise studies are validation errors; no subpixel smoothing or conformal boundaries.',
           tip='Order of the finite elements when the mesh is made of triangles: quadratic is far more accurate per '
               'element, linear is cheaper.\n\nUnused on a rectangular-cell mesh.'),
 ) + bloch_params(

@@ -417,7 +417,8 @@ Masks and paint order:
 - Every step runs under `_issue_at(path)`, so an exception becomes an Issue at that node, and under
   `ledger.track(owner)` (nesting raises): a new step gets both. Untracked bytes land in 'other (untracked)'.
 - Per-mesh contexts: the first mesh's context holds the others, the shared dict only weak references, so that a closed
-  Session frees them without gc. A new holder of contexts keeps that direction.
+  Session frees them without gc. A new holder of contexts keeps that direction. `for_physics` is the context of a
+  physics (its own one where it keeps its own permittivity, `own_materials`), `context_of_mesh` that of the mesh.
 - A mesh's material arrays are those of `meshing.mesh_material_types`, for the build and the estimate alike.
 - A value of state names or t becomes a DynamicMaterialUpdate, ahead of the time updates and user couplings. CPU code
   that asks "is this property dynamic" calls `definition_helpers.dynamic_material_values` / `material_follows_state`.

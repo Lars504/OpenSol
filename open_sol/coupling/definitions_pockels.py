@@ -42,7 +42,7 @@ def _create_pockels(ctx, coupling_spec, values, every):
         raise ValueError(f"coupling '{coupling_spec.name}': {_Z_FIELD_ERROR}")
     source_field = APPLIED_FIELDS[values['field_component']]
     source_ctx = ctx.for_physics(coupling_spec.source)
-    if source_ctx is ctx:
+    if source_ctx.mesh_name == ctx.mesh_name:
         return index_contributor(ctx, coupling_spec, every, source_field, make_pockels_transform,
                                  off_diagonal_transform=pockels_shear_shift)
     view = _pockels_field_view(ctx, source_ctx, coupling_spec)

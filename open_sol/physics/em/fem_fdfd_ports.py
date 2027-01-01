@@ -116,7 +116,7 @@ class TrianglePortLine(PortLine):
         self._cut_elements = elements
         self.cell_faces = None     # (m + 1,) [m] of the slab cells, fixed at the first solve (mode tracking)
         self._last_solve = None
-        self._strip = None         # (layout, width, quadrature) of the last strip()
+        self._strip = None         # (dof map, width, quadrature) of the last strip()
 
     # --- PortLine interface ---
 
@@ -199,7 +199,7 @@ class TrianglePortLine(PortLine):
     def _stretch(self, coordinates, omega):
         points = np.empty((coordinates.size, 2))
         points[:, self.along], points[:, 1 - self.along] = coordinates, self.position
-        return self._physics.port_layout().ring.stretch(points, omega)[self.along]
+        return self._physics.port_layout(omega).ring.stretch(points, omega)[self.along]
 
     def placement_warnings(self, face, role):
         return []   # the strip is judged with the mode on it (_medium_warnings)
@@ -225,7 +225,7 @@ class TrianglePortLine(PortLine):
         """Quadrature of the strip elements of the layout: elements, their dofs, points (m, q, 2), weights chi' w dA,
         basis values (q, n) and normal derivatives (m, q, n), centroids along the line of its PEC elements."""
         width = self.strip_width()
-        if self._strip is not None and self._strip[0] is layout and self._strip[1] == width:
+        if self._strip is not None and self._strip[0] is layout.dofs and self._strip[1] == width:
             return self._strip[2]
         mesh, dofs = layout.mesh, layout.dofs
         corners = mesh.points[mesh.triangles]
@@ -244,7 +244,7 @@ class TrianglePortLine(PortLine):
         strip = {'elements': elements, 'dofs': dofs.element_dofs[dofs.element_position[elements]],
                  'points': geometry.points, 'weights': weights, 'values': np.asarray(values),
                  'derivatives': gradients[..., 1 - self.along], 'pec_coordinates': along[pec].mean(axis=1)}
-        self._strip = (layout, width, strip)
+        self._strip = (layout.dofs, width, strip)
         return strip
 
 
@@ -345,7 +345,7 @@ class FEMModeSource(ModeSourcePhasor):
     def check(self, physics, omega):
         """Solve the mode at omega and judge the strip (finalize): the port's warnings; ValueError as PortVectors."""
         line = self._solved_line(physics, omega)
-        self.warnings = self.warnings + PortVectors(self.port, line, self.mode, physics.port_layout(),
+        self.warnings = self.warnings + PortVectors(self.port, line, self.mode, physics.port_layout(omega),
                                                     physics.port_materials(omega), omega).warnings
 
 
@@ -376,7 +376,7 @@ class FEMModeMonitor(HarmonicModeMonitor):
     def check(self, physics, omega):
         """FEMModeSource.check of the monitor."""
         self.solve(physics, omega)
-        self.warnings = self.warnings + PortVectors(self.port, self.line, self.mode, physics.port_layout(),
+        self.warnings = self.warnings + PortVectors(self.port, self.line, self.mode, physics.port_layout(omega),
                                                     physics.port_materials(omega), omega).warnings
 
 

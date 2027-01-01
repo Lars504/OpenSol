@@ -6,12 +6,13 @@ power-wave renormalisation of an S matrix to reference impedances."""
 # replaces it; pec / cpml faces would pin or absorb its dofs). Its triangles form fem.nedelec_faces3d.PortFace (2D mesh
 # in (u, v, d) = ((d + 1) % 3, (d + 2) % 3, d)); triangles owned by PEC elements are PEC in the 2D solve. The 2D walls:
 # where the port reaches a domain face, that face's type (pec, pmc; cpml = the 2D PML ring, which must then cover the
-# whole 3D shell: identical stretches, fem_modes.pml_ring and fem3d.pml_shell_3d grade alike); elsewhere the port
-# outline is a PEC wall (the industry-standard port rule: put the outline on conductors). Mirror and periodic faces
-# touching the port are refused (open). Interior ports: a mesh plane strictly inside the window (its faces must cover
-# the port exactly) with a PEC block behind every port triangle (opposite to inside); the port claims its face dofs off
-# the 2D walls (claimed_dofs), so the backing block's PEC pinning leaves them free and the plane is a natural boundary
-# of the active region that the port condition closes, exactly like an outer pmc face.
+# whole 3D shell with its stretches: fem_modes.pml_ring and fem3d.pml_shell_3d grade alike, _with_shell_stretch hands
+# the solved kappa over); elsewhere the port outline is a PEC wall (the industry-standard port rule: put the outline on
+# conductors). Mirror and periodic faces touching the port are refused (open). Interior ports: a mesh plane strictly
+# inside the window (its faces must cover the port exactly) with a PEC block behind every port triangle (opposite to
+# inside); the port claims its face dofs off the 2D walls (claimed_dofs), so the backing block's PEC pinning leaves them
+# free and the plane is a natural boundary of the active region that the port condition closes, exactly like an outer
+# pmc face.
 # Fields: modes of fem_modes travel +d (e^{-j beta d}); with the domain on either side, the incident mode (into the
 # domain, xi = -n) has E_t = e_t and xi x H_t = d x h_t of the solver mode (a backward mode flips H_t and xi together),
 # so every formula below uses the solver fields unchanged on both sides: |S11| = 1 for a shorted guide on either side.
@@ -415,7 +416,9 @@ class WavePort3D(DrivenBoundaryTerm3D):
         if layout is None:
             layout = fem_mode_layout(port.mesh, fem.element_order, self._plane_config, pec=pec_plane)
             self._layouts[key] = layout
-        tracked = self._tracked if self._tracked is not None and self._tracked[0] is layout else None
+        dofs = layout
+        layout = self._with_shell_stretch(layout, fem.shell_at(omega))
+        tracked = self._tracked if self._tracked is not None and self._tracked[0] is dofs else None
         eigen_solver = fem.eigen_solver if self.eigen_solver is None else self.eigen_solver
         solve = solve_fem_modes(layout, materials, omega, self._n_modes + TRACK_EXTRA_MODES,
                                 n_eff_guess=self.n_eff_guess, start_vector=None if tracked is None else tracked[2],
@@ -435,8 +438,14 @@ class WavePort3D(DrivenBoundaryTerm3D):
         else:
             order, candidates = self._track(tracked[1], candidates, omega)
         modes = [candidates[index] for index in order]
-        self._tracked = (layout, modes, [solve.modes[index] for index in order])
+        self._tracked = (dofs, modes, [solve.modes[index] for index in order])
         self._state = (omega, modes, self._operator(fem, modes, omega))
+
+    def _with_shell_stretch(self, layout, shell):
+        """The plane's layout with the 3D shell's own stretch in its ring: the field crosses the port without a step."""
+        kappa = {face: shell.kappa_max[f'{AXES[self.port.frame[column]]}_{side}']
+                 for face, (column, side) in _PLANE_FACES.items()}
+        return replace(layout, ring=replace(layout.ring, kappa_max=kappa))
 
     def _track(self, previous, candidates, omega) -> tuple:
         """(candidate index per previous mode, candidates with continuous phases): the assignment maximising the

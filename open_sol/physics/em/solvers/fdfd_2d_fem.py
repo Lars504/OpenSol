@@ -20,6 +20,7 @@ from ..fem_fdfd_ports import FEMModeMonitor, FEMModeSource, port_overlap
 from ..fem_fdfd import (FEMFDFDMaterials, assemble_fem_fdfd, dipole_load, element_state, fem_fdfd_error_indicator,
                         fem_fdfd_layout, fem_fdfd_size_issue, nodal_fields, point_fields, point_load,
                         solve_fem_fdfd_resonances)
+from ..fem_modes import resolved_ring_layout
 from ..materials import GYRATION_Z
 from ..placement import PERMITTIVITY_ARRAYS, PROBE_COMPONENTS, require_polarization
 from ..renderer import FDFDRendererEz, FDFDRendererHz
@@ -179,15 +180,18 @@ class FEMFDFDPhysics(MultiShiftResonances, HarmonicEMShell, TriangleEMPhysics):
             if isinstance(port, FEMModeMonitor):
                 port_overlap(port, self.sources)
 
-    def port_layout(self):
-        """fem_fdfd layout a port integrates on (the current PEC elements)."""
-        return self._current_layout()
+    def port_layout(self, omega):
+        """fem_fdfd layout a port integrates on at omega [rad/s]: the one the solve there uses."""
+        if self._system_is_at(omega):
+            return self.system.layout
+        return resolved_ring_layout(self._current_layout(), self._materials(omega).index(), omega)
 
     def port_materials(self, omega):
         """fem_fdfd.FEMFDFDMaterials at omega [rad/s] for a port: those of the current system when it is at omega."""
-        if self.system is not None and not self._system_dirty and self.system.omega == omega:
-            return self.system.materials
-        return self._materials(omega)
+        return self.system.materials if self._system_is_at(omega) else self._materials(omega)
+
+    def _system_is_at(self, omega) -> bool:
+        return self.system is not None and not self._system_dirty and self.system.omega == omega
 
     # --- study hooks ---
 
@@ -333,7 +337,9 @@ class FEMFDFDPhysics(MultiShiftResonances, HarmonicEMShell, TriangleEMPhysics):
             if is_cudss_factor(self._factorization) or is_host_direct_factor(self._factorization):
                 self._cudss_previous.keep(self._factorization)   # for its plan / analysis (_solve); older one released
             self._factorization = None
-            self.system = assemble_fem_fdfd(self._current_layout(), self._materials(self._omega), self._omega)
+            materials = self._materials(self._omega)
+            layout = self._layer_resolved(self._current_layout(), materials.index(), self._omega)
+            self.system = assemble_fem_fdfd(layout, materials, self._omega)
             self._system_dirty = False
         return self.system
 
