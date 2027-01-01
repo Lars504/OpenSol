@@ -261,9 +261,9 @@ def volume_export_text(volume, path):
 # ---- derived values ----
 def derived_definition(derived, curves):
     """What a DerivedValueSpec's value depends on (expression, selection, operation, source, at, window, wavelength,
-    fit, degree, point, by, over_time, exceeded_size / _fraction; a derived-curve source adds that curve's expression
-    and inputs, curves = {name: DerivedCurveSpec}): a stored value is shown only while it is unchanged (reference /
-    tolerance are judged at display)."""
+    fit, degree, point, by, over_time, exceeded_size / _fraction, level; a derived-curve source adds that curve's
+    expression and inputs, curves = {name: DerivedCurveSpec}): a stored value is shown only while it is unchanged
+    (reference / tolerance are judged at display)."""
     from ..model.analytic import is_curve_source
     curve = curves.get(derived.source) if is_curve_source(derived.source) else None
     curve_definition = None
@@ -274,7 +274,7 @@ def derived_definition(derived, curves):
             _optional_text(derived.at), tuple(str(bound) for bound in derived.window or ()),
             _optional_text(derived.wavelength), str(derived.fit), str(derived.degree), str(derived.point),
             str(derived.by), curve_definition, str(derived.over_time), _optional_text(derived.exceeded_size),
-            _optional_text(derived.exceeded_fraction))
+            _optional_text(derived.exceeded_fraction), _optional_text(derived.level))
 
 
 def _optional_text(value):

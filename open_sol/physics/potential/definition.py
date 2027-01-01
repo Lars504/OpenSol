@@ -82,8 +82,9 @@ from .definition_space_charge import (CURRENTS_SPACE_CHARGE_SCHEMA, hand_materia
 from .definition_hall import HALL_SLOT_DOC, enabled_hall, hall_coupled, hall_features, hall_slot_memory
 from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
                                 with_shell_build_time)
-from .definition_terminals import (DRIVE_PARAM, MATRIX_FEATURES, anchors, apply_drive_region, design_refusal,
-                                   drive_features, drive_of, drive_param, drive_solve_text, held_voltage,
+from .definition_terminals import (DRIVE_PARAM, MATRIX_FEATURES, TIME_DRIVE_TEXT, anchors, apply_drive_region,
+                                   design_refusal, drive_features, drive_of, drive_param, drive_solve_text,
+                                   drive_value, follow_drive, held_voltage,
                                    matrix_feature_type, target_param, terminal_memory_estimate,
                                    terminal_time_estimate, with_drive_validation)
 from .definition_unset import CURRENTS_UNSET_VALUES, ELECTROSTATICS_UNSET_VALUES
@@ -659,10 +660,11 @@ def _electrolyte_memory_estimate(values, n_selected_cells, mesh):
                                                        n_arrays * FLOAT64_BYTES * window_cells),))
 
 
-def _voltage_param(help_text, tip):
+def _voltage_param(kind, help_text, tip):
     return Param('voltage', 'float', 1.0, label='Voltage', unit='V', follows_parameters=True,
-                 visible_if=((DRIVE_PARAM, ('voltage',)),),
-                 help=f'{help_text} Drive voltage only. Follows reuse_build.', tip=tip)
+                 time_dependent=kind == 'currents', visible_if=((DRIVE_PARAM, ('voltage',)),),
+                 help=f'{help_text} Drive voltage only. Follows reuse_build.'
+                      + (TIME_DRIVE_TEXT if kind == 'currents' else ''), tip=tip)
 
 
 # ---- driven terminals (electrostatics) ----
@@ -778,7 +780,7 @@ def _apply_voltage(ctx, solver, feature_spec, values, selection):
     definition_terminals.apply_drive_region."""
     if values[DRIVE_PARAM] != 'voltage':
         return apply_drive_region(ctx, solver, solver.kind, feature_spec, values, selection, terminal=False)
-    voltage = values['voltage']
+    voltage = drive_value(ctx, values['voltage'])
     waveform = _terminal_waveform(values)
     stern = _stern_capacitance(values)
     for face in selection.outer_faces:
@@ -808,9 +810,8 @@ def _apply_voltage(ctx, solver, feature_spec, values, selection):
             mask_window = held_mask[solver.window].copy()
         region = solver.add_held_region(HeldRegion(feature_spec.name, float(voltage), tuple(selection.outer_faces),
                                                    mask_window, waveform, stern))
-    ctx.follow_parameters(feature_spec.params, values, ('voltage',),
-                          lambda value: solver.set_held_voltage(region, value, hold=hold, outline=outline), solver,
-                          f"feature '{feature_spec.name}'")
+    follow_drive(ctx, solver, feature_spec, values, 'voltage',
+                 lambda value: solver.set_held_voltage(region, value, hold=hold, outline=outline))
     return region
 
 
@@ -820,7 +821,7 @@ def _apply_terminal(ctx, solver, feature_spec, values, selection):
     definition_terminals.apply_drive_region."""
     if values[DRIVE_PARAM] != 'voltage':
         return apply_drive_region(ctx, solver, solver.kind, feature_spec, values, selection, terminal=True)
-    voltage = values['voltage']
+    voltage = drive_value(ctx, values['voltage'])
     waveform = _terminal_waveform(values)
     held_mask = ctx.domain_mask(selection.entities)
     hold = solver.add_fixed_potential(held_mask, voltage, waveform, **held_outline(solver, selection.entities))
@@ -833,9 +834,8 @@ def _apply_terminal(ctx, solver, feature_spec, values, selection):
     else:
         region = solver.add_held_region(HeldRegion(feature_spec.name, float(voltage), (),
                                                    held_mask[solver.window].copy(), waveform))
-    ctx.follow_parameters(feature_spec.params, values, ('voltage',),
-                          lambda value: solver.set_held_voltage(region, value, hold=hold), solver,
-                          f"feature '{feature_spec.name}'")
+    follow_drive(ctx, solver, feature_spec, values, 'voltage',
+                 lambda value: solver.set_held_voltage(region, value, hold=hold))
     return region
 
 
@@ -2073,8 +2073,8 @@ def _potential_physics_type(kind):
     drive_params = (drive_param(kind),)   # definition_terminals: voltage | floating | charge / current
     features = (
         FeatureType('voltage', 'Voltage', 'boundary_condition', 'boundary',
-                    params=drive_params + (_voltage_param('Held on the selected outer faces or in the boundary cells '
-                                                          'inside the selected objects.',
+                    params=drive_params + (_voltage_param(kind, 'Held on the selected outer faces or in the '
+                                                          'boundary cells inside the selected objects.',
                                                           'Potential held on the selected domain edges, or in the '
                                                           'boundary cells just inside the selected objects.'),
                                            target_param(kind)) + driven_params + stern_params,
@@ -2088,8 +2088,8 @@ def _potential_physics_type(kind):
                                 f'{_HELD_RESULT_TEXT[kind]}',
                     apply=_apply_voltage, result=held_result, grids=_FEM_GRIDS),
         FeatureType('terminal', 'Terminal', 'domain_condition', 'domain',
-                    params=drive_params + (_voltage_param('Held in every selected cell (times the waveform when one '
-                                                          'is set).',
+                    params=drive_params + (_voltage_param(kind, 'Held in every selected cell (times the waveform '
+                                                          'when one is set).',
                                                           'Voltage the selected domains are held at for the whole '
                                                           'run.'),
                                            target_param(kind)) + driven_params,

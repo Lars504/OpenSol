@@ -95,6 +95,10 @@ class PhysicsSolver(ABC):
     # scheme at its stability limit), so the runner refuses every * dt_sync > dt_limit
     long_step: str | None = None
     solved_start: float | None = None   # start_is_solved
+    # True: a time-stepping solver whose run starts from the steady state of its inputs at the start time, which its
+    # step(t, inf) solves (setting initial_state 'static_equilibrium'): MultiphysicsRunner.start, study
+    # ._solve_steady_start
+    starts_steady = False
 
     @abstractmethod
     def prepare(self, domain) -> None:

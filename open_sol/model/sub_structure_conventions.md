@@ -183,11 +183,12 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - A new fit adds its names to FIT_QUANTITIES / PEAK_FIT_QUANTITIES only (`fit_quantities` serves validate, run and GUI).
 - A new field operation goes into every `evaluate` of `field_access*` (tensor also per plane and over an interface) and
   into INTERFACE_OPERATIONS / RING_WEIGHTED_OPERATIONS where it applies. 'max' / 'min' set `extreme_position`.
-- A derived value with `over_time` is the extreme of the last time-dependent run (`Session.run_extremes`), whoever reads
-  it; `derived_value(at_this_state=True)` is the value now. A new DerivedValueSpec field that changes the value joins
-  `run_extremes.definition` and `results_field.derived_definition`.
-- A field of a derived value that holds an expression (`expression`, `by`) goes through `analytic.derived_names`,
-  the renames of `spec` and `validate`: a new one needs all three.
+- A derived value with `over_time` is the extreme, or the time a level is reached (`analytic.PASSAGES`), of the last
+  time-dependent run (`Session.run_extremes`), whoever reads it; `derived_value(at_this_state=True)` is the value now.
+  A new DerivedValueSpec field that changes the value joins `run_extremes.definition` and
+  `results_field.derived_definition`.
+- A field of a derived value that holds an expression of samples or fields (`expression`, `by`) goes through
+  `analytic.derived_names`, the renames of `spec` and `validate`: a new one needs all three.
 - A derived value reads only those listed before it: whoever evaluates a list passes `earlier=`. A series keeps only
   values whose references are in the series too (`session.earlier_derived_names`).
 - Operation 'expression' is branched in `Session.derived_value` before `evaluate`, so every consumer takes it. Figures
@@ -705,7 +706,7 @@ Masks and paint order:
 
 ### Time-dependent start
 - `_run_time_dependent` calls `runner.start(show)` before the snapshot at t0 and the first tick (rules: coupling sub
-  file, "Start of a run"). A script that only calls `advance` gets it from the first one.
+  file, "Start of a run"), and before that `_solve_steady_start`. A script that only calls `advance` gets the first.
 - Stages (`time_stages`): whoever needs the steps or the length of a time-dependent run takes the resolved settings:
   'duration' there is the sum of the stages (`Param.derives`), steps are `planned_steps` / `step_duration`, never
   duration / time_step of the raw settings.

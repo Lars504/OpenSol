@@ -7,7 +7,7 @@ import warnings
 
 import numpy as np
 
-from .expressions import (ExpressionError, compile_expression, error_message, evaluate_parameters, evaluate_scalar,
+from .expressions import (PASSAGES, ExpressionError, compile_expression, error_message, evaluate_parameters, evaluate_scalar,
                           referenced_names)
 
 DERIVED_RESULT_KINDS = ('timeseries', 'flux_spectrum', 'far_field', 'xy', 'table')   # DerivedValueSpec.source kinds
@@ -227,7 +227,8 @@ def derived_names(derived) -> set:
 
 def result_value(result, derived, parameters, warn=_warn):
     """Derived value (DerivedValueSpec with a source) of a 1D result: its expression of the sample names (they shadow
-    parameters) per sample, reduced by its operation over the finite samples inside its window (reduce_samples), last
+    parameters) per sample, reduced by its operation over the finite samples inside its window (reduce_samples,
+    reached_level), last
     (result order) or at (linear interpolation; far_field angles wrap around), or read in the sample where its `by` is
     largest / smallest (ROW_DERIVED_OPERATIONS). warn(text): a value of doubtful
     meaning (richardson_fit)."""
@@ -271,10 +272,49 @@ def result_value(result, derived, parameters, warn=_warn):
         if window is not None:
             raise ValueError(f'no finite sample inside the window {abscissa_name} = [{window[0]:g}, {window[1]:g}]')
         return math.nan
+    if derived.operation in PASSAGES:
+        return reached_level(x, y, derived.operation, _level(derived, parameters), abscissa_name, warn)
     value = reduce_samples(x, y, derived.operation, derived.fit, derived.degree, warn)
     if period is not None and window is None and derived.operation == 'argmax':
         value %= period   # reported in [0, 2 pi) like the result's angles
     return value
+
+
+def reached_level(x, y, operation, level, name='x', warn=_warn) -> float:
+    """The abscissa where the finite samples y(x), x sorted, first reach level: from below ('rises_to') or from above
+    ('falls_to'), linear between two samples. ValueError when they never do; a first sample at or past the level gives
+    its abscissa with a warning."""
+    sign = 1.0 if operation == 'rises_to' else -1.0
+    reached = np.flatnonzero(sign * (y - level) >= 0.0)
+    if not reached.size:
+        raise ValueError(not_reached_text(operation, level, float(y[np.argmax(sign * y)]), name, float(x[-1])))
+    first = int(reached[0])
+    if first == 0:
+        warn(already_reached_text(operation, level, float(y[0]), name, float(x[0])))
+        return float(x[0])
+    return passage(x[first - 1], y[first - 1], x[first], y[first], level)
+
+
+def passage(x0, y0, x1, y1, level) -> float:
+    """Where the straight line from (x0, y0) to (x1, y1) reaches level, which lies between y0 and y1 != y0."""
+    return float(x0 + (x1 - x0) * ((level - y0) / (y1 - y0)))
+
+
+def not_reached_text(operation, level, nearest, name, last) -> str:
+    return (f"{operation} {level:g}: not reached until {name} = {last:g} "
+            f"({'largest' if operation == 'rises_to' else 'smallest'} value {nearest:.6g})")
+
+
+def already_reached_text(operation, level, value, name, first) -> str:
+    side = 'above' if operation == 'rises_to' else 'below'
+    return (f'{operation} {level:g}: the curve starts at {value:.6g}, at or {side} the level, so '
+            f'the value is where it starts, {name} = {first:g}, and no crossing')
+
+
+def _level(derived, parameters) -> float:
+    if derived.level is None:
+        raise ValueError(f"operation '{derived.operation}' needs level: the value the curve reaches")
+    return evaluate_scalar(derived.level, parameters)
 
 
 def _chosen_sample(derived, names, parameters, abscissa, period):

@@ -22,7 +22,7 @@ from .fields import heat_state
 from .materials import THERMAL_SCHEMA
 from .renderer import FEM_FIELD_INFOS
 from .solver import (ANCHOR_TEXT, CAPACITY_MATERIALS, PHASE_MAX_ITERATIONS, PHASE_MIN_STEP_SCALE, PHASE_TOLERANCE,
-                     RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, REMEDY_TEXT, check_phase_change,
+                     RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, REMEDY_TEXT, SteadyStart, check_phase_change,
                      check_radiating_temperature, check_radiation, check_time_settings, invert_phase_enthalpy,
                      phase_fraction, phase_unconverged, radiation_linearisation, radiation_stream,
                      radiation_unconverged)
@@ -36,7 +36,7 @@ RANGE_ERROR_SHARE = 5e-3   # of the temperature span: a transient step further o
 PELTIER_COUPLING = 'currents_heat_peltier'   # the coupling type that fills it (coupling.definitions_thermoelectric)
 
 
-class FEMHeatMixin:
+class FEMHeatMixin(SteadyStart):
     """Heat physics over a FEMDiffusionPhysicsBase[3D] (FEMHeatPhysics, FEMHeatPhysics3D): T0 handling, steps, state,
     sources, radiation and per-element fields; a subclass gives _operator_materials, _coefficient_tensor(materials) and
     the boundary-entity hooks of radiation (_entity_count, _add_entity_condition, _set_entity_condition,
@@ -135,6 +135,7 @@ class FEMHeatMixin:
         time_step = float(dt) if transient else math.inf
         if not time_step > 0.0:
             raise ValueError(f"heat '{self.name}': transient step needs dt > 0, got {dt}")
+        self._begin_step(t, transient)
         # radiation: Newton-linearised at the current T (transient: lagged one step); steady: re-linearised and
         # re-solved until the radiating entities' T settles (each re-linearisation re-assembles: h changes)
         radiating = bool(self._radiation or self._s2s_sets)
@@ -245,11 +246,15 @@ class FEMHeatMixin:
 
     def reset_records(self) -> None:
         """RerunSolver (reused sweep build): clear the probe series; the next run re-solves from the last field."""
-        for probe, *_ in self.probes:
-            probe.clear()
+        self._clear_probes()
+        self._start_solved = False
         self.runtime_notes = []
         self._range_error = RANGE_ERROR_SHARE
         self._axis_warned = False
+
+    def _clear_probes(self) -> None:
+        for probe, *_ in self.probes:
+            probe.clear()
 
     variable_time_step = True
 

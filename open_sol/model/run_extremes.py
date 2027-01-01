@@ -1,21 +1,29 @@
-"""RunExtremes: the largest or smallest value of the derived values with `over_time` over a whole time-dependent run, at
-every step and not only at the output times, with its time and place."""
+"""RunExtremes: what the derived values with `over_time` keep of a whole time-dependent run, at every step and not only
+at the output times: the largest or smallest value with its time and place, or the time a level is first reached."""
 import math
 from dataclasses import dataclass
 
 from ..core import gpu_memory, run_times
 from .definition_sensor import needed_derived_values
-from .expressions import ExpressionError, referenced_names
+from .analytic import PASSAGES, already_reached_text, not_reached_text, passage
+from .expressions import ExpressionError, evaluate_scalar, referenced_names
 from .session import ScalarNotReported
+
+
+class LevelNotReached(ScalarNotReported):
+    """A run that is still going has not reached the level of a derived value yet."""
 
 
 @dataclass
 class RunExtreme:
     """The extreme so far: value, its time [s] and, where the operation is max / min over fields, the [x, y(, z)] [m] of
-    its sample in the drawn part (None otherwise)."""
+    its sample in the drawn part (None otherwise). Of a level (PASSAGES): value and time are the time it was reached,
+    nearest the value that came closest so far, last the (time [s], value) evaluated last."""
     value: float = math.nan
     time: float = math.nan
     position: list | None = None
+    nearest: float = math.nan
+    last: tuple | None = None
 
     def record(self) -> dict:
         return {'value': self.value, 'time': self.time, 'position': self.position}
@@ -28,7 +36,7 @@ def followed_values(spec) -> list:
 def definition(derived) -> tuple:
     """What the followed value depends on: a value edited after the run has no extreme."""
     return (derived.expression, tuple(derived.selection), derived.operation, derived.point, derived.over_time,
-            derived.exceeded_size, derived.exceeded_fraction)
+            derived.exceeded_size, derived.exceeded_fraction, derived.level)
 
 
 class RunExtremes:
@@ -49,6 +57,7 @@ class RunExtremes:
         self._reads = {derived.name: self._physics_read(derived) for derived in self._values}
         self._warned = set()
         self._attached = []
+        self.finished = False   # the run is over: a level not reached by now is not reached
 
     def _physics_read(self, derived) -> set:
         session = self._session
@@ -111,11 +120,32 @@ class RunExtremes:
 
     def _compare(self, derived, value, time) -> None:
         extreme = self.extremes[derived.name]
+        if derived.over_time in PASSAGES:
+            if not math.isnan(value):
+                self._pass_level(derived, extreme, value, float(time))
+            return
         better = value > extreme.value if derived.over_time == 'max' else value < extreme.value
         if better or (math.isnan(extreme.value) and not math.isnan(value)):
             position = (self._session.extreme_position(derived.expression) if derived.operation in ('max', 'min')
                         else None)
             self.extremes[derived.name] = RunExtreme(value, float(time), position)
+
+    def _pass_level(self, derived, extreme, value, time) -> None:
+        """The first time the value reaches its level, linear between two evaluations."""
+        last, extreme.last = extreme.last, (time, value)
+        if not math.isnan(extreme.value):
+            return
+        level, sign = self._level(derived), 1.0 if derived.over_time == 'rises_to' else -1.0
+        if sign * (value - level) >= 0.0:
+            if last is None:
+                self._warn(f"derived value '{derived.name}': "
+                           + already_reached_text(derived.over_time, level, value, 't', time))
+            extreme.value = extreme.time = time if last is None else passage(*last, time, value, level)
+        elif math.isnan(extreme.nearest) or sign * (value - extreme.nearest) > 0.0:
+            extreme.nearest = value
+
+    def _level(self, derived) -> float:
+        return evaluate_scalar(derived.level, self._session.parameters)
 
     def _tell(self, name, text) -> None:
         if name not in self._warned:
@@ -124,11 +154,16 @@ class RunExtremes:
                        'out; further ones are not reported)')
 
     def value(self, derived) -> float:
-        """The extreme of `derived` so far."""
+        """The extreme of `derived` so far; of a level the time it was reached, LevelNotReached before (ValueError once
+        the run is over)."""
         if self._definitions.get(derived.name) != definition(derived):
             raise ValueError('over_time: this value was not followed during the run (it is new or was changed since); '
                              'run the study again')
-        return self.extremes[derived.name].value
+        extreme = self.extremes[derived.name]
+        if derived.over_time in PASSAGES and math.isnan(extreme.value) and extreme.last is not None:
+            text = not_reached_text(derived.over_time, self._level(derived), extreme.nearest, 't', extreme.last[0])
+            raise ValueError(text) if self.finished else LevelNotReached(text)
+        return extreme.value
 
     def records(self) -> dict:
         """{name: {value, time [s], position [m] or None}} (summary derived_extremes)."""
@@ -140,6 +175,10 @@ class RunExtremes:
         for derived in self._values:
             extreme = self.extremes[derived.name]
             if math.isnan(extreme.value):
+                continue
+            if derived.over_time in PASSAGES:
+                lines.append(f"derived value '{derived.name}': {derived.over_time} {self._level(derived):g} at "
+                             f't = {extreme.value:.6g} s')
                 continue
             place = '' if extreme.position is None else ' at ({}) m'.format(
                 ', '.join(f'{value:.6g}' for value in extreme.position))

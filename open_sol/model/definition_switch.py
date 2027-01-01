@@ -152,6 +152,14 @@ def _watch_problem(spec, values) -> str:
     return ''
 
 
+def _result_read(spec, physics_spec, feature_spec) -> bool:
+    """True when a derived value or curve reads the switch's result (the times it acted at)."""
+    key = f'{physics_spec.name}.{feature_spec.name}'
+    sources = {derived.source for derived in spec.derived_values}
+    inputs = {source for curve in spec.derived_curves for source in curve.inputs.values()}
+    return any(isinstance(source, str) and source.partition(':')[0] == key for source in sources | inputs)
+
+
 def _validate_switch(vctx, physics_spec, feature_spec, values):
     path, spec = feature_path(physics_spec, feature_spec), vctx.spec
     issues = [Issue('error', path, problem)
@@ -171,9 +179,10 @@ def _validate_switch(vctx, physics_spec, feature_spec, values):
                      'electric field of its own physics, which solves such a value itself: a switch cannot act on it')
                for material, law in field_laws(spec, vctx.registry)
                if law.solved and name in law.expression.names]
-    if not used:
+    if not used and not _result_read(spec, physics_spec, feature_spec):
         issues.append(Issue('warning', path, f"no value uses the switch: write its name into what it switches, e.g. "
-                                             f"a source of 'P0*{name}'"))
+                                             f"a source of 'P0*{name}'. A switch may also only tell when it acts: a "
+                                             f"derived value with source '{physics_spec.name}.{name}' reads that"))
     elif spec.study.type != TIME_DEPENDENT_STUDY:
         issues.append(Issue('info', path, f"the switch stays {values['initial_state']} in this {spec.study.type} "
                                           'study: it acts in time_dependent studies only'))

@@ -208,7 +208,8 @@ _SPEC_FIELD_HELP = {
                                 'derived at the end of the run (with derived_reference / derived_error when they have '
                                 'a reference). Not only the final state: every one without a source is also evaluated '
                                 'at every output time or wavelength, as curves in summary.json derived_series, and '
-                                'with over_time its largest or smallest value over every time step is kept.',
+                                'with over_time its largest or smallest value over every time step, or the time it '
+                                'reaches a level, is kept.',
     'ModelSpec.analytic_curves': 'Analytic curves (AnalyticCurveSpec) the GUI draws dashed over a simulated curve '
                                  '(a feature result, the sweep plot or a line profile); figures=True draws them '
                                  'into the feature result figures and adds figures/curve_<name>.png per line curve '
@@ -707,7 +708,9 @@ _SPEC_FIELD_HELP = {
                                   'fit), last = the last sample (the final time of a timeseries), at = linear '
                                   'interpolation at the abscissa value at, at_max / at_min = the expression in the '
                                   'sample (table row) where the expression by is largest / smallest (one row, nothing '
-                                  'interpolated). far_field angles wrap (at, window, a peak '
+                                  'interpolated), rises_to / falls_to = the abscissa where the samples first reach '
+                                  'level, e.g. the time a probe takes to reach a temperature (see level). '
+                                  'far_field angles wrap (at, window, a peak '
                                   'at 0 rad; argmax in [0, 2 pi) without a window).',
     'DerivedValueSpec.source': "null = fields over the selection (operation 'expression': no fields, the other values); "
                                "'physics.feature' = the 1D result of that enabled "
@@ -776,7 +779,9 @@ _SPEC_FIELD_HELP = {
                                   'extreme so far, and so do the derived values that read it. Every step costs one '
                                   'evaluation: a reduction on the device with one number read back on tensor meshes, '
                                   'the quadrature points of the selection on triangles and tetrahedra (on the host). '
-                                  'Of a source result take operation max or min over its samples.',
+                                  "'rises_to' | 'falls_to' = the time [s] at which the value first reaches level "
+                                  '(see there). '
+                                  'Of a source result take operation max, min, rises_to or falls_to over its samples.',
     'DerivedValueSpec.exceeded_size': "Operation 'exceeded_level': the largest part of the selection that may lie "
                                       'above the level [m^2; 3D and axisymmetric m^3; over an interface m, '
                                       'axisymmetric m^2], mirror images included; number or parameter expression, e.g. '
@@ -784,6 +789,13 @@ _SPEC_FIELD_HELP = {
                                       'warns: the level then still follows the mesh.',
     'DerivedValueSpec.exceeded_fraction': "Operation 'exceeded_level': the same as a fraction of the selection "
                                           '(0 .. 1), e.g. 0.01 = the level that 1 % of it exceeds.',
+    'DerivedValueSpec.level': "Of 'rises_to' (reached from below) and 'falls_to' (from above), as operation over a "
+                              'source or as over_time of a value over fields: the value to reach, number or parameter '
+                              'expression in the unit of the expression. The derived value is then where that first '
+                              'happens: the time [s] of a history, the abscissa of any other curve, linear between '
+                              'two samples or time steps; the run goes on after it. Never reached: NaN plus a '
+                              'warning that tells how close it came and until when. Already reached at the '
+                              'first sample: that position plus a warning.',
     'DerivedValueSpec.by': "Operations 'at_max' / 'at_min' over a source: expression of the sample names (table "
                            'columns) and parameters that chooses the row, e.g. {"expression": "frequency", '
                            '"operation": "at_max", "by": "abs(g0)"} = the frequency of the vibration of largest |g0|. '
@@ -1518,7 +1530,8 @@ _RESULTS_NOTES = (
         '(also once the 1 GB snapshot limit stops storing fields; NaN and one warning where it fails), null below 2 '
         'points; parity-sector runs give null. Python: results.summary()[\'derived_series\'].',
         'derived_extremes {name: {value, time [s], position [x, y(, z)] [m] or null}} of the derived values with '
-        'over_time in a time_dependent run: the largest or smallest value over every step, when it was, and for the '
+        'over_time in a time_dependent run: the largest or smallest value over every step (rises_to / falls_to: the '
+        'time the level was reached), when it was, and for the '
         'operations max and min where (in the drawn part of a mirrored model); {} without.',
         'wavelength_fixed_points (frequency_domain coupled wavelength scan only) [{wavelength, converged, '
         'iterations, relative_change, tolerance} per solved wavelength with a fixed-point loop]; fixed_point then '
@@ -2287,6 +2300,13 @@ _RESULTS_NOTES = (
         'z [ohm], y [S]} of the same results (viz.network_figures s_parameter_figure / smith_chart_figure draw it); '
         'save(path, save_arrays=True); close(copy_to_host=True); '
         'Results.load(path).',
+        "Results.parameter_study() -> dict, the report of a run with StudySpec.parameter_study: table {label, kind, "
+        'status, message, parameters {name: [value per run]}, derived {name: [value per run]}, reference, error, '
+        'within_limits} with one entry per run in every list; counts {runs, completed, not_converged, failed}; '
+        'statistics {derived name: {n, min, max, mean, std, percentiles {"5", "50", "95"}}} (mean and std of random '
+        'samples only); yield null or {results {name: {passed, runs, fraction, interval}}, all}; sensitivity null or '
+        '{derived name: {coefficients {parameter: {standardised, slope}}, r_squared}}; names, nominal, method, seed. '
+        'Every key with its meaning: describe results.summary_json.parameter_study.',
         "Results.warnings -> list of str, the warnings of the run (summary()['warnings']), also of a closed or loaded "
         'Results: read them before the numbers.',
         "Results.rows(physics, feature=None, **options) -> a table result as a list of dicts, one per row: "
@@ -3050,6 +3070,13 @@ def _spec_notes():
             'Peak over time: {"name": "T_peak", "expression": "heat_T", "selection": ["chip"], "operation": "max", '
             '"over_time": "max"} is the largest temperature of the chip over every time step; the log and summary.json '
             'derived_extremes give its time and place.',
+            'Time until a value is reached (how long until a part is too hot), from a probe: {"name": "time_to_limit", '
+            '"expression": "values - 273.15", "source": "heat.PROBE", "operation": "rises_to", "level": 120}; of the '
+            'hottest point, without a probe: {"name": "time_to_limit", "expression": "heat_T - 273.15", "selection": '
+            '["chip"], "operation": "max", "over_time": "rises_to", "level": 120}. Seconds, interpolated between time '
+            'steps; falls_to for cooling down. The run does not stop there: give it a duration that is surely long '
+            'enough; not reached by its end gives NaN and a warning. To change a load at that moment: a '
+            'threshold_switch.',
             'Change over the last cycle (period P, run of length T_end) of an average: "e1" = the solid_average with '
             'operation last, "e0" = the same source, expression "values", operation at, at "T_end - P", then '
             '"per_cycle" = "e1 - e0" with operation expression.',

@@ -451,9 +451,10 @@ class DerivedValueSpec:
     degree: int = 1                                # polyfit: polynomial degree; peak fits: number of lines
     point: str = ''                                # field operations 'at' / 'mode_volume': point object ('' = none)
     by: str = ''                                   # 'at_max' / 'at_min': the expression that chooses the sample
-    over_time: str = ''                            # no source: 'max' / 'min' over every step of a time_dependent run
+    over_time: str = ''                            # no source, every step of a time run: schema.OVER_TIME
     exceeded_size: float | int | str | None = None        # 'exceeded_level': allowed m^2 (3D, axisymmetric m^3)
     exceeded_fraction: float | int | str | None = None    # ... or allowed fraction of the selection
+    level: float | int | str | None = None         # 'rises_to' / 'falls_to' (operation, over_time): the value reached
 
 
 @dataclass
@@ -1184,6 +1185,7 @@ class ModelSpec:
             derived.wavelength = _rename_value(derived.wavelength, rename)
             derived.exceeded_size = _rename_value(derived.exceeded_size, rename)
             derived.exceeded_fraction = _rename_value(derived.exceeded_fraction, rename)
+            derived.level = _rename_value(derived.level, rename)
         for curve in self.analytic_curves:
             curve.expression = _rename_value(curve.expression, item_rename(curve))
             curve.line = _rename_value(curve.line, rename)

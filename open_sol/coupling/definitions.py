@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from ..core.constants import C0, DTYPE, TENSOR_MESH
 from ..model.definition_helpers import (evaluates_to, is_axisymmetric, mesh_kind_of, selected_material_data,
                                         study_duration)
-from ..model.expressions import FIELD_COORDINATE_NAMES, compile_expression
+from ..model.expressions import FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression
 from ..model.schema import (OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, CouplingType, Issue, Param,
                             coupling_reads_absorbed_power, effective_coupling_every, valid_every)
 from ..physics.heat.coupling import DNDT_ARRAYS
@@ -26,7 +26,7 @@ CURRENTS_TYPE_NAME = 'electric_currents'   # = physics.potential.definition.CURR
 # of its last solve (never reset, None before the first). Each take resets an FDTD window: one reader per time-stepped
 # source (CouplingType.reads_absorbed_power, absorbed_power_reader_issues).
 _EM_FAMILY = 'em'
-_TRANSFER_NAMES = FIELD_COORDINATE_NAMES | {'value'}   # a field_transfer expression's names besides parameters
+_TRANSFER_NAMES = FIELD_COORDINATE_NAMES | TIME_NAMES | {'value'}   # of a field_transfer expression
 _CW_RIPPLE_WARNING = 0.01   # relative cell-to-cell error of a CW Joule window mean above which validation warns
 # EM types whose plane is a cross-section transverse to the propagation (thermo-optic expansion on eps_zz only); a new
 # cross-section EM type joins it
@@ -128,6 +128,7 @@ def _create_field_transfer(ctx, coupling_spec, values, every):
     expression = compile_expression(values['expression'])
     expression.check_names(_TRANSFER_NAMES.union(ctx.parameters))
     namespace = dict(ctx.parameters)
+    timed = not expression.names.isdisjoint(TIME_NAMES)
     if not expression.names.isdisjoint(FIELD_COORDINATE_NAMES):   # clamped into the PML ring; 3D: (X, Y, Z)
         namespace.update(zip(('x', 'y', 'z'), ctx.domain.coordinate_grids(True)))
     xp = ctx.xp   # the run backend's array module
@@ -136,6 +137,8 @@ def _create_field_transfer(ctx, coupling_spec, values, every):
 
     def transform(field, source_solver, target_solver):
         namespace['value'] = field
+        if timed:
+            namespace['t'] = float(ctx.sim.runner.value_time)
         result = expression.evaluate(namespace, xp=xp)
         if getattr(result, 'ndim', 0) and result.shape != transferred.shape:
             raise ValueError(f"coupling '{coupling_name}': expression {expression.text!r} gives shape "
@@ -143,10 +146,12 @@ def _create_field_transfer(ctx, coupling_spec, values, every):
         transferred[...] = result   # casts to float32; a scalar (value unused) fills the grid
         return transferred
 
-    return CouplingTerm(coupling_spec.source, values['source_field'], coupling_spec.target, values['target_slot'],
+    term = CouplingTerm(coupling_spec.source, values['source_field'], coupling_spec.target, values['target_slot'],
                         transform, every=every, name=coupling_name,
                         after_source_step=after_source_step(ctx, coupling_spec, every),
                         initial_transfer=values['source_field'] not in LOSS_FIELDS)
+    term.time_dependent = timed
+    return term
 
 
 # ---- validation helpers (CPU only) ----
@@ -445,11 +450,12 @@ def _coupling_types(em_types, absorbing_em_types, has_currents):
                       'source of a heat physics.\n\nNo other coupling may write the same input.'),
             Param('expression', 'expression', 'value', label='Transform expression',
                   help='Of value (the source field), x, y (3D: z; cell centres, PML cells take the nearest window '
-                       'centre) and parameters, e.g. 1e-3*value; no other fields, no t. Written as float32 into one '
-                       'persistent full-grid buffer (a constant fills it).',
+                       'centre), parameters and time t (the time of the transfer, which is the start of the next step; '
+                       '0 without time stepping), e.g. 1e-3*value or where(t > 0, 2, 1)*value; no other fields. '
+                       'Written as float32 into one persistent full-grid buffer (a constant fills it).',
                   tip='Expression applied to the source field, which it calls value; it may also use the position x, '
-                      'y (and the height z in 3D models) and model parameters.\n\nThe default, value, copies the '
-                      'field unchanged.')),
+                      'y (and the height z in 3D models), the time t and model parameters.\n\nThe default, value, '
+                      'copies the field unchanged.')),
         summary='Copies a field of one physics, optionally transformed by an expression, into an input of another '
                 'physics.',
         description='Generic transfer: the expression is written into target_slot of the target physics, replacing '
