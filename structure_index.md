@@ -17,39 +17,39 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/materials/: lines 497-566
 - open_sol/mesh_study/: lines 568-578
 - open_sol/method_compare/: lines 580-589
-- open_sol/model/: lines 591-757
-- open_sol/photonic_circuit/: lines 759-778
-- open_sol/photonic_link/: lines 780-794
-- open_sol/physics/: lines 796-800
-- open_sol/physics/acoustics/: lines 802-855
-- open_sol/physics/ale/: lines 857-863
-- open_sol/physics/em/: lines 865-1028
-- open_sol/physics/em/solvers/: lines 1030-1054
-- open_sol/physics/em3d/: lines 1056-1155
-- open_sol/physics/eme/: lines 1157-1178
-- open_sol/physics/fluid/: lines 1180-1211
-- open_sol/physics/heat/: lines 1213-1257
-- open_sol/physics/magnetic/: lines 1259-1425
-- open_sol/physics/mechanics/: lines 1427-1721
-- open_sol/physics/membrane/: lines 1723-1759
-- open_sol/physics/migration/: lines 1761-1769
-- open_sol/physics/moisture/: lines 1771-1779
-- open_sol/physics/nlfd/: lines 1781-1817
-- open_sol/physics/particles/: lines 1819-1827
-- open_sol/physics/pde/: lines 1829-1841
-- open_sol/physics/potential/: lines 1843-1938
-- open_sol/physics/semiconductor/: lines 1940-2012
-- open_sol/physics/species/: lines 2014-2023
-- open_sol/physics/superfluid/: lines 2025-2155
-- open_sol/plane_wave/: lines 2157-2163
-- open_sol/quantum/: lines 2165-2182
-- open_sol/quantum_well/: lines 2184-2191
-- open_sol/rcwa/: lines 2193-2202
-- open_sol/solvers/: lines 2204-2234
-- open_sol/thin_film/: lines 2236-2242
-- open_sol/times_report/: lines 2244-2252
-- open_sol/viz/: lines 2254-2273
-- open_sol/web/: lines 2275-2314
+- open_sol/model/: lines 591-759
+- open_sol/photonic_circuit/: lines 761-780
+- open_sol/photonic_link/: lines 782-796
+- open_sol/physics/: lines 798-802
+- open_sol/physics/acoustics/: lines 804-857
+- open_sol/physics/ale/: lines 859-865
+- open_sol/physics/em/: lines 867-1032
+- open_sol/physics/em/solvers/: lines 1034-1058
+- open_sol/physics/em3d/: lines 1060-1159
+- open_sol/physics/eme/: lines 1161-1182
+- open_sol/physics/fluid/: lines 1184-1215
+- open_sol/physics/heat/: lines 1217-1261
+- open_sol/physics/magnetic/: lines 1263-1429
+- open_sol/physics/mechanics/: lines 1431-1725
+- open_sol/physics/membrane/: lines 1727-1763
+- open_sol/physics/migration/: lines 1765-1773
+- open_sol/physics/moisture/: lines 1775-1783
+- open_sol/physics/nlfd/: lines 1785-1821
+- open_sol/physics/particles/: lines 1823-1831
+- open_sol/physics/pde/: lines 1833-1845
+- open_sol/physics/potential/: lines 1847-1942
+- open_sol/physics/semiconductor/: lines 1944-2016
+- open_sol/physics/species/: lines 2018-2027
+- open_sol/physics/superfluid/: lines 2029-2159
+- open_sol/plane_wave/: lines 2161-2167
+- open_sol/quantum/: lines 2169-2186
+- open_sol/quantum_well/: lines 2188-2195
+- open_sol/rcwa/: lines 2197-2206
+- open_sol/solvers/: lines 2208-2238
+- open_sol/thin_film/: lines 2240-2246
+- open_sol/times_report/: lines 2248-2256
+- open_sol/viz/: lines 2258-2277
+- open_sol/web/: lines 2279-2318
 
 ## open_sol/
 
@@ -647,6 +647,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `meshing.py`: Mesh planning from a ModelSpec, per mesh (S7.2: ModelSpec.meshes, PhysicsSpec.mesh): merged domain requirements of the physics on a mesh, CPU mesh estimates (no GPU work) and the Domain
 - `mode_scale.py`: What the fields of a solved mode are scaled to: a mode has a shape and no amplitude, so 'u_abs = 1 m' is a scale.
 - `narrow_features.py`: Triangles that the builtin 2D mesher adds at narrow places, for the element-count estimate: gaps between outlines (thin plates and films, slots) and outline pieces shorter than the element size, which no size rule asks for.
+- `own_permittivity.py`: Which wave physics of a model keep permittivity arrays of their own: those a coupling writes while another wave shares their mesh.
 - `parameter_study.py`: Parameter study parts that need no model run (StudySpec.parameter_study): the resolved run list of random samples, corners, grids and lists with its checks (shared by validate and model.study_sampling), and the report of the finished runs: ...
 - `peak_search.py`: Peak searches: where a number y(x) is largest or smallest inside a range, with the line's height, width and Q, in few evaluations
 - `periodic_sides.py`: Check of periodic models (validation; CPU, numpy, no mesh): what lies along one side of a periodic / Bloch pair must continue on the other. side_mismatch compares the two sides of a PeriodicCondition through its SymmetryMap (translation, ...
@@ -655,6 +656,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `polygon_spacing.py`: Exact widths, gaps and distances of plane regions given as boundary loops (host numpy, scipy inside a function): where a region, or the space around it, is narrower than a length (`facing_spots`), where two regions come closer to each ...
 - `process_stack.py`: Reusable process stacks: what a fabrication process makes of the layers of a chip layout (material, height, thickness, sidewall angle per layer, films without a mask, etched regions), and the 3D model of an in-memory model.fab_layout ...
 - `quantum_seam.py`: Plain-number records of solved optical and mechanical modes and the calls that turn them into quantum figures of merit through open_sol.quantum (the only module of the package that calls it).
+- `repeated_warnings.py`: The warnings that the later runs of a study (sweep values, builds) repeat with other numbers, such as the wavelength of the value: kept back and told at the end as one line that names the range of each number.
 - `resonance_follow.py`: One resonance followed through the parameter sweep of an eigenfrequency study (settings follow_resonance and follow_physics): the resonance whose field has the largest share of the field followed so far
 - `resonance_window.py`: A frequency window around a resonance of the model (study settings frequency_range 'resonance' of frequency_response and quantum_noise; nonlinear_vibration: detunings from it, detuned_range): the shared Params and their checks, the range ...
 - `result_views.py`: Data side of the result views both GUIs share (Qt gui.results*, browser web.results_api): sorted curve xy dicts, the Sweep tab's plots (labels and xy per analytic.sweep_quantities entry) and the Derived values / Derived curves texts and ...
@@ -929,6 +931,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `harmonic_fdtd.py`: Harmonic FDTD (A4a): a window-sized running DFT of an EMPhysics at the frequency_domain study wavelengths, divided by the shared source spectrum S(omega) into phasors of the FDFD convention, plus the window field energy that ends the pulse.
 - `index_reference.py`: Shared reference index n0 of the E13 'index' slots: n0 per permittivity component in the MaterialGrid, the slot -> (permittivity array, n0 array) map and the eps = (n0 + dn)^2 kernels
 - `index_sensitivity.py`: First-order sensitivities of the effective indices of em_modes to the permittivity of the selected domains and to the position of their walls, from the solved modes (em_modes feature 'index_sensitivity'); host numpy.
+- `launched_power.py`: Power that a line source or Gaussian beam of the 2D frequency-domain solvers sends to each side of its line: the flux of the wave its sheet current radiates into the homogeneous medium of the line, without what the structure sends back.
+- `layer_resolution.py`: What the absorbing layer of an element mesh can resolve: the largest coordinate stretch per face (one rule for every element solver of the EM physics) and the reflection its element layers leave
 - `library_nonlinear.py`: Nonlinear data of the material library for the nonlinear media ('from the material'): the library entry under a feature's selection, its d_il / n2 / tpa_beta written into the resolved feature values, and what validation and build say about ...
 - `material_fit.py`: Multi-pole Drude-Lorentz fit of tabulated n, k (A7; host numpy + scipy least squares, validation / build time) in the exp(+j omega t) convention of dispersion.py: eps = (n - j k)^2, poles with the DrudePole / LorentzPole chi.
 - `materials.py`: EM MaterialGrid arrays per polarisation (register_em_arrays), the DrudePole / LorentzPole dispersion poles (AxisPole: one acting on a single permittivity entry) and the TFSF box outline warnings.
