@@ -1,13 +1,15 @@
 """Self-tests of the em_modes shg_overlap feature (nonlinear_overlap): plane-wave modes of a fully periodic anisotropic
-cross-section as a model run with the Voigt contraction, and the fixed ring crystal on CPU; exact references."""
+cross-section with the Voigt contraction, a slab guide between mirror faces on a grid and on triangles, and the fixed ring
+crystal on CPU; exact references."""
 import math
 
 import numpy as np
 
-from ...core.constants import C0, EPS0
+from ...core.constants import C0, EPS0, HBAR, MU0
 from ...model.schema import MODE_ANALYSIS_STUDY, SelfTestCase
 from ...model.selftest_helpers import max_relative_error, relative_error
-from ...model.spec import DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                           SolverDefaultsSpec, StudySpec)
 
 _TYPE = 'em_modes'      # = definition_modes.EM_MODES.name (definition_modes imports this module)
 _PHYSICS = 'modes'
@@ -90,6 +92,10 @@ def _check_ring(_results):
             abs(row['azimuthal_mismatch'] / (delta_beta * radius) - 1.0),
             abs(row['ring_efficiency'] / efficiency - 1.0),
             abs(row['ring_overlap'] / abs(harmonics[expected_order]) - 1.0))
+    # a ring is a guide of one round trip: |b|^2 / (L / v_g) after L / v_g of pumping is the single-pass P_2w
+    kappa, length, groups = harmonics[1], 2.0 * math.pi * _RING_RADIUS, (2.2, 2.3)
+    squared = (0.5 * HBAR * omega * nlo.shg_efficiency(kappa, omega) * (C0 / groups[0]) ** 2 * (C0 / groups[1]) / length)
+    errors['ring_coupling'] = abs(nlo.ring_coupling(kappa, omega, -_RING_RADIUS, *groups) / math.sqrt(squared) - 1.0)
     far = nlo.ring_row(10.0 / _RING_RADIUS, _RING_RADIUS, harmonics, omega)
     errors['beyond order 3: NaN order, 0 efficiency'] = (0.0 if math.isnan(far[1]) and far[4] == 0.0 else math.inf)
     worst = max(errors.values())
@@ -122,7 +128,8 @@ def _model_spec():
             FeatureSpec('shg_cross', 'shg_overlap', ['all'], {**common, 'harmonic_mode': 2, 'd21': _D21}),
             FeatureSpec('shg_orthogonal', 'shg_overlap', ['all'], {**common, 'harmonic_mode': 2, 'd11': _D11})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type=MODE_ANALYSIS_STUDY))
+        study=StudySpec(type=MODE_ANALYSIS_STUDY),
+        solver_defaults=SolverDefaultsSpec(backend='cpu'))   # the mode solve is host code
 
 
 def _check_model(results_by_name):
@@ -160,6 +167,70 @@ def _check_model(results_by_name):
             'details': {'errors': errors, **details}}
 
 
+# ---- slab guide between x mirrors: TE0 (omega) -> TE0 (2 omega) against the analytic profiles ----
+_SLAB_HEIGHT, _SLAB_CORE, _SLAB_WIDTH = 3e-6, 0.5e-6, 0.4e-6   # m; pec at the y ends, where the tail is ~1e-5
+_SLAB_EPS, _SLAB_CLADDING_EPS, _SLAB_D11 = 4.84, 2.1025, 2e-11
+_SLAB_TOLERANCES = {'grid': 1e-2, 'triangles': 2e-4}   # relative, second-order cells of 50 nm / quadratic elements
+
+
+def _slab_te0(wavelength, width, y):
+    """(n_eff, E_x(y) [V/m]) of TE0 of the symmetric slab, 1 W per `width`."""
+    k0 = 2.0 * math.pi / wavelength
+    low, high = math.sqrt(_SLAB_CLADDING_EPS), math.sqrt(_SLAB_EPS)
+    for _ in range(80):   # bisection of k tan(k h / 2) = g, rising in n up to the first pole
+        index = 0.5 * (low + high)
+        k, g = k0 * math.sqrt(_SLAB_EPS - index ** 2), k0 * math.sqrt(index ** 2 - _SLAB_CLADDING_EPS)
+        phase = 0.5 * k * _SLAB_CORE
+        above_root = phase < 0.5 * math.pi and k * math.tan(phase) < g
+        low, high = (low, index) if above_root else (index, high)
+    distance = np.abs(y - 0.5 * _SLAB_HEIGHT)
+    profile = np.where(distance < 0.5 * _SLAB_CORE, np.cos(k * distance),
+                       math.cos(phase) * np.exp(-g * (distance - 0.5 * _SLAB_CORE)))
+    power = index / (2.0 * MU0 * C0) * width * np.sum(profile ** 2) * (y[1] - y[0])
+    return index, profile / math.sqrt(power)
+
+
+def _slab_spec(mesh):
+    settings = {'bc_x_lo': 'antisymmetric', 'bc_x_hi': 'antisymmetric', 'bc_y_lo': 'pec', 'bc_y_hi': 'pec',
+                'wavelength': _WAVELENGTH, 'n_modes': 1}
+    low = 0.5 * (_SLAB_HEIGHT - _SLAB_CORE)
+    core = GeometrySpec('core', 'rectangle', {'x0': 0.0, 'y0': low, 'x1': _SLAB_WIDTH, 'y1': low + _SLAB_CORE})
+    return ModelSpec(
+        title='em_modes shg_overlap slab', domain=DomainSpec(size_x=_SLAB_WIDTH, size_y=_SLAB_HEIGHT), geometry=[core],
+        materials=[MaterialSpec('cladding', properties={'eps_r': _SLAB_CLADDING_EPS}, selection=['all']),
+                   MaterialSpec('core', properties={'eps_r': _SLAB_EPS}, selection=['core'])],
+        physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[
+            FeatureSpec('shg', 'shg_overlap', ['core'], {'n_harmonic_modes': 3, 'd11': _SLAB_D11})])],
+        mesh=mesh, study=StudySpec(type=MODE_ANALYSIS_STUDY),
+        solver_defaults=SolverDefaultsSpec(backend='cpu'))   # the mode solve is host code
+
+
+def _slab_specs():
+    return {'grid': _slab_spec(MeshSpec(mode='uniform', dx=_CELL)),
+            'triangles': _slab_spec(MeshSpec(kind='triangles', mode='uniform', dx=2.0 * _CELL))}
+
+
+def _check_slab(results_by_name):
+    """n_eff of both modes and the efficiency of the mode picked as the largest overlap vs the analytic slab, each error
+    over its mesh's tolerance; both mirror faces count an image, so the whole width is 4 times the domain."""
+    width = 4.0 * _SLAB_WIDTH
+    y = (np.arange(200000) + 0.5) * (_SLAB_HEIGHT / 200000)
+    (n_pump, pump), (n_harmonic, harmonic) = (_slab_te0(_WAVELENGTH / order, width, y) for order in (1, 2))
+    core = np.abs(y - 0.5 * _SLAB_HEIGHT) < 0.5 * _SLAB_CORE
+    kappa = _SLAB_D11 * width * float(np.sum((harmonic * pump ** 2)[core])) * (y[1] - y[0])
+    expected = {'n_eff_pump': n_pump, 'n_eff_harmonic': n_harmonic,
+                'efficiency': 1e-2 * (math.pi * C0 / _WAVELENGTH * EPS0 * kappa) ** 2}   # %/(W cm^2)
+    errors, details = {}, {'expected': expected}
+    for name, tolerance in _SLAB_TOLERANCES.items():
+        series = results_by_name[name].result(_PHYSICS, 'shg')['series']
+        details[name] = {key: float(np.asarray(series[key])[0]) for key in expected}
+        for key, value in expected.items():
+            errors[f'{name} {key}'] = relative_error(details[name][key], value) / tolerance
+    worst = max(errors.values())
+    return {'measured': worst, 'expected': 0.0, 'error': math.inf if math.isnan(worst) else worst, 'tolerance': 1.0,
+            'details': {'errors over tolerance': errors, **details}}
+
+
 SHG_OVERLAP_SELFTEST_CASES = (
     SelfTestCase(
         name='em_shg_overlap_ring',
@@ -168,11 +239,22 @@ SHG_OVERLAP_SELFTEST_CASES = (
                     'solve) on random complex fields: the azimuthal orders m = -3..3 from 8 sample azimuths must rebuild '
                     'kappa(phi) = (Q(phi) Q Q : d) : T at three off-sample azimuths for a random d; d11 alone must give '
                     'kappa(phi) = cos^3(phi) kappa(0) (orders +-1 3/8, +-3 1/8, the rest 0); a d invariant about y '
-                    '(d22, d21 = d23, d16 = d34, d14 = -d36) only order 0, equal to the local overlap; ring_row must '
+                    '(d22, d21 = d23, d16 = d34, d14 = -d36) only order 0, equal to the local overlap; ring_coupling '
+                    'must agree with the single-pass efficiency over one round trip; ring_row must '
                     'pick m* = round(-delta_beta R) for R = +-20 um (delta_beta R = +-1.02) with its mismatch, overlap '
                     'and efficiency, and report NaN order / 0 efficiency beyond |m| = 3. Tolerance 1e-12 relative '
                     '(round-off).',
         specs=lambda: {}, check=_check_ring),
+    SelfTestCase(
+        name='em_modes_shg_slab',
+        label='EM modes SHG overlap: slab guide, grid and triangles',
+        description='TE0 of a 0.5 um slab (eps 4.84 in 2.1025, 1550 nm) to the 2 omega mode of the largest overlap by d11 '
+                    '(harmonic_mode empty: TE0 of three), between two antisymmetric mirror faces, on 50 nm cells and on '
+                    '100 nm quadratic triangles: n_eff of both modes and the efficiency against the analytic slab '
+                    'profiles. Covers the parity of the 2 omega solve, the mirror weights, the quadrature on triangles '
+                    'and the choice of the mode. Each error relative to its tolerance: 1e-2 on the grid (second order, '
+                    'efficiency 5.5e-3 off), 2e-4 on triangles (4e-5 off).',
+        specs=_slab_specs, check=_check_slab),
     SelfTestCase(
         name='em_modes_shg_overlap',
         label='EM modes SHG overlap: model run',

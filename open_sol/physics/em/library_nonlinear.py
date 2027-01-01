@@ -2,6 +2,7 @@
 feature's selection, its d_il / n2 / tpa_beta written into the resolved feature values, and what validation and build
 say about them (the source, data far from the run's wavelengths, the two-photon edge, the optic axis)."""
 from ...core.model_check import model_check_of
+from ...core.nonlinear_crystals import CUT_ROTATIONS, chi2_from_voigt, rotate_tensor, voigt_matrix
 from ...model.geometry import expand_entities
 from ...model.schema import Issue, refusal_issue
 
@@ -59,6 +60,15 @@ def library_data(spec, entities, order):
         raise ValueError(f"library material '{material.name}' has no {what}: type the coefficients in (materials with "
                          f"such data: {', '.join(have)})")
     return material.name, data
+
+
+def library_d_tensor(spec, entities):
+    """(library name, SecondOrderData, d (3, 3, 3) [m/V] in model axes) under a selection: the crystal turned as the
+    entry's index data has it (c axis along its optic_axis by the cut of that name; '' = crystal axes along the model
+    axes); ValueError without data."""
+    name, data = library_data(spec, entities, 2)
+    d_tensor = 0.5 * chi2_from_voigt(voigt_matrix(data.crystal_class, data.coefficients))
+    return name, data, rotate_tensor(d_tensor, CUT_ROTATIONS[f'{data.optic_axis or "z"}_cut'])
 
 
 def with_library_chi2(spec, entities, values):

@@ -452,6 +452,8 @@ class ModePointMaterials:
     x_centre_length: np.ndarray
     y_centre_length: np.ndarray
     layout: object
+    cell_mu: np.ndarray
+    maps_mu: bool     # the exact bend: mu takes the factors of eps
 
     @property
     def periodic(self):
@@ -487,7 +489,8 @@ def _point_materials(cell_widths, layout, materials, factors):
         eps_y_faces=eps_y_faces * factors.centre[:, None],  # E_y hi-y faces
         eps_z_centres=eps_z_centres * factors.z_centre[:, None], centre_factor=factors.centre, face_factor=factors.face,
         z_centre_factor=factors.z_centre, z_face_factor=factors.z_face, dx_cells=dx_cells, dy_cells=dy_cells,
-        x_centre_length=layout.x.centre_length, y_centre_length=layout.y.centre_length, layout=layout)
+        x_centre_length=layout.x.centre_length, y_centre_length=layout.y.centre_length, layout=layout,
+        cell_mu=_ghost_filled(materials.mu, layout, np.complex128), maps_mu=factors.maps_mu)
 
 
 def mode_point_materials(cell_widths, boundary_config, pml_dx, materials, bend=None, omega=None):
@@ -706,8 +709,9 @@ def to_centres(face_values, axis, periodic, wrap_factor=1.0):
     return 0.5 * (face_values + lower_face_partner(face_values, axis, periodic, wrap_factor=wrap_factor))
 
 
-def _build_mode(system, layout, hx, hy, beta, omega):
-    """Normalised CrossSectionMode of the full-grid h_x, h_y (nx, ny) at beta: fields, images, 1 W, phase, metrics."""
+def _build_mode(system, layout, hx, hy, beta, omega, forward=False):
+    """Normalised CrossSectionMode of the full-grid h_x, h_y (nx, ny) at beta: fields, images, 1 W, phase, metrics;
+    forward: the sign of beta along which the mode carries power, whatever Im beta (forward_mode)."""
     shape = hx.shape
     hx_flat, hy_flat = hx.ravel(), hy.ravel()
     j_beta, j_k0 = 1j * beta, 1j * system.k0
@@ -761,11 +765,23 @@ def _build_mode(system, layout, hx, hy, beta, omega):
     effective_area = (mirror * float(np.sum(centre_intensity * layout.centre_area)) ** 2 / quartic
                       if quartic > 0.0 else float('nan'))
     transverse_energy = energy_x + energy_y
-    return CrossSectionMode(
+    mode = CrossSectionMode(
         beta=complex(beta), n_eff=complex(beta / system.k0), omega=float(omega), power=cross_power(True).real,
         te_fraction=energy_x / transverse_energy if transverse_energy > 0.0 else 0.0,
         effective_area=effective_area, pml_fraction=_pml_fraction(layout, hx, hy), x_face_area=area_x,
         y_face_area=area_y, mirror_factor=mirror, **fields)
+    return forward_mode(mode, ('ez', 'hx', 'hy')) if forward else mode
+
+
+def forward_mode(mode, odd_fields):
+    """The mode, or its mirror twin along z (beta -> -beta, odd_fields turned: E_t and H_z are even) where it carries its
+    power backward. The branch of beta is the decaying one beyond a rounding width (slab_modes._transverse_wavenumber):
+    right for a passive guide, but a mode that grows, by a gain medium or the error of a discretised layer, comes out
+    running backward."""
+    if not mode.power < -0.5:
+        return mode
+    return replace(mode, beta=-mode.beta, n_eff=-mode.n_eff, power=-mode.power,
+                   **{name: -getattr(mode, name) for name in odd_fields})
 
 
 def solve_cross_section_modes(cell_widths, boundary_config, pml_dx, materials, omega, n_modes, n_eff_guess=None,
@@ -1008,6 +1024,8 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
         vector = np.ravel(vector)
         return factorization.solve_host(b_values * vector if b_coupled is None else b_coupled @ vector)
 
+    reach = 0.0   # smallest |theta| of the last search: every eigenvalue within 1 / reach of the shift was seen
+
     def found_modes(theta, vectors):
         """(candidates (beta^2, beta, hx, hy), PML modes dropped) of Ritz pairs."""
         theta = np.asarray(theta, dtype=np.complex128)
@@ -1041,6 +1059,8 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
             theta, vectors, applications, converged = eigen_solver.eigs(matvec, n_unknowns, n_wanted, initial,
                                                                         **options)
             state = None
+        nonlocal reach
+        reach = float(np.min(np.abs(theta), initial=math.inf))
         return *found_modes(theta, vectors), applications, converged, int(np.size(theta)), state
 
     if targeted:   # one pass of scipy's basis: the tracked modes dominate theta by ~|beta^2 - beta_other^2| / |d beta^2|
@@ -1057,6 +1077,7 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
             share_limit=_PML_MODE_FRACTION, rank_gap=_SPLIT_DEGENERATE_GAP, basis_of=pml_basis,
             seed=_START_VECTOR_SEED + 1)
         n_wanted, n_pml_dropped, applications = found.n_wanted, found.n_outside, found.applications
+        reach = found.reach
         converged, n_converged = found.settled, found.n_accurate
         candidates, _ = found_modes(found.theta, found.vectors)
     else:
@@ -1103,15 +1124,16 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
             warnings.append(f'mode {n_returned} is degenerate with mode {n_returned + 1} (n_eff '
                             f'{np.sqrt(complex(kept)) / system.k0:.6g}): n_modes cuts the pair, so the kept mode is '
                             f'an arbitrary mix of the two; raise n_modes by one')
-    modes = [_build_mode(system, layout, candidates[index][2], candidates[index][3], candidates[index][1], omega)
-             for index in order]
+    modes = [_build_mode(system, layout, candidates[index][2], candidates[index][3], candidates[index][1], omega,
+                         forward=drop_pml_modes or targeted) for index in order]
     finished = time.perf_counter()
     info = {'n_unknowns': n_unknowns, 'factor_host_bytes': factorization.host_bytes or 0,
             'assembly_seconds': problem.assembly_seconds, 'factor_seconds': factorized - started,
             'eigen_seconds': eigen_done - factorized, 'seconds': problem.assembly_seconds + finished - started,
             'operator_applications': applications, 'eigenvalues_requested': n_wanted,
             'eigenvalues_converged': n_converged, 'pml_modes_dropped': n_pml_dropped,
-            'shift_index': guess, 'factor_kind': factor_kind, 'arnoldi': eigen_solver.last_arnoldi,
+            'shift_index': guess, 'shift': complex(shift), 'search_radius': 1.0 / max(reach, 1e-300), 'omega': omega,
+            'factor_kind': factor_kind, 'arnoldi': eigen_solver.last_arnoldi,
             'warnings': warnings}
     return CrossSectionSolve(modes=modes, info=info)
 

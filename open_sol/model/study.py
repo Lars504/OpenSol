@@ -851,6 +851,7 @@ class _SweepTable:
         self.first_build_failure = None   # ... of the first value whose build failed
         self.out_of_memory = False        # some value's session was closed after a GPU OOM
         self.shortages = []               # MemoryShortage or None of every failed value
+        self.picks = {}                   # result key -> (sweep value, 'picked' text) of the last computed value
 
     def computed(self, index, value, summary) -> bool:
         """Record a computed value's run summary (a cancelled one too) -> True when it was cancelled (no row)."""
@@ -879,6 +880,7 @@ class _SweepTable:
         table['converged'].append(None if summary is None else run_convergence(summary)[0])
         _append_derived_row(table, self.derived_names, self.reference_names, self.spec, value_spec,
                             {} if summary is None else summary['derived'])
+        self._tell_new_pick(value, results or {})
         table['results'].append({} if results is None else results)
         table['derived_series'].append(None if summary is None else summary.get('derived_series'))
         if 'resonance_window' in table:
@@ -888,6 +890,20 @@ class _SweepTable:
         if self.kept_fields is not None:
             table['snapshots'].append([] if summary is None else self.kept_fields.take(session.snapshots))
         self.emit(SweepValueDone(index, self.count, self.parameter, value, sweep_table_copy(table)))
+
+    def _tell_new_pick(self, value, results):
+        """Warning where a feature that picks one of several solutions (result 'picked': a text that names it) picks
+        another one than at the last computed value."""
+        for key, result in results.items():
+            picked = result.get('picked') if isinstance(result, dict) else None
+            if not picked:
+                continue
+            before = self.picks.get(key)
+            if before is not None and before[1] != picked:
+                self.emit(LogEvent('warning', f'sweep {self.parameter} = {value:g}, {key}: {picked} is taken here, '
+                                              f'{before[1]} at {before[0]:g}: the curve over the sweep joins two '
+                                              'different solutions'))
+            self.picks[key] = (value, picked)
 
     def finish(self, status, session, on_session):
         """-> the last computed value's summary + summed runs, status and 'sweep' / 'sweep_index'; when the last

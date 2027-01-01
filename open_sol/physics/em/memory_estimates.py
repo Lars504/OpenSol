@@ -1660,8 +1660,8 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
     """em_modes on a triangles mesh (solvers/modes_fem, fem_modes): 2 float32 per-element state fields; host SuperLU
     (or a per-solve cuDSS LDL^T: external), blocks, Arnoldi basis, sample bases, mode candidates, display fields."""
     from ...solvers.device_matrices import device_matrix_bytes, device_product_bytes
-    from .fem_modes import (DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, SAMPLE_POINTS, cudss_operator_bytes,
-                            estimated_transverse_unknowns, estimated_unknowns, operator_bytes,
+    from .fem_modes import (DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, cudss_operator_bytes,
+                            estimated_transverse_unknowns, estimated_unknowns, fem_mode_bytes, operator_bytes,
                             sample_basis_bytes)
     order = DISCRETIZATION_ORDERS[settings_values.get('discretization', 'quadratic')]
     n_elements = int(mesh.n_elements)
@@ -1672,7 +1672,7 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
                                       pml_basis)
     n_eigen = max(mode_eigen_count(n_modes, transverse), 1)   # fem_modes.solve_fem_modes asks the wide 2 n + 10 too
     # candidates of one solve are built as modes before the PML / rank selection: coefficients + 4 sample fields
-    mode_bytes = COMPLEX128_BYTES * (unknowns + 4 * SAMPLE_POINTS * n_elements)
+    mode_bytes = fem_mode_bytes(mesh, order)
     factorization = eigen_factorization(context.solvers, unknowns)
     on_device = factorization in CUDSS_FACTORIZATIONS
     polish = fem_modes_polished(factorization, unknowns)   # fem_modes.solve_fem_modes: a complex64 basis
@@ -1701,8 +1701,8 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
     blocks_item = ('assembled blocks and shifted operator (sparse complex128)', operator_bytes(unknowns, order))
     bases_item = ('quadrature-point bases', sample_basis_bytes(n_elements, order))   # the layout's, kept
     candidates_item = (f'mode candidates ({n_eigen})', n_eigen * mode_bytes)
-    display_item = ('nodal display fields (10 x float64)',
-                    10 * FLOAT64_BYTES * (int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)))
+    display_item = ('nodal display fields (34 x float64)',
+                    34 * FLOAT64_BYTES * (int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)))
     host_items = factor_items + [blocks_item, bases_item, candidates_item, display_item]
     if settings_values.get('dispersion'):   # modes_fem._solve_once: the main modes stay beside each stencil solve's
         host_items.append((f'modes kept across the dispersion stencil ({n_modes})', n_modes * mode_bytes))
