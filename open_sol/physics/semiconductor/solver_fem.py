@@ -17,15 +17,17 @@ from ...fem.renderer import FEMFieldRenderer
 from ...fem.sampling import evaluate
 from ...solvers.direct_estimates import SELF_GUARDED_BACK_ENDS, SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.host_direct import host_library_remedy
+from .bulk_traps import SHOWN_FEATURES, trap_field_names
 from .drift_diffusion import COMPONENTS, TRIGGER_FIELDS
 from .drift_diffusion_fem import NODAL_OUTPUTS, FEMDriftDiffusionSystem
 from .magnetic_transport import HALL_FEATURE
-from .renderer import SEMICONDUCTOR_FIELD_INFOS, TRIGGER_FIELD_INFOS
+from .renderer import SEMICONDUCTOR_FIELD_INFOS, TRIGGER_FIELD_INFOS, bulk_trap_field_infos
 from .solver import LATTICE_TEMPERATURE_SLOT, DriftDiffusionPhysics
 from .stress_effects import BAND_EDGE_SHIFT_SLOT, MOBILITY_CHANGE_SLOT, STRESS_SLOT_ROWS
 
 NODAL_FIELDS = NODAL_OUTPUTS   # P1 nodal in fem_field; their state arrays = centroid means
-_CARRIER_FIELDS = ('N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v') + TRIGGER_FIELDS   # 0 in insulator elements
+# 0 in insulator elements
+_CARRIER_FIELDS = ('N', 'P', 'phi_n', 'phi_p', 'E_c', 'E_v') + TRIGGER_FIELDS + trap_field_names(SHOWN_FEATURES)
 _SMALLER_MODEL = 'coarsen the triangle mesh (larger elements away from junctions) or shrink the domain'
 _SAME_STRESS = 1e-6   # a stress effect that moved by less than this x its largest value keeps the solution (float32)
 _TENSOR_CAUSE = ' or a mobility tensor turned against the mesh edges (shear stress)'
@@ -112,12 +114,14 @@ class FEMDriftDiffusionPhysics(OutlineFieldsMixin, DriftDiffusionPhysics):
         return FEMFieldRenderer(self, 'semiconductor', self._shown_fields(), lambda: f'solve {self.n_solves}')
 
     def _shown_fields(self) -> dict:
-        return {**self._field_infos, **(TRIGGER_FIELD_INFOS if self.system.geiger is not None else {})}
+        return {**self._field_infos, **(TRIGGER_FIELD_INFOS if self.system.geiger is not None else {}),
+                **bulk_trap_field_infos(self.system.bulk_trap_features)}
 
-    def _add_trigger_fields(self) -> None:
-        for field in TRIGGER_FIELDS:
-            self.fields[field] = self.xp.zeros(self.grid_shape, dtype=DTYPE)
-            self.nodal[field] = np.zeros(self.domain.mesh.n_points)
+    def _add_result_fields(self, names) -> None:
+        for field in names:
+            if field not in self.fields:
+                self.fields[field] = self.xp.zeros(self.grid_shape, dtype=DTYPE)
+                self.nodal[field] = np.zeros(self.domain.mesh.n_points)
 
     @staticmethod
     def _dof_maps(mesh) -> tuple:
@@ -209,7 +213,7 @@ class FEMDriftDiffusionPhysics(OutlineFieldsMixin, DriftDiffusionPhysics):
 
     @property
     def outline_jumps(self) -> dict:
-        """The carrier fields end at an insulator (the trigger fields exist with geiger_mode only)."""
+        """The carrier fields end at an insulator (trigger and trap fields exist with their features only)."""
         return {name: () for name in _CARRIER_FIELDS if name in self.nodal}
 
     def outline_materials(self) -> tuple:

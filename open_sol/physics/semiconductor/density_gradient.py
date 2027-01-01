@@ -168,6 +168,7 @@ class DensityGradient:
                      'nonlocal_tunneling_features': 'nonlocal_band_to_band_tunneling', 'light': 'light_emission',
                      'surface_recombination_features': 'surface_recombination',
                      'interface_trap_features': 'interface_traps',
+                     'bulk_trap_features': 'bulk_traps',
                      'site_temperature': 'a coupled lattice temperature'}
 
     def __init__(self, core, model, masses):

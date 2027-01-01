@@ -1,6 +1,9 @@
 """SemiconductorRenderer (3D: SemiconductorRenderer3D, + the z components): window-shaped potential, carrier density, current, quasi-Fermi, doping and rate fields of a
 DriftDiffusionPhysics."""
+from dataclasses import replace
+
 from ...core.renderer import FieldInfo, PhysicsRenderer
+from .bulk_traps import SHOWN_FEATURES, trap_field_names
 
 # parities: the insulating (even) mirror of a model's EM mirror faces (core.mirror); vectors are centre face means
 SEMICONDUCTOR_FIELD_INFOS = {
@@ -46,6 +49,7 @@ class SemiconductorRenderer(PhysicsRenderer):
             self.field_infos = {**self.field_infos, **QUANTUM_FIELD_INFOS}
         if physics.system.geiger is not None:
             self.field_infos = {**self.field_infos, **TRIGGER_FIELD_INFOS}
+        self.field_infos = {**self.field_infos, **bulk_trap_field_infos(physics.system.bulk_trap_features)}
 
     def device_field(self, component: str):
         self.field_info(component)
@@ -82,6 +86,26 @@ TRIGGER_FIELD_INFOS = {
     'trigger_pair': FieldInfo('trigger_pair', 'Avalanche probability of an electron-hole pair', unit='1',
                               cmap='viridis', parity='scalar'),
 }
+
+
+# charge and filling of the bulk_traps features (output fields only of a physics with them; numbered in tree order)
+BULK_TRAP_FIELD_INFOS = {
+    name: FieldInfo(name, {'trapped_charge': 'Trapped charge density', 'trap_filling': 'Filled share of the traps'}[
+        name.rstrip('_0123456789')] + (f' of bulk traps {name[-1]}' if name[-1].isdigit() else ''),
+                    unit='C/m^3' if name.startswith('trapped') else '1', signed=name.startswith('trapped'),
+                    cmap='RdBu_r' if name.startswith('trapped') else 'viridis', parity='scalar')
+    for name in trap_field_names(SHOWN_FEATURES)
+}
+
+
+def bulk_trap_field_infos(features) -> dict:
+    """BULK_TRAP_FIELD_INFOS of a physics with the bulk_traps `features`, labelled with their names."""
+    infos = {name: BULK_TRAP_FIELD_INFOS[name] for name in trap_field_names(len(features))}
+    for name, info in infos.items():
+        if name[-1].isdigit():
+            owner = features[int(name[-1]) - 1].name
+            infos[name] = replace(info, label=f'{info.label.partition(" of bulk")[0]} ({owner})')
+    return infos
 
 
 class SemiconductorRenderer3D(SemiconductorRenderer):

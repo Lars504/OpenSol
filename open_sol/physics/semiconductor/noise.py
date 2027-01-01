@@ -22,9 +22,9 @@ frequency), and the spread of the terminal voltages from random dopants with the
 #            (c f + d (1 - f))(a + b)^2] / s^2, half the shot noise 2 G where both emissions are equal in a depleted
 #            region. Impact ionisation: 2 P per pair; with the motion term this is the excess noise of an avalanche.
 #   light    2 q-pairs per second of the given generation: photons arriving at random, no intensity noise of the source.
-#   traps    interface traps: electron and hole capture / emission are independent events (rates per area
-#            N c_n (n (1 - f) + n_1 f), N c_p (p f + p_1 (1 - f))), M = N f electrons held: dM = (xi_n - xi_p) /
-#            (j w + s), which acts back on both captures and on the charge. A Lorentzian per level; levels at growing
+#   traps    interface and bulk traps: electron and hole capture / emission are independent events (rates N (a (1 - f) +
+#            b f), N (e f + d (1 - f)) of the surface_states header, photo-ionisation included), M = N f electrons held: dM =
+#            (xi_n - xi_p) / (j w + s), which acts back on both captures and on the charge. A Lorentzian per level; levels at growing
 #            depth in the insulator (surface_states: capture falls as exp(-z / lambda)) add up to 1 / f.
 #   flicker  mobility fluctuation (Hooge) S_mu / mu^2 = alpha_H / (f N) with N the carriers of a control volume,
 #            independent per volume and carrier: |1/2 sum over its faces of F (G(lo) - G(hi))|^2 alpha_H / (f N).
@@ -130,7 +130,7 @@ class TerminalNoise:
         for carrier, (forward, backward) in enumerate(streams):
             drift = forward - backward
             if core._thermionic is not None:
-                faces, lower, upper, _, _ = core._thermionic_sides(carrier, u, (d_n, d_p)[carrier])
+                faces, lower, upper, *_ = core._thermionic_sides(carrier, u, (d_n, d_p)[carrier])
                 carriers = state[:, 1 + carrier]
                 forward[faces] = lower * carriers[core.face_lo[faces]]
                 backward[faces] = upper * carriers[core.face_hi[faces]]
@@ -184,19 +184,19 @@ class TerminalNoise:
         self._pairs = rates
 
     def _prepare_traps(self, state, terms) -> None:
-        """Per interface trap entry: site, relaxation parts c_n (n + n_1), c_p (p + p_1) and event rates [1/s]."""
+        """Per trap entry: site, relaxation parts a + b, e + d (surface_states header) and event rates [1/s]."""
         core = self.core
         traps = None if core.surfaces is None else core.surfaces.traps
         self._traps = None
         if traps is None:
             return
-        n, p, n_1, p_1, _, _ = traps.carriers(core, state[:, 1], state[:, 2], terms)
-        filled = traps.occupation(core, state[:, 1], state[:, 2], terms)
-        relax_n, relax_p = traps.capture_n * (n + n_1), traps.capture_p * (p + p_1)
-        empty = (traps.capture_n * n_1 + traps.capture_p * p) / (relax_n + relax_p)   # 1 - f without the cancellation
+        rates = traps.exchange(core, state[:, 0], state[:, 1], state[:, 2], terms)
+        filled = rates.occupation(0.0, 0.0)
+        relax_n, relax_p = rates.capture_n + rates.emission_n, rates.capture_p + rates.emission_p
+        empty = (rates.emission_n + rates.capture_p) / (relax_n + relax_p)   # 1 - f without the cancellation
         count = traps.density * traps.weight * core.cell_area[traps.sites]
-        self._traps = (traps.sites, relax_n, relax_p, count * traps.capture_n * (n * empty + n_1 * filled),
-                       count * traps.capture_p * (p * filled + p_1 * empty))
+        self._traps = (traps.sites, relax_n, relax_p, count * (rates.capture_n * empty + rates.emission_n * filled),
+                       count * (rates.capture_p * filled + rates.emission_p * empty))
 
     # --- per frequency ---------------------------------------------------------------------------
 
@@ -220,6 +220,8 @@ class TerminalNoise:
                 weights[row, cells, 1], weights[row, cells, 2] = -charge, charge
         loads = np.stack([_gather(analysis.reaction_columns, analysis.reaction_values * weight[analysis.reaction_rows],
                                   size) for weight in weights.reshape(len(self.terminals), size)], axis=1)
+        if analysis.unknown_scale is not None:   # data: the columns of A times it
+            loads = loads * analysis.unknown_scale[:, None]
         adjoint = self._transposed_solve(analysis.pattern, data, row_norm, loads, factor)
         if not np.all(np.isfinite(adjoint)):
             raise ValueError(f'{core.label()}: the transposed small-signal solve of the noise is not finite at '

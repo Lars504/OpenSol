@@ -88,6 +88,10 @@ class GeigerMode:
         if core.light is not None or core._nonlocal is not None or core._hall is not None:
             raise ValueError(f'{core.label()}: geiger_mode does not work with light_emission, '
                              'nonlocal_band_to_band_tunneling or hall_effect')
+        if any(feature.illuminated or feature.values.get('release_permittivity') is not None
+               for feature in core.bulk_trap_features):
+            raise ValueError(f'{core.label()}: geiger_mode counts the thermal emission of bulk_traps only: switch off '
+                             'their photo-ionisation and field-assisted release')
         if core.schottky_contacts:
             core.model_check.refuse(f'{core.label()}: geiger_mode does not count the emission of a schottky_contact',
                                     SCHOTTKY_CONSEQUENCE, key='geiger schottky')
@@ -206,8 +210,11 @@ class _Balance:
                 fill_n, fill_p = entries.velocity_n, entries.velocity_p
                 factor = fill_n * fill_p / (fill_n * (n + n_1) + fill_p * (p + p_1))
             area = core.cell_area[entries.cells]
-            for target, values in ((self.losses[0], p), (self.losses[1], n), (self.dark['surface'], n_1 * p_1)):
+            for target, values in ((self.losses[0], p), (self.losses[1], n)):
                 target[entries.cells] += area * entries.sum(entries.weight * factor * values)
+            bulk = core.bulk_owners[entries.owner]   # bulk traps are no surface: their dark pairs are thermal
+            for origin, chosen in (('surface', ~bulk), ('thermal', bulk)):
+                self.dark[origin][entries.cells] += area * entries.sum(entries.weight * factor * n_1 * p_1 * chosen)
         contacts = core.contact_cells
         for rates in self.dark.values():
             rates[contacts] = 0.0
@@ -335,7 +342,7 @@ def _hop_rates(core, u, terms):
     hops = [[c_n * n_lo * bn_minus, c_n * n_hi * bn_plus], [c_p * p_lo * bp_plus, c_p * p_hi * bp_minus]]
     if core._thermionic is not None:
         for carrier, argument in enumerate((d_n, d_p)):
-            faces, lower, upper, _, _ = core._thermionic_sides(carrier, u, argument)
+            faces, lower, upper, *_ = core._thermionic_sides(carrier, u, argument)
             hops[carrier][0][faces], hops[carrier][1][faces] = lower, upper
     return hops
 
