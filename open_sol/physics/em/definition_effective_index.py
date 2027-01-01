@@ -1,6 +1,6 @@
 """Model feature 'effective_index' of the in-plane EM types (em_fdtd_* / em_fdfd_*): the effective-index 2.5D bridge
 (B4) writing eps = n_eff^2 of a vertical layer stack into the selected domains at build time."""
-from ...core.model_check import ModelCheck, reported_elsewhere
+from ...core.model_check import ModelCheck, model_check_of, reported_elsewhere
 from ...model.schema import FeatureType, Issue, Param, feature_path, model_check_level
 from .definition_common import auto_mesh_issues
 from .effective_index import SLAB_POLARIZATIONS, effective_index
@@ -30,9 +30,11 @@ def _params(polarization):
         Param('wavelength', 'float', 1.55e-6, label='Wavelength', unit='m', min=0.0, min_exclusive=True,
               tip='Vacuum wavelength at which the layer stack is collapsed to one refractive index.\n\n'
                   'Use the centre wavelength of the light you simulate: the index is not recomputed for other '
-                  'wavelengths.',
+                  'wavelengths, unless this names a swept parameter.',
+              follows_parameters=True,
               help='Vacuum wavelength of the slab-mode solve; n_eff is used unchanged at every frequency (FDTD pulses, '
-                   'frequency_domain sweeps): keep the band narrow around it.'),
+                   'frequency_domain sweeps): keep the band narrow around it, or name the swept wavelength parameter '
+                   'here (a reuse_build sweep writes the new n_eff^2 per value).'),
         Param('slab_polarization', 'choice', default_slab, label='Slab polarisation', choices=tuple(SLAB_POLARIZATIONS),
               choice_labels=(('te', 'Electric field along the layers'),
                              ('tm', 'Electric field across the layers')),
@@ -60,9 +62,23 @@ def _apply_effective_index(ctx, solver, feature_spec, values, selection):
     n_eff = _stack_index(values, reported_elsewhere())   # validation refused or reported a weakly guided mode
     mask = ctx.domain_mask(selection.entities)
     arrays = tuple(solver.permittivity_arrays)
-    for array in arrays:
-        ctx.domain.materials.assign(array, mask, n_eff ** 2)
-    solver.materials_changed(arrays)
+
+    def write(index, cells=mask):
+        for array in arrays:
+            ctx.domain.materials.assign(array, cells, index ** 2)
+        solver.materials_changed(arrays)
+
+    write(n_eff)
+    followed = getattr(solver, 'effective_index_cells', [])   # cells of the features that follow a swept wavelength
+    for earlier in followed:
+        earlier &= ~mask   # the later feature wins
+    own = mask.copy()
+    if ctx.follow_parameters(
+            feature_spec.params, values, ('wavelength',),
+            lambda wavelength: write(_stack_index({**values, 'wavelength': wavelength}, model_check_of(ctx.domain)),
+                                     own),
+            solver, f"feature '{feature_spec.name}' wavelength"):
+        solver.effective_index_cells = [*followed, own]
     ctx.log('info', f"feature '{feature_spec.name}': effective index n_eff = {n_eff:.6g} (eps = {n_eff ** 2:.6g})")
     return None
 
@@ -106,4 +122,4 @@ def effective_index_feature(polarization):
                     f'material\'s sigma_e and poles stay; a state-dependent permittivity expression overwrites it). '
                     f'Ignores vertical leakage and the vertical mode mismatch at stack boundaries. Validation reports '
                     f'n_eff (info); thermo-optic couplings take n_eff as their reference index n0.',
-        apply=_apply_effective_index, validate=_make_validate(polarization))
+        writes_materials=True, apply=_apply_effective_index, validate=_make_validate(polarization))

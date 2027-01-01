@@ -187,6 +187,7 @@ class FloquetPort3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
     None: the physics' bloch_k settings, frequency independent); evanescent_orders extra order rows / columns beyond the
     propagating ones; jones (a_s, a_p) an incidence the results combine from the s / p columns (jones_amplitudes). Two excitations (s, p of the (0, 0) order); `records` {omega: OrderRecord} of every recorded
     solve (record(fem, solve): the model path's driven monitor hook; scripts call it after solve_driven)."""
+    record_names = ('records', '_pending_warnings')
 
     symmetric = False   # B = U D conj(U)^T
 

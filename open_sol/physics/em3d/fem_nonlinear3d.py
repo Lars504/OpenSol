@@ -28,6 +28,7 @@ from ...fem.curved3d import p2_geometry
 from ...fem.elements3d import nedelec_basis_3d, tetrahedron_geometry
 from ...fem.fixed_pattern import scatter_add
 from ...fem.quadrature3d import TETRAHEDRON_MAX_DEGREE, tetrahedron_rule
+from ..em.wavelength_rerun import PerSolveRecords
 from .boundaries3d import AXES, MIRROR_TYPES_3D
 from .fem_driven3d import DrivenSource3D
 
@@ -102,11 +103,12 @@ class NonlinearMedium3D:
             self.factor = np.ascontiguousarray(factor)
 
 
-class HarmonicGeneration3D:
+class HarmonicGeneration3D(PerSolveRecords):
     """The generated-harmonic solve of one pump column (module header): harmonic 2 (SHG, chi2 media) or 3 (THG, chi3
     media), pump = the driven column label (None: column 0, the sources or the first excitation), show = the renderer
     shows the generated field after every frequency. records: pump omega [rad/s] -> generated record
     (FEMResonancePhysics3D.solve_harmonic)."""
+    record_names = ('records',)
 
     def __init__(self, label, harmonic, pump=None, show=False):
         if harmonic not in HARMONIC_ORDERS:
@@ -119,6 +121,10 @@ class HarmonicGeneration3D:
         self.show = bool(show)
         self.twins = None    # [DrivenBoundaryTerm3D] of the harmonic solves (made at the first one)
         self.records = {}
+
+    def clear(self):
+        super().clear()
+        self.twins = None   # new ones: their wave ports rank their modes again
 
 
 def polarization_rule_degree(order, harmonic, curved) -> int:

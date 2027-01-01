@@ -30,7 +30,7 @@ from ..app_state.study_form import (ADAPTATION_MAX_LEVELS, ADAPTATION_METHOD_LAB
                                     MAX_SPIN_INT as _MAX_SPIN_INT, STORED_CUTS as _STORED_CUTS, STORED_FIELDS_HINT,
                                     STUDY_TYPE_TIP, SWEEP_FORM_PARAMS as _SWEEP_FORM_PARAMS, SWEEP_KEEP_FIELDS_LABEL,
                                     SWEEP_KEEP_FIELDS_TIP, SWEEP_REUSE_BUILD_LABEL, SWEEP_REUSE_BUILD_TIP,
-                                    SWEEP_CONTINUE_LABEL, SWEEP_CONTINUE_TIP,
+                                    SWEEP_CONTINUE_LABEL, SWEEP_CONTINUE_TIP, sweep_peak_params, sweep_peak_values,
                                     adaptation_attribute_edit, adaptation_blocker as _adaptation_blocker,
                                     adaptation_meshes_shown, adaptation_target_entries, adaptation_toggle,
                                     stored_cuts_hint, stored_cuts_shown, stored_field_entries,
@@ -890,6 +890,14 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
             continue_check.setToolTip(rich_tooltip(SWEEP_CONTINUE_TIP))
             continue_check.clicked.connect(_slot(self._set_sweep_attribute, 'continue_previous'))
             form.addRow('', continue_check)
+            peak_form = ParamForm(sweep_peak_params(spec), sweep_peak_values(sweep), ctx, self._set_sweep_attribute)
+            form.addRow(peak_form)
+
+            def refresh_peak():
+                current = self._document.spec.study.sweep
+                if current is not None:
+                    peak_form.refresh(sweep_peak_values(current))
+            self._refreshers.append(refresh_peak)
         layout.addWidget(box)
 
     def _add_adaptation(self, layout, spec):

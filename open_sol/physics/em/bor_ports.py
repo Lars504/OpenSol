@@ -32,6 +32,7 @@ from ...solvers.sparse_direct import factorize_host
 from .body_of_revolution import _WALL_KINDS, BORMaterials, _full_offsets, assemble_bor
 from .boundaries import BCType, BoundaryConfig
 from .results import _DIRECTIONS, _MODE_TABLE_COLUMNS, _MODE_TABLE_UNITS, mode_power_series
+from .wavelength_rerun import PerSolveRecords
 
 _STRIP_ROWS = 3
 _TARGET_INDEX_MARGIN = 1e-4     # shift at (1 + this) x the largest line index: never exactly on a mode
@@ -468,7 +469,7 @@ def _port_warnings(physics, row, rows, n_line, label):
     return warnings
 
 
-class _BORPort:
+class _BORPort(PerSolveRecords):
     """Shared mode solve of BORModeSource / BORModeMonitor: re-solved per omega and per assembly of the physics."""
 
     def __init__(self, physics, row, span_cells, mode_number, label, rows):
@@ -486,6 +487,11 @@ class _BORPort:
         self.selected_index = None
         self.warnings = []
         self._solved_key = None   # (omega, azimuthal order, systems built) of the last mode solve
+
+    def clear(self):
+        """PerSolveRecords.clear; the next solve selects mode_number again instead of following the last mode."""
+        super().clear()
+        self.port_modes = self.mode = self.selected_index = self._solved_key = None
 
     def ensure_modes(self, physics, system):
         """Solve the line modes when omega, the order or the system changed; the first solve selects mode_number, later
@@ -587,6 +593,7 @@ class BORModeSource(_BORPort):
 class BORModeMonitor(_BORPort):
     """Port monitor on a z = const line (from the axis or annular): amplitudes (a_positive, a_negative) of mode
     `mode_number` toward +z / -z per driven solve (|a|^2 in W) from the solution on the line row and the row above."""
+    record_names = ('_records',)
 
     def __init__(self, physics, row, span_cells, mode_number, label):
         super().__init__(physics, row, span_cells, mode_number, label, (row + 1,))

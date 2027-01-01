@@ -133,6 +133,8 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         self.cascade = None           # iteration.CascadeRecord of the last solve
         self.n_unconverged, self.last_warning = 0, ''   # designs of an optimization solved without convergence
         self.finalize_warnings = []
+        self.runtime_warnings = []    # of the channels at a new wavelength of a reused build (channel_rerun)
+        self.channel_rerun = None     # channel_rerun.ChannelRerun of a reused build that sweeps an input wavelength
         self.enable_q_accum = False   # loss-protocol flag set by the runner; q_abs comes from every channel solve
         first_input = next(channel for channel in self.channels if channel.frequency_name == self.input_names[0])
         self.selected_channel = first_input.name
@@ -403,7 +405,10 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
     def reset_records(self) -> None:
         """RerunSolver (reused sweep build): the next study run solves afresh on the kept channel factors (monitors keep
         one value per omega, so the rerun overwrites them) from zero fields, as a fresh build: the same result per value
-        (no hysteresis branch) and, measured on the SHG sweep, fewer Newton products than a warm start."""
+        (no hysteresis branch) and, measured on the SHG sweep, fewer Newton products than a warm start. New channel
+        wavelengths of the value first."""
+        if self.channel_rerun is not None:
+            self.channel_rerun.apply()
         self.store.clear()
         self._dirty = True
 
@@ -443,6 +448,10 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
             physics.finalize()
             self.finalize_warnings.extend(f'channel {channel.name}: {warning}' for warning in physics.finalize_warnings)
         self._build_mixing()
+
+    def rerun_refusal(self) -> str:
+        """sweep_reuse.refused_reruns: why a new channel wavelength needs a new build, '' when it does not."""
+        return '' if self.channel_rerun is None else self.channel_rerun.refusal()
 
     def materials_changed(self, names) -> None:
         for physics in self.channel_physics:

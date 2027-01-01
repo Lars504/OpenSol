@@ -177,10 +177,10 @@ _ONE_WAVELENGTH_TEXT = (
     'em_fdfd_nonlinear) gets a wrong phase mismatch and poling period. Use '
     'lithium_niobate_z_cut_cross_section_dispersive there. ')
 LITHIUM_NIOBATE_PHOTOREFRACTIVE_TEXT = (
-    'Not included, because no solver reads them and no value was found at 775 or 1550 nm: the photovoltaic current and '
-    'the photoconductivity, which make a lit film charge up and shift its index. What was measured: a '
-    'photoconductivity per intensity of 8.6e-19 m/(ohm W) (+- 1.4e-19) in undoped congruent bulk crystal at '
-    '514 nm (Bazzan et al., Crystals 10, 461 (2020)), and a decay with four time constants from 21 ms to 6.8 s '
+    'Not set, because no value was found at 775 or 1550 nm: photovoltaic_x / _y / _z and photoconductivity, with which '
+    'electric_currents_transient charges a lit film up and electrostatics_em_pockels shifts its index. What was '
+    'measured: a photoconductivity per intensity of 8.6e-19 m/(ohm W) (+- 1.4e-19) in undoped congruent bulk crystal '
+    'at 514 nm (Bazzan et al., Crystals 10, 461 (2020)), and a decay with four time constants from 21 ms to 6.8 s '
     '(pump at 771 nm) and 26 ms to 28 s (1549 nm) in a 400 nm z-cut film (Jiang et al., Opt. Lett. 42, 3267 (2017)); '
     'another film took hours (arXiv:2409.12354). They change by orders of magnitude with '
     'iron content and film process: measure your own. ')

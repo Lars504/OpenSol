@@ -153,6 +153,10 @@ class TrianglePortLine(PortLine):
         self.solve_range = (0, pieces.size)
         self.span_cells = (int(np.searchsorted(centres, self.span[0])), int(np.searchsorted(centres, self.span[1])))
 
+    def forget_solves(self):
+        """Forget the last solve and the cells it chose: the next one starts as the first (a rerun of the build)."""
+        self.cell_faces = self._last_solve = self._strip = None
+
     @property
     def last_line(self):
         """SlabLine of the last solve_modes."""
@@ -327,6 +331,11 @@ class FEMModeSource(ModeSourcePhasor):
         self.interface_face = self._normal_spacing = self._table = None
         self.set_amplitude(power, phase)
 
+    def clear(self):
+        """For a rerun of the kept build: the next solve chooses the cells of the line again."""
+        self.port.forget_solves()
+        self.modes = self.mode = self.solved_omega = self._table = None
+
     def _store_incident(self):
         return   # load() scales the unit vector
 
@@ -360,6 +369,10 @@ class FEMModeMonitor(HarmonicModeMonitor):
         self.measuring_face = self._normal_spacing = None
         self.line = self.mode = self.solved_omega = None
         self._records = {}
+
+    def clear(self):
+        super().clear()
+        self.port.forget_solves()
 
     def record(self, physics, system):
         a_positive, a_negative = self.read(physics, system, physics.solution)

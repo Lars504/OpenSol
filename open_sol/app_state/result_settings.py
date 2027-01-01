@@ -153,7 +153,10 @@ FIT_QUANTITY_LABELS = {'amplitude': 'Amplitude', 'rate': 'Rate (per unit of the 
                         'relative_error_estimate': 'Relative error estimate',
                         'frequency': 'Resonance position (real part of the pole)',
                         'residue_abs': 'Residue magnitude (line strength)',
-                        'spacing': 'Mean spacing of neighbouring lines'}
+                        'skew': 'Skew (height of the odd part of the line)',
+                        'slope': 'Slope of the background', 'peak': 'Position of the largest value of the line',
+                        'peak_value': 'Largest value of the line', 'dip': 'Position of the smallest value of the line',
+                        'dip_value': 'Smallest value of the line', 'spacing': 'Mean spacing of neighbouring lines'}
 DERIVED_TOLERANCE = Param(
     'tolerance', 'float', None, label='Self-test tolerance', unit='1', optional=True, min=0.0,
     help='selftest --examples: passes when the relative error to the reference is <= tolerance; empty = not checked',
@@ -264,6 +267,7 @@ def fit_param(operation, degree):
                  visible_if=(('operation', FIT_OPERATIONS),),
                  help='Fit operations: the fitted number reported (polyfit c<k> = coefficient of x**k; exp_fit '
                       'y = amplitude exp(rate x); lorentz_fit y = offset + amplitude / (1 + (2 (x - center) / fwhm)^2); '
+                      'fano_fit the same with a skewed line on a straight background; '
                       'two_exp_fit A exp(-kappa x) + B exp(kappa (x - L)); two_wave_fit complex A_f exp(-j beta x) + '
                       'A_b exp(j beta x) from <name>_re and <name>_im; richardson y = limit + C x^order; '
                       'multi_lorentz_fit <name>_<k> of degree Lorentzians + offset; pole_fit complex sum r_k / (x - '

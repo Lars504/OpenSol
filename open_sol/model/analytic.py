@@ -26,6 +26,8 @@ FAR_FIELD_PERIOD = 2.0 * math.pi    # far_field angles are periodic: 'at', windo
 # fit operation -> its fitted quantities (DerivedValueSpec.fit); polyfit: 'c0' .. 'c<degree>' (coefficient of x**k)
 FIT_QUANTITIES = {'polyfit': None, 'exp_fit': ('amplitude', 'rate', 'decay'),
                   'lorentz_fit': ('center', 'fwhm', 'amplitude', 'offset', 'q'),
+                  'fano_fit': ('center', 'fwhm', 'q', 'amplitude', 'skew', 'offset', 'slope', 'peak', 'peak_value',
+                               'dip', 'dip_value', 'r_squared'),
                   'two_exp_fit': ('kappa', 'decay_length', 'amplitude_start', 'amplitude_end', 'r_squared'),
                   'two_wave_fit': ('beta', 'wavelength', 'forward_abs', 'forward_phase', 'backward_abs',
                                    'backward_phase', 'reflection_abs', 'r_squared'),
@@ -60,6 +62,7 @@ _SWEEP_CURVE_KINDS = ('flux_spectrum', 'timeseries', 'far_field', 'xy')   # resu
 _PER_POINT_FLOOR = 1e-12            # curve_error per_point: |analytic| floored at this fraction of its largest value
 _ABSCISSA_KEYS = {'timeseries': 't', 'flux_spectrum': 'wavelength', 'far_field': 'angles', 'xy': 'x'}
 _LORENTZ_ITERATIONS = 200           # Levenberg-Marquardt iterations of lorentz_fit (scaled data, 4 parameters)
+_LINE_ITERATIONS = 60               # Gauss-Newton steps of fano_line (centre and half width; the rest is linear)
 _MULTI_LORENTZ_ITERATIONS = 500     # Levenberg-Marquardt iterations of multi_lorentz_fit (3 K + 1 parameters)
 _POLE_ITERATIONS = 30               # Sanathanan-Koerner pole relocations of pole_fit at most (stops when poles settle)
 _POLE_SEED_DAMPING = 0.02           # pole_fit: Im of a seed pole without a resolved peak (scaled abscissa, span 2)
@@ -392,8 +395,8 @@ def reduce_samples(x, y, operation, fit='', degree=1, warn=_warn):
     """One number of finite samples y(x), x sorted: mean / max / min, integral (trapezoid), argmax (abscissa of the
     maximum, 3-point parabola), fwhm (full width at half the maximum), or the fitted quantity fit of polyfit (degree),
     exp_fit (y = amplitude exp(rate x)), lorentz_fit (y = offset + amplitude / (1 + (2 (x - center) / fwhm)^2)),
-    two_exp_fit, two_wave_fit (y complex), richardson, multi_lorentz_fit or pole_fit (y complex; degree = number of
-    peaks / poles) (see their functions)."""
+    fano_fit, two_exp_fit, two_wave_fit (y complex), richardson, multi_lorentz_fit or pole_fit (y complex;
+    degree = number of peaks / poles) (see their functions)."""
     if operation == 'max':
         return float(y.max())
     if operation == 'min':
@@ -424,6 +427,8 @@ def reduce_samples(x, y, operation, fit='', degree=1, warn=_warn):
             return multi_lorentz_fit(x, y, int(degree))[fit]
         if operation == 'pole_fit':
             return pole_fit(x, y, int(degree))[fit]
+        if operation == 'fano_fit':
+            return fano_fit(x, y)[fit]
         return _lorentz_fit(x, y)[fit]
     raise ValueError(f"unknown operation {operation!r} for a 1D result")
 
@@ -569,6 +574,140 @@ def _lorentz_fit(x, y):
         raise ValueError('lorentz_fit found no resolved line inside the samples (window the curve around one line)')
     return {'center': float(center), 'fwhm': float(fwhm), 'amplitude': float(p[1] * y_scale),
             'offset': float(y_mid + p[0] * y_scale), 'q': abs(float(center)) / float(fwhm)}
+
+
+def fano_line(x, y, skewed=True, sloped=True):
+    """Least-squares line {center, fwhm, q = |center| / fwhm, amplitude, skew, offset, slope, misfit} of y = offset +
+    slope (x - center) + (amplitude + skew s) / (1 + s^2), s = 2 (x - center) / fwhm: |background + one resonance|^2
+    of any phase (Fano), skewed False: a Lorentzian. misfit: largest residual over hypot(amplitude, skew). The linear
+    terms are eliminated (variable projection); started from the linearised rational fit, which is exact on exact
+    samples whatever their distance from a narrow line; a line that one sample alone shows is none.
+    Only for samples sorted by distinct x; center may lie outside
+    them; ValueError without a line."""
+    terms = 2 + int(skewed) + int(sloped)
+    if x.size < terms + 2:
+        raise ValueError(f'a line of {terms + 2} numbers needs at least {terms + 2} samples, got {x.size}')
+    x_mid, x_scale, y_mid = 0.5 * (x[0] + x[-1]), 0.5 * (x[-1] - x[0]), float(np.median(y))
+    y_scale = float(np.max(np.abs(y - y_mid)))
+    if not (x_scale > 0.0 and y_scale > 0.0):
+        raise ValueError('a line fit needs a varying curve over distinct abscissae')
+    u, v = (x - x_mid) / x_scale, (y - y_mid) / y_scale
+    background = [np.ones_like(u), u] if sloped else [np.ones_like(u)]
+
+    def projected(center, half_width):   # -> (coefficients, residual, Kaufman Jacobian of the residual)
+        s = (u - center) / half_width
+        lorentz = 1.0 / (1.0 + s * s)
+        columns = [lorentz, s * lorentz] if skewed else [lorentz]
+        basis = np.column_stack(columns + background)
+        q_basis, r_basis = np.linalg.qr(basis)
+        c = np.linalg.lstsq(r_basis, q_basis.T @ v, rcond=None)[0]
+        by_s = -2.0 * s * lorentz ** 2 * c[0] + ((1.0 - s * s) * lorentz ** 2 * c[1] if skewed else 0.0)
+        jacobian = np.column_stack([-by_s / half_width, -by_s * s])   # d model / d(centre, log half width)
+        return c, v - basis @ c, jacobian - q_basis @ (q_basis.T @ jacobian)
+
+    best = None
+    for start in _line_starts(u, v, skewed, sloped):
+        p = np.array([start[0], math.log(start[1])])
+        c, residual, jacobian = projected(p[0], math.exp(p[1]))
+        cost, damping = float(residual @ residual), 1e-6
+        for _ in range(_LINE_ITERATIONS):
+            normal, gradient = jacobian.T @ jacobian, jacobian.T @ residual
+            diagonal = np.diag(normal) + 1e-300
+            while damping < 1e12:
+                step = np.linalg.lstsq(normal + damping * np.diag(diagonal), gradient, rcond=None)[0]
+                trial = p + step
+                if np.all(np.isfinite(trial)) and abs(trial[1]) < 40.0 and abs(trial[0]) < 1e6:
+                    found = projected(trial[0], math.exp(trial[1]))
+                    trial_cost = float(found[1] @ found[1])
+                    if trial_cost < cost:
+                        break
+                damping *= 10.0
+            else:
+                break   # no downhill step left: converged (or stuck)
+            improvement = cost - trial_cost
+            p, (c, residual, jacobian), cost, damping = trial, found, trial_cost, max(damping / 10.0, 1e-12)
+            if improvement <= 1e-14 * cost or np.max(np.abs(step)) <= 1e-13:
+                break
+        distance = np.abs(u - p[0])
+        others = distance > distance.min()
+        reach = float(distance[others].min())
+        if (reach > 10.0 * math.exp(p[1]) and distance.min() < 0.1 * reach
+                and np.max(np.abs(residual[others])) > 0.01 * np.ptp(v[others])):
+            continue   # a spike through one sample that the others do not show in their tails
+        if best is None or cost < best[0]:
+            best = cost, p, c, residual
+    if best is None:
+        raise ValueError('no line through the samples')
+    _, p, c, residual = best
+    size = math.hypot(c[0], c[1]) if skewed else abs(float(c[0]))
+    if not (math.isfinite(size) and size > 0.0):
+        raise ValueError('no line through the samples')
+    center, fwhm = float(x_mid + p[0] * x_scale), float(2.0 * math.exp(p[1]) * x_scale)
+    first = 2 if skewed else 1
+    slope = float(c[first + 1] * y_scale / x_scale) if sloped else 0.0
+    return {'center': center, 'fwhm': fwhm, 'q': abs(center) / fwhm, 'amplitude': float(c[0] * y_scale),
+            'skew': float(c[1] * y_scale) if skewed else 0.0,
+            'offset': float(y_mid + c[first] * y_scale + slope * (center - x_mid)), 'slope': slope,
+            'misfit': float(np.max(np.abs(residual))) / size}
+
+
+def _line_starts(u, v, skewed, sloped):
+    """(centre, half width) starts of fano_line: the denominator of the rational function v = N(u) / (u^2 + p u + q)
+    (linear least squares, reweighted by the last denominator) and the extremum farthest from the median."""
+    starts, weight = [], np.ones_like(u)
+    degree = 3 if sloped else 2
+    for _ in range(6 if u.size >= 3 + degree else 0):   # at least as many samples as unknowns
+        basis = np.column_stack([v * u, v] + [-u ** k for k in range(degree + 1)]) * weight[:, None]
+        p, q = np.linalg.lstsq(basis, -v * u * u * weight, rcond=None)[0][:2]
+        squared = q - 0.25 * p * p
+        if not (math.isfinite(squared) and squared != 0.0):
+            break
+        starts.append((-0.5 * p, math.sqrt(abs(squared))))
+        weight = 1.0 / np.maximum(np.abs(u * u + p * u + q), 1e-12)
+    for k in {int(np.argmax(v)), int(np.argmin(v))}:
+        beside = [abs(u[j] - u[k]) for j in (k - 1, k + 1) if 0 <= j < u.size]
+        starts += [(u[k], max(beside)), (u[k], 0.3 * min(beside))]
+    return [(center, width) for center, width in starts[-5:] + starts[:1] if width > 1e-12]
+
+
+def line_extrema(line):
+    """(x, y) of the largest and of the smallest value of a fano_line next to its centre (its slope included), None
+    where it has none there: a pure dip has no maximum."""
+    half, amplitude, skew, tilt = (0.5 * line['fwhm'], line['amplitude'], line['skew'],
+                                   line['slope'] * 0.5 * line['fwhm'])
+    # d/ds: -2 a s + b (1 - s^2) + tilt (1 + s^2)^2 = 0
+    roots = np.roots([tilt, 0.0, 2.0 * tilt - skew, -2.0 * amplitude, skew + tilt])
+    found = {True: None, False: None}
+    for s in roots[np.abs(roots.imag) <= 1e-9 * (1.0 + np.abs(roots))].real:
+        bend = -2.0 * amplitude - 2.0 * skew * s + 4.0 * tilt * s * (1.0 + s * s)
+        value = line['offset'] + tilt * s + (amplitude + skew * s) / (1.0 + s * s)
+        is_peak = bend < 0.0
+        if found[is_peak] is None or abs(s) < abs(found[is_peak][0]):   # the far one belongs to the background
+            found[is_peak] = float(s), float(value)
+    return tuple(None if found[key] is None else (line['center'] + half * found[key][0], found[key][1])
+                 for key in (True, False))
+
+
+def fano_fit(x, y):
+    """fano_line of samples in any order with its extrema: {center, fwhm, q, amplitude, skew, offset, slope, peak,
+    peak_value, dip, dip_value (nan: the line has none), r_squared}; ValueError with its centre outside them."""
+    name = 'fano_fit'
+    x, y = _fit_samples(x, y, name, 7)
+    line = fano_line(x, y)
+    if not x[0] <= line['center'] <= x[-1]:
+        raise ValueError(f'{name} found no resolved line inside the samples (window the curve around one line)')
+    for label, extremum in zip(('peak', 'dip'), line_extrema(line)):
+        line[label], line[f'{label}_value'] = (math.nan, math.nan) if extremum is None else extremum
+    residual = y - fano_line_values(line, x)
+    line['r_squared'] = _r_squared(float(residual @ residual), y, name)
+    return line
+
+
+def fano_line_values(line, x):
+    """Values of a fano_line at x."""
+    shift = np.asarray(x, dtype=np.float64) - line['center']
+    s = 2.0 * shift / line['fwhm']
+    return line['offset'] + line['slope'] * shift + (line['amplitude'] + line['skew'] * s) / (1.0 + s * s)
 
 
 def _golden_minimum(cost, lo, hi):

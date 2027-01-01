@@ -106,7 +106,9 @@ def _check_silica_plate(results_by_name):
 # material dispersion here) ~1e-3. beta2 / n_group reference: the same five-point stencil (h = 1e-3) on
 # analytic_slab_index (bisection to round-off). Roughness on both interfaces (walls 'horizontal', each spanning the
 # periodic x axis: an infinite wall) must give the Payne-Lacey closed form with the exact n_eff (payne_lacey_slab_loss);
-# the fields on the wall are the solved ones, so the budget is their discretisation (~1e-3).
+# the fields on the wall are the solved ones, so the budget is their discretisation (~1e-3). index_sensitivity of the core
+# against central differences of the analytic index over its eps and its thickness (the same budget). follow_mode: the
+# solved mode in a list where another one overtook it (orthogonal sine fields, no solve).
 _SLAB_CELL = 5e-9                       # m
 _SLAB_CORE_EPS = 4.0
 _SLAB_CLADDING_INDEX = 1.444
@@ -115,7 +117,7 @@ _SLAB_CLADDING = 2.0e-6                 # m each side (400 cells)
 _SLAB_ROUGHNESS = {'rms_roughness': 2e-9, 'correlation_length': 50e-9}   # m
 _SLAB_REFERENCE_STEP = 1e-3
 _SLAB_TOLERANCES = {'n_eff': 1e-4, 'n_group': 1e-3, 'beta2': 1e-2, 'roughness_exponential': 1e-2,
-                    'roughness_gaussian': 1e-2}
+                    'roughness_gaussian': 1e-2, 'dn_deps': 1e-2, 'dn_dy_hi': 1e-2, 'dn_dgrow': 1e-2}
 
 
 def _slab_geometry():
@@ -130,7 +132,7 @@ def _slab_spec():
     size_x, size_y, y0, y1 = _slab_geometry()
     settings = {'bc_x_lo': 'periodic', 'bc_x_hi': 'periodic', 'bc_y_lo': 'pec', 'bc_y_hi': 'pec',
                 'wavelength': _WAVELENGTH, 'n_modes': 1, 'dispersion': True}
-    features = [FeatureSpec(_TABLE, 'mode_table')]
+    features = [FeatureSpec(_TABLE, 'mode_table'), FeatureSpec('sensitivity', 'index_sensitivity', ['core'])]
     for autocorrelation in ('exponential', 'gaussian'):
         features.append(FeatureSpec(f'rough_{autocorrelation}', 'roughness_loss', ['core'],
                                     {**_SLAB_ROUGHNESS, 'autocorrelation': autocorrelation, 'walls': 'horizontal'}))
@@ -145,16 +147,40 @@ def _slab_spec():
         study=StudySpec(type=MODE_ANALYSIS_STUDY)))
 
 
-def _slab_beta(omega, cladding_eps):
+def _slab_beta(omega, cladding_eps, thickness=_SLAB_THICKNESS, core_eps=_SLAB_CORE_EPS):
     """Continuum TE0 beta [1/m] of the slab at omega."""
     k0 = omega / C0
-    return k0 * analytic_slab_index(k0, _SLAB_THICKNESS, _SLAB_CORE_EPS, cladding_eps, 'ez')
+    return k0 * analytic_slab_index(k0, thickness, core_eps, cladding_eps, 'ez')
+
+
+def _check_follow():
+    """ValueError unless ModeFollow finds a mode again that another one overtook, and refuses one that is gone."""
+    from .mode_follow import ModeFollow
+    x = np.linspace(0.0, 1.0, 65)
+    points = SimpleNamespace(x=x, y=np.zeros_like(x), weights=np.full_like(x, x[1]), read=lambda mode: mode.fields)
+
+    def mode(order, n_eff):
+        shape = np.sin(order * math.pi * x)
+        return SimpleNamespace(n_eff=n_eff, fields={'ex': shape, 'hy': shape, 'ey': 0.0 * x, 'hx': 0.0 * x})
+
+    follow = ModeFollow(1)
+    follow.recognise([mode(1, 1.7), mode(2, 1.6)], points, 1.0)
+    record, warning = follow.recognise([mode(2, 1.65), mode(1, 1.62)], points, 1.01)
+    if record.order != [1, 0] or record.ranks != [2, 1] or warning is not None or abs(record.share - 1.0) > 1e-9:
+        raise ValueError(f'follow_mode lost a mode that another one overtook: {record}, {warning}')
+    try:
+        follow.recognise([mode(2, 1.65), mode(3, 1.6)], points, 1.02)
+    except ValueError:
+        return
+    raise ValueError('follow_mode took another mode for the one that is gone')
 
 
 def _check_slab(results_by_name):
-    """n_eff, n_group, beta2 of TE0 vs the continuum slab, roughness loss vs payne_lacey_slab_loss (both
-    autocorrelations); measured = error = the worst item in tolerance units."""
+    """n_eff, n_group, beta2 of TE0 and its index_sensitivity vs the continuum slab, roughness loss vs
+    payne_lacey_slab_loss (both autocorrelations), and mode following; measured = error = the worst item in tolerance
+    units."""
     from .roughness_loss import payne_lacey_slab_loss
+    _check_follow()
     results = results_by_name['run']
     table = results.result(_PHYSICS, _TABLE)
     cladding_eps = float32_value(_SLAB_CLADDING_INDEX ** 2)
@@ -167,6 +193,15 @@ def _check_slab(results_by_name):
     measured = {name: _column(table, name) for name in expected}
     if _column(table, 'te_fraction') < 0.99:
         raise ValueError(f"slab mode 1 is not TE0 (te_fraction {_column(table, 'te_fraction'):.3g})")
+    k0, rise = omega / C0, _SLAB_REFERENCE_STEP
+    both = (_slab_beta(omega, cladding_eps, thickness=_SLAB_THICKNESS * (1.0 + rise))
+            - _slab_beta(omega, cladding_eps, thickness=_SLAB_THICKNESS * (1.0 - rise))) / (2.0 * rise * k0)
+    expected.update(
+        dn_deps=(_slab_beta(omega, cladding_eps, core_eps=_SLAB_CORE_EPS + rise)
+                 - _slab_beta(omega, cladding_eps, core_eps=_SLAB_CORE_EPS - rise)) / (2.0 * rise * k0),
+        dn_dy_hi=both / _SLAB_THICKNESS, dn_dgrow=2.0 * both / _SLAB_THICKNESS)
+    sensitivity = results.result(_PHYSICS, 'sensitivity')
+    measured.update({name: _column(sensitivity, name) for name in ('dn_deps', 'dn_dy_hi', 'dn_dgrow')})
     for autocorrelation in ('exponential', 'gaussian'):
         rough = results.result(_PHYSICS, f'rough_{autocorrelation}')
         reference = payne_lacey_slab_loss(_WAVELENGTH, _SLAB_THICKNESS, math.sqrt(_SLAB_CORE_EPS),
@@ -383,7 +418,10 @@ WAVEGUIDE_OUTPUT_SELFTEST_CASES = (
                     'beta2 to 1e-2 (Yee discretisation, h^2; reference: the five-point stencil of the bisected slab '
                     'index), and each roughness loss the Payne-Lacey closed form alpha = 2 phi^2(d) (n1^2 - n2^2)^2 '
                     'k0^3 / (4 pi n_eff) int_0^pi R~(beta - n2 k0 cos theta) dtheta with the exact TE0 mode to 1e-2 '
-                    '(fields at the walls discretised). measured = error = the worst item in tolerance units.',
+                    '(fields at the walls discretised). index_sensitivity of the core (dn_deps, dn_dy_hi of one '
+                    'interface, dn_dgrow of both) must match central differences of the analytic index to 1e-2. Without '
+                    'a solve: mode_follow must recognise a mode that another one overtook and refuse one that is '
+                    'gone. measured = error = the worst item in tolerance units.',
         specs=lambda: {'run': _slab_spec()}, check=_check_slab),
     SelfTestCase(
         name='em_modes_fibre_coupling',

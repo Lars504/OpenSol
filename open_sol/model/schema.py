@@ -44,7 +44,7 @@ RESULT_KINDS = ('timeseries', 'flux_spectrum', 'dft_fields', 'far_field', 'xy', 
 ISSUE_LEVELS = ('error', 'warning', 'info')
 FIELD_DERIVED_OPERATIONS = ('mean', 'max', 'min', 'integral', 'mode_volume', 'at')   # source None (fields)
 SOURCE_DERIVED_OPERATIONS = ('mean', 'max', 'min', 'integral', 'last', 'at', 'argmax', 'fwhm', 'polyfit', 'exp_fit',
-                             'lorentz_fit', 'two_exp_fit', 'two_wave_fit', 'richardson', 'multi_lorentz_fit',
+                             'lorentz_fit', 'fano_fit', 'two_exp_fit', 'two_wave_fit', 'richardson', 'multi_lorentz_fit',
                              'pole_fit', 'at_max', 'at_min')   # a DerivedValueSpec.source (1D result or derived curve)
 # source None, no fields: one number from parameters, scalar outputs, t and earlier derived values (a global
 # evaluation of other results, e.g. sqrt(N_int / rho_int))
@@ -289,6 +289,9 @@ class FeatureType:
     # plain words; without it the texts there read as if the feature did nothing. Only what is true in that study.
     effect_elsewhere: tuple = ()
     point_advice: str = ''           # what to do instead, ending the selection error where a point was selected
+    # the feature writes the permittivity of its cells over the material's: a reused sweep build repaints no material
+    # of its physics (sweep_reuse._material_follows)
+    writes_materials: bool = False
 
     def result_applies(self, study, physics_name) -> bool:
         """False when the StudySpec runs another study than result_studies or does not solve the physics; True without
@@ -393,6 +396,8 @@ class PhysicsType:
     # inject_source slot name -> (unit, meaning) shown by describe; iterates / joins / `in` as the names, in order
     source_slots: dict = field(default_factory=dict)
     supported_studies: tuple = ()      # 'time_dependent', 'stationary', 'frequency_domain', 'mode_analysis'
+    # studies it also joins without a study hook of its own: solved once, in its first step(), at the start of the run
+    solved_once_studies: tuple = ()
     default_study: dict = field(default_factory=dict)   # StudySpec fields applied when it is the first physics
     uses_dispersion: bool = False
     # frequency-domain EM type: index couplings take n0 = sqrt(eps + chi(omega) of the undamped poles) (its solver's
@@ -478,6 +483,9 @@ class PhysicsType:
     # honours solver_defaults.subpixel_smoothing (igor 1.5): the builder hands its solver the interface geometry by
     # set_subpixel_smoothing(geometry) right after create (subpixel_smoothing_physics decides where it applies)
     subpixel_smoothing: bool = False
+    # em types whose every solve reads the material arrays afresh, subpixel averages and port modes included: a reused
+    # sweep build may repaint their permittivity (sweep_reuse._material_follows; the other em types keep it)
+    rereads_materials: bool = False
     # name of the bool setting (default false) that also asks for the interface cells with their full normal: the 3D
     # geometry handed over then holds `cells` (interface_cells_physics; em_fdtd_3d interface_tensor); '' = never
     interface_cells_setting: str = ''

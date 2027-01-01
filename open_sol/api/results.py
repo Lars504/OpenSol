@@ -475,10 +475,11 @@ class Results(ResultsPages):
 
     def sweep(self) -> dict:
         """Copy of the summary's sweep table: parameter, values, derived (+ reference / error), converged, failed and
-        derived_series per value (+ continued: true of a sweep with continue_previous); KeyError without a sweep."""
+        derived_series per value (+ continued: true of a sweep with continue_previous; peak: the record of a peak search,
+        SweepSpec.peak_value); KeyError without a sweep."""
         sweep = self._sweep_summary()
         keys = ('parameter', 'values', 'derived', 'reference', 'error', 'converged', 'failed', 'derived_series',
-                *(('continued',) if 'continued' in sweep else ()))
+                *(key for key in ('continued', 'peak') if key in sweep))
         return copy.deepcopy({key: sweep.get(key) for key in keys})
 
     def convergence(self) -> dict:

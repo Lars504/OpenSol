@@ -35,6 +35,7 @@ from ..em.materials import POLE_AXES, AxisPole, check_pole
 from ..em.resonance_mode_shape import yee_grid_shape
 from ..em.resonance_shifts import MultiShiftResonances
 from ..em.undamped_poles import undamped_chi_grid
+from ..em.wavelength_rerun import WavelengthRerun
 from ..em.yee_grid import face_partner, face_shares
 from .boundaries3d import AXES, solver_boundary_config_3d
 from .kernels3d import pec_face_values
@@ -123,7 +124,7 @@ def smoothing_deltas(interface_faces, background_eps, pec, cell_widths, periodic
     return deltas
 
 
-class FDFDPhysics3D(MultiShiftResonances, StaticEM3DContract, PhysicsSolver):
+class FDFDPhysics3D(MultiShiftResonances, WavelengthRerun, StaticEM3DContract, PhysicsSolver):
     """3D frequency-domain EM on a Domain3D (BoundaryConfig3D faces cpml / pec / pmc / periodic with Bloch k / mirrors):
     the curl-curl operator at the wavelength setting, solve_eigenfrequencies / select_resonance (eigenfrequency study);
     PEC cells and dispersive poles on cropped masks, permittivity slots for the thermo-optic coupling."""
@@ -173,6 +174,15 @@ class FDFDPhysics3D(MultiShiftResonances, StaticEM3DContract, PhysicsSolver):
     def omega(self) -> float:
         """Target angular frequency [rad/s] (the wavelength setting)."""
         return self._omega
+
+    def _set_omega(self, omega):
+        """WavelengthRerun: a new target assembles anew."""
+        if omega != self._omega:
+            self._omega = omega
+            self._system_dirty = True
+
+    def _clear_records(self):
+        return   # eigen solves only: nothing is kept per omega
 
     # ---- PhysicsSolver contract (+ StaticEM3DContract) ----
     def finalize(self):

@@ -24,6 +24,7 @@ from ..fdfd_monitors import CentrePhasorProbe
 from ..harmonic import write_float32
 from ..materials import check_pole, material_solution_state, restore_material_solution
 from ..placement import window_cell
+from ..wavelength_rerun import WavelengthRerun
 from .fdtd_2d_base import add_pec_cells, record_dispersive_region
 from .kept_factor import KeptFactor
 
@@ -85,7 +86,7 @@ def diagonal_pivot_factorization(operator, orderings=None):
     return factor
 
 
-class HostFDFDBase:
+class HostFDFDBase(WavelengthRerun):
     """Mixin of the host-solved harmonic contract; the class sets type_label / permittivity_slots / state_names /
     field_components / component_units and gives _solve(), _mark_assembly_dirty(omega_only=False), _grid_size_issue()
     and _add_monitor(monitor)."""
@@ -415,6 +416,11 @@ class HostFDFDBase:
         self.solved_omega = omega
 
     # --- sources, probes and material helpers ---
+
+    def _forget_solves(self):
+        """WavelengthRerun: no initial guess from the earlier run; the next solve is due."""
+        self.solution = self.centre_phasors = None
+        self._solution_dirty = True
 
     def _add_source(self, source):
         """Append a driven source; the next step() solves again."""

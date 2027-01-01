@@ -38,6 +38,7 @@ from .solvers.fdfd_conical import (CONICAL_MATERIAL_SCHEMA_KEY, CONICAL_PERMITTI
                                    CONICAL_PERMITTIVITY_SLOTS, ConicalPhysics, conical_flux_result,
                                    conical_probe_result)
 from .solvers.fdfd_conical_fem import FEMConicalPhysics
+from .wavelength_rerun import WAVELENGTH_RERUN_HELP, follow_wavelength_setting
 
 _TYPE_NAME = 'em_fdfd_conical'
 _DRIVEN_STUDIES = (STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY)
@@ -78,9 +79,11 @@ _BLOCH_TIP = ('Phase step of the wave from one period to the next along {axis}, 
               'vector, e.g. 2 pi sin(angle) / wavelength in vacuum.')
 _SETTINGS = boundary_settings_params(_BC_HELP) + (
     Param('wavelength', 'float', DEFAULT_WAVELENGTH, label='Wavelength', unit='m', min=0.0, min_exclusive=True,
+          follows_parameters=True,
           help='Vacuum wavelength of a stationary solve; eigenfrequency: the target (resonances nearest it at k_z); '
                'frequency_domain ignores it (validation info when not the default). Mesh: >= 10 (better 20) cells per '
-               'lambda0 / |n| and >= 2 per skin depth (validation checks both). Typical 0.4e-6 to 2e-6 m.',
+               'lambda0 / |n| and >= 2 per skin depth (validation checks both). Typical 0.4e-6 to 2e-6 m.'
+               + WAVELENGTH_RERUN_HELP,
           tip='Vacuum wavelength at which the field is solved, in metres: 1.55e-6 for 1550 nm.\n\n'
               "An 'Eigenfrequency' study looks for the resonances closest to it; a 'Frequency domain' study solves "
               'its own list of wavelengths.'),
@@ -314,6 +317,7 @@ def _create(ctx, physics_spec, settings_values):
                                 wavelength=first_solved_wavelength(ctx, settings_values), k_z=settings_values['k_z'],
                                 linear_solver=solvers['linear'], eigen_solver=solvers.get('eigen'))
     write_dispersive_materials(ctx, physics_spec, solver, CONICAL_PERMITTIVITY_ARRAYS)
+    follow_wavelength_setting(ctx, physics_spec, settings_values, solver)
     return solver
 
 
@@ -477,6 +481,7 @@ EM_FDFD_CONICAL = PhysicsType(
                   'eigen': eigen_role((EIGENFREQUENCY_STUDY,), mixed_factorization=True,
                                       auto_factorizations={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss'})},
     subpixel_smoothing=True,
+    rereads_materials=True,
     backends=('gpu', 'cpu'),   # host solves either way; the shown fields live on the run backend
     grids=BOTH_GRIDS,         # triangles: solvers/fdfd_conical_fem (eigenfrequency only)
 )

@@ -58,6 +58,7 @@ from ..em.memory_estimates import (EIGEN_PHASE, EIGEN_ROLE, _reduced_sweep_bytes
                                    resonance_search_items, resonance_search_method, resonance_search_parts)
 from ..em.mode_methods import resonance_search_sizes, study_wavelengths
 from ..em.solve_methods_fdfd import DUAL_VOLUMES, curl_curl_formulation, driven_direct_method, factorised_when
+from ..em.wavelength_rerun import WAVELENGTH_RERUN_HELP, follow_wavelength_setting
 from .boundaries3d import AXES, FACE_TYPES_3D, MIRROR_TYPES_3D
 from .definition import (_BC_CHOICE_LABELS, _BC_TIP, _DIPOLE_PARAMS, _MATERIAL_PROPERTIES, _MATERIAL_SCHEMA,
                          _OPTIONAL_MATERIAL_SCHEMA, _PML_VISIBLE_3D, _SLOT_ARRAYS, _allocated_arrays, _apply_pec,
@@ -169,6 +170,7 @@ def _settings():
                 if param.name.startswith('pml_'))
     wavelength = Param(
         'wavelength', 'float', DEFAULT_WAVELENGTH, label='Target wavelength', unit='m', min=0.0, min_exclusive=True,
+        follows_parameters=True,
         help='Vacuum target wavelength lambda_t: the eigenfrequency study returns the resonances nearest it. '
              'Where a nearer one below the target frequency could be missing, a second search at a longer wavelength '
              'collects it (one more factorisation; the log says down to which frequency the list is complete). The '
@@ -176,7 +178,8 @@ def _settings():
              'resonance is exact for non-dispersive PML-free models, else accurate to first order in |omega / omega_t '
              '- 1|: for an accurate Q of an open or dispersive resonator set it near the resonance and re-run. It may '
              'coincide with a resonance (shift 1e-4 above lambda_t^-2). Mesh: >= 10 (better 20) cells per lambda_t / '
-             'n. Typical 0.4e-6 to 2e-6 m. frequency_domain (tetrahedra): the study wavelengths replace it.',
+             'n. Typical 0.4e-6 to 2e-6 m. frequency_domain (tetrahedra): the study wavelengths replace it.'
+             + WAVELENGTH_RERUN_HELP,
         tip='Wavelength in metres near which the resonances are searched: 1.55e-6 for 1550 nm.\n\nSet it close to the '
             'resonance you want; the result is most accurate near it. A frequency-domain study uses its own '
             'wavelengths instead.')
@@ -225,6 +228,7 @@ def _create(ctx, physics_spec, settings_values):
     else:
         physics = FDFDPhysics3D(ctx.domain, wavelength=settings_values['wavelength'], eigen_solver=eigen_solver)
     write_dispersive_regions_3d(ctx, physics)
+    follow_wavelength_setting(ctx, physics_spec, settings_values, physics)
     materials = ctx.domain.materials
     materials.park([name for name in _parked_material_arrays(ctx.spec, ctx.registry, physics_spec, ctx.parameters)
                     if name in materials.property_names()])
@@ -1693,6 +1697,7 @@ EM_FDFD_3D = PhysicsType(
     time_estimate=_time_estimate,
     dimensions=(3,),
     subpixel_smoothing=True,
+    rereads_materials=True,
     # Automatic on the gpu: cudss_mixed, the examples' and self-tests' node (host SuperLU took 35-48 s to factor the Mie
     # examples, against ~1 s); a cuDSS refusal falls back to SuperLU (B1b)
     solver_roles={'eigen': eigen_role((EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY), mixed_factorization=True,
