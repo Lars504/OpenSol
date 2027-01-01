@@ -105,6 +105,7 @@ from .definition_methods import (CONSISTENT_MASS_ITEM, DRIVE_COLUMNS_ITEM, FULL_
                                  response_method, static_method, unpriced, with_method)
 from .definition_frequency_response import (ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, anisotropy_issues,
                                             frequency_response_host_items, frequency_response_issues)
+from .definition_reaction_history import reaction_time_items, with_reaction_history
 from .definition_unset import solid_unset_values
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
@@ -2418,7 +2419,8 @@ def _fem_time_estimate(settings_values, mesh, context):
         return te.TimeEstimate(())   # the background solid of a band sweep: solved at the first k
     items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', assemblies, assemblies_kind,
                          assembly_ops + _periodic_product_ops(settings_values, entries), per_step=per_step and follows),
-             te.TimeItem(LOAD_OUTPUTS_ITEM, 'solve', outer_solves, kind, io_ops, per_step=per_step))
+             te.TimeItem(LOAD_OUTPUTS_ITEM, 'solve', outer_solves, kind, io_ops, per_step=per_step),
+             *(() if nonlinear else reaction_time_items(context, entries, outer_solves, kind, per_step)))
     if nonlinear:   # every static solve is a Newton loop: a tangent factor per iteration
         return te.combine((te.TimeEstimate(items), newton(outer_solves, kind, per_step)))
     return te.combine((te.TimeEstimate(items), context.solver_work(
@@ -2802,6 +2804,7 @@ _FEATURES = (
 _FEATURES = with_constant_loads(
     _FEATURES, ('boundary_load', 'segment_load', 'body_force', 'temperature_change', ACCELERATION_LOAD,
                 CENTRIFUGAL_LOAD), supports=('displacement', 'prescribed_displacement_domain'))
+_FEATURES = with_reaction_history(_FEATURES, _support_result, _BOTH_GRIDS)
 
 _FIELD_INFOS = (*SolidRenderer.field_infos.values(), *DYNAMIC_FIELD_INFOS_2D.values(), *SAFETY_FIELD_INFOS.values(),
                 *FATIGUE_FIELD_INFOS.values(), *MODAL_FIELD_INFOS[2].values(), DESIGN_FIELD_INFO)

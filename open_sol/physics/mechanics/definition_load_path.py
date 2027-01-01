@@ -1,13 +1,14 @@
 """The load_path study of the shell, the frame and the nonlinear solids (load_path.LoadPathFollowing): the
-equilibrium_path feature with its table and stop condition, the setting load_path_scales, validation and the estimate
-items."""
+equilibrium_path feature with its table and stop condition, the load_cycle feature, the setting load_path_scales,
+validation and the estimate items."""
 from ...core.memory_estimate import FLOAT64_BYTES
 from ...model.schema import LOAD_PATH_STUDY, FeatureType, Issue, Param, coupling_writes, feature_path
 from .definition_constant_loads import CONSTANT_COUPLED, CONSTANT_LOAD, force_couplings
 from .line_thermal import TEMPERATURE_SLOT
 from .load_path import LOAD_PATH_SCALES, SCALE_ALL, SCALE_LOADS, SCALE_TEMPERATURE
 
-EQUILIBRIUM_PATH = 'equilibrium_path'
+EQUILIBRIUM_PATH, LOAD_CYCLE = 'equilibrium_path', 'load_cycle'
+DRIVE_FORCE, DRIVE_DISPLACEMENT = 'force', 'displacement'
 _ITERATIONS_PER_POINT = 5   # factorisations per point: Newton, the slope there, cuts and limit points (guess)
 
 LOAD_PATH_SCALES_PARAM = Param(
@@ -15,9 +16,10 @@ LOAD_PATH_SCALES_PARAM = Param(
     choice_labels=((SCALE_LOADS, 'The loads'), (SCALE_TEMPERATURE, 'The temperature'),
                    (SCALE_ALL, 'Loads and temperature')),
     help='load_path study: what the load factor multiplies. loads: the forces, pressures and drive voltages without '
-         'constant_load (nonlinear solids: and the prescribed displacements), while the temperature acts in full from '
-         'the start. temperature: the temperature changes of the features and couplings, while every load is constant: '
-         'with a change of dT the state at load factor f is that at f dT, and the two limit points of a bimetal snap '
+         'constant_load (frames and nonlinear solids: and the prescribed displacements), while the temperature acts in '
+         'full from the start. temperature: the temperature changes of the features and couplings, while every load is '
+         'constant: with a '
+         'change of dT the state at load factor f is that at f dT, and the two limit points of a bimetal snap '
          'disc are its two switching temperatures. all: both. Nonlinear solids raise no temperature that a stiffness '
          'factor of the material follows. The other studies ignore the setting.',
     tip='What grows along a load path study: the forces, or the temperature change, for example to find both snap '
@@ -34,18 +36,87 @@ def _equilibrium_path_result(session, solver, name, feature_spec, options):
     return solver.path_table()
 
 
+def _probe_issues(physics_spec, feature_spec, name, value, probe_type) -> list:
+    """An error where the parameter `name` names no enabled probe of the physics."""
+    probes = [f'{physics_spec.name}.{feature.name}' for feature in physics_spec.features
+              if feature.enabled and feature.type == probe_type]
+    if not value or value in probes:
+        return []
+    return [Issue('error', feature_path(physics_spec, feature_spec),
+                  f"{name} '{value}' is no enabled {probe_type} of '{physics_spec.name}' (there: "
+                  f"{', '.join(probes) or 'none'})")]
+
+
 def _validate_equilibrium_path(probe_type):
     def validate(vctx, physics_spec, feature_spec, values):
-        path = feature_path(physics_spec, feature_spec)
-        issues = []
-        if values.get('stop_probe'):
-            probes = [f'{physics_spec.name}.{feature.name}' for feature in physics_spec.features
-                      if feature.enabled and feature.type == probe_type]
-            if values['stop_probe'] not in probes:
-                issues.append(Issue('error', path, f"stop_probe '{values['stop_probe']}' is no enabled {probe_type} of "
-                                                   f"'{physics_spec.name}' (there: {', '.join(probes) or 'none'})"))
+        return _probe_issues(physics_spec, feature_spec, 'stop_probe', values.get('stop_probe'), probe_type)
+    return validate
+
+
+def _apply_load_cycle(ctx, solver, feature_spec, values, selection):
+    solver.add_load_cycle(feature_spec.name, values['probe'].split('.')[-1], values['driven_by'] == DRIVE_FORCE)
+    return feature_spec.name
+
+
+def _load_cycle_result(session, solver, name, feature_spec, options):
+    return solver.load_cycle_table(name)
+
+
+def _validate_load_cycle(probe_type):
+    def validate(vctx, physics_spec, feature_spec, values):
+        issues = _probe_issues(physics_spec, feature_spec, 'probe', values.get('probe'), probe_type)
+        scales = (physics_spec.settings or {}).get('load_path_scales', SCALE_LOADS)
+        if vctx.study_type == LOAD_PATH_STUDY and scales != SCALE_LOADS:
+            issues.append(Issue('error', feature_path(physics_spec, feature_spec),
+                                f'load_path_scales {scales}: loading and unloading are evaluated for loads and '
+                                'prescribed displacements only. The temperatures at which the structure snaps are the '
+                                f'limit_load_factors of the {EQUILIBRIUM_PATH} feature'))
         return issues
     return validate
+
+
+def load_path_features(probe_type, grids, forces) -> tuple:
+    """equilibrium_path_feature and load_cycle_feature."""
+    return equilibrium_path_feature(probe_type, grids, forces), load_cycle_feature(probe_type, grids)
+
+
+def load_cycle_feature(probe_type, grids) -> FeatureType:
+    return FeatureType(
+        LOAD_CYCLE, 'Loading and unloading', 'monitor', None, result_kind='table', grids=tuple(grids),
+        params=(
+            Param('probe', 'ref', None, label='Travel probe', ref_kind='feature',
+                  help=f"'physics.feature' key of the {probe_type} of this physics that measures the travel: the "
+                       'displacement of the loaded (or moved) point along the force. Any probe that stays in '
+                       'proportion to the travel of the scaled loads will do; with another one (e.g. the middle of a '
+                       'plate under pressure) the forces are nan, load factors and energies hold.',
+                  tip='The probe at the point that is pushed, recording its movement in the direction of the push.'),
+            Param('driven_by', 'choice', DRIVE_FORCE, label='Driven by', choices=(DRIVE_FORCE, DRIVE_DISPLACEMENT),
+                  choice_labels=((DRIVE_FORCE, 'A force (dead weight)'), (DRIVE_DISPLACEMENT, 'A displacement')),
+                  help='What a slow test raises and lowers again. force: it keeps its value while the structure jumps, '
+                       'the travel changes. displacement: the travel of the loads (the prescribed displacement) keeps '
+                       'its value, the force changes. Independent of what the load path scales: both are read off the '
+                       'same path.',
+                  tip='How the structure is pushed.\n\nForce: like a weight that is made heavier. Displacement: like a '
+                      'testing machine that moves slowly and measures the force.')),
+        summary='Reads loading and unloading off a computed load path: jumps, peak force and the energy lost in the '
+                'loop.',
+        description=('Loading from the first state to the end of the path and unloading back to the force or travel of '
+                     'the start, taken from the points of the last load_path study without a further solve: the '
+                     'structure follows a stable stretch until it ends and then jumps, at the same driven quantity, to '
+                     'the next stable state along the path (the nearest one: a jump with little damping may carry it '
+                     'further). Stop the path where unloading shall start. Needs load_path_scales loads, and only '
+                     "forces or only prescribed displacements under the load factor. Result 'table' in the order "
+                     'passed: unloading (0 / 1), jump (1: first state after a jump), load_factor, force and travel '
+                     '(the probe from its first value, both positive the way the structure is driven). Extras: '
+                     'peak_force (largest force of the loading curve after which it falls), jump_force and '
+                     'force_after_jump (before and after the first jump of the loading), jump_travel (its length), '
+                     'return_force (at which it first jumps back), n_jumps, n_return_jumps, work_loading, '
+                     'work_unloading, lost_energy (area of the loop; energy_unit: J, per metre of depth J/m), returned '
+                     '(0: the structure stays snapped; lost_energy is then nan, as part of the work is stored), '
+                     'stopped (why the evaluation ended early, also a warning of the run). nan: there is none. Points '
+                     'of smaller steps sharpen the jumps of a driven displacement, which are interpolated.'),
+        apply=_apply_load_cycle, result=_load_cycle_result, validate=_validate_load_cycle(probe_type),
+        result_studies=(LOAD_PATH_STUDY,))
 
 
 def equilibrium_path_feature(probe_type, grids, forces) -> FeatureType:
@@ -119,8 +190,10 @@ def probe_table_issues(vctx, physics_spec, probe_type) -> list:
     """Point probes of a load_path study have no time series: their column of the equilibrium_path table."""
     issues = []
     tabled = any(feature.enabled and feature.type == EQUILIBRIUM_PATH for feature in physics_spec.features)
+    read = {(feature.params or {}).get('probe') for feature in physics_spec.features
+            if feature.enabled and feature.type == LOAD_CYCLE}
     for feature in physics_spec.features:
-        if feature.enabled and feature.type == probe_type:
+        if feature.enabled and feature.type == probe_type and f'{physics_spec.name}.{feature.name}' not in read:
             issues.append(Issue('info' if tabled else 'warning', feature_path(physics_spec, feature),
                                 f"{probe_type} '{feature.name}' records solves and time steps: its values along the "
                                 f"path are a column of the {EQUILIBRIUM_PATH} feature"

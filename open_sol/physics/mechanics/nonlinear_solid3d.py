@@ -42,6 +42,7 @@ from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue
 from .materials import STIFFNESS_TENSOR_ARRAYS_3D
 from .nonlinear_solid import NonlinearSolidPhysics, _constant, _NotConverged
 from .plate_shell_dynamics import validated_check
+from .reaction_history import record_reactions
 from .safety import SAFETY_FIELDS, checked_fields, point_stress_samples, require_solution
 from .stress_measures import PRINCIPAL_DIRECTIONS, STRESS_COMPONENTS_3D, STRESS_MEASURES_3D, measure_field_infos
 from .system_fem3d import ElasticFEMSystem3D
@@ -427,6 +428,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     def _record_probes(self, t, replace_same_time):
         if self._solved:
             record_fatigue(self, t)
+            record_reactions(self, t)
         if self._averages and self._assembler is not None:
             self._record_averages(t, replace_same_time)
         for probe, value in self._sampled_probes():

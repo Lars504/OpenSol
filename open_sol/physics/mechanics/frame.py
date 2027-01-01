@@ -5,7 +5,8 @@ local y and z axes) or axial-only truss members, end releases by static condensa
 springs, nodal, distributed and self-weight loads; stationary, eigenfrequency (consistent mass), linear_buckling
 (geometric stiffness of the static axial forces; loads that stay constant: buckling_loads.py), time_dependent and
 frequency_response (line_dynamics.py) studies; static large rotations (setting large_rotation) in
-frame_large_rotation.py, their load path (load_path study) in load_path.py. Host numpy / scipy (SuperLU)."""
+frame_large_rotation.py, with stops and springs of a given force-travel curve in frame_links.py, their load path
+(load_path study) in load_path.py. Host numpy / scipy (SuperLU)."""
 # Geometry. Members come from the features (drawn line objects, member tables) as straight segments in model
 # coordinates [m] (2D: z = 0). Member ends closer than NODE_TOLERANCE x the frame size are one node; a node (a member
 # end or a support / load / probe point) on the inside of another member splits it there (a T joint, an interior
@@ -47,6 +48,7 @@ from .beam import THEORIES, TIME_INTEGRATIONS, BeamEigenSolve, BeamResonance
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import SplitLoads, require_stable, split_pencil
 from .final_temperature import FinalTemperature
+from .frame_links import GROUND_LINK, NODE_LINK, FrameLink, LinkSet
 from .line_dynamics import DRIVING, EVERY, PRESTRESS_SOURCES, LineFrequencyResponse, prestressed_stiffness, takes
 from .line_settlement import settled_displacement, static_only
 from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, end_vectors, material_cells
@@ -54,6 +56,7 @@ from .load_path import SCALE_LOADS, SCALE_TEMPERATURE, LoadPathFollowing, checke
 from .materials import LOSS_ARRAYS
 from .plate_shell_dynamics import (KEPT_STEP_FACTORS, check_structure_poisson, checked_rayleigh, equilibrated_superlu,
                                    kept_step_size, pivot_ratio, validated_check)
+from .reaction_history import record_reactions
 
 MEMBER_KINDS = ('beam', 'truss')
 RELEASES = ('rigid', 'pinned')
@@ -68,7 +71,8 @@ SECTION_FORCE_NAMES = ('axial_force', 'shear_force_y', 'shear_force_z', 'torsion
                        'bending_moment_z')
 SECTION_FORCE_UNITS = ('N', 'N', 'N', 'N*m', 'N*m', 'N*m')
 PLANE_SECTION_FORCES = (0, 1, 5)        # N, V_y, M_z of a plane frame
-SUPPORT_HOLDS = {'fixed': SPACE_COMPONENTS, 'pinned': (0, 1, 2)}   # global components held; roller: its normal
+# global components held; roller: its normal; guided: every one but the translation along its axis
+SUPPORT_HOLDS = {'fixed': SPACE_COMPONENTS, 'pinned': (0, 1, 2)}
 ROLLER_NORMALS = ('x', 'y', 'z')
 NODE_TOLERANCE = 1e-9                   # x the frame size: member ends / points this close are one node
 PIVOT_FLOOR = 1e-11                     # smallest / largest |U_ii| of the equilibrated K_ff factor below this: singular
@@ -126,6 +130,16 @@ def frame_section(area, second_moment_y, second_moment_z, torsion_constant, shea
     return FrameSection(**{label: float(value) for label, value in values.items()})
 
 
+def rectangle_section(thickness, depth) -> FrameSection:
+    """FrameSection of a rectangle: thickness along local y, depth along local z; the St Venant torsion constant from
+    its series solution (a b^3 / 3 (1 - 0.63 b / a + ..), a >= b)."""
+    long, short = max(thickness, depth), min(thickness, depth)
+    odd = np.arange(1, 40, 2)
+    series = float(np.sum(np.tanh(0.5 * math.pi * odd * long / short) / odd ** 5))
+    return frame_section(thickness * depth, thickness * depth ** 3 / 12.0, depth * thickness ** 3 / 12.0,
+                         long * short ** 3 / 3.0 * (1.0 - 192.0 * short / (math.pi ** 5 * long) * series))
+
+
 @dataclass(frozen=True, eq=False)
 class FrameMember:
     """One member as given by a feature: name, end points (3,) [m], section, reference vector, kind, end releases,
@@ -152,12 +166,13 @@ class FrameMembers:
 class FrameSupport:
     """A support feature: name, points ((label, (3,) [m]), ...), held global components (hold) with their
     prescribed values (callables of t or None for 0), or spring stiffnesses (6,) [N/m, N m/rad]
-    (spring); nodes resolved at assembly."""
+    (spring); constant: a load path does not scale the values; nodes resolved at assembly."""
     name: str
     points: tuple
     held: tuple = ()
     values: tuple = ()
     springs: np.ndarray | None = None
+    constant: bool = False
     nodes: np.ndarray | None = None
 
 
@@ -423,6 +438,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
         self._members = []
         self._groups = {}        # member / member_table feature name -> member names
         self._supports = []
+        self._links = []         # frame_links.FrameLink
         # loads, each with `constant` last: not scaled by a load path (part of the state it starts from), no drive of a
         # frequency response (part of its static state)
         self._nodal_loads = []   # (points, values (6 callables), constant)
@@ -579,32 +595,32 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
                 raise ValueError(f"{self._label()}: {label} sets {what[component]} = {_callable(value)(0.0)!r}, "
                                  'out of the plane of a plane frame (use u_x, u_y and rotation_z only)')
 
-    def add_support(self, name, points, kind, normal='y', values=()) -> FrameSupport:
+    def add_support(self, name, points, kind, normal='y', values=(), constant=False) -> FrameSupport:
         """Hold the SUPPORT_HOLDS[kind] global components (roller: the translation along `normal`) at the nodes of
         points ((label, (x, y[, z])), ...), at the prescribed values (per component a callable of t or None; default
-        zero)."""
-        if kind == 'roller':
-            if normal not in ROLLER_NORMALS:
-                raise ValueError(f"{self._label()}: roller normal must be one of {', '.join(ROLLER_NORMALS)}")
-            held = (ROLLER_NORMALS.index(normal),)
+        zero), which a load path scales unless constant. guided: all but the translation along `normal`."""
+        if kind in ('roller', 'guided'):
+            if normal not in ROLLER_NORMALS or (kind == 'guided' and normal == 'z' and not self.space):
+                raise ValueError(f"{self._label()}: {kind} '{name}' needs one of the axes "
+                                 f"{', '.join(ROLLER_NORMALS if self.space else ROLLER_NORMALS[:2])}, got {normal!r}")
+            axis = ROLLER_NORMALS.index(normal)
+            held = (axis,) if kind == 'roller' else tuple(k for k in SPACE_COMPONENTS if k != axis)
         elif kind in SUPPORT_HOLDS:
             held = SUPPORT_HOLDS[kind]
         else:
-            raise ValueError(f"{self._label()}: support kind must be fixed, pinned or roller, got {kind!r}")
+            raise ValueError(f"{self._label()}: support kind must be fixed, pinned, roller or guided, got {kind!r}")
         values = dict(zip(held, tuple(values) or (None,) * len(held)))
         if any(value is not None for component, value in values.items() if component not in self.components):
             raise ValueError(f"{self._label()}: support '{name}' prescribes a displacement out of the plane of a plane "
                              'frame')
         static_only(self._label(), name, values.values(), self.dynamic)
-        if self.large_rotation and any(value is not None for value in values.values()):
-            raise ValueError(f"{self._label()}: support '{name}': prescribed displacements are not built with "
-                             'large_rotation')
         held = tuple(component for component in held if component in self.components)
         if not held:
             raise ValueError(f"{self._label()}: roller '{name}' with normal {normal} holds nothing in the plane of a "
                              'plane frame: use normal x or y')
         return self._support(FrameSupport(str(name), self._points(name, points), held=held,
-                                          values=tuple(values[component] for component in held)))
+                                          values=tuple(values[component] for component in held),
+                                          constant=bool(constant)))
 
     def add_spring_support(self, name, points, stiffness) -> FrameSupport:
         """Springs to ground (6,) [N/m along x, y, z; N m/rad about x, y, z] at the nodes of points."""
@@ -619,6 +635,26 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
         if not np.any(values[list(self.components)]):
             raise ValueError(f"{self._label()}: spring_support '{name}' has no stiffness (every spring is 0)")
         return self._support(FrameSupport(str(name), self._points(name, points), springs=values))
+
+    def add_link(self, name, kind, between, points, direction, curve) -> FrameLink:
+        """A stop or a spring of a force-travel curve (frame_links.ForceCurve) at the nodes of points: GROUND_LINK, one
+        per point, its travel the motion of the node along `direction`; NODE_LINK, one between two points, its travel
+        the motion of the first relative to the second along `direction`."""
+        if not self.large_rotation:
+            raise ValueError(f"{self._label()}: '{name}' has a force that is not proportional to its travel: switch "
+                             'large_rotation on (the solve then iterates)')
+        points = self._points(name, points)
+        direction = np.array([float(value) for value in direction])
+        size = float(np.linalg.norm(direction))
+        if not (math.isfinite(size) and size > 0.0) or (not self.space and direction[2] != 0.0):
+            raise ValueError(f"{self._label()}: '{name}' needs a direction of length > 0"
+                             f"{'' if self.space else ' in the plane of the frame'}, got {direction.tolist()}")
+        if between == NODE_LINK and len(points) != 2:
+            raise ValueError(f"{self._label()}: '{name}' acts between two points, got {len(points)}")
+        link = FrameLink(str(name), kind, between, points, direction / size, curve)
+        self._links.append(link)
+        self._dirty = True
+        return link
 
     def _support(self, support):
         self._supports.append(support)
@@ -700,6 +736,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
     def _split_points(self) -> list:
         """(label, (3,)) of every support, load and probe point (each becomes a node)."""
         points = [point for support in self._supports for point in support.points]
+        points += [point for link in self._links for point in link.points]
         points += [point for load_points, _, _ in self._nodal_loads for point in load_points]
         points += [(point.label, point.position) for _, point in self.probes + self.frequency_probes]
         return points
@@ -863,6 +900,12 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
         self.mass = self._global(self.element_mass)
         self._assemble_supports()
         self.stiffness = (self.structure_stiffness + scipy.sparse.diags(self.springs)).tocsr()
+        if len(self._link_set):   # their stiffness at no travel (a stop: none)
+            dofs, blocks = self._link_set.dofs, self._link_set.blocks(np.zeros(self.n_dofs))
+            width = dofs.shape[1]
+            self.stiffness = self.stiffness + scipy.sparse.csr_matrix(
+                (blocks.ravel(), (np.repeat(dofs, width, axis=1).ravel(), np.tile(dofs, (1, width)).ravel())),
+                shape=self.stiffness.shape)
         alpha, beta = self.rayleigh
         self.damping = ((alpha * self.mass + beta * self.stiffness).tocsr() if (alpha != 0.0 or beta != 0.0)
                         else None)
@@ -910,7 +953,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
         return LargeRotation(
             self._label(), FrameElements(chords, self.lengths, self.axes, self.local_stiffness, self.local_geometric,
                                          self.element_truss, dofs, self._selected, self.space),
-            (nodes[:, None] * self.per_node + np.arange(self.per_node), springs),
+            (nodes[:, None] * self.per_node + np.arange(self.per_node), springs), self._link_set,
             np.concatenate([self.stiffness.diagonal(), own]),
             np.concatenate([~self.held, np.ones(elements.size, dtype=bool)]),
             model_check=model_check_of(self.domain), **self._newton)
@@ -940,8 +983,17 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
                 for component in support.held:
                     held[support.nodes * per_node + self.components.index(component)] = True
         supported = (held | (springs != 0.0)).reshape(-1, per_node).any(axis=1)
-        nodes = self.element_nodes
-        graph = coo_matrix((np.ones(self.n_elements), (nodes[:, 0], nodes[:, 1])), shape=(self.n_nodes,) * 2)
+        nodes = joined = self.element_nodes
+        for link in self._links:
+            ends = np.array([self._node_of(position) for _, position in link.points], dtype=np.int64)
+            link.nodes = np.repeat(ends[:, None], 2, axis=1) if link.between == GROUND_LINK else ends[None]
+            if np.any(link.curve.slope_at_rest()):   # a stop holds nothing until it is reached
+                if link.between == GROUND_LINK:
+                    supported[ends] = True
+                else:
+                    joined = np.concatenate([joined, link.nodes])
+        self._link_set = LinkSet(self._links, per_node, 3 if self.space else 2)
+        graph = coo_matrix((np.ones(len(joined)), (joined[:, 0], joined[:, 1])), shape=(self.n_nodes,) * 2)
         n_parts, part = connected_components(graph, directed=False)
         part_supported = np.bincount(part, weights=supported.astype(np.float64), minlength=n_parts) > 0.0
         if not np.all(part_supported):
@@ -1145,16 +1197,23 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
         """Complex (u, A u) of the harmonic system at omega: one SuperLU per frequency."""
         return self._harmonic_system.solve(omega, np.zeros(self.n_dofs), loads)
 
-    def _solve_static(self, loads, t) -> np.ndarray:
-        """K u = loads on the free dofs with the supports at their prescribed values at t."""
+    def _settled(self, t, takes_part=lambda support: True):
+        """(n_dofs,) prescribed values of the held dofs at t, 0 for the supports that do not take part; None when no
+        support prescribes any."""
         settled = settled_displacement(self._label(), self.n_dofs, (
-            (support.name, support.nodes * self.per_node + self.components.index(component), value)
+            (support.name, support.nodes * self.per_node + self.components.index(component),
+             value if value is None or takes_part(support) else (lambda t: 0.0))
             for support in self._supports for component, value in zip(support.held, support.values)), t)
-        if settled is None:
-            return self._solve(self._static_factor, loads)
-        if np.any(settled[self._auto_held]):
+        if settled is not None and np.any(settled[self._auto_held]):
             raise ValueError(f'{self._label()}: a support prescribes the rotation of a node joined only by truss '
                              'members or pinned ends, which nothing would feel')
+        return settled
+
+    def _solve_static(self, loads, t) -> np.ndarray:
+        """K u = loads on the free dofs with the supports at their prescribed values at t."""
+        settled = self._settled(t)
+        if settled is None:
+            return self._solve(self._static_factor, loads)
         return settled + self._solve(self._static_factor, loads - self.stiffness @ settled)
 
     def _empty_loads(self) -> dict:
@@ -1181,8 +1240,8 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
     # --- load path (load_path.LoadPathFollowing) ------------------------------------
 
     def _path_loads(self, constant) -> tuple:
-        """(nodal loads over the unknowns, element loads (m, 6)) at t = 0 of what a load path keeps constant, or of what
-        it scales (load_path_scales)."""
+        """(nodal loads over the unknowns, element loads (m, 6)[, held values]) at t = 0 of what a load path keeps
+        constant, or of what it scales (load_path_scales); held values where a support prescribes any."""
         scales = self.load_path_scales
         nodal, elements = np.zeros(self._large.n_dofs), np.zeros((self.n_elements, 6))
         for (unit, element_q, value), fixed in zip(self._load_terms, self._constant_terms):
@@ -1194,7 +1253,13 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
         thermal = self.temperature.resultants(0.0) if constant == (scales == SCALE_LOADS) else None
         if thermal is not None:
             elements[:, 3:] = thermal
-        return nodal, elements
+        held = self._large_held(0.0, lambda support: (support.constant or scales == SCALE_TEMPERATURE) == constant)
+        return nodal, elements, *held
+
+    def _large_held(self, t, takes_part=lambda support: True) -> tuple:
+        """(_settled over the unknowns of the large-rotation solver,), () when no support prescribes a value."""
+        settled = self._settled(t, takes_part)
+        return () if settled is None else (np.concatenate([settled, np.zeros(self._large.n_dofs - self.n_dofs)]),)
 
     def _path_start(self) -> tuple:
         if not self.large_rotation:
@@ -1230,8 +1295,15 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
     def _path_reactions(self) -> dict:
         forces = {support.name: sum(self._support_forces(support, node, self._u, self._reaction)
                                     for node in support.nodes) for support in self._supports}
-        return {name: dict(zip(self.force_columns, (float(value) for value in total)))
-                for name, total in forces.items()}
+        return {**{name: dict(zip(self.force_columns, (float(value) for value in total)))
+                   for name, total in forces.items()},
+                **{link.name: {'F_along': float(self._link_state(link)[1].sum())} for link in self._links}}
+
+    def _link_state(self, link) -> tuple:
+        """(travel [m], force [N]) per link of a feature in the last solved state."""
+        links, part = self._link_set, self._link_set.slices[link.name]
+        travel = links.travel(self._u)
+        return travel[part], links.force(travel)[part]
 
     def _largest_displacement(self) -> float:
         return float(np.linalg.norm(self.nodal_displacements()[:, :3], axis=1).max())
@@ -1257,7 +1329,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
             for unit, element_q, value in self._load_terms:
                 if element_q is None:
                     nodal[:self.n_dofs] += float(value(t)) * unit
-            solution = self._large.solve(nodal, q)
+            solution = self._large.solve(nodal, q, *self._large_held(t))
             self._u = solution[:self.n_dofs].copy()
             self._reaction = self._large.state_forces(solution, nodal, q)[2][:self.n_dofs]
         else:
@@ -1621,6 +1693,16 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
             rows.append([support.name, *(float(value) for value in position), *(float(value) for value in forces)])
         return rows
 
+    def link_rows(self, link) -> list:
+        """[[feature, point(s), travel, force]] per link at the end of the last solve."""
+        if not self._solved:
+            raise ValueError(f"'{link.name}': not solved yet")
+        labels = [label for label, _ in link.points]
+        if link.between == NODE_LINK:
+            labels = [' - '.join(labels)]
+        return [[link.name, label, float(travel), float(force)]
+                for label, travel, force in zip(labels, *self._link_state(link))]
+
     def member_force_rows(self) -> list:
         """[[member, element, end, position, section forces...]] of every element end in the shown state (position
         along the member from its start [m])."""
@@ -1648,6 +1730,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
         return f't = {self._shown_time:.6g} s' if self.stepping else None
 
     def _record_probes(self, t, replace_same_time):
+        record_reactions(self, t)
         for probe, point in self.probes:
             probe.record_value(np.float32(self.node_value(self._node_of(point.position), probe.field_component)), t,
                                replace_same_time)

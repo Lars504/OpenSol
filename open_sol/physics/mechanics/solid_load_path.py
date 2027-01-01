@@ -179,16 +179,30 @@ class SolidPathProblem(PathProblem):
                 tangents.append(tangent)
         return response, surface, records, tangents, inputs
 
+    def _live_forces(self, displacement) -> np.ndarray:
+        """(n,) forces of the scaled loads per unit load factor, the pressures on the deformed surface."""
+        solid, forces = self.solid, self.live.external.copy()
+        with solid._driven_by(self.live):
+            for contact, value in zip(solid.contacts, self.live.drives):
+                if value:   # a pressure: its force is linear in it
+                    forces += contact.evaluate(displacement, 0.0, self.n_dofs)[0]
+        return forces
+
+    def work(self, state, load_factor) -> tuple:
+        """load_path.NewtonPathProblem.work of the solid."""
+        response, surface, _, _, inputs = self.evaluated(state, load_factor)
+        reactions = response.internal_force - surface - inputs.external
+        return response.displacement, self._live_forces(response.displacement), float(self._held[1] @ reactions)
+
     def equilibrium(self, state, load_factor) -> tuple:
         solid, live = self.solid, self.live
         response, surface, records, tangents, inputs = self.evaluated(state, load_factor)
         residual = inputs.external + surface - response.internal_force
-        drive = live.external.copy()
+        drive = self._live_forces(response.displacement)
         with solid._driven_by(live):
             for contact, value in zip(solid.contacts, live.drives):
-                if value:   # a pressure: its force is linear in it
-                    drive += contact.evaluate(response.displacement, 0.0, self.n_dofs)[0]
-                elif getattr(contact, 'opening', 0.0):   # the thermal opening of an elastic layer, linear in dT
+                # the thermal opening of an elastic layer, linear in dT
+                if not value and getattr(contact, 'opening', 0.0):
                     push = contact.thermal_load(live.rise)
                     drive += 0.0 if push is None else push
         if np.any(live.rise) or np.any(live.swelling):

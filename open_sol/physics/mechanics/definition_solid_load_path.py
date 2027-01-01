@@ -1,5 +1,5 @@
 """The load_path study of the nonlinear solids (nonlinear_solid, nonlinear_solid_3d; solid_load_path.py): the switch
-constant_load of the load features, the equilibrium_path feature, validation, and the estimate items of the path and of
+constant_load of the load features, the features of the path, validation, and the estimate items of the path and of
 the snap search (snap_through.py, continued_solid.py)."""
 import re
 from dataclasses import replace
@@ -13,7 +13,7 @@ from ...model.switches import model_switches
 from .constitutive import HYPERELASTIC, initial_history
 from .definition_common import plain_value
 from .definition_constant_loads import CONSTANT_LOAD
-from .definition_load_path import (equilibrium_path_feature, path_iterations, path_memory_items, probe_table_issues,
+from .definition_load_path import (load_path_features, path_iterations, path_memory_items, probe_table_issues,
                                    scales_unread)
 from .definition_material_laws import used_laws
 from .load_path import SCALE_ALL, SCALE_LOADS, SCALE_TEMPERATURE
@@ -44,14 +44,14 @@ def _marking(apply):
 
 
 def with_load_path(features, grid, forces) -> tuple:
-    """The FeatureTypes of a nonlinear solid on mesh kind `grid` with constant_load on its loads, and equilibrium_path
-    (forces: text of the reaction columns)."""
+    """The FeatureTypes of a nonlinear solid on mesh kind `grid` with constant_load on its loads, equilibrium_path and
+    load_cycle (forces: text of the reaction columns)."""
     missing = set(LOAD_FEATURES) - {feature.name for feature in features}
     if missing:
         raise ValueError(f"with_load_path: no feature type {', '.join(sorted(missing))}")
     return (*(replace(feature, params=(*feature.params, _CONSTANT_LOAD_PARAM), apply=_marking(feature.apply))
               if feature.name in LOAD_FEATURES else feature for feature in features),
-            equilibrium_path_feature('solid_probe', (grid,), forces))
+            *load_path_features('solid_probe', (grid,), forces))
 
 
 def _loads_something(vctx, feature) -> bool:

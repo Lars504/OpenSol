@@ -198,11 +198,18 @@ _TRUSS_AREA = 1e-4
 _TRUSS_LENGTH = math.hypot(_TRUSS_SPAN, _TRUSS_HEIGHT)
 _TRUSS_TOLERANCE = 2e-6
 _TRUSS_CONSTANT = 0.25          # share of the constant load / the limit load
+_TRUSS_STOP = {'gap': 0.22, 'stiffness': 5e5, 'smoothing_travel': 0.01}   # 'moved': behind the second flat shape
 
 
 def _truss_load(height):
     length = np.sqrt(_TRUSS_SPAN ** 2 + height ** 2)
     return 2.0 * _YOUNGS * _TRUSS_AREA * (1.0 - length / _TRUSS_LENGTH) * height / length
+
+
+def _stop_force(travel):
+    beyond, width = travel - _TRUSS_STOP['gap'], _TRUSS_STOP['smoothing_travel']
+    return _TRUSS_STOP['stiffness'] * np.where(beyond < width, np.maximum(beyond, 0.0) ** 2 / (2.0 * width),
+                                               beyond - 0.5 * width)
 
 
 _TRUSS_LIMIT = float(_truss_load(math.sqrt((_TRUSS_LENGTH * _TRUSS_SPAN ** 2) ** (2.0 / 3.0) - _TRUSS_SPAN ** 2)))
@@ -213,6 +220,7 @@ def _path_study(**settings):
 
 
 def _truss_specs():
+    """'truss': pushed by a force; 'moved': by a support that moves through the snap and on against a stop."""
     base = 0.05
     points = {'left': (0.0, base + _TRUSS_HEIGHT), 'right': (2.0 * _TRUSS_SPAN, base + _TRUSS_HEIGHT),
               'apex': (_TRUSS_SPAN, base + 2.0 * _TRUSS_HEIGHT)}
@@ -223,10 +231,9 @@ def _truss_specs():
                                                                'constant_load': True}),
                 FeatureSpec('push', 'nodal_load', ['apex'], {'F_y': -_TRUSS_LIMIT}),
                 FeatureSpec('u', 'frame_probe', ['apex'], {'component': 'u_y'}),
-                FeatureSpec('path', 'equilibrium_path', params={'stop_probe': 'structure.u', 'stop_value': 0.25})]
-    return {'space': _bent_spec(1.0, _path_study(load_factor_max=3.0, largest_load_step=0.2),
-                                FeatureSpec('path', 'equilibrium_path')),
-            'space_static': _bent_spec(_BENT_STATIC_FACTOR, StudySpec(type=STATIONARY_STUDY)), 'truss': ModelSpec(
+                FeatureSpec('path', 'equilibrium_path', params={'stop_probe': 'structure.u', 'stop_value': 0.25}),
+                FeatureSpec('cycle', 'load_cycle', params={'probe': 'structure.u'})]
+    truss = ModelSpec(
         title='Self-test: two-bar truss', domain=DomainSpec(size_x=2.0 * _TRUSS_SPAN, size_y=0.4),
         geometry=[GeometrySpec(name, 'point', {'x': x, 'y': y}) for name, (x, y) in points.items()],
         materials=[MaterialSpec('base', properties={'youngs_modulus': _YOUNGS, 'poisson_ratio': 0.0, 'rho': _RHO},
@@ -234,7 +241,16 @@ def _truss_specs():
         physics=[PhysicsSpec(_PHYSICS, 'frame', settings={'large_rotation': True, 'newton_tolerance': 1e-9},
                              features=features)],
         meshes=[MeshSpec(name='cells', kind='tensor', mode='uniform', dx=0.1)], solver_defaults=cpu_defaults(),
-        study=_path_study(load_factor_max=5.0, load_factor_min=-5.0, largest_load_step=0.25))}
+        study=_path_study(load_factor_max=5.0, load_factor_min=-5.0, largest_load_step=0.25))
+    moved = copy.deepcopy(truss)
+    moved.physics[0].features = [*features[:2], FeatureSpec('press', 'roller', ['apex'], {'displacement': -0.25}),
+                                 FeatureSpec('floor', 'stop', ['apex'], dict(_TRUSS_STOP)), features[4],
+                                 FeatureSpec('path', 'equilibrium_path')]
+    moved.study = _path_study(load_factor_max=1.0, largest_load_step=0.1)
+    return {'space': _bent_spec(1.0, _path_study(load_factor_max=3.0, largest_load_step=0.2),
+                                FeatureSpec('path', 'equilibrium_path')),
+            'space_static': _bent_spec(_BENT_STATIC_FACTOR, StudySpec(type=STATIONARY_STUDY)),
+            'truss': truss, 'moved': moved}
 
 
 # 'space', 'space_static': a shallow bent beam in space, clamped at both ends, whose apex is held sideways (free, it
@@ -292,6 +308,19 @@ def _check_truss(results_by_name):
     checks.add('stopped by the probe', "'u'" in table['ended'] and columns['u'][-1] <= -0.25, table['ended'])
     checks.add('one snapshot per point', len(results.snapshots()) == len(table['rows'])
                and 'load factor' in results.snapshots()[-1][1], results.snapshots()[-1][1])
+    cycle = results.result(_PHYSICS, 'cycle')
+    heights = np.linspace(-1.3 * _TRUSS_HEIGHT, -_TRUSS_HEIGHT, 3001)
+    after = float(np.interp(-_TRUSS_LIMIT, -_truss_load(heights), heights))
+    before = math.sqrt((_TRUSS_LENGTH * _TRUSS_SPAN ** 2) ** (2.0 / 3.0) - _TRUSS_SPAN ** 2)
+    checks.add_error('peak of the loading', abs(cycle['peak_force'] / _TRUSS_LIMIT - (1.0 - _TRUSS_CONSTANT)), 1e-4)
+    checks.add_error('travel of the jump', abs(cycle['jump_travel'] / (before - after) - 1.0), 1e-3)
+    _, moved = _columns(results_by_name['moved'])
+    stop = _stop_force(-moved['u'])
+    checks.add_error('moved support', float(np.abs(moved['press_F_y'] + _truss_load(_TRUSS_HEIGHT + moved['u'])
+                                                   + stop).max()) / _TRUSS_LIMIT, _TRUSS_TOLERANCE)
+    checks.add_error('stop', float(np.abs(moved['floor_F_along'] - stop).max()) / _TRUSS_LIMIT, _TRUSS_TOLERANCE)
+    checks.add('the stop was reached, no unstable state',
+               bool(stop[-1] > 0.0 and not np.any(moved['unstable_motions'])), moved['unstable_motions'].tolist())
     _check_bent(checks, results_by_name)
     _check_heated_only(checks, results.spec)
     return checks.result()
@@ -532,9 +561,10 @@ LOAD_PATH_CASES = (
         label='Load path: snap-through of a two-bar truss (frame)',
         description=('A load_path study of a shallow two-bar truss with a constant part of the load: points, limit '
                      f'loads and support reactions against the exact curve ({_TRUSS_TOLERANCE:g}), stability, the stop '
-                     'at a probe value; a bent beam in space against the ordinary static solve before its limit '
-                     'point, with its reactions; a coupled temperature alone is nothing to raise by default. error = number of '
-                     'failed sub-checks, tolerance 0.'),
+                     'at a probe value, peak force and jump of load_cycle; the same truss moved by a support through '
+                     'its snap and against a stop; a bent beam in space against the ordinary static solve before its '
+                     'limit point, with its reactions; a coupled temperature alone is nothing to raise by default. '
+                     'error = number of failed sub-checks, tolerance 0.'),
         specs=_truss_specs, check=_check_truss),
     SelfTestCase(
         name='shell_snap_through',

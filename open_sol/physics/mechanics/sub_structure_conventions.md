@@ -821,12 +821,16 @@ discretisations are in the module headers and are not repeated here.
 - Eigen-solve records (frequency, omega, info target_frequency) feed the resonance_table that beam and plate share
   (`definition_beam.resonance_table_feature`).
 
+- A probe that `_record_probes` samples has `record_reactions(self, t)` beside it: a new solver class calls it too, and
+  its definition wraps the features in `with_reaction_history` after `with_constant_loads`.
+
 ## Thermal strain and settlements of beam and frame (`line_thermal.py`, `line_settlement.py` and their definitions)
 - The resultants (N_th, M_th) travel with the element loads. Whatever recovers N or M subtracts them, as `ends = K u -
   f` does.
 - An injected temperature marks `temperature.changed`, not `_dirty`: the stiffness and its factor stay.
 - alpha arrays exist only when a material sets `alpha`: read them through `material_cells`.
-- Prescribed support values enter in `_solve_static` only; every other solve holds these dofs at 0.
+- Prescribed support values enter in `_solve_static` and, with large_rotation, as the last load of `LargeRotation.solve`
+  (the held values); every other solve holds these dofs at 0.
 
 ## Frame (`frame.py`, `definition_frame.py`; 2D and 3D tensor meshes)
 - Members are geometry, not cells: the mesh only supplies E, nu, rho at element midpoints and the window of the fields.
@@ -846,6 +850,10 @@ discretisations are in the module headers and are not repeated here.
 - It works on the uncondensed blocks; a pinned end of a plane frame has its own unknown behind the nodal ones.
   `accepted[0]` holds all of them, `_u` the nodal ones. Section forces and reactions come from `state_forces`, not from
   `K u - f`.
+- `accepted` is (u, *loads); the loads have a third part, the held values, only when a support prescribes one. Write
+  `solve(*loads)`, never two names. Held unknowns move by `held_rate` (spins in space), not by a difference of values.
+- Stops and force-travel springs (`frame_links.py`) act along a fixed direction and need a curve with a continuous slope
+  (kinks end a load path early). Their stiffness at no travel is in `self.stiffness`, for the mechanism check only.
 - A new load type needs its term in `_element_forces` and its derivative in `tangent_data`; put it into the self-test
   that differentiates numerically.
 
@@ -854,6 +862,12 @@ discretisations are in the module headers and are not repeated here.
   inputs into a constant and a scaled part itself. Film stress and bias voltages are always constant.
 - `LoadPathFollowing` asks its problem for start, tolerance, max_iterations, scales_nothing, show and finish beside the
   PathProblem; shell and frame give them through `NewtonPathProblem`, the solids through `SolidPathProblem`.
+- A support that a path moves has its rate in the drive, at the held unknowns; `_PathFactor.solve` passes it on, so the
+  arc counts the motion of the support. `NewtonPathProblem.placed` sets the held values after every `advance`.
+- `load_cycle.py` only evaluates a computed path. It works on the work-conjugate pair of what the factor scales (scaled
+  loads: factor and work; moved supports: displacement and force), never on a probe, which gives names and units to
+  the travel; `work(state, load_factor)` of a problem returns what the pair is made of.
+  Loads and support motions scaled together have none and are refused.
 - `arc_length.follow_path` never adds an update itself: it calls `advance`, so that rotation vectors stay composed.
   It compares states by `difference`. Its tests against jumps (header "Jumps to a neighbouring branch") assume a path
   with a continuous tangent; a kink (a stop that closes) has to be smoothed over a small travel.

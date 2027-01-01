@@ -107,7 +107,7 @@ class LargeDeflection:
         positive = diagonal > 0.0
         self.scale[positive] = 1.0 / np.sqrt(diagonal[positive])
         self.n_factorizations = self.n_iterations = self.n_cuts = 0
-        self.accepted = None      # (u, external, initial) of the last converged state
+        self.accepted = None      # (u, *loads) of the last converged state, loads as `solve` takes them
         self.shown_only = False   # it is a point of a load path (load_path.py): no start for the next solve
         self._factor = None       # HostFactor of the last Newton iteration of the running solve
         self._last_change = 0.0   # weighted size of its update / of the state it gave
@@ -177,18 +177,18 @@ class LargeDeflection:
 
     # --- Newton ---------------------------------------------------------------------
 
-    def solve(self, external, initial) -> np.ndarray:
-        """The displacement (n_dofs,) in equilibrium with the external load vector and the initial resultants (m, 6);
-        ValueError naming the load fraction reached when the smallest increment fails. The accepted state changes only
-        on success."""
+    def solve(self, *loads) -> np.ndarray:
+        """The displacement (n_dofs,) in equilibrium with loads = (external load vector, initial resultants (m, 6)), for
+        LargeRotation also (n_dofs,) the values of the held unknowns; ValueError naming the load fraction reached when
+        the smallest increment fails. The accepted state changes only on success."""
         first = self.accepted is None or self.shown_only
-        start = (np.zeros(self.n_dofs), np.zeros(self.n_dofs), np.zeros((self.m, 6))) if first else self.accepted
+        start = (np.zeros(self.n_dofs), *(np.zeros_like(part) for part in loads)) if first else self.accepted
         steps = self.load_steps if first else 1
         self._factor, self._reached, self._jumps, self._rates = None, 0.0, [], []
         u = start[0]
         try:
             for index in range(steps):
-                u = self._march(u, start, (external, initial), index / steps, (index + 1) / steps, 0)
+                u = self._march(u, start, loads, index / steps, (index + 1) / steps, 0)
         except _NotConverged as exc:
             origin = 'zero load' if first else 'the last converged state'
             failed = self._first_update / 0.5 ** self.max_cuts * steps   # rate of the smallest increment
@@ -208,21 +208,25 @@ class LargeDeflection:
                 f'load from {origin} after {self.max_cuts} halvings of the load step ({exc}). {advice}') from None
         finally:
             factor, self._factor = self._factor, None
-        self._check_stable(u, initial, factor)
+        self._check_stable(u, loads[1], factor)
         self._tell_jumps('zero load' if first else 'the last converged state')
-        self.accepted, self.shown_only = (u, external.copy(), initial.copy()), False
+        self.accepted, self.shown_only = (u, *(part.copy() for part in loads)), False
         self._note_rotation(u)
         return u
 
-    def show(self, u, external, initial) -> None:
+    def show(self, u, *loads) -> None:
         """An equilibrium found elsewhere as the accepted state; the next solve starts from the unloaded structure."""
-        self.accepted, self.shown_only = (u, external, initial), True
+        self.accepted, self.shown_only = (u, *loads), True
+
+    @staticmethod
+    def _blended(start, target, share) -> tuple:
+        """Loads at the share of the way from those of the state `start` to target."""
+        return tuple((1.0 - share) * old + share * new for old, new in zip(start[1:], target, strict=True))
 
     def _march(self, u, start, target, low, high, depth):
         before = u
         try:
-            u = self._increment(u, (1.0 - high) * start[1] + high * target[0],
-                                (1.0 - high) * start[2] + high * target[1])
+            u = self._increment(u, *self._blended(start, target, high))
             first = self._first_update
             rate = first / (high - low)
             if first > 0.0 and (self._weight(u - before) > JUMP_RATIO * first
@@ -246,10 +250,8 @@ class LargeDeflection:
         factor, change = self._factor, self._last_change
 
         def advance(u, first, last):
-            share = low + last * (high - low)
             try:
-                return self._increment(u, (1.0 - share) * start[1] + share * target[0],
-                                       (1.0 - share) * start[2] + share * target[1])
+                return self._increment(u, *self._blended(start, target, low + last * (high - low)))
             except _NotConverged:
                 return None
         translations = self._translations
@@ -282,9 +284,11 @@ class LargeDeflection:
     def _norm(self, vector) -> float:
         return float(np.linalg.norm(self.scale * vector))
 
-    def _increment(self, u, external, initial):
-        """Newton iterations from u (not modified) at fixed loads."""
-        if not (np.any(external) or np.any(initial) or np.any(u)):
+    def _increment(self, u, external, initial, held=None):
+        """Newton iterations from u (not modified) at fixed loads; held (LargeRotation): the values the held unknowns
+        move to in the first iteration, along its tangent."""
+        motion = None if held is None else self._held_motion(u, held)
+        if motion is None and not (np.any(external) or np.any(initial) or np.any(u)):
             return u   # unloaded and undeformed: its internal forces are round-off, with no load to measure them by
         self._first_update = 0.0
         applied = max(self._norm(external), self._norm(self._initial_forces(initial)))
@@ -294,17 +298,22 @@ class LargeDeflection:
             if not np.all(np.isfinite(internal)):
                 raise _NotConverged('non-finite internal forces')
             residual = external - internal
+            moving = motion is not None and iteration == 0
+            if moving:
+                residual -= self.pattern.full(self.tangent_data(operator, resultants)) @ motion
             residual[~self.free_mask] = 0.0
             error = self._norm(residual)
             if iteration == 0:
                 start = error
-            if error <= max(self.tolerance * start if iteration else 0.0,
+            if not moving and error <= max(self.tolerance * start if iteration else 0.0,
                             ROUND_OFF * max(applied, self._norm(internal))):
                 return u
             if iteration == self.max_iterations:
                 raise _NotConverged(f'residual still {error / start:.2g} of its start after {iteration} iterations')
             update = self._solve_tangent(operator, resultants, residual)
             fraction = self._line_search(u, update, operator, resultants, residual)
+            if moving:
+                update = update + motion
             u = self._moved(u, fraction * update)
             self.n_iterations += 1
             size, moved = self._weight(update), self._weight(u)
@@ -315,6 +324,10 @@ class LargeDeflection:
 
     def _moved(self, u, update) -> np.ndarray:
         return u + update
+
+    def between(self, u, other) -> np.ndarray:
+        """The update that takes the state u to another one."""
+        return other - u
 
     def _weight(self, vector) -> float:
         """Stiffness-weighted size of a displacement (its energy scale)."""

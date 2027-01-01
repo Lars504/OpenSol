@@ -32,10 +32,11 @@ from .definition_constant_loads import (CONSTANT_COUPLED, SHELL_CONSTANT_COUPLED
 from .definition_laminate import (HEAT_LAYERED_THERMAL_STRAIN, TEMPERATURE_SLOT_DOC, initial_stress_sources,
                                   layer_features, layer_memory_items, layer_time_items, layer_without_load,
                                   layers_carry_mass, stack_issues, stack_kwargs, stack_settings)
-from .definition_load_path import (LOAD_PATH_SCALES_PARAM, equilibrium_path_feature, load_path_issues,
+from .definition_load_path import (LOAD_PATH_SCALES_PARAM, load_path_features, load_path_issues,
                                    path_iterations, path_memory_items, scaled_loads)
 from .definition_plate_shell_response import (LOSS_FACTOR_PARAM, LOSS_SCHEMA, response_features, response_issues,
                                               response_memory_items, response_support_result, response_time_items)
+from .definition_reaction_history import with_reaction_history
 from .definition_shell_structure import (STRUCTURE_FEATURES, placement, structure_issues, structure_memory_items,
                                          structure_time_items)
 from .definition_structural_dynamics import (DYNAMIC_INTEGRATIONS, ENERGY_SCALARS_HELP, TIME_FACTOR_PARAM,
@@ -412,11 +413,12 @@ _FEATURES = tuple(
                                           'upper side of each stack, with its mean density; ribs as bars of their '
                                           'area between their outer fibres. The rest shape is the unloaded shell'),
     buckling_table_feature((TRIANGLE_MESH,)),
-    equilibrium_path_feature('shell_probe', (TRIANGLE_MESH,), 'F_x, F_y, F_z [N]'),
+    *load_path_features('shell_probe', (TRIANGLE_MESH,), 'F_x, F_y, F_z [N]'),
     *response_features('shell', ('u_x', 'u_y', 'u_z'), ('x', 'y', 'z'),
                        lambda solver, functions, values: solver.add_base_acceleration(
                            functions, constant=values['constant_load']), (SHELL_CONSTANT_LOAD_PARAM,)),
 )
+_FEATURES = with_reaction_history(_FEATURES, _support_result, (TRIANGLE_MESH,))
 
 
 # ---- validation ----

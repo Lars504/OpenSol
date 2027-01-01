@@ -81,6 +81,7 @@ from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynami
                                    shift_invert_modes, time_callable)
 from .plate_shell_dynamics import energies as state_energies
 from .plate_shell_response import FrequencyResponse, ShownResponse, element_loss_factors, response_field
+from .reaction_history import record_reactions
 from .shell_large_deflection import LargeDeflection, ShellElements
 from .shell_large_dynamics import LargeDynamics
 from .shell_patches import ShellStructure
@@ -1720,6 +1721,7 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
         return float(values.mean()) if sided is None else sided
 
     def _record_probes(self, t, replace_same_time):
+        record_reactions(self, t)
         for probe, node in self.probes:
             probe.record_value(np.float32(self.value_at_node(node, probe.field_component)), t, replace_same_time)
         if self.energy_monitors:
