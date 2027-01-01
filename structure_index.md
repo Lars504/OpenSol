@@ -30,26 +30,26 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/fluid/: lines 1190-1221
 - open_sol/physics/heat/: lines 1223-1267
 - open_sol/physics/magnetic/: lines 1269-1441
-- open_sol/physics/mechanics/: lines 1443-1740
-- open_sol/physics/membrane/: lines 1742-1778
-- open_sol/physics/migration/: lines 1780-1788
-- open_sol/physics/moisture/: lines 1790-1798
-- open_sol/physics/nlfd/: lines 1800-1836
-- open_sol/physics/particles/: lines 1838-1846
-- open_sol/physics/pde/: lines 1848-1860
-- open_sol/physics/potential/: lines 1862-1961
-- open_sol/physics/semiconductor/: lines 1963-2038
-- open_sol/physics/species/: lines 2040-2049
-- open_sol/physics/superfluid/: lines 2051-2181
-- open_sol/plane_wave/: lines 2183-2189
-- open_sol/quantum/: lines 2191-2208
-- open_sol/quantum_well/: lines 2210-2217
-- open_sol/rcwa/: lines 2219-2228
-- open_sol/solvers/: lines 2230-2260
-- open_sol/thin_film/: lines 2262-2268
-- open_sol/times_report/: lines 2270-2278
-- open_sol/viz/: lines 2280-2299
-- open_sol/web/: lines 2301-2340
+- open_sol/physics/mechanics/: lines 1443-1744
+- open_sol/physics/membrane/: lines 1746-1782
+- open_sol/physics/migration/: lines 1784-1792
+- open_sol/physics/moisture/: lines 1794-1802
+- open_sol/physics/nlfd/: lines 1804-1840
+- open_sol/physics/particles/: lines 1842-1850
+- open_sol/physics/pde/: lines 1852-1864
+- open_sol/physics/potential/: lines 1866-1965
+- open_sol/physics/semiconductor/: lines 1967-2042
+- open_sol/physics/species/: lines 2044-2053
+- open_sol/physics/superfluid/: lines 2055-2185
+- open_sol/plane_wave/: lines 2187-2193
+- open_sol/quantum/: lines 2195-2212
+- open_sol/quantum_well/: lines 2214-2221
+- open_sol/rcwa/: lines 2223-2232
+- open_sol/solvers/: lines 2234-2264
+- open_sol/thin_film/: lines 2266-2272
+- open_sol/times_report/: lines 2274-2282
+- open_sol/viz/: lines 2284-2303
+- open_sol/web/: lines 2305-2344
 
 ## open_sol/
 
@@ -1497,7 +1497,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_light_heating.py`: Model-layer definition of the light_heating feature of solid_mechanics (triangles, axisymmetric) and solid_mechanics_3d (tetrahedra): the heat of the absorbed light pushes the vibrations by thermal expansion and extends the g0 table ...
 - `definition_line_settlement.py`: Prescribed support displacements of the beam and frame types (runtime: line_settlement.py): their parameters on the supports and the checks of the studies that take them.
 - `definition_line_thermal.py`: Model-layer pieces of the thermal strain of beams and frames (line_thermal.LineTemperature): the feature thermal_load, the expansion property, their validation and the coupling heat_beam_thermal_strain (heat -> beam / frame; registered by ...
-- `definition_load_path.py`: The load_path study of the shell, the frame and the nonlinear solids (load_path.LoadPathFollowing): the equilibrium_path feature with its table and stop condition, the setting load_path_scales, validation and the estimate items.
+- `definition_load_path.py`: The load_path study of the shell, the frame and the nonlinear solids (load_path.LoadPathFollowing): the equilibrium_path feature with its table and stop condition, the load_cycle feature, the setting load_path_scales, validation and the ...
 - `definition_material_laws.py`: Model-layer pieces the two nonlinear solids share (definition_nonlinear_solid.py, definition_nonlinear_solid3d.py): the Params of the material laws (physics settings and the material_model feature), their translation into constitutive.Law ...
 - `definition_methods.py`: Solve methods of the solid mechanics estimators (core.solve_method; model sub file "Solve methods"): the steps of a static solve (assembled or matrix-free, CG or direct, Newton), a vibration-mode search (shift-invert, or the matrix-free ...
 - `definition_modal_response.py`: Features of the FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra) that superpose the modes of an eigenfrequency study: random_vibration (RMS and expected peaks under a power spectral density) and shock_response ...
@@ -1517,6 +1517,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_pressure_load.py`: pressure_load, the feature of the nonlinear solids (nonlinear_solid, nonlinear_solid_3d) that pushes along the surface normal, on the deformed or the undeformed surface (pressure_load.PressureLoad): params, apply, result and validation.
 - `definition_process_steps.py`: Features of the linear FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra) for layers that are deposited, etched and released in sequence: process_step (one feature per step) and process_history (curvature and bow ...
 - `definition_quantum_mech.py`: Model-layer definition of the quantum features of the solids: mechanical_bath (quality factor, bath temperature and thermal occupation of the vibration modes; the bath stage of the quantum_noise study) and feedback_cooling (cold damping of ...
+- `definition_reaction_history.py`: The reaction_history feature of the structural and solid types (reaction_history.py): with_reaction_history adds it to a type's features and registers the supports it reads.
 - `definition_reduced_model.py`: Features of the FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra) that reduce an eigenfrequency study to a small model: reduced_model (oscillators with an electrical port, written as a SPICE subcircuit or a ...
 - `definition_rigid_connector.py`: Feature rigid_connector of the linear FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra): the selected surfaces or bodies move as one rigid body about a reference point: params, apply, result, validation, memory ...
 - `definition_rotating_frame.py`: Features of the FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra) in an accelerated or turning frame: acceleration_load (base excitation, gravity), centrifugal_load and gyroscope_coupling (Coriolis coupling of two ...
@@ -1524,7 +1525,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_shell.py`: Model-layer definition of the 'shell' physics type (shell.ShellPhysics: flat-facet MITC3 + CST shell on a flat, cylindrical, spherical or explicit z = f(x, y) surface mapped from the 2D triangle mesh): settings (surface, radius, height, ...
 - `definition_shell_structure.py`: Model-layer features of a shell built from several pieces (shell_patches.py, shell_ribs.py): patch (a drawn domain placed in space), joint (lines on which pieces meet), rib (a beam along lines of the shell); their parameters, validation ...
 - `definition_solid_design.py`: Feature types design_region and adjoint_objective of the FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra) for the optimization study: params, apply, the allow-list validation, memory estimates and solve counts ...
-- `definition_solid_load_path.py`: The load_path study of the nonlinear solids (nonlinear_solid, nonlinear_solid_3d; solid_load_path.py): the switch constant_load of the load features, the equilibrium_path feature, validation, and the estimate items of the path and of the ...
+- `definition_solid_load_path.py`: The load_path study of the nonlinear solids (nonlinear_solid, nonlinear_solid_3d; solid_load_path.py): the switch constant_load of the load features, the features of the path, validation, and the estimate items of the path and of the snap ...
 - `definition_structural_dynamics.py`: Model-layer pieces the plate and shell definitions share for their time_dependent study (plate_shell_dynamics
 - `definition_unset.py`: Material values a solid or structure type reads and the user should hear of when they are unset (schema.UnsetValue): stiffness, Poisson ratio, thermal expansion and the losses
 - `definition_viscoelastic.py`: Model-layer rules and estimate counts of the solids' viscoelastic moduli and formulation setting (FEM meshes, frequency_response): the validation of the relaxed shear / bulk moduli, the frequency-dependent properties (viscosity, relaxation ...
@@ -1542,6 +1543,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `fracture.py`: Cracks in the linear 2D solid on triangles (feature crack, definition_fracture.py): a slit along mesh edges whose two faces move independently (the doubled dofs of fem.interface_layers), free of traction or under a pressure, with the ...
 - `frame.py`: Plane and space frames (type frame, definition_frame.py): straight members joined at nodes on a 2D model (plane frame: u_x, u_y and the rotation theta_z per node) or a 3D model (space frame: three translations and three rotations per ...
 - `frame_large_rotation.py`: Large rotations of plane and space frames (frame.py, setting large_rotation): a corotational two-node element with finite nodal rotations, its exact tangent, and the load-stepped Newton iteration of shell_large_deflection.py
+- `frame_links.py`: Springs of a large-rotation frame whose force follows a curve of their travel: one-sided stops and springs given by a force-travel table, between two nodes or a node and the ground (frame.py add_link, frame_large_rotation.py).
 - `frequency_response.py`: Driven time-harmonic response of the solid (frequency_response study): the reduced pencil of (K + j L - omega^2 M) x = f with one complex symmetric factor per frequency (HarmonicSystem: private host SuperLU, or a sparse_direct runtime's ...
 - `gas_film.py`: Gas films in the driven response of the FEM solids: GasFilmSystem solves the film pressures together with the structure (HarmonicSystem with extra unknowns), GasCoupling collects the films of a solver into one system and records them per ...
 - `generalized_plane_strain.py`: Generalized plane strain of the planar 2D solid (the industry-standard form eps_zz = e0 + e1 x + e2 y): the axial force and the two bending moments fix the free terms by superposition of unit-term homogeneous solves; every load and ...
@@ -1559,6 +1561,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `line_dynamics.py`: Vibrations of the line types beam and frame: the stiffness K + K_sigma of the static axial forces (setting prestressed_modes), refused at and past the buckling load, and the time-harmonic response of the frequency_response study.
 - `line_settlement.py`: Prescribed support displacements (settlements) of beams and frames (beam.py, frame.py): the displacement vector the held dofs take at a time
 - `line_thermal.py`: Thermal strain of the line types beam and frame: the temperature change of every element (load features and the temperature_rise source slot of heat_beam_thermal_strain) as the axial force and bending moments that would hold it, and the ...
+- `load_cycle.py`: Loading and unloading of a structure read off a computed load path: the stable stretches under a raised force or a raised displacement, the jumps between them, the work and the energy lost (feature load_cycle of the load_path study)
 - `load_path.py`: Load path of the large-deflection shell and the large-rotation frame (load_path study): their Newton solver (shell_large_deflection.LargeDeflection) as an arc_length.PathProblem, the hooks solve_load_path / select_path_point ...
 - `material_params.py`: Material property Params shared verbatim by solid_mechanics and elastic_waves (one help text per name: the library youngs_modulus / poisson_ratio / photoelastic data serve both); definition-layer module (imports model.schema).
 - `material_points.py`: Quadrature points of a nonlinear solid with several materials (nonlinear_solid.py, nonlinear_solid3d.py): MaterialGroup (the points of one material law with its constants and temperature factors), MaterialPoints (all groups of a mesh: the ...
@@ -1595,6 +1598,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `pressure_load.py`: Pressure on the surface of the nonlinear solids (nonlinear_solid.py on triangles, nonlinear_solid3d.py on tetrahedra): PressureLoad, a pressure p(t) that pushes along the normal of the deformed surface on its deformed area (a follower ...
 - `process_steps.py`: Process steps of the linear FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra): drawn domains are deposited and removed one after another on one fixed mesh, each step a static equilibrium of the domains present ...
 - `random_vibration.py`: Random vibration of a FEM solid by superposition of its modes: the covariance of the modal amplitudes under a stationary random base acceleration or a random common factor of the loads with a one-sided power spectral density, and ...
+- `reaction_history.py`: Support forces of a structure at every time step (feature reaction_history of every structural and solid type): read from the state each step ends in, where the probes are recorded.
 - `reduced_model.py`: Reduced model of a FEM solid from its vibration modes: a few oscillators, driven by an acceleration of the base, by the solid's own loads and by the voltage of one electrode (piezoelectric, or the electrostatic_transducer about its bias), ...
 - `reduced_model_export.py`: Circuit files of a reduced_model.ReducedModel: a SPICE subcircuit of R, L, C, linear controlled sources and 0 V ammeters only, and a Verilog-A module with node unknowns only (text; host numpy)
 - `renderer.py`: SolidRenderer: window-shaped displacement, strain, stress, piezoelectric, input and stiffness fields of a 2D SolidMechanicsPhysics, plus the optomechanical moving-boundary density and (triangle meshes) the energy densities.
