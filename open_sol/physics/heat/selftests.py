@@ -1,6 +1,6 @@
 """Analytic heat validation cases (the heated slab by mixed-precision CG, a uniform k_xy box on a graded mesh, the
 graded k_xy convergence order and flux / dissipation post-processing (CPU), Robin strips along x and y, a 1D fin), the
-point source under convection spec / check (run by selftests_backend) and the 'heated_slab' template spec, registered by
+point source under convection spec / check (run by selftests_backend) and the heated slab spec, registered by
 definition.register; the spec factories return fresh objects on every call."""
 import math
 
@@ -117,14 +117,6 @@ POINT_H = 1e5                      # W/(m^2*K): h dx / (2 k) = 0.25, so the half
 POINT_TOTAL_POWER = POINT_POWER + POINT_INWARD_FLUX * BOX_SIZE   # W/m, 3.0
 
 
-HEATED_SLAB_TEMPLATE_DESCRIPTION = (
-    f'Heat (stationary): a {SLAB_LENGTH * 1e3:g} mm slab with a uniform {POWER_DENSITY:g} W/m^3 source between two '
-    f'{COLD_TEMPERATURE:g} K walls; peak rise Q L^2 / (8 k) = {PEAK_RISE:g} K.')
-HEATED_SLAB_TEMPLATE_SUMMARY = (
-    f'Steady heat: a {SLAB_LENGTH * 1e3:g} mm slab with a uniform heat source between two {COLD_TEMPERATURE:g} K '
-    f'walls; peak rise {PEAK_RISE:g} K.')
-
-
 # ---- specs ----
 def _slab_spec(title, features, derived_values=()):
     """Stationary heat-only slab with the conductor everywhere on a uniform CELL_SIZE mesh."""
@@ -139,7 +131,7 @@ def _slab_spec(title, features, derived_values=()):
 
 
 def heated_slab_spec():
-    """Uniform source between two walls at COLD_TEMPERATURE, with derived value T_max (the 'heated_slab' template)."""
+    """Uniform source between two walls at COLD_TEMPERATURE, with derived value T_max."""
     return _slab_spec('Uniformly heated slab', [
         FeatureSpec('walls', 'temperature', ['x_lo', 'x_hi'], {'temperature': COLD_TEMPERATURE}),
         FeatureSpec('source', 'heat_source', ['all'], {'Q': POWER_DENSITY})],
@@ -147,7 +139,7 @@ def heated_slab_spec():
 
 
 def _heated_slab_mixed_runs():
-    """The template solved by a pcg node at precision 'mixed' (float32 CG passes, float64 residual) to 1e-12."""
+    """The heated slab solved by a pcg node at precision 'mixed' (float32 CG passes, float64 residual) to 1e-12."""
     spec = heated_slab_spec()
     spec.solvers = [SolverSpec('cg_mixed', 'pcg',
                                {'precision': 'mixed', 'tolerance': EXACT_CG_TOLERANCE})]
@@ -415,7 +407,7 @@ SELFTEST_CASES = (
         specs=_fin_runs, check=_check_fin),
     SelfTestCase(
         name='heat_uniform_source_slab_mixed', label='Heat: uniformly heated slab, mixed-precision CG',
-        description=(f'The heated_slab template ({SLAB_LENGTH * 1e3:g} mm slab, k = {THERMAL_CONDUCTIVITY:g} W/(m*K), '
+        description=(f'The heated slab ({SLAB_LENGTH * 1e3:g} mm slab, k = {THERMAL_CONDUCTIVITY:g} W/(m*K), '
                      f'uniform Q = {POWER_DENSITY:g} W/m^3, both x faces at {COLD_TEMPERATURE:g} K, an even count of '
                      f'{CELL_SIZE * 1e6:g} um cells) solved by a pcg solver node at precision mixed (float64 system, '
                      'float32 CG passes each reducing the float64 residual by up to 1e-4, then a float64 residual '

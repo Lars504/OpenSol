@@ -1,14 +1,13 @@
 """Model-run self-test of em_modes (PEC rectangular waveguide: discrete TE_mn closed form, TE fraction, group index,
-dispersion tracking) and the 'strip_waveguide_modes' / 'thermo_optic_phase_shifter' templates; no physics imports."""
+dispersion tracking); no physics imports."""
 import math
 
 import numpy as np
 
 from ...model.schema import FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, normalized_result, solver_role
-from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
-                           MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, SolverSpec, StudySpec,
-                           SweepSpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, MeshSpec, ModelSpec, PhysicsSpec, SolverSpec,
+                           StudySpec)
 
 _TYPE = 'em_modes'      # = definition_modes.EM_MODES.name (definition_modes imports this module)
 _PHYSICS = 'modes'
@@ -256,83 +255,3 @@ EM_MODES_SELFTEST_CASES = (
         specs=_line_block_specs,
         check=_check_line_block),
 )
-
-
-# ---- templates ----
-# strip_waveguide_modes: a 500 x 220 nm silicon strip in silica, uniform 20 nm cells (core 25 x 11 cells, every edge
-# on a cell edge; 22 cells per wavelength in silicon), 3.1 x 2.0 um window + 15 PML cells per side = 180 x 130 cells
-# (46,800 unknowns). Expected n_eff of the quasi-TE0 mode ~2.4 (finer meshes converge to ~2.44), quasi-TM0 ~1.8.
-STRIP_WAVEGUIDE_MODES_LABEL = 'Strip waveguide modes'
-STRIP_WAVEGUIDE_MODES_DESCRIPTION = (
-    'EM cross-section modes, mode_analysis: a 500 x 220 nm silicon strip in silica at 1.55 um (20 nm mesh, CPML on '
-    'every side); mode table of 4 modes (n_eff, loss, TE fraction, effective area), derived n_eff_1 and te_fraction_1 '
-    '(quasi-TE0: n_eff ~2.4, te_fraction ~1).')
-_STRIP_CELL = 20e-9                         # m
-_STRIP_DOMAIN = (3.1e-6, 2.0e-6)            # m
-_STRIP_CORE = (1.30e-6, 0.90e-6, 1.80e-6, 1.12e-6)   # m, (x0, y0, x1, y1)
-_STRIP_SETTINGS = {'wavelength': 1.55e-6, 'n_modes': 4, 'pml_sigma_factor': 0.7}   # 0.7 ~ 1 / n of silica
-
-
-def strip_waveguide_modes_spec():
-    """Template 'strip_waveguide_modes' (em_modes, mode_analysis): silicon strip in silica, mode table + n_eff_1."""
-    x0, y0, x1, y1 = _STRIP_CORE
-    return ModelSpec(
-        title=STRIP_WAVEGUIDE_MODES_LABEL,
-        domain=DomainSpec(size_x=_STRIP_DOMAIN[0], size_y=_STRIP_DOMAIN[1]),
-        geometry=[GeometrySpec('core', 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})],
-        materials=[MaterialSpec('cladding', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
-                   MaterialSpec('silicon', library='silicon', properties={'sigma_e': 0.0}, selection=['core'])],
-        physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=dict(_STRIP_SETTINGS),
-                             features=[FeatureSpec('mode_table', 'mode_table')])],
-        mesh=MeshSpec(mode='uniform', dx=_STRIP_CELL),
-        study=StudySpec(type=MODE_ANALYSIS_STUDY),
-        derived_values=[DerivedValueSpec('n_eff_1', 'n_eff', operation='at', source=f'{_PHYSICS}.mode_table', at=0),
-                        DerivedValueSpec('te_fraction_1', 'te_fraction', operation='at',
-                                         source=f'{_PHYSICS}.mode_table', at=0)])
-
-
-# thermo_optic_phase_shifter: the strip of strip_waveguide_modes (core x 2.85..3.35, y 1.5..1.72 um) in a 6.2 x 4.0 um
-# silica cross-section under a 2 x 0.15 um gold heater (y 2.72..2.87 um, 1 um above the core) heated by a heat_source
-# Q = P_heater / (2 um x 0.15 um); the bottom face (the silicon substrate under the oxide) is held at 293.15 K, the
-# other faces are insulated. Graded mesh: base 40 nm, 10 nm in the heater (2.3 cells per gold skin depth of ~23 nm, above
-# the validation minimum 2), 20 nm in the core. Image-line estimate: dT_core ~ P / (2 pi k_silica) ln(4.22 / 1.0) ~
-# 0.17 K per W/m, so 20 W/m (20 mW per mm of heater) gives dT ~3.3 K and dn_eff ~5e-4 (silicon dndT 1.8e-4 /K): ~2 rad
-# per mm at 1.55 um. The sweep over P_heater (0, 10, 20 W/m) gives n_eff_1 and T_core per value.
-THERMO_OPTIC_PHASE_SHIFTER_LABEL = 'Thermo-optic phase shifter'
-THERMO_OPTIC_PHASE_SHIFTER_DESCRIPTION = (
-    'Heat + EM cross-section modes, mode_analysis with a sweep over P_heater (0, 10, 20 W/m): a gold heater 1 um '
-    'above a 500 x 220 nm silicon strip in silica, substrate face at 293.15 K; steady heat, heat_em_thermo_optic, then '
-    'the modes on the heated permittivity; derived n_eff_1 (dn_eff ~5e-4 at 20 W/m: ~2 rad per mm) and T_core.')
-_SHIFTER_DOMAIN = (6.2e-6, 4.0e-6)              # m
-_SHIFTER_CORE = (2.85e-6, 1.50e-6, 3.35e-6, 1.72e-6)     # m
-_SHIFTER_HEATER = (2.10e-6, 2.72e-6, 4.10e-6, 2.87e-6)   # m
-_SHIFTER_MESH = {'dx': 40e-9, 'heater': (10e-9, 20e-9), 'core': (20e-9, 40e-9)}   # m: base, (dx, margin) per object
-_SHIFTER_POWERS = (0.0, 10.0, 20.0)             # W/m
-
-
-def thermo_optic_phase_shifter_spec():
-    """Template 'thermo_optic_phase_shifter' (heat + em_modes, mode_analysis, sweep P_heater): n_eff of a heated
-    silicon strip."""
-    def rectangle(name, box):
-        return GeometrySpec(name, 'rectangle', dict(zip(('x0', 'y0', 'x1', 'y1'), box)))
-
-    heater_width, heater_height = _SHIFTER_HEATER[2] - _SHIFTER_HEATER[0], _SHIFTER_HEATER[3] - _SHIFTER_HEATER[1]
-    return ModelSpec(
-        title=THERMO_OPTIC_PHASE_SHIFTER_LABEL,
-        parameters=[ParameterSpec('P_heater', _SHIFTER_POWERS[-1], 'heater power per metre of length [W/m]')],
-        domain=DomainSpec(size_x=_SHIFTER_DOMAIN[0], size_y=_SHIFTER_DOMAIN[1]),
-        geometry=[rectangle('core', _SHIFTER_CORE), rectangle('heater', _SHIFTER_HEATER)],
-        materials=[MaterialSpec('cladding', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
-                   MaterialSpec('silicon', library='silicon', properties={'sigma_e': 0.0}, selection=['core']),
-                   MaterialSpec('gold_heater', library='gold', selection=['heater'])],
-        physics=[PhysicsSpec('heat', 'heat', features=[
-                     FeatureSpec('substrate', 'temperature', ['y_lo'], {'temperature': 293.15}),
-                     FeatureSpec('heater_power', 'heat_source', ['heater'], {'Q': f'P_heater / ({heater_width:g} * {heater_height:g})'})]),
-                 PhysicsSpec(_PHYSICS, _TYPE, settings=dict(_STRIP_SETTINGS),
-                             features=[FeatureSpec('mode_table', 'mode_table')])],
-        couplings=[CouplingSpec('thermo_optic', 'heat_em_thermo_optic', 'heat', _PHYSICS)],
-        mesh=MeshSpec(mode='nonuniform', dx=_SHIFTER_MESH['dx'],
-                      refinements=[RefinementSpec(name, *_SHIFTER_MESH[name]) for name in ('heater', 'core')]),
-        study=StudySpec(type=MODE_ANALYSIS_STUDY, sweep=SweepSpec('P_heater', list(_SHIFTER_POWERS))),
-        derived_values=[DerivedValueSpec('n_eff_1', f'{_PHYSICS}_n_eff_1'),   # scalar output (E5)
-                        DerivedValueSpec('T_core', 'T', ['core'], 'mean')])

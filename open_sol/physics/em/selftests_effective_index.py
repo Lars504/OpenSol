@@ -1,5 +1,5 @@
 """Self-tests of the effective-index 2.5D bridge (B4): the stack solve against the analytic three-layer slab (CPU) and
-the 'effective_index_rib_waveguide' template (em_fdfd_hz) against the two-step effective-index method; physics modules
+a rib waveguide seen from above (em_fdfd_hz) against the two-step effective-index method; physics modules
 are imported inside the checks only."""
 import math
 
@@ -29,15 +29,11 @@ _FINE_CELL = 1e-9                  # m: second-order error ~(kappa dz)^2 / 12 ~ 
 _FINE_TOLERANCE = 1e-4             # absolute n_eff
 _AUTO_TOLERANCE = 1e-3             # absolute n_eff with the automatic cell (~wavelength / (100 n_max))
 
-# effective_index_rib_waveguide template (em_fdfd_hz, stationary at 1.55 um): 4 x 2.1 um all-CPML box, uniform 20 nm
+# em_effective_index_rib (em_fdfd_hz, stationary at 1.55 um): 4 x 2.1 um all-CPML box, uniform 20 nm
 # mesh. Everywhere the 90 nm silicon slab stack (feature 'slab_stack' on 'all'), on the rib y in [0.8, 1.3) um (rows
 # 40..64, edges on cell faces) the 220 nm stack ('rib_stack', later, so it wins there); both TE0 (E along the layers,
 # in the drawing plane). Vertical lines at cell centres span the window height (cpml ends): source x = 0.51 um,
 # 'through' monitor x = 3.51 um.
-RIB_TEMPLATE_LABEL = 'Rib waveguide (effective index 2.5D)'
-RIB_TEMPLATE_DESCRIPTION = ('EM (FDFD, H_z): top view of a 0.5 um silicon rib (220 nm rib on a 90 nm slab, silica '
-                            'above and below) collapsed by the effective-index method (effective_index features); a '
-                            '1.55 um mode source and a mode monitor give the lateral mode index and transmission.')
 _RIB_SIZE = (4e-6, 2.1e-6)         # m
 _RIB_Y_RANGE = (0.8e-6, 1.3e-6)    # m
 _RIB_CELL = 20e-9                  # m
@@ -55,8 +51,8 @@ def _stack_values(film):
             'wavelength': _WAVELENGTH, 'slab_polarization': 'te', 'mode_number': 1}
 
 
-def rib_waveguide_spec():
-    """Template 'effective_index_rib_waveguide': slab stack on 'all', rib stack on the rib, mode source and monitor."""
+def _rib_spec():
+    """Slab stack on 'all', rib stack on the rib, mode source and monitor."""
     size_x, size_y = _RIB_SIZE
     y_lo, y_hi = _RIB_Y_RANGE
     geometry = [GeometrySpec('rib', 'rectangle', {'x0': 0.0, 'y0': y_lo, 'x1': size_x, 'y1': y_hi})]
@@ -154,7 +150,7 @@ def _check_rib(results_by_name):
 
 
 def _stack_args(film):
-    """Positional effective_index arguments of the template's stack with a film [m]."""
+    """Positional effective_index arguments of the stack with a film [m]."""
     values = _stack_values(film)
     return (values['layer_indices'], values['layer_thicknesses'], values['wavelength'], values['slab_polarization'],
             values['mode_number'])
@@ -174,12 +170,12 @@ EFFECTIVE_INDEX_SELFTEST_CASES = (
         specs=dict, check=_check_slab),
     SelfTestCase(
         name='em_effective_index_rib', label='EM: effective-index rib waveguide (FDFD, H_z)',
-        description=('The effective_index_rib_waveguide template: effective_index features write the TE0 n_eff^2 of '
+        description=('A silicon rib waveguide seen from above: effective_index features write the TE0 n_eff^2 of '
                      'the 90 nm slab stack on all cells and of the 220 nm rib stack on the 0.5 um rib (silica / '
                      'silicon / silica, 1.55 um). Checks: eps_xx equals those values cell by cell (relative '
                      f'{_EPS_TOLERANCE:g}, float32), the through mode monitor n_eff equals the symmetric-slab '
                      "index of the two effective indices with the in-plane E ('hz') of the second effective-index "
                      f'step (relative {_LATERAL_INDEX_TOLERANCE:g}, 20 nm cells) and fraction_positive 1 (absolute '
                      f'{_FORWARD_TOLERANCE:g}); error = the worst deviation in tolerance units.'),
-        specs=lambda: {'run': rib_waveguide_spec()}, check=_check_rib),
+        specs=lambda: {'run': _rib_spec()}, check=_check_rib),
 )

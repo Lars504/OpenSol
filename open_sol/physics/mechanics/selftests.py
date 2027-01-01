@@ -1,11 +1,11 @@
-"""Analytic self-tests of solid_mechanics (bilayer under tension on a graded mesh; simple shear), the strain-optic plate
-of the CPU-vs-GPU parity case and the 'heated_waveguide_stress' template."""
+"""Analytic self-tests of solid_mechanics (bilayer under tension on a graded mesh; simple shear) and the strain-optic
+plate of the CPU-vs-GPU parity case."""
 import numpy as np
 
 from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import EXACT_CG_TOLERANCE, cell_edges, max_relative_error, with_exact_cg, worst_error
-from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
-                           MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, StudySpec)
+from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, RefinementSpec, StudySpec)
 
 SOLID_TYPE_NAME = 'solid_mechanics'                  # = definition.SOLID_TYPE_NAME (definition imports this module)
 THERMAL_STRAIN_COUPLING = 'heat_solid_thermal_strain'
@@ -238,57 +238,6 @@ def _check_shear(results_by_name):
     return {'measured': measured, 'expected': mu * gamma_x * _shear_geometry('x')[4], 'error': worst_error(errors),
             'tolerance': _TOLERANCE,
             'details': {'errors': errors, 'unit_force': 'N/m', 'reactions_F_x_F_y': forces, 'mu_Pa': mu}}
-
-
-# ---- template ----
-# heated_waveguide_stress: 6 x 4 um cross-section of a long waveguide (plane strain is exact for it: eps_zz = 0), uniform
-# 20 nm mesh (300 x 200 cells), every edge on a cell edge: silica everywhere, a 0.48 x 0.22 um silicon core at x =
-# 2.76..3.24 um, y = 1.5..1.72 um, a 2 x 0.2 um gold heater at x = 2..4 um, y = 3.0..3.2 um. Heat: P_heater = 20 W/m
-# (Q = 5e13 W/m^3), y_lo held at 293.15 K (substrate), weak convection on y_hi; about 3 um of silica (k 1.38) to the sink
-# gives a heater rise of ~10 K and ~5 K at the core. Solid: y_lo fixed (substrate), rollers on x_lo / x_hi (the
-# cross-section continues periodically), y_hi free; the coupling hands T - T0 to the solid. The silicon core (alpha 2.6e-6
-# against 5.5e-7 of silica) ends up in compression of the order of MPa. Validation: no errors.
-HEATED_WAVEGUIDE_STRESS_LABEL = 'Heated waveguide stress'
-HEATED_WAVEGUIDE_STRESS_DESCRIPTION = (
-    'Heat + solid mechanics (plane strain), stationary: cross-section of a 0.48 x 0.22 um silicon waveguide in silica '
-    'under a 2 x 0.2 um gold heater (P_heater = 20 W/m), substrate y_lo held at 293.15 K and clamped, rollers on the '
-    'sides; heat_solid_thermal_strain hands the temperature rise (~5 K at the core) to the solid; derived T_core, '
-    'stress_xx_core, stress_yy_core, von_mises_max.')
-_TEMPLATE_DOMAIN = (6e-6, 4e-6)
-_TEMPLATE_CELL = 20e-9
-_TEMPLATE_CORE = (2.76e-6, 1.5e-6, 3.24e-6, 1.72e-6)
-_TEMPLATE_HEATER = (2.0e-6, 3.0e-6, 4.0e-6, 3.2e-6)
-_TEMPLATE_AMBIENT = 293.15
-
-
-def heated_waveguide_stress_spec():
-    """Template 'heated_waveguide_stress' (heat + solid_mechanics, stationary): thermal stress of a heated silicon
-    waveguide cross-section in silica."""
-    size_x, size_y = _TEMPLATE_DOMAIN
-    heater_x0, heater_y0, heater_x1, heater_y1 = _TEMPLATE_HEATER
-    heater_area = (heater_x1 - heater_x0) * (heater_y1 - heater_y0)
-    return ModelSpec(
-        title=HEATED_WAVEGUIDE_STRESS_LABEL,
-        parameters=[ParameterSpec('P_heater', 20.0, 'heater power per m of waveguide length [W/m]')],
-        domain=DomainSpec(size_x=size_x, size_y=size_y),
-        geometry=[_rectangle('core', *_TEMPLATE_CORE), _rectangle('heater', *_TEMPLATE_HEATER)],
-        materials=[MaterialSpec('cladding', library='silica', selection=['all']),
-                   MaterialSpec('waveguide', library='silicon', selection=['core']),
-                   MaterialSpec('heater_metal', library='gold', selection=['heater'])],
-        physics=[PhysicsSpec(_HEAT, 'heat', features=[
-                     FeatureSpec('heater_power', 'heat_source', ['heater'], {'Q': f'P_heater / {heater_area:.6g}'}),
-                     FeatureSpec('substrate', 'temperature', ['y_lo'], {'temperature': _TEMPLATE_AMBIENT}),
-                     FeatureSpec('air', 'convection', ['y_hi'], {'h': 10.0, 'T_ext': _TEMPLATE_AMBIENT})]),
-                 PhysicsSpec(_SOLID, SOLID_TYPE_NAME, features=[
-                     FeatureSpec('substrate', 'fixed', ['y_lo']),
-                     FeatureSpec('sides', 'roller', ['x_lo', 'x_hi'])])],
-        couplings=[CouplingSpec('thermal_strain', THERMAL_STRAIN_COUPLING, _HEAT, _SOLID)],
-        mesh=MeshSpec(mode='uniform', dx=_TEMPLATE_CELL),
-        study=StudySpec(type=STATIONARY_STUDY),
-        derived_values=[DerivedValueSpec('T_core', 'T', ['core'], 'mean'),
-                        DerivedValueSpec('stress_xx_core', f'{_SOLID}_stress_xx', ['core'], 'mean'),
-                        DerivedValueSpec('stress_yy_core', f'{_SOLID}_stress_yy', ['core'], 'mean'),
-                        DerivedValueSpec('von_mises_max', f'{_SOLID}_von_mises', [], 'max')])
 
 
 # ---- cases ----

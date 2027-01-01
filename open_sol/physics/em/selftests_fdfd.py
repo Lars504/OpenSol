@@ -1,5 +1,6 @@
 """Analytic self-tests of em_fdfd_ez / em_fdfd_hz (line-current Hankel field, far-field power, Fresnel transmission,
-slab-waveguide mode ports over a frequency_domain study, pec_domain plane, Drude Mie cylinder) and the 'fd_joule_heating' template; no physics imports."""
+slab-waveguide mode ports over a frequency_domain study, pec_domain plane, Drude Mie cylinder) and the
+heated nanowire model of selftests_fdfd_backend; no physics imports."""
 import math
 
 import numpy as np
@@ -186,23 +187,17 @@ _HOST_CAVITY_RUN = 'ez_lossy'   # selftests_eigenfrequency._RUNS key
 # (20,000) factors in double (S5c), so the mixed run takes the 2.0 x 1.2 um cavity on 10 nm cells (24,321 unknowns)
 _HOST_CAVITIES = {'double': ((51, 31), 40e-9), 'mixed': ((201, 121), 10e-9)}
 
-# fd_joule_heating template: 1 x 1 um water box (all-CPML for EM, convection on the outer faces for heat), uniform 4 nm
-# mesh (250 + 30 cells per axis: 78,400 FDFD unknowns), a gold nanowire of radius 30 nm at the centre (15 cells across)
-# and a vertical gaussian beam line 0.3 um before it (waist 0.3 um on the wire axis; Rayleigh range pi w0^2 n / lambda0
-# = 0.71 um in water, so ~0.96 E0 reaches the wire). Water: the library optical values hold at 1.55 um, so eps_r = 1.78
-# (n = 1.334 at 530 nm) and sigma_e = 0 (its 1.55 um sigma_e of 4.22 S/m would absorb about as much as the wire).
-# Library gold is one Drude pole: eps = -5.0 - 0.43j at 530 nm (no interband loss; measured gold has |Im eps| ~ 2
-# there, so a real wire absorbs roughly 5x more). E_z along the wire axis excites no plasmon: the field inside is ~0.6
-# E (skin depth ~38 nm) and the absorption width ~4 nm (0.07 of the diameter), so E0 = 1e6 V/m (intensity n E0^2 /
-# (2 eta0) = 1.8 mW/um^2) deposits P ~ 6.7 W/m. Temperature rise ~ P / (2 pi k_water) ln(0.55 um / 30 nm) = 5 K across
-# the water plus P / (h 4 um) = 4.2 K through the convection faces (h = 4e5 W/(m^2 K) ~ k_water / (0.5 um ln 20) stands
-# for conduction through ~10 um of surrounding water): ~9 K, which shifts the water index by dndT dT ~ -8e-4.
-FD_JOULE_HEATING_LABEL = 'Joule heating of a gold nanowire (frequency domain)'
-FD_JOULE_HEATING_DESCRIPTION = ('EM (FDFD, E_z) + heat, stationary study: a 530 nm gaussian beam heats a 30 nm gold '
-                                'nanowire in water by about 9 K; Joule and thermo-optic couplings, convection on the '
-                                'outer faces, max T and the absorbed power.')
+# The heated nanowire: 1 x 1 um water box (all-CPML for EM, convection on the outer faces for heat), a gold nanowire of
+# radius 30 nm at the centre and a vertical gaussian beam line 0.3 um before it (waist 0.3 um on the wire axis; Rayleigh
+# range pi w0^2 n / lambda0 = 0.71 um in water, so ~0.96 E0 reaches the wire). Water: the library optical values hold at
+# 1.55 um, so eps_r = 1.78 (n = 1.334 at 530 nm) and sigma_e = 0 (its 1.55 um sigma_e of 4.22 S/m would absorb about as
+# much as the wire). Library gold is one Drude pole: eps = -5.0 - 0.43j at 530 nm (no interband loss; measured gold has
+# |Im eps| ~ 2 there, so a real wire absorbs roughly 5x more). E_z along the wire axis excites no plasmon: the field
+# inside is ~0.6 E (skin depth ~38 nm) and the absorption width ~4 nm (0.07 of the diameter), so E0 = 1e6 V/m (intensity
+# n E0^2 / (2 eta0) = 1.8 mW/um^2) deposits P ~ 6.7 W/m. Temperature rise ~ P / (2 pi k_water) ln(0.55 um / 30 nm) = 5 K
+# across the water plus P / (h 4 um) = 4.2 K through the convection faces (h = 4e5 W/(m^2 K) ~ k_water / (0.5 um ln 20)
+# stands for conduction through ~10 um of surrounding water): ~9 K, which shifts the water index by dndT dT ~ -8e-4.
 _JOULE_SIZE = 1e-6                        # m, square
-_JOULE_CELL = 4e-9                        # m
 _JOULE_BEAM_X = 0.2e-6                    # m
 _JOULE_WAIST = 0.3e-6                     # m
 _WATER_EPS_R_530NM = 1.78                 # n = 1.334
@@ -635,12 +630,12 @@ def _check_host_direct(results_by_name):
     return normalized_result({item: error / tolerances[item] for item, error in errors.items()}, details)
 
 
-def fd_joule_heating_spec():
-    """Template 'fd_joule_heating' (em_fdfd_ez + heat, stationary study): a 530 nm gaussian beam heats a gold
-    nanowire in water; Joule and thermo-optic couplings iterate to the steady state."""
+def _joule_heating_spec(cell):
+    """em_fdfd_ez + heat, stationary study, uniform cells of `cell` [m]: a 530 nm gaussian beam heats a gold nanowire in
+    water; Joule and thermo-optic couplings iterate to the steady state."""
     center = 0.5 * _JOULE_SIZE
     return ModelSpec(
-        title=FD_JOULE_HEATING_LABEL,
+        title='Self-test: Joule heating of a gold nanowire (em_fdfd_ez + heat)',
         parameters=[ParameterSpec('lambda0', '530*nm', 'vacuum wavelength of the beam'),
                     ParameterSpec('E0', 1e6, 'beam peak field at the waist [V/m]'),
                     ParameterSpec('r_wire', '30*nm', 'nanowire radius')],
@@ -660,7 +655,7 @@ def fd_joule_heating_spec():
                      FeatureSpec('wire_temperature', 'temperature_probe', ['wire_center'])])],
         couplings=[CouplingSpec('joule', 'em_heat_joule', 'em', 'heat'),
                    CouplingSpec('thermo_optic', 'heat_em_thermo_optic', 'heat', 'em')],
-        mesh=MeshSpec(mode='uniform', dx=_JOULE_CELL),
+        mesh=MeshSpec(mode='uniform', dx=cell),
         study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('T_max', 'T', [], 'max'),
                         # q_abs of the last FDFD solve integrated over the wire: absorbed power per unit length [W/m]

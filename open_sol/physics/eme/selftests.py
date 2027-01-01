@@ -1,6 +1,6 @@
 """Self-tests of em_eme: CPU checks of the mode sets, interfaces, cascade, periodic block and bend
-map on hand-built slab lines with exact references, model runs (lossy thin-film stack, em_fdfd_ez / _hz comparisons)
-and the 'linear_taper_eme' / 'mmi_1x2_eme' templates."""
+map on hand-built slab lines with exact references, and model runs (lossy thin-film stack, em_fdfd_ez / _hz
+comparisons)."""
 import cmath
 import math
 
@@ -10,7 +10,7 @@ from ...core.constants import C0, EPS0
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, max_relative_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           ParameterSpec, PhysicsSpec, StudySpec)
+                           PhysicsSpec, StudySpec)
 
 _TYPE = 'em_eme'   # = definition.EM_EME.name (definition imports this module)
 _PHYSICS = 'eme'
@@ -793,112 +793,4 @@ EME_SELFTEST_CASES = (
                     'recorded, not asserted, to show why EME keeps them.',
         specs=lambda: _step_specs('cpml'),
         check=_check_step_cpml),
-)
-
-
-# ---- template: linear taper ----
-LINEAR_TAPER_LABEL = 'Linear taper (EME)'
-LINEAR_TAPER_DESCRIPTION = (
-    'EME, stationary: a 10 um linear taper from a 0.5 um to a 2 um wide guide (eps 4 in silica, ez, 1.55 um, 25 nm '
-    'mesh, cpml on y, pec x faces); eme_ports with the fundamental incident from x_lo, the section table, derived '
-    'T1 = transmission into the fundamental of the wide guide, and eme_length_sweep: T1 versus the taper length from '
-    '2.5 to 40 um, re-cascaded from the one solve.')
-_TAPER_STRETCH_FACTORS = (0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0)
-_TAPER_SIZE = (14e-6, 5e-6)
-_TAPER_CENTRE = 2.5e-6
-_TAPER_X = (2e-6, 12e-6)
-_TAPER_WIDTHS = (0.5e-6, 2e-6)
-
-
-def linear_taper_eme_spec():
-    """Template 'linear_taper_eme' (em_eme along x, stationary): taper transmission of the fundamental mode."""
-    (x0, x1), (narrow, wide), centre = _TAPER_X, _TAPER_WIDTHS, _TAPER_CENTRE
-
-    def guide(name, x_start, x_stop, width):
-        return GeometrySpec(name, 'rectangle', {'x0': x_start, 'y0': centre - 0.5 * width, 'x1': x_stop,
-                                                'y1': centre + 0.5 * width})
-
-    taper = GeometrySpec('taper', 'polygon', {'points': [[x0, centre - 0.5 * narrow], [x1, centre - 0.5 * wide],
-                                                         [x1, centre + 0.5 * wide], [x0, centre + 0.5 * narrow]]})
-    return ModelSpec(
-        title=LINEAR_TAPER_LABEL,
-        domain=DomainSpec(size_x=_TAPER_SIZE[0], size_y=_TAPER_SIZE[1]),
-        geometry=[guide('input_guide', 0.0, x0, narrow), taper, guide('output_guide', x1, _TAPER_SIZE[0], wide)],
-        materials=[MaterialSpec('cladding', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
-                   MaterialSpec('core', properties={'eps_r': 4.0, 'sigma_e': 0.0},
-                                selection=['input_guide', 'taper', 'output_guide'])],
-        physics=[PhysicsSpec(_PHYSICS, _TYPE, settings={'polarization': 'ez', 'propagation_axis': 'x',
-                                                        'wavelength': _WAVELENGTH, 'n_modes': 20,
-                                                        'bc_x_lo': 'pec', 'bc_x_hi': 'pec', 'pml_sigma_factor': 0.7},
-                             features=[FeatureSpec('ports', 'eme_ports'),
-                                       FeatureSpec('sections', 'eme_section_table'),
-                                       FeatureSpec('length_scan', 'eme_length_sweep',
-                                                   params={'start': x0, 'stop': x1,
-                                                           'stretch_factors': list(_TAPER_STRETCH_FACTORS)})])],
-        mesh=MeshSpec(mode='uniform', dx=25e-9),
-        study=StudySpec(type=STATIONARY_STUDY),
-        derived_values=[DerivedValueSpec('T1', f'{_PHYSICS}_transmission_1'),
-                        DerivedValueSpec('R', f'{_PHYSICS}_reflection')])
-
-
-# ---- template: 1 x 2 MMI splitter ----
-MMI_LABEL = '1 x 2 multimode interference splitter (EME)'
-MMI_DESCRIPTION = (
-    'EME, stationary, ez at 1.55 um: a centre-fed 1 x 2 multimode interference splitter (eps 4 in silica, 25 nm mesh, '
-    'cpml on y, pec x faces): a 1 um input guide, a 3 um wide MMI section of length L_mmi (parameter, 7.3 um = '
-    '3 L_pi / 8 for the two-fold symmetric image, L_pi = 4 n_r W_e^2 / (3 lambda) with the effective width W_e ~ 3.36 '
-    'um) and two 1 um output guides centred at +-0.75 um. The output port modes are the supermodes of the guide pair, '
-    'so T1 (symmetric supermode) is the power split equally into both outputs and the antisymmetric one stays ~0 by '
-    'symmetry. Beat-length check: the section table lists n_eff_1 / n_eff_2 of the MMI section (its two lowest, even '
-    'and odd modes), and L_pi = lambda / (2 (n_eff_1 - n_eff_2)) of those modes is exact for the EME, which '
-    'propagates every section mode with its own beta; set L_mmi = 3 L_pi / 8 from it to tune the splitter.')
-_MMI_WIDTH = 3e-6
-_MMI_GUIDE_WIDTH = 1e-6
-_MMI_OUTPUT_OFFSET = 0.75e-6
-_MMI_PORT_LENGTH = 3e-6
-_MMI_HEIGHT = 6e-6
-_MMI_LENGTH = 7.3e-6
-
-
-def mmi_1x2_eme_spec():
-    """Template 'mmi_1x2_eme' (em_eme along x, stationary): power split of a centre-fed 1 x 2 MMI."""
-    centre, port = 0.5 * _MMI_HEIGHT, _MMI_PORT_LENGTH
-    mmi_end = f'{port!r} + L_mmi'
-
-    def strip(name, x0, x1, y_centre, width):
-        return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': y_centre - 0.5 * width, 'x1': x1,
-                                                'y1': y_centre + 0.5 * width})
-
-    size_x = f'2 * {port!r} + L_mmi'
-    guides = [strip('input_guide', 0.0, port, centre, _MMI_GUIDE_WIDTH),
-              strip('mmi', port, mmi_end, centre, _MMI_WIDTH),
-              strip('output_upper', mmi_end, size_x, centre + _MMI_OUTPUT_OFFSET, _MMI_GUIDE_WIDTH),
-              strip('output_lower', mmi_end, size_x, centre - _MMI_OUTPUT_OFFSET, _MMI_GUIDE_WIDTH)]
-    return ModelSpec(
-        title=MMI_LABEL,
-        parameters=[ParameterSpec('L_mmi', _MMI_LENGTH, 'MMI section length [m]: 3 L_pi / 8')],
-        domain=DomainSpec(size_x=size_x, size_y=_MMI_HEIGHT),
-        geometry=guides,
-        materials=[MaterialSpec('cladding', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
-                   MaterialSpec('core', properties={'eps_r': 4.0, 'sigma_e': 0.0},
-                                selection=[guide.name for guide in guides])],
-        physics=[PhysicsSpec(_PHYSICS, _TYPE, settings={'polarization': 'ez', 'propagation_axis': 'x',
-                                                        'wavelength': _WAVELENGTH, 'n_modes': 40,
-                                                        'bc_x_lo': 'pec', 'bc_x_hi': 'pec', 'pml_sigma_factor': 0.7},
-                             features=[FeatureSpec('ports', 'eme_ports', params={'n_port_modes': 2}),
-                                       FeatureSpec('sections', 'eme_section_table')])],
-        mesh=MeshSpec(mode='uniform', dx=25e-9),
-        study=StudySpec(type=STATIONARY_STUDY),
-        derived_values=[DerivedValueSpec('T1', f'{_PHYSICS}_transmission_1'),
-                        DerivedValueSpec('T2', f'{_PHYSICS}_transmission_2'),
-                        DerivedValueSpec('R', f'{_PHYSICS}_reflection')])
-
-
-EME_TEMPLATES = (
-    ('linear_taper_eme', LINEAR_TAPER_LABEL, LINEAR_TAPER_DESCRIPTION, linear_taper_eme_spec,
-     'Light passes a 10 micrometre long taper from a narrow to a wide waveguide, computed by eigenmode expansion: '
-     'how much stays in the fundamental mode.'),
-    ('mmi_1x2_eme', MMI_LABEL, MMI_DESCRIPTION, mmi_1x2_eme_spec,
-     'A multimode interference splitter divides the light of one waveguide equally into two, computed by eigenmode '
-     'expansion: the split power and how the length sets it.'),
 )

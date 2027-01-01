@@ -1,6 +1,6 @@
 """Model-layer definition of the 'pressure_acoustics' physics type (frequency-domain pressure acoustics on triangle and
 tetrahedron meshes: settings, PML, features, the elastic_waves rho / sound_speed Params, validation, estimates) plus its
-'rigid_disk_scattering' template and selftest loader; registered by physics/acoustics/definition.register."""
+selftest loader; registered by physics/acoustics/definition.register."""
 import cmath
 import math
 
@@ -46,7 +46,6 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from ..mechanics.pml3d import DEFAULT_PML_CELLS, PMLPadding
 from .definition import ELASTIC_WAVES
 from .definition_coupling import STRUCTURE_COUPLING_FEATURES, coupled, coupled_size, validate_impedance
-from .selftests_harmonic import RIGID_DISK_DESCRIPTION, RIGID_DISK_LABEL, RIGID_DISK_SUMMARY, rigid_disk_spec
 from .solver_harmonic_fem import (ACOUSTIC_HARMONIC_SCHEMA, BACKGROUND_KINDS, FIELD_INFOS, SIDES, STATE_NAMES,
                                   BackgroundPressure)
 
@@ -1509,8 +1508,6 @@ def _selftest_cases():
 
 
 def register(registry):
-    """The pressure_acoustics type, its 'rigid_disk_scattering' template, then its selftest loader."""
+    """The pressure_acoustics type, then its selftest loader."""
     registry.register_physics(PRESSURE_ACOUSTICS)
-    registry.register_template('rigid_disk_scattering', RIGID_DISK_LABEL, RIGID_DISK_DESCRIPTION, rigid_disk_spec,
-                               summary=RIGID_DISK_SUMMARY)
     registry.register_selftests(_selftest_cases)

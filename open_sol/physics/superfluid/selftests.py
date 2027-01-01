@@ -1,6 +1,6 @@
 """Self-tests of the superfluid film types against closed forms: standing waves of a strip with surface tension, Bessel
 modes of a disk (plane and outline), waves around a sphere, a damped driven strip, films above a bath and of shared or
-separate volume, refusals; plus the two templates."""
+separate volume, refusals; plus the coated disk resonator that model/selftests_progress runs."""
 # Closed forms (eta_n = no flux: waves of wavenumber k with lap eta = -k^2 eta): omega^2 = r d k^2 (f + sigma k^2 / rho),
 # f = 3 alpha / d^4, r = rho_s / rho; m_eff = rho int |eta|^2 dA / (r d k^2) for a largest |eta| of 1. The liquid is typed
 # (helium_properties 'typed') and the coefficient given in the film feature, so no table and no float32 enters.
@@ -480,43 +480,15 @@ SUPERFLUID_FILM_CASES = (
 )
 
 
-# ---- templates ----
-_PLANE_LABEL = 'Third sound on a silica disk'
-_PLANE_DESCRIPTION = (
-    'A 10 nm film of superfluid helium at 0.5 K on the top of a silica disk of 20 um radius, seen from above, with a free '
-    'rim: the seven lowest third-sound waves on quadratic triangles (Bessel functions, the lowest with one crest around '
-    'the disk), with their effective masses and zero-point thickness.')
-_OUTLINE_LABEL = 'Helium film around a silica disk resonator'
-_OUTLINE_DESCRIPTION = (
-    'A silica disk (20 um radius, 2 um thick) on a silicon post, drawn as its (r, z) cross-section and coated all around '
-    'with 10 nm of superfluid helium at 0.5 K: the four lowest ring waves (azimuthal order 0) that run over the top, the '
-    'rim and the underside down to the post. Set azimuthal_order for waves with crests around the axis.')
-
-
-def silica_disk_spec(backend='auto'):
-    """Template 'superfluid_silica_disk'."""
-    side = 2.2 * _RADIUS
-    middle = 0.5 * side
-    return ModelSpec(
-        title='Superfluid film: third sound on a silica disk', description=_PLANE_DESCRIPTION,
-        domain=DomainSpec(size_x=side, size_y=side),
-        geometry=[GeometrySpec('disk', 'circle', {'cx': middle, 'cy': middle, 'r': _RADIUS})],
-        materials=[MaterialSpec('silica', library='silica', selection=['disk'])],
-        physics=[PhysicsSpec(_PHYSICS, _FLAT, features=[
-            FeatureSpec('coating', 'film', ['disk']), FeatureSpec(_TABLE, 'resonance_table'),
-            FeatureSpec('film_at_rest', 'film_table')])],
-        meshes=[_triangles(_RADIUS / 16.0)], solver_defaults=SolverDefaultsSpec(backend=backend),
-        study=_modes_study(7))
-
-
+# ---- coated disk resonator (model/selftests_progress) ----
 def coated_resonator_spec(backend='auto'):
-    """Template 'superfluid_disk_resonator'."""
+    """A silica disk on a silicon post in its (r, z) cross-section, coated with film: the four lowest ring waves."""
     base, top = 8e-6, 10e-6
     mesh = _triangles(0.8e-6)
     mesh.mode, mesh.h_min = 'nonuniform', 40e-9                                # the film thins at the sharp edges
     mesh.size_points = [[_RADIUS, z, mesh.h_min] for z in (base, top)]
     return ModelSpec(
-        title='Superfluid film: coated disk resonator (r, z)', description=_OUTLINE_DESCRIPTION,
+        title='Superfluid film: coated disk resonator (r, z)',
         domain=DomainSpec(size_x=26e-6, size_y=16e-6),
         geometry=[GeometrySpec('disk', 'rectangle', {'x0': 0.0, 'y0': base, 'x1': _RADIUS, 'y1': top}),
                   GeometrySpec('post', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': 5e-6, 'y1': base})],
@@ -526,11 +498,3 @@ def coated_resonator_spec(backend='auto'):
             FeatureSpec('coating', 'film', ['disk']), FeatureSpec(_TABLE, 'resonance_table'),
             FeatureSpec('film_at_rest', 'film_table'), FeatureSpec('along_the_film', 'film_profile')])],
         meshes=[mesh], solver_defaults=SolverDefaultsSpec(backend=backend), study=_modes_study(4))
-
-
-TEMPLATES = (
-    ('superfluid_silica_disk', _PLANE_LABEL, _PLANE_DESCRIPTION, silica_disk_spec,
-     'A 10 nm superfluid helium film on a round silica disk: its lowest third-sound waves, seen from above.'),
-    ('superfluid_disk_resonator', _OUTLINE_LABEL, _OUTLINE_DESCRIPTION, coated_resonator_spec,
-     'Superfluid helium around the whole surface of a silica disk on a post: its lowest ring waves.'),
-)

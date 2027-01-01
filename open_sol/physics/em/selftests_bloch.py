@@ -1,8 +1,7 @@
 """Bloch-phase self-tests: oblique Fresnel transmission of both polarisations (the H_z one through the Brewster angle)
 in the complex-field FDTD (A6) and the phased-wrap FDFD (symmetry 2.2), the FDFD oblique TFSF plane wave and empty-
-lattice eigenfrequencies, and the 'bloch_band_diagram' (FDTD resonance_monitor) / 'fdfd_band_diagram' (eigenfrequency)
-templates (k sweep), and the band sweep of bloch_bands against a full solve per k (script physics, no model run) and as
-the features bloch_bands / bloch_band_curves of a model. CPU only, every spec is built fresh on each call."""
+lattice eigenfrequencies, and the band sweep of bloch_bands against a full solve per k (script physics, no model run)
+and as the features bloch_bands / bloch_band_curves of a model. CPU only, every spec is built fresh on each call."""
 import math
 
 import numpy as np
@@ -12,7 +11,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, STATI
                              SelfTestCase)
 from ...model.selftest_helpers import SubChecks, float_list, glass_half_space, vertical_line
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
-                           PhysicsSpec, StudySpec, SweepSpec)
+                           PhysicsSpec, StudySpec)
 
 _PHYSICS_NAME = 'em'
 _TRANSMITTED_FLUX = 'transmitted'
@@ -49,28 +48,13 @@ _OBLIQUE_TEXT = {
                       'angle atan(n) = 56.3 deg (1 um), where T = 1'},
 }
 
-# 'bloch_band_diagram' template: E_z bands of the square lattice of dielectric rods (eps_r 8.9, r = 0.2 a, a = 0.5 um;
-# Joannopoulos et al., Photonic Crystals ch. 5: TM gap 0.32-0.44 in omega a / (2 pi c), i.e. 1.14-1.56 um) along
-# Gamma-X: one unit cell, every face periodic, bloch_kx = k_fraction * 2 pi / a swept over 0..0.5.
-BAND_DIAGRAM_LABEL = 'Photonic crystal band diagram'
-BAND_DIAGRAM_DESCRIPTION = ('EM (E_z): one unit cell of a square lattice of dielectric rods (eps_r 8.9, r = 0.2 a, '
-                            'a = 0.5 um), Bloch-periodic with bloch_kx = k_fraction 2 pi / a swept over 0-0.5 '
-                            '(Gamma-X); a point-source pulse and a resonance finder per k give the band frequencies '
-                            '(TM gap ~1.14-1.56 um).')
+# The rod cell of the band sweeps: square lattice of dielectric rods (eps_r 8.9, r = 0.2 a, a = 0.5 um; Joannopoulos et
+# al., Photonic Crystals ch. 5: TM gap 0.32-0.44 in omega a / (2 pi c), i.e. 1.14-1.56 um),
+# Gamma-X: kx = 0..0.5 x 2 pi / a
 _LATTICE = 0.5e-6                 # m, lattice constant a
 _ROD_RADIUS = 0.2 * _LATTICE
 _ROD_EPS_R = 8.9
 _K_FRACTIONS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5)   # bloch_kx in units of 2 pi / a
-# 'fdfd_band_diagram' template: the same rod cell in em_fdfd_ez, an eigenfrequency study (6 resonances nearest 1.2 um,
-# between the first two TM bands) per swept k; 25 x 25 cells, so each solve is instantaneous.
-FDFD_BAND_DIAGRAM_LABEL = 'Photonic crystal band diagram (frequency domain)'
-FDFD_BAND_DIAGRAM_DESCRIPTION = ('EM (FDFD, E_z): the rod unit cell of bloch_band_diagram (eps_r 8.9, r = 0.2 a, a = '
-                                 '0.5 um), Bloch-periodic with bloch_kx = k_fraction 2 pi / a swept over 0-0.5 '
-                                 '(Gamma-X); an eigenfrequency study per k lists the 6 band frequencies nearest 1.2 um '
-                                 '(resonance_table), without time stepping or a resonance fit. The feature bloch_bands '
-                                 'gives such a diagram in one run, from full solves at a few k only.')
-_FDFD_BAND_TARGET_WAVELENGTH = 1.2e-6   # m
-_FDFD_BAND_RESONANCES = 6
 
 # FDFD oblique cases (fdfd_oblique_fresnel_case): the FDTD strips, solved at the monitored wavelengths.
 _FDFD_OBLIQUE_TOLERANCE = 0.01    # absolute, worst wavelength
@@ -314,54 +298,10 @@ def _check_empty_lattice(results_by_name):
             'details': details}
 
 
-def bloch_band_diagram_spec():
-    """Template 'bloch_band_diagram': E_z unit cell of the rod lattice, k sweep along Gamma-X, resonance finder."""
-    centre = 0.5 * _LATTICE
-    periodic = {f'bc_{face}': 'periodic' for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')}
-    return ModelSpec(
-        title=BAND_DIAGRAM_LABEL,
-        parameters=[ParameterSpec('a', _LATTICE, 'lattice constant [m]'),
-                    ParameterSpec('k_fraction', _K_FRACTIONS[-1], 'Bloch kx in units of 2 pi / a (Gamma-X: 0-0.5)')],
-        domain=DomainSpec(size_x=_LATTICE, size_y=_LATTICE),
-        geometry=[GeometrySpec('rod', 'circle', {'cx': centre, 'cy': centre, 'r': _ROD_RADIUS}),
-                  GeometrySpec('source_point', 'point', {'x': 0.12e-6, 'y': 0.33e-6}),
-                  GeometrySpec('monitor_point', 'point', {'x': 0.37e-6, 'y': 0.16e-6})],
-        materials=[MaterialSpec('rod', properties={'eps_r': _ROD_EPS_R, 'sigma_e': 0.0}, selection=['rod'])],
-        physics=[PhysicsSpec(_PHYSICS_NAME, 'em_fdtd_ez', settings={**periodic, 'bloch_kx': 'k_fraction * 2 * pi / a'},
-                             features=[
-            FeatureSpec('source', 'point_source', ['source_point'],
-                        {'waveform': 'gaussian', 'wavelength': 1.2e-6, 'bandwidth': 0.6}),
-            FeatureSpec('bands', 'resonance_monitor', ['monitor_point'],
-                        {'component': 'ez', 'wavelength_min': 0.9e-6, 'wavelength_max': 3e-6})])],
-        mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 2e-12},
-                        sweep=SweepSpec('k_fraction', list(_K_FRACTIONS))))
-
-
-def fdfd_band_diagram_spec():
-    """Template 'fdfd_band_diagram': the rod cell of bloch_band_diagram in em_fdfd_ez, k sweep, eigenfrequency study."""
-    centre = 0.5 * _LATTICE
-    periodic = {f'bc_{face}': 'periodic' for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')}
-    return ModelSpec(
-        title=FDFD_BAND_DIAGRAM_LABEL,
-        parameters=[ParameterSpec('a', _LATTICE, 'lattice constant [m]'),
-                    ParameterSpec('k_fraction', _K_FRACTIONS[-1], 'Bloch kx in units of 2 pi / a (Gamma-X: 0-0.5)')],
-        domain=DomainSpec(size_x=_LATTICE, size_y=_LATTICE),
-        geometry=[GeometrySpec('rod', 'circle', {'cx': centre, 'cy': centre, 'r': _ROD_RADIUS})],
-        materials=[MaterialSpec('rod', properties={'eps_r': _ROD_EPS_R, 'sigma_e': 0.0}, selection=['rod'])],
-        physics=[PhysicsSpec(_PHYSICS_NAME, 'em_fdfd_ez',
-                             settings={**periodic, 'bloch_kx': 'k_fraction * 2 * pi / a',
-                                       'wavelength': _FDFD_BAND_TARGET_WAVELENGTH},
-                             features=[FeatureSpec(_BANDS_TABLE, 'resonance_table')])],
-        mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _FDFD_BAND_RESONANCES},
-                        sweep=SweepSpec('k_fraction', list(_K_FRACTIONS))))
-
-
 # FDTD oblique_fresnel_case runs only inside selftests_backend em_fdtd_cpu_gpu_media (hz); standalone they repeat
 # examples/em/analytic_bloch_fresnel_brewster (T_s, T_p, R_p_excess) and analytic_bloch_bragg_bands (FDTD bloch_kx wrap).
-# em_fdfd_bloch_band_sweep: the rod cell of the templates on a graded grid (both polarisations; lossy rods in ez), 9
-# Bloch vectors off the symmetry lines, 4 bands nearest 1 um (omega a / (2 pi c) = 0.5), each against its own full solve
+# em_fdfd_bloch_band_sweep: the rod cell on a graded grid (both polarisations; lossy rods in ez), 9 Bloch vectors off
+# the symmetry lines, 4 bands nearest 1 um (omega a / (2 pi c) = 0.5), each against its own full solve
 _SWEEP_CELLS = 24                        # per axis
 _SWEEP_BANDS = 4
 _SWEEP_EXTRA_MODES = 8
@@ -402,27 +342,34 @@ def _sweep_physics(polarization, wave_vector, rod_sigma=None):
     return physics
 
 
-# em_fdfd_bloch_bands_feature: the template cell at one k of its sweep with a bloch_bands feature over the same path.
-# The feature lists fewer bands than the resonance table (4 nearest in omega^2 against 6 in omega), so each has its
-# resonance.
-# Lossless: omega is of second order in the residual (1e-4), ~1e-8 over the relative distance of the bands outside the
-# basis; 1e-6 as em_fdfd_bloch_band_sweep
+# em_fdfd_bloch_bands_feature: the rod cell in em_fdfd_ez at one Bloch vector on the path of its bloch_bands feature; 6
+# resonances nearest 1.2 um, between the first two TM bands. The feature lists fewer bands than the resonance table (4
+# nearest in omega^2 against 6 in omega), so each has its resonance. Lossless: omega is of second order in the residual
+# (1e-4), ~1e-8 over the relative distance of the bands outside the basis; 1e-6 as em_fdfd_bloch_band_sweep
 _FEATURE_BANDS = 4
 _FEATURE_POINT = 3                # of _K_FRACTIONS: k_fraction 0.3, inside the path
 _FEATURE_TOLERANCE = 1e-6
 
 
 def bands_feature_spec():
-    """fdfd_band_diagram without its sweep, at _K_FRACTIONS[_FEATURE_POINT], with bloch_bands and its plot."""
-    spec = fdfd_band_diagram_spec()
-    spec.study.sweep = None
-    spec.parameters = [ParameterSpec('a', _LATTICE), ParameterSpec('k_fraction', _K_FRACTIONS[_FEATURE_POINT])]
+    """The rod cell at _K_FRACTIONS[_FEATURE_POINT] with a resonance table, bloch_bands and its plot."""
+    centre = 0.5 * _LATTICE
     path = [[_K_FRACTIONS[0], 0.0], [_K_FRACTIONS[-1], 0.0]]
-    spec.physics[0].features += [
-        FeatureSpec('diagram', 'bloch_bands', params={'path': path, 'points_per_segment': len(_K_FRACTIONS) - 1,
-                                                      'n_bands': _FEATURE_BANDS}),
-        FeatureSpec('curves', 'bloch_band_curves')]
-    return spec
+    settings = {f'bc_{face}': 'periodic' for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')}
+    settings.update(bloch_kx='k_fraction * 2 * pi / a', wavelength=1.2e-6)
+    return ModelSpec(
+        title='Self-test: bloch_bands of a cell of dielectric rods',
+        parameters=[ParameterSpec('a', _LATTICE), ParameterSpec('k_fraction', _K_FRACTIONS[_FEATURE_POINT])],
+        domain=DomainSpec(size_x=_LATTICE, size_y=_LATTICE),
+        geometry=[GeometrySpec('rod', 'circle', {'cx': centre, 'cy': centre, 'r': _ROD_RADIUS})],
+        materials=[MaterialSpec('rod', properties={'eps_r': _ROD_EPS_R, 'sigma_e': 0.0}, selection=['rod'])],
+        physics=[PhysicsSpec(_PHYSICS_NAME, 'em_fdfd_ez', settings=settings, features=[
+            FeatureSpec(_BANDS_TABLE, 'resonance_table'),
+            FeatureSpec('diagram', 'bloch_bands', params={'path': path, 'points_per_segment': len(_K_FRACTIONS) - 1,
+                                                          'n_bands': _FEATURE_BANDS}),
+            FeatureSpec('curves', 'bloch_band_curves')])],
+        mesh=MeshSpec(mode='uniform', dx=20e-9),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 6}))
 
 
 def _check_bands_feature(results_by_name):
@@ -546,10 +493,10 @@ BLOCH_SELFTEST_CASES = (
     SelfTestCase(
         name='em_fdfd_bloch_bands_feature',
         label='EM FDFD band diagram in one run (bloch_bands feature)',
-        description='The unit cell of the template fdfd_band_diagram (em_fdfd_ez, 25 x 25 cells) as one '
+        description='A square unit cell with a dielectric rod (em_fdfd_ez, 25 x 25 cells) as one '
                     f'eigenfrequency run at k_fraction = {_K_FRACTIONS[_FEATURE_POINT]:g}, with the features '
-                    f'bloch_bands ({_FEATURE_BANDS} bands at the {len(_K_FRACTIONS)} Bloch vectors of the template '
-                    'sweep) and bloch_band_curves. Every band listed at that Bloch vector must be a resonance of the '
+                    f'bloch_bands ({_FEATURE_BANDS} bands at {len(_K_FRACTIONS)} Bloch vectors from 0 to the zone '
+                    'edge) and bloch_band_curves. Every band listed at that Bloch vector must be a resonance of the '
                     f"study's own resonance_table: relative frequency difference within {_FEATURE_TOLERANCE:g} "
                     '(lossless, residual 1e-4: the frequency error is of second order in it). Also the Bloch vectors '
                     'of the path, the curves equal to the table, no warnings.',

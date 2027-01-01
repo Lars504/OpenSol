@@ -1,15 +1,14 @@
 """Analytic self-tests of electric_currents / electrostatics (divider with terminals and two-dielectric parallel plates
-as one twin model on a graded mesh; the uniform divider fixture reused by heat's diffusion_cpu_gpu) and the
-'thermo_optic_heater' template; specs built fresh."""
+as one twin model on a graded mesh; the uniform divider fixture reused by heat's diffusion_cpu_gpu); specs built
+fresh."""
 import numpy as np
 
 from ...core.constants import EPS0
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (EXACT_CG_TOLERANCE, cell_centre, cell_edges, max_relative_error, relative_error,
                                        with_exact_cg, worst_error)
-from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
-                           MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, SolverDefaultsSpec,
-                           StudySpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
 
 CURRENTS_TYPE_NAME = 'electric_currents'       # = definition.CURRENTS_TYPE_NAME (definition imports this module)
 ELECTROSTATICS_TYPE_NAME = 'electrostatics'
@@ -238,90 +237,6 @@ def _check_divider_plates(results_by_name, graded=False):
     return merged_kind_check(results_by_name, {
         'currents': lambda results: _check_terminal_divider(results, graded),
         'electrostatics': lambda results: _check_parallel_plates(results, graded)})
-
-
-# ---- template ----
-# thermo_optic_heater: uniform 40 nm mesh, 12 x 4.8 um domain (300 x 120 window cells; 330 x 150 = 49,500 em_fdfd_ez
-# unknowns with the PML: scipy_splu far below its 1e6 warning, and a 453 MiB cusolver_qr workspace below its 512 MiB
-# warning should scipy be missing), every geometry edge on a cell edge, the mode lines at cell centres (x = 0.62 /
-# 11.38 um: cells 15 / 284). Silicon slab y = 1.0..1.48 um (12 cells; 11.1 cells per wavelength in silicon at 1.55 um,
-# above the 10-cell warning), gold heater x = 1.6..10.4 um, y = 3.0..4.0 um (1.52 um above the slab) with its ends held
-# by the terminals x = 1.6..2.0 um (V_heater) and 10.0..10.4 um (0 V): free channel cells 50..249, L = 8.0 um between
-# the inner held faces, cold conductance sigma w / L = 4.1e7 * 1e-6 / 8.0e-6 = 5.1e6 S per m of depth, so 0.02 V
-# drives I = 1.0e5 A/m and P = 2.0e3 W/m (q = 2.6e14 W/m^3 in the channel). Sink: out-of-plane convection h = 7e5
-# W/(m^2 K) through one face of a 1 um slab = 7e11 W/(m^3 K) (silica through ~2 um of oxide), lateral decay sqrt(k /
-# h_vol) = 1.4 um in silica: heater rise ~60-80 K (the temperature coefficient 0.0034 /K of gold cuts P by ~20 %),
-# waveguide ~20 K, dn = dndT dT ~ 3.6e-3 in silicon, phase ~0.1 rad over the 8.8 um heater. The mode lines run from
-# y = 0 (cpml window edge: the port solve continues through the PML) to 2.5 um (a metal end at 2.52 um, where the TE0
-# tail is ~5e-6 of its peak; the heater starts at 3.0 um). Validation: no errors, infos only.
-THERMO_OPTIC_HEATER_LABEL = 'Thermo-optic heater'
-THERMO_OPTIC_HEATER_DESCRIPTION = (
-    'Electric currents + heat + EM FDFD (E_z), stationary: a gold strip heater (1 x 8.8 um, V_heater = 0.02 V, '
-    'sigma_dc(T)) 1.52 um beside a 0.48 um silicon slab waveguide in silica; Joule heating (~2 kW/m), out-of-plane '
-    'sink (7e5 W/(m^2 K) through 1 um: heater rise ~60-80 K, waveguide ~20 K), thermo-optic phase of the guided mode '
-    '(~0.1 rad, mode_monitor phase_positive); derived P_heater, T_max, T_waveguide.')
-_HEATER_CELL = 40e-9                          # m
-_HEATER_DOMAIN = (12e-6, 4.8e-6)              # m
-_HEATER_WAVELENGTH = 1.55e-6                  # m
-_HEATER_VOLTAGE = 0.02                        # V
-_WAVEGUIDE_Y_RANGE = (1.0e-6, 1.48e-6)        # m
-_HEATER_X_RANGE = (1.6e-6, 10.4e-6)           # m
-_HEATER_Y_RANGE = (3.0e-6, 4.0e-6)            # m
-_HEATER_TERMINAL_LENGTH = 0.4e-6              # m, held length at each heater end
-_HEATER_LINE_X = {'source': 0.62e-6, 'through': 11.38e-6}   # m, mode lines at cell centres
-_HEATER_LINE_TOP = 2.5e-6                     # m, y end of the mode lines (metal end at 2.52 um)
-_HEATER_PROBE = (6.0e-6, 3.5e-6)              # m, the heater centre
-_HEATER_SINK = {'h': 7e5, 'T_ext': 293.15, 'thickness': 1e-6, 'sides': 1}
-_GOLD_SIGMA_DC_OF_T = '4.1e7 / (1 + 0.0034 * (heat_T - 293.15))'   # S/m: the library value at T0, 0.0034 /K
-
-
-def thermo_optic_heater_spec():
-    """Template 'thermo_optic_heater' (em_fdfd_ez + heat + electric_currents, stationary): a gold strip heater with
-    sigma_dc(T) beside a silicon slab waveguide in silica; Joule, thermo-optic and resistive feedback iterate."""
-    size_x, size_y = _HEATER_DOMAIN
-    heater_x0, heater_x1 = _HEATER_X_RANGE
-    heater_y0, heater_y1 = _HEATER_Y_RANGE
-    waveguide_y0, waveguide_y1 = _WAVEGUIDE_Y_RANGE
-    probe_x, probe_y = _HEATER_PROBE
-
-    def rectangle(name, x0, y0, x1, y1):
-        return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})
-
-    def mode_line(name, x):
-        return GeometrySpec(name, 'line', {'x0': x, 'y0': 0.0, 'x1': x, 'y1': _HEATER_LINE_TOP})
-
-    return ModelSpec(
-        title=THERMO_OPTIC_HEATER_LABEL,
-        parameters=[ParameterSpec('V_heater', _HEATER_VOLTAGE, 'heater voltage [V]')],
-        domain=DomainSpec(size_x=size_x, size_y=size_y),
-        geometry=[rectangle('waveguide', 0.0, waveguide_y0, size_x, waveguide_y1),
-                  rectangle('heater', heater_x0, heater_y0, heater_x1, heater_y1),
-                  rectangle('terminal_a', heater_x0, heater_y0, heater_x0 + _HEATER_TERMINAL_LENGTH, heater_y1),
-                  rectangle('terminal_b', heater_x1 - _HEATER_TERMINAL_LENGTH, heater_y0, heater_x1, heater_y1),
-                  mode_line('source_line', _HEATER_LINE_X['source']),
-                  mode_line('monitor_line', _HEATER_LINE_X['through']),
-                  GeometrySpec('heater_centre', 'point', {'x': probe_x, 'y': probe_y})],
-        materials=[MaterialSpec('cladding', library='silica', selection=['all']),
-                   MaterialSpec('core', library='silicon', properties={'sigma_dc': 0.0}, selection=['waveguide']),
-                   MaterialSpec('gold_heater', library='gold', properties={'sigma_dc': _GOLD_SIGMA_DC_OF_T},
-                                selection=['heater'])],
-        physics=[PhysicsSpec('em', 'em_fdfd_ez', settings={'wavelength': _HEATER_WAVELENGTH}, features=[
-                     FeatureSpec('source', 'mode_source', ['source_line'],
-                                 {'mode_number': 1, 'direction': 'positive', 'power': 1.0, 'phase': 0.0}),
-                     FeatureSpec('through', 'mode_monitor', ['monitor_line'], {'mode_number': 1})]),
-                 PhysicsSpec('heat', 'heat', features=[
-                     FeatureSpec('substrate', 'out_of_plane_convection', ['all'], dict(_HEATER_SINK)),
-                     FeatureSpec('T_heater', 'temperature_probe', ['heater_centre'])]),
-                 PhysicsSpec(_CURRENTS, CURRENTS_TYPE_NAME, features=[
-                     FeatureSpec('terminal_a', 'terminal', ['terminal_a'], {'voltage': 'V_heater'}),
-                     FeatureSpec('terminal_b', 'terminal', ['terminal_b'], {'voltage': 0.0})])],
-        couplings=[CouplingSpec('joule', 'currents_heat_joule', _CURRENTS, 'heat'),
-                   CouplingSpec('thermo_optic', 'heat_em_thermo_optic', 'heat', 'em')],
-        mesh=MeshSpec(mode='uniform', dx=_HEATER_CELL),
-        study=StudySpec(type=STATIONARY_STUDY),
-        derived_values=[DerivedValueSpec('P_heater', f'{_CURRENTS}_q_joule', ['heater'], 'integral'),
-                        DerivedValueSpec('T_max', 'T', [], 'max'),
-                        DerivedValueSpec('T_waveguide', 'T', ['waveguide'], 'mean')])
 
 
 # ---- cases ----

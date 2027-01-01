@@ -1,15 +1,13 @@
 """Self-tests of the optomechanical g0 overlap (optomechanics.py; CPU: photoelastic exactness, Hellmann-Feynman against
 eigen-solve differences, moving-boundary convergence to the slab / cavity relations, effective mass identity, shear
-isotropy, for ez,
-hz and cross-section modes; GPU: the em_modes model chain against strain-optic finite differences) and the
-'silicon_ring_breathing_g0' / 'silicon_disk_wgm_g0' / 'silicon_disk_sideband_cooling' templates; physics modules only
-inside the checks."""
+isotropy, for ez, hz and cross-section modes; GPU: the em_modes model chain against strain-optic finite differences),
+and the silicon ring and disk models that model/selftests_quantum_noise runs; physics modules only inside the checks."""
 import math
 
 import numpy as np
 
 from ...core.constants import C0, EPS0
-from ...model.schema import MODE_ANALYSIS_STUDY, OPTOMECHANICS_STUDY, QUANTUM_NOISE_STUDY, SelfTestCase
+from ...model.schema import MODE_ANALYSIS_STUDY, OPTOMECHANICS_STUDY, SelfTestCase
 from ...model.selftest_helpers import no_runs, with_exact_cg, worst_result
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
@@ -788,27 +786,22 @@ OPTOMECHANICS_CHAIN_CASES = (
 )
 
 
-# ---- template: silicon_ring_breathing_g0 ----
+# ---- silicon ring (model/selftests_quantum_noise) ----
 # Quarter of a suspended 450 x 220 nm silicon strip in air (x_lo / y_lo through its centre): em antisymmetric x_lo and
 # symmetric y_lo select the quasi-TE0 mode (E_x even about both planes), solid rollers on the same faces keep the
 # vibration modes even; CPML on x_hi / y_hi, uniform 5 nm cells (core 45 x 22). Bend off: R = 10 um enters through
 # the length 2 pi R (the straight-guide approximation of the ring cross-section, first order in w / R). No closed form.
-SILICON_RING_G0_LABEL = 'Silicon ring optomechanical coupling'
-SILICON_RING_G0_DESCRIPTION = (
-    'Optomechanics study: quasi-TE0 mode (em_modes, 1.55 um, group index) and the lowest in-plane vibration modes of a '
-    'suspended 450 x 220 nm silicon strip (quarter domain with mirrors and rollers), optomechanical_coupling table of '
-    'g0 / 2 pi (moving boundary, photoelastic, total) for a ring of R = 10 um (length 2 pi R).')
 _RING_DOMAIN = (1.0e-6, 0.8e-6)          # m, quarter cross-section
 _RING_CORE = (0.225e-6, 0.11e-6)         # m, half width / half height
 _RING_RADIUS = 10e-6                     # m
 
 
 def silicon_ring_breathing_g0_spec():
-    """Template 'silicon_ring_breathing_g0' (em_modes + solid_mechanics, optomechanics study)."""
+    """g0 of the quasi-TE0 mode of a silicon ring (em_modes + solid_mechanics, optomechanics study)."""
     em_settings = {'wavelength': 1.55e-6, 'n_modes': 2, 'group_index': True, 'bc_x_lo': 'antisymmetric',
                    'bc_y_lo': 'symmetric', 'bc_x_hi': 'cpml', 'bc_y_hi': 'cpml'}
     return ModelSpec(
-        title=SILICON_RING_G0_LABEL,
+        title='Self-test: silicon ring optomechanical coupling',
         domain=DomainSpec(size_x=_RING_DOMAIN[0], size_y=_RING_DOMAIN[1]),
         geometry=[GeometrySpec('core', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _RING_CORE[0], 'y1': _RING_CORE[1]})],
         materials=[MaterialSpec('air', library='air', selection=['all']),
@@ -824,18 +817,12 @@ def silicon_ring_breathing_g0_spec():
         study=StudySpec(type=OPTOMECHANICS_STUDY, settings={'n_mechanical_modes': 6}))
 
 
-# ---- template: silicon_disk_wgm_g0 ----
+# ---- silicon disk (model/selftests_quantum_noise) ----
 # Quarter of a 2D silicon disk (R = 1.5 um, centre at the domain corner) in air: em_fdfd_hz (in-plane E, the TE-like
 # whispering-gallery family of a thin disk; the radial E is normal to the rim, so the |D_n|^2 term matters) with
 # symmetric mirrors on x_lo / y_lo and CPML on x_hi / y_hi, eigen-solve near 1.55 um; plane-strain solid (a disk seen
 # from the top is closer to plane stress: approximate) with rollers on the mirror faces, modes near the radial breathing
 # estimate ~2 c / (2 pi R); length = the 220 nm thickness. 20 nm cells (~22 per wavelength in silicon). No closed form.
-SILICON_DISK_G0_LABEL = 'Silicon disk optomechanical coupling'
-SILICON_DISK_G0_DESCRIPTION = (
-    'Optomechanics study: in-plane whispering-gallery resonance (em_fdfd_hz eigen-solve near 1.55 um, quarter domain '
-    'with mirrors) and the vibration modes of a 2D silicon disk of R = 1.5 um in air (plane strain, rollers on the '
-    'mirror faces), optomechanical_coupling table of g0 / 2 pi (moving boundary, photoelastic, total) for a 220 nm '
-    'thick disk (length).')
 _DISK_RADIUS = 1.5e-6                    # m
 _DISK_DOMAIN = 2.3e-6                    # m, quarter domain side (0.8 um of air before the CPML)
 _DISK_THICKNESS = 220e-9                 # m, the out-of-plane length of m_eff
@@ -843,11 +830,11 @@ _DISK_TARGET_FREQUENCY = 1.6e9           # Hz, near the radial breathing mode
 
 
 def silicon_disk_wgm_g0_spec():
-    """Template 'silicon_disk_wgm_g0' (em_fdfd_hz + solid_mechanics, optomechanics study)."""
+    """g0 of the whispering-gallery modes of a silicon disk (em_fdfd_hz + solid_mechanics, optomechanics study)."""
     em_settings = {'wavelength': 1.55e-6, 'bc_x_lo': 'symmetric', 'bc_y_lo': 'symmetric', 'bc_x_hi': 'cpml',
                    'bc_y_hi': 'cpml'}
     return ModelSpec(
-        title=SILICON_DISK_G0_LABEL,
+        title='Self-test: silicon disk optomechanical coupling',
         domain=DomainSpec(size_x=_DISK_DOMAIN, size_y=_DISK_DOMAIN),
         geometry=[GeometrySpec('disk', 'circle', {'cx': 0.0, 'cy': 0.0, 'r': _DISK_RADIUS})],
         materials=[MaterialSpec('air', library='air', selection=['all']),
@@ -860,34 +847,3 @@ def silicon_disk_wgm_g0_spec():
                                                            'length': _DISK_THICKNESS})])],
         mesh=MeshSpec(mode='uniform', dx=20e-9),
         study=StudySpec(type=OPTOMECHANICS_STUDY, settings={'n_mechanical_modes': 6, 'n_optical_resonances': 4}))
-
-
-# ---- template: silicon_disk_sideband_cooling ----
-# The silicon_disk_wgm_g0 geometry under the quantum_noise study with the operating point of the resolved-sideband
-# cooling example (examples/multiphysics/analytic_quantum_noise_disk_sideband_cooling.json): a one-port drive with a
-# 200 MHz linewidth override (kappa << Omega_m) at the red sideband plus a detuning scan, a 1 K bath of mode 1 (Q 1e7).
-# Mode 1 is the mode nearest target_frequency, not necessarily the best-coupled one (the description says so). No
-# readout / feedback: cold damping needs a bad cavity (quantum.feedback MAX_READOUT_PHASE), the opposite regime.
-SILICON_DISK_COOLING_LABEL = 'Silicon disk sideband cooling'
-SILICON_DISK_COOLING_DESCRIPTION = (
-    'Quantum noise study on the silicon_disk_wgm_g0 geometry: a cavity_drive one vibration frequency below the '
-    'whispering-gallery resonance (resolved sidebands: linewidth override 200 MHz, 100 nW, detuning scan -3 .. -0.5 '
-    'vibration frequencies) and a 1 K mechanical_bath (Q 1e7) of vibration mode 1, the mode nearest the solid\'s '
-    'target_frequency: phonon number, cooperativity and back-action limit vs detuning. Check the g0 table and set '
-    'target_frequency or first_mode to the mode with the largest |g0|.')
-_COOLING_DRIVE = {'optical_mode': 1, 'linewidth': 2e8, 'external_linewidth': 2e8, 'power': 1e-7, 'detuning': -1.0,
-                  'detuning_unit': 'mechanical', 'detuning_scan': [-3.0, -2.0, -1.5, -1.25, -0.75, -0.5]}
-_COOLING_BATH = {'first_mode': 1, 'n_modes': 1, 'bath_temperature': 1.0, 'quality_factor': 1e7}
-
-
-def silicon_disk_sideband_cooling_spec():
-    """Template 'silicon_disk_sideband_cooling' (silicon_disk_wgm_g0 under quantum_noise with a red-detuned drive)."""
-    spec = silicon_disk_wgm_g0_spec()
-    spec.title = SILICON_DISK_COOLING_LABEL
-    em, solid = (spec.physics_by_name(name) for name in ('em', 'solid'))
-    em.features = [FeatureSpec('drive', 'cavity_drive', params=dict(_COOLING_DRIVE))]
-    solid.features = list(solid.features) + [FeatureSpec('bath', 'mechanical_bath', params=dict(_COOLING_BATH))]
-    spec.study = StudySpec(type=QUANTUM_NOISE_STUDY, settings={'n_mechanical_modes': 6, 'n_optical_resonances': 4,
-                                                               'frequency_start': 1e8, 'frequency_stop': 1e10,
-                                                               'n_frequencies': 201})
-    return spec

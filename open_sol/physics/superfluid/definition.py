@@ -1,5 +1,5 @@
 """The physics type 'superfluid_film' (a superfluid film on the plane of a 2D model or the line of a 1D model) and the
-registration of every superfluid film type, their templates and self-tests."""
+registration of every superfluid film type and their self-tests."""
 # Only modules called definition are found by the registry: a further film type (definition_axisymmetric,
 # definition_3d) is imported and registered in `register` below.
 from ...core.constants import TRIANGLE_MESH
@@ -18,8 +18,6 @@ from .definition_topics import (AUTOMATIC_RESULTS, set_up_topics, topic_features
                                 topic_settings, topic_slots, topic_studies)
 from .definition_wall_in_time import SOLID_MOTION
 from .renderer import STATE_FIELD_NAMES, film_field_infos
-from .selftests import TEMPLATES
-from .selftests_surface import SURFACE_TEMPLATES
 from .solver import ALPHA_ARRAY
 from .solver_flat import OUT_OF_PLANE, UP_DIRECTIONS
 
@@ -174,10 +172,8 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Every superfluid film type, their templates and goals, then the self-test loader."""
+    """Every superfluid film type, their goals, then the self-test loader."""
     for physics_type in (SUPERFLUID_FILM, AXISYMMETRIC_FILM, SURFACE_FILM):
         registry.register_physics(physics_type)
-    for key, label, description, factory, summary in TEMPLATES + SURFACE_TEMPLATES:
-        registry.register_template(key, label, description, factory, summary=summary)
     registry.register_goals(VORTEX_GOALS)
     registry.register_selftests(_selftest_cases)

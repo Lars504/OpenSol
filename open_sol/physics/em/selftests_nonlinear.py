@@ -2,8 +2,7 @@
 two-photon absorption (+ the absorbed = incident - transmitted balance), TPA free carriers (absorption + dispersion)
 and chi2 second-harmonic generation (unpoled and with one inverted domain) in an n0 = 2 background and four-level
 small-signal gain in vacuum, of a cw plane wave crossing an index-matched slab, against the cycle-averaged z-ODE / the
-Lorentz gain line / the space-time lattice Green's function; plus the 'nonlinear_silicon_slab' template. CPU only,
-every spec is built fresh on each call."""
+Lorentz gain line / the space-time lattice Green's function. CPU only, every spec is built fresh on each call."""
 import math
 
 import numpy as np
@@ -106,12 +105,6 @@ _CASE_TEXT['shg_poled'] = ('chi2_poled_second_harmonic', 'chi2 second harmonic o
                            f'poling sign({_POLING_WALL:g} - x): the last quarter of the slab is inverted (a domain wall '
                            'on a cell edge), so its sites enter the sum with -1 (about half the unpoled amplitude). '
                            + _SHG_TEXT)
-
-TEMPLATE_LABEL = 'Nonlinear silicon slab'
-TEMPLATE_DESCRIPTION = ('EM (E_z): a 1.55 um gaussian pulse of 1 GV/m peak crosses a 2 um silicon slab with Kerr (n2 '
-                        '6e-18 m^2/W), two-photon absorption (beta 8e-12 m/W) and TPA free carriers (lifetime 1 ns, '
-                        'FCA 1.45e-21 m^2, dn/dN -1.35e-27 m^3) in a y-periodic strip; transmitted flux spectrum, '
-                        'probe trace and the carrier_density map.')
 
 
 def _strip_spec(polarization, title, case, with_medium, early=False):
@@ -360,29 +353,6 @@ def nonlinear_case(case, polarization):
                     f'{compared} (pump amplitude from a reference run without the slab). {text}',
         specs=specs,
         check=check)
-
-
-def nonlinear_silicon_slab_spec():
-    """Template 'nonlinear_silicon_slab': E_z pulse through a 2 um silicon slab with Kerr, TPA and free carriers."""
-    size_x, size_y = 8e-6, 0.1e-6
-    return ModelSpec(
-        title=TEMPLATE_LABEL, domain=DomainSpec(size_x=size_x, size_y=size_y),
-        geometry=[vertical_line('source_line', 1.5e-6, 0.0, size_y),
-                  GeometrySpec('slab', 'rectangle', {'x0': 3e-6, 'y0': 0.0, 'x1': 5e-6, 'y1': size_y}),
-                  vertical_line('flux_line', 6.5e-6, 0.0, size_y),
-                  GeometrySpec('probe_point', 'point', {'x': 6.01e-6, 'y': 0.05e-6})],
-        materials=[MaterialSpec('silicon', library='silicon', properties={'eps_r': 12.1}, selection=['slab'])],
-        physics=[PhysicsSpec(_PHYSICS_NAME, 'em_fdtd_ez', settings=dict(PERIODIC_Y), features=[
-            FeatureSpec('source', 'line_source', ['source_line'],
-                        {'waveform': 'gaussian', 'wavelength': 1.55e-6, 'bandwidth': 0.1, 'amplitude': 1e9}),
-            FeatureSpec(_MEDIUM_FEATURE, 'nonlinear_medium', ['slab'],
-                        {'n2': 6e-18, 'tpa_beta': 8e-12, 'carrier_lifetime': 1e-9, 'fca_cross_section': 1.45e-21,
-                         'fcd_coefficient': 1.35e-27, 'pump_wavelength': 1.55e-6}),
-            FeatureSpec('transmitted', 'flux_monitor', ['flux_line'],
-                        {'wavelength_start': 1.45e-6, 'wavelength_stop': 1.65e-6, 'n_wavelengths': 41}),
-            FeatureSpec(_PROBE_FEATURE, 'field_probe', ['probe_point'], {'component': 'ez'})])],
-        mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 400e-15}))
 
 
 # (case, polarisation) pairs not registered on their own: selftests_backend em_fdtd_cpu_gpu runs them with their own

@@ -1073,16 +1073,8 @@ def _selftest_cases():
 
 def register(registry):
     """Register em_fdtd_3d, then em_fdtd_3d's frequency-domain twin em_fdfd_3d (definition_fdfd3d: the FDTD material
-    Params stay first per name), their templates (dipole radiation, photonic-crystal slab bands, PEC box eigenmodes,
-    nanobeam mirror cell bands) and the selftest loader."""
+    Params stay first per name) and the selftest loader."""
     from .definition_fdfd3d import EM_FDFD_3D
-    from .selftests import DIPOLE_TEMPLATE
-    from .selftests_bloch3d import SLAB_BANDS_TEMPLATE
-    from .selftests_fdfd3d import NANOBEAM_CELL_TEMPLATE, PEC_BOX_EIGENMODES_TEMPLATE
     registry.register_physics(EM_FDTD_3D)
     registry.register_physics(EM_FDFD_3D)
-    registry.register_template(*DIPOLE_TEMPLATE)
-    registry.register_template(*SLAB_BANDS_TEMPLATE)
-    registry.register_template(*PEC_BOX_EIGENMODES_TEMPLATE)
-    registry.register_template(*NANOBEAM_CELL_TEMPLATE)
     registry.register_selftests(_selftest_cases)

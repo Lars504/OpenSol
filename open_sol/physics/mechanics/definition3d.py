@@ -1,5 +1,5 @@
 """Model-layer definition of the 'solid_mechanics_3d' physics type (static 3D elasticity on a Domain3D or a tetrahedron
-mesh and its vibration modes: features, validation, memory / time estimates) plus its template and selftests;
+mesh and its vibration modes: features, validation, memory / time estimates) plus its selftests;
 definition.register calls register here (the heat_solid_thermal_strain coupling lives there). No cupy-importing sibling
 module at module level: the solvers are imported in create."""
 from dataclasses import replace
@@ -144,8 +144,6 @@ from .modal_superposition import MODAL_FIELD_INFOS
 from .safety import SAFETY_FIELD_INFOS
 from .stress_measures import STRESS_MEASURES_3D
 from .structural_dynamics import DYNAMIC_FIELD_INFOS_3D, DYNAMIC_FIELDS_3D
-from .selftests_3d import HEATED_CHIP_STRESS_DESCRIPTION, HEATED_CHIP_STRESS_LABEL, heated_chip_stress_3d_spec
-from .selftests_bloch3d import BAND_DIAGRAM_3D_DESCRIPTION, BAND_DIAGRAM_3D_LABEL, solid_bloch_band_diagram_3d_spec
 
 SOLID_3D_TYPE_NAME = 'solid_mechanics_3d'               # = selftests_3d.SOLID_3D_TYPE_NAME (not imported)
 THERMAL_STRAIN_COUPLING = 'heat_solid_thermal_strain'   # = selftests_3d.THERMAL_STRAIN_COUPLING
@@ -208,7 +206,6 @@ _INT64_BYTES = 8
 # = piezo.ELECTRODE_CONNECTIONS + (piezo.RESISTIVE_LOAD,) (piezo imports cupy)
 _ELECTRODE_CONNECTIONS = ('voltage', 'floating', 'resistive_load')
 _ELECTRODE_FEATURES = ('electrode', 'electrode_domain')
-_BAND_TEMPLATE = 'solid_bloch_band_diagram_3d'
 _SQUEEZE_FILM = 'squeeze_film_damping'
 # squeeze film estimates (uncalibrated): P2 footprint dofs ~ 4 x n_nodes^(2/3) (one face of a compact mesh: nodes +
 # edges), stored entries per P2 triangle row, host SuperLU seconds of the P2 pressure operator over the 5-point curve
@@ -339,7 +336,7 @@ def _periodic_params():
         visible_if=((f'periodic_{axis}', (True,)),),
         help=('Bloch wave vector of this axis (its periodic setting on): phase step exp(-j k L) per period L; k and k '
               '+ 2 pi / L are the same state; 0 = plain periodic, pi / L the zone edge. One eigenfrequency study per k '
-              f'gives a band diagram (template {_BAND_TEMPLATE}). ' + REUSED_SWEEP_HELP),
+              'gives a band diagram (example mechanics/phononic_nanobeam_cell_3d). ' + REUSED_SWEEP_HELP),
         tip=('Phase step of the vibration from one period to the next along this axis, in radians per metre.\n\n0 '
              'means no phase step. Swept, it gives the bands of a phononic crystal; the sweep option that '
              'reuses the build then keeps the static state.')) for axis in _AXES)
@@ -1255,7 +1252,6 @@ def _resistive_load(settings_values, physics_spec) -> bool:
     return bool(settings_values.get('piezoelectric')) and physics_spec is not None and any(
         feature.enabled and feature.type in _ELECTRODE_FEATURES
         and (feature.params or {}).get('connection') == 'resistive_load' for feature in physics_spec.features)
-
 
 
 def _tetrahedra_scalar_dofs(settings_values, mesh) -> int:
@@ -2770,8 +2766,8 @@ SOLID_MECHANICS_3D = PhysicsType(
                 'objects, eigenfrequency about target_frequency (free bodies at target > 0, search targets / band, '
                 'damped modes by mechanical_loss_factor), frequency_response, initial_stress_*, stress_stiffening, '
                 'geometric_nonlinearity, piezoelectric, periodic cells (periodic_*: Bloch bands with bloch_k*, band diagram '
-                f'template {_BAND_TEMPLATE}; stationary without supports), pml_<face>, squeeze_film_damping, '
-                'slide_film_damping, thermoelastic_damping, '
+                'example mechanics/phononic_nanobeam_cell_3d; stationary without supports), pml_<face>, '
+                'squeeze_film_damping, slide_film_damping, thermoelastic_damping, '
                 'mode_shapes, frequency_probe, complex support reactions, the electric and energy-density outputs (0 '
                 'on the tensor mesh); sizes and estimates there are uncalibrated. Studies: stationary (after the '
                 'physics it reads); time_dependent quasi-static by default (re-solves when a material, support, load '
@@ -2903,16 +2899,7 @@ def _selftest_cases():
 
 
 def register(registry):
-    """solid_mechanics_3d, the 'heated_chip_stress_3d' and 'solid_bloch_band_diagram_3d' templates and the 3D selftest
-    loader (called by definition.register after the 2D type, before heat_solid_thermal_strain names this type as a
-    target)."""
+    """solid_mechanics_3d and the 3D selftest loader (called by definition.register after the 2D type, before
+    heat_solid_thermal_strain names this type as a target)."""
     registry.register_physics(SOLID_MECHANICS_3D)
-    registry.register_template(
-        'heated_chip_stress_3d', HEATED_CHIP_STRESS_LABEL, HEATED_CHIP_STRESS_DESCRIPTION, heated_chip_stress_3d_spec,
-        summary='Thermal stress in 3D: a silicon block clamped on a heat sink with a heated chip on top; the hot top '
-                'expands and bends the block. Steady state.')
-    registry.register_template(
-        _BAND_TEMPLATE, BAND_DIAGRAM_3D_LABEL, BAND_DIAGRAM_3D_DESCRIPTION, solid_bloch_band_diagram_3d_spec,
-        summary='Band diagram of a phononic crystal: one cell of a corrugated silicon nanobeam, its vibration '
-                'frequencies for each wave number along the beam.')
     registry.register_selftests(_selftest_cases)

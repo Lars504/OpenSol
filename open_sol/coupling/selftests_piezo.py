@@ -1,7 +1,7 @@
 """Piezoelectric self-tests (crystal tensor data / rotations, electrostatics waveform superposition, one-way
 thickness-slab launch, two-way bound charge of a strained slab and the stiffened bar resonances through
-electrostatics_acoustics_piezo) and the 'yz_ln_saw_idt' / 'tfln_acousto_optic_modulator' templates; specs built fresh,
-no physics imports at module level (the CPU check imports the crystal tensors inside)."""
+electrostatics_acoustics_piezo); specs built fresh, no physics imports at module level (the CPU check imports the
+crystal tensors inside)."""
 import math
 
 import numpy as np
@@ -9,15 +9,12 @@ import numpy as np
 from ..core.constants import EPS0
 from ..model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ..model.selftest_helpers import cell_centre, vertical_line, with_exact_cg
-from ..model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec,
-                          ModelSpec, ParameterSpec, PhysicsSpec, SolverSpec, StudySpec)
+from ..model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                          PhysicsSpec, SolverSpec, StudySpec)
 
 PIEZO_TYPE_NAME = 'electrostatics_acoustics_piezo'   # = definitions_piezo (which imports this module)
-_ACOUSTO_OPTIC_TYPE_NAME = 'acoustics_em_acousto_optic'   # = selftests_acoustics.ACOUSTO_OPTIC_TYPE_NAME
-_POCKELS_TYPE_NAME = 'electrostatics_em_pockels'          # = selftests_pockels.POCKELS_TYPE_NAME
 _ACOUSTICS = 'acoustics'
 _ELECTROSTATICS = 'electrostatics'
-_EM = 'em'
 
 
 def _rectangle(name, x0, y0, x1, y1):
@@ -746,160 +743,3 @@ PIEZO_CASES = (
                      'one-step lag damps or grows the modes), the adjoint stress / charge pair and the stiffened dt.'),
         specs=_bar_specs, check=_check_bar_resonances),
 )
-
-
-# ---- template ----
-# yz_ln_saw_idt: YZ lithium niobate substrate (0 < y < 60 um) under vacuum, 1 um cells, a 5-pair IDT (period 20 um,
-# fingers 5 um wide, one cell thick, in the vacuum on the surface) as two driven terminals at +-1 V (gaussian at v_R /
-# period, bandwidth 0.2), vy probes on the surface 100 and 200 um from the IDT centre.
-YZ_LN_SAW_IDT_LABEL = 'Surface acoustic wave from comb electrodes on lithium niobate'
-_IDT_PERIOD = 20e-6
-_IDT_PAIRS = 5
-_IDT_CENTRE_X = 100e-6
-_SAW_VELOCITY = 3488.0                     # m/s: free-surface YZ-LN Rayleigh velocity (literature)
-_SAW_DOMAIN = (400e-6, 80e-6)
-_SUBSTRATE_TOP = 60e-6
-_SAW_CELL = 1e-6
-YZ_LN_SAW_IDT_DESCRIPTION = (
-    'Electrostatics + elastic_waves with electrostatics_acoustics_piezo (time_dependent): a 5-pair interdigital '
-    'transducer (period 20 um, two driven terminals at +1 / -1 V, gaussian at f = v_R / period = 174 MHz, bandwidth '
-    '0.2) on a YZ lithium niobate substrate (a crystal entry, euler_deg 0, 90, 90: propagation along crystal Z, '
-    'surface normal Y) launches surface acoustic waves; vy probes on the surface 100 and 200 um from the IDT. The '
-    'literature Rayleigh velocity is ~3488 m/s (free surface); the coupling is two-way (bound charge: '
-    'piezoelectric stiffening included, one electrostatics solve per acoustic step) and the in-plane c26 = c14 is '
-    'stepped, so the remaining deviation is mesh dispersion (~20 cells per SAW wavelength) and the crystal data.')
-YZ_LN_SAW_IDT_SUMMARY = ('Surface acoustic waves: an interdigital transducer on lithium niobate turns a voltage pulse '
-                         'into a surface wave, recorded by two probes on the surface.')
-
-
-def yz_ln_saw_idt_spec():
-    """Template 'yz_ln_saw_idt': YZ-LN substrate, a driven IDT (two terminals), surface vy probes."""
-    size_x, size_y = _SAW_DOMAIN
-    fingers = {'plus': [], 'minus': []}
-    geometry = [_rectangle('substrate', 0.0, 0.0, size_x, _SUBSTRATE_TOP)]
-    for index in range(2 * _IDT_PAIRS):
-        centre = _IDT_CENTRE_X + (index - _IDT_PAIRS + 0.5) * 0.5 * _IDT_PERIOD
-        name = f'finger_{index + 1}'
-        geometry.append(_rectangle(name, centre - 0.125 * _IDT_PERIOD, _SUBSTRATE_TOP, centre + 0.125 * _IDT_PERIOD,
-                                   _SUBSTRATE_TOP + _SAW_CELL))
-        fingers['plus' if index % 2 == 0 else 'minus'].append(name)
-    probes = {'surface_near': _IDT_CENTRE_X + 100e-6, 'surface_far': _IDT_CENTRE_X + 200e-6}
-    geometry += [_point(f'{name}_point', x + 0.5 * _SAW_CELL, _SUBSTRATE_TOP - 0.5 * _SAW_CELL)
-                 for name, x in probes.items()]
-    frequency = _SAW_VELOCITY / _IDT_PERIOD
-    drive = {'waveform': 'gaussian', 'frequency': frequency, 'bandwidth': 0.2}
-    return ModelSpec(
-        title=YZ_LN_SAW_IDT_LABEL,
-        description=YZ_LN_SAW_IDT_DESCRIPTION,
-        domain=DomainSpec(size_x=size_x, size_y=size_y),
-        geometry=geometry,
-        materials=[MaterialSpec('yz_lithium_niobate', dispersion=[
-            {'model': 'crystal', 'crystal': 'lithium_niobate', 'euler_deg': [0.0, 90.0, 90.0], 'plane': 'sagittal'}],
-            selection=['substrate'])],
-        physics=[PhysicsSpec(_ACOUSTICS, 'elastic_waves', settings={'bc_y_hi': 'rigid', 'pml_cells': 20}, features=[
-                     FeatureSpec(name, 'field_probe', [f'{name}_point'], {'component': 'vy'}) for name in probes]),
-                 PhysicsSpec(_ELECTROSTATICS, _ELECTROSTATICS, features=[
-                     FeatureSpec('idt_plus', 'terminal', fingers['plus'], {'voltage': 1.0, **drive}),
-                     FeatureSpec('idt_minus', 'terminal', fingers['minus'], {'voltage': -1.0, **drive})])],
-        couplings=[CouplingSpec('piezo', PIEZO_TYPE_NAME, _ELECTROSTATICS, _ACOUSTICS)],
-        mesh=MeshSpec(mode='uniform', dx=_SAW_CELL),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 1.5e-7, 'output_interval': 2.5e-8}))
-
-
-# tfln_acousto_optic_modulator (sagittal plane): uniform 50 nm mesh, 40 x 9 um window (800 x 180
-# cells; 830 x 210 em_fdfd_hz unknowns with the PML), silica substrate y < 7 um, Y-cut lithium niobate film 7..8 um
-# (crystal entry YZ: model x = crystal Z, so E_x sees n_e, E_y n_o), vacuum above. A 3-pair IDT (period 4.4 um = 88
-# cells, fingers 22 cells wide, one cell thick on the film) at x = 3.55..15.65 um drives a cw SAW (f = 3400 m/s /
-# period, an estimate between the silica and YZ-LN Rayleigh speeds) along +-x; the film guides TM light (H_z) from a
-# mode source at x = 1.525 um (left of the IDT; the left-going SAW crosses it before the x_lo absorber) to mode monitors
-# at x = 38.475 um. Period from TM0 -> TM1 phase matching of the asymmetric slab with an isotropic n = 2.2 (n_eff ~2.08
-# / ~1.73: 1.55 / 0.356 = 4.35 um). dt ~3.4e-12 s (the stiffened LN bound at its vacuum faces): ~6000 steps for 20
-# ns, each with one electrostatics CG solve (two-way piezo); the optics re-solves every 100 steps (~60 factorisations).
-# Acoustic absorbers: pml_cells 30 = the 15 EM padding cells + 15 window cells at x_lo, x_hi and y_lo.
-TFLN_AOM_LABEL = 'Thin-film lithium niobate acousto-optic modulator'
-_AOM_CELL = 50e-9
-_AOM_DOMAIN = (40e-6, 9e-6)
-_AOM_FILM_Y = (7e-6, 8e-6)
-_AOM_PERIOD = 4.4e-6
-_AOM_PAIRS = 3
-_AOM_IDT_CENTRE_X = 9.6e-6
-_AOM_SAW_VELOCITY = 3400.0                  # m/s, estimate (film on silica)
-_AOM_FREQUENCY = _AOM_SAW_VELOCITY / _AOM_PERIOD
-_AOM_LINE_X = {'source_line': 1.525e-6, 'monitor_line': 38.475e-6}   # m, cell centres
-_AOM_SAW_PROBE = (27.025e-6, 7.975e-6)      # m, the film's top cell row
-_AOM_WAVELENGTH = 1.55e-6
-_AOM_EM_EVERY = 100                         # acoustic steps per optical re-solve (~0.34 ns, ~4 per SAW period)
-_AOM_DURATION = 20e-9
-_AOM_VOLTAGE = 5.0                          # V, IDT drive amplitude (parameter V_drive)
-# n_o^2 (E_y, E_z), n_e^2 (E_x: crystal Z along model x); eps0 c0 n_o alpha, alpha 0.053 1/m at 1.55 um (at most, bulk
-# crystal, arXiv:1707.02028)
-_LN_OPTICAL = {'eps_r': 4.889, 'eps_xx': 4.571, 'sigma_e': 3.11e-4}
-TFLN_AOM_DESCRIPTION = (
-    'Elastic_waves + electrostatics + EM FDFD (H_z), time_dependent, in the sagittal plane: a 3-pair interdigital '
-    f'transducer (period {_AOM_PERIOD * 1e6:g} um, terminals at +V_drive / -V_drive, cw at f = '
-    f'{_AOM_SAW_VELOCITY:g} m/s / period = {_AOM_FREQUENCY * 1e-6:.0f} MHz) on a 1 um Y-cut lithium niobate film '
-    '(crystal entry, euler_deg 0, 90, 90: SAW along crystal Z, surface normal Y; eps_xx = n_e^2, eps_r = n_o^2) on '
-    'silica launches a surface acoustic wave (two-way piezoelectric coupling) along the film, which also guides 1.55 '
-    'um TM light along x: a mode_source (mode 1) left of the IDT, mode_monitors of modes 1 and 2 near the right end. '
-    'acoustics_em_acousto_optic (rotated photoelastic tensor: the diagonal rows and the eps_xy row of the shear and '
-    'normal strains) and electrostatics_em_pockels (clamped r of the IDT field and of the SAW piezoelectric field, '
-    f'r51 into eps_xy) feed the optics, which re-solves every {_AOM_EM_EVERY} acoustic steps on the frozen state '
-    '(stroboscopic snapshots). The period aims at TM0 -> TM1 phase matching, period = lambda / (n_eff,1 - n_eff,2), '
-    'from slab estimates (n_eff ~2.08 / ~1.73); to tune it, read n_eff of both monitors and the SAW speed from '
-    'the surface vy probe, then adjust the finger geometry and the frequency. Derived values: '
-    'through_fraction and converted_fraction (mode 2) of the last solve. Not modelled: metal of the fingers in the '
-    'optics (vacuum there), eps_xy in the port modes (they follow the strained diagonal eps of their line), acoustic '
-    'loss, optical loss beyond the bulk absorption (at most 0.053 1/m in the film, arXiv:1707.02028). '
-    'Cost: ~6000 acoustic steps, each with an electrostatics solve, and ~60 sparse direct solves.')
-TFLN_AOM_SUMMARY = ('Acousto-optic modulator: an interdigital transducer on a thin lithium niobate film launches a '
-                    'surface acoustic wave whose strain and electric field form a moving grating for the light guided '
-                    'in the film, converting part of it into the next guided mode. The optics is solved again every '
-                    'few acoustic steps.')
-
-
-def tfln_acousto_optic_modulator_spec():
-    """Template 'tfln_acousto_optic_modulator': Y-cut LN film on silica, a cw IDT (two-way piezo), em_fdfd_hz with the
-    acousto-optic and Pockels couplings, mode-1 / mode-2 monitors."""
-    size_x, size_y = _AOM_DOMAIN
-    film_bottom, film_top = _AOM_FILM_Y
-    fingers = {'plus': [], 'minus': []}
-    geometry = [_rectangle('substrate', 0.0, 0.0, size_x, film_bottom),
-                _rectangle('film', 0.0, film_bottom, size_x, film_top)]
-    for index in range(2 * _AOM_PAIRS):
-        centre = _AOM_IDT_CENTRE_X + (index - _AOM_PAIRS + 0.5) * 0.5 * _AOM_PERIOD
-        name = f'finger_{index + 1}'
-        geometry.append(_rectangle(name, centre - 0.125 * _AOM_PERIOD, film_top, centre + 0.125 * _AOM_PERIOD,
-                                   film_top + _AOM_CELL))
-        fingers['plus' if index % 2 == 0 else 'minus'].append(name)
-    geometry += [*(vertical_line(name, x, 0.0, size_y) for name, x in _AOM_LINE_X.items()), _point('saw_point', *_AOM_SAW_PROBE)]
-    drive = {'waveform': 'cw', 'frequency': _AOM_FREQUENCY}
-    return ModelSpec(
-        title=TFLN_AOM_LABEL,
-        description=TFLN_AOM_DESCRIPTION,
-        parameters=[ParameterSpec('V_drive', _AOM_VOLTAGE, 'IDT drive amplitude [V]')],
-        domain=DomainSpec(size_x=size_x, size_y=size_y),
-        geometry=geometry,
-        materials=[MaterialSpec('silica_substrate', library='silica', selection=['substrate']),
-                   MaterialSpec('y_cut_lithium_niobate', properties=dict(_LN_OPTICAL), dispersion=[
-                       {'model': 'crystal', 'crystal': 'lithium_niobate', 'euler_deg': [0.0, 90.0, 90.0],
-                        'plane': 'sagittal'}], selection=['film'])],
-        physics=[PhysicsSpec(_ACOUSTICS, 'elastic_waves', settings={'bc_y_hi': 'rigid', 'pml_cells': 30}, features=[
-                     FeatureSpec('saw_probe', 'field_probe', ['saw_point'], {'component': 'vy'})]),
-                 PhysicsSpec(_ELECTROSTATICS, _ELECTROSTATICS, features=[
-                     FeatureSpec('idt_plus', 'terminal', fingers['plus'], {'voltage': 'V_drive', **drive}),
-                     FeatureSpec('idt_minus', 'terminal', fingers['minus'], {'voltage': '-V_drive', **drive})]),
-                 PhysicsSpec(_EM, 'em_fdfd_hz', settings={'wavelength': _AOM_WAVELENGTH}, every=_AOM_EM_EVERY,
-                             features=[
-                     FeatureSpec('source', 'mode_source', ['source_line'],
-                                 {'mode_number': 1, 'direction': 'positive', 'power': 1.0, 'phase': 0.0}),
-                     FeatureSpec('through', 'mode_monitor', ['monitor_line'], {'mode_number': 1}),
-                     FeatureSpec('converted', 'mode_monitor', ['monitor_line'], {'mode_number': 2})])],
-        couplings=[CouplingSpec('piezo', PIEZO_TYPE_NAME, _ELECTROSTATICS, _ACOUSTICS),
-                   CouplingSpec('acousto_optic', _ACOUSTO_OPTIC_TYPE_NAME, _ACOUSTICS, _EM),
-                   CouplingSpec('pockels', _POCKELS_TYPE_NAME, _ELECTROSTATICS, _EM)],
-        mesh=MeshSpec(mode='uniform', dx=_AOM_CELL),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _AOM_DURATION, 'output_interval': 0.5e-9}),
-        derived_values=[DerivedValueSpec('through_fraction', 'fraction_positive', operation='last',
-                                         source=f'{_EM}.through'),
-                        DerivedValueSpec('converted_fraction', 'fraction_positive', operation='last',
-                                         source=f'{_EM}.converted')])

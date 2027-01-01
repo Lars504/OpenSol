@@ -14,7 +14,7 @@ from .selftests_anisotropy import _slab_spec as _rotated_slab_spec
 from .selftests_conducting_sheet import _sheet_spec
 from .selftests_eigenfrequency import _cavity_specs
 from .selftests_fdfd import (_PHYSICS_NAME, _drude_spec, _far_field_specs, _fresnel_specs, _graded_fresnel_specs,
-                             _slab_specs, _wall_specs, fd_joule_heating_spec)
+                             _joule_heating_spec, _slab_specs, _wall_specs)
 from .selftests_focused_beam import focused_beam_power_specs
 from .selftests_symmetry import _mirror_spec
 
@@ -56,7 +56,7 @@ def _groups():
                           _DRUDE_CELL),
         'wall': {name: walls[name] for name in wall_names},
         'cavity': {key: cavities[key] for key in _CAVITY_KEYS},
-        _JOULE_RUN: _uniform({_JOULE_RUN: fd_joule_heating_spec()}, _JOULE_CELL),
+        _JOULE_RUN: {_JOULE_RUN: _joule_heating_spec(_JOULE_CELL)},
         'graded': {'hz_glass': _graded_fresnel_specs()['hz_glass']},
         'eps_xy': {'x_rotated': _rotated_slab_spec('x', True)},
         'sheet': {f'{polarization}_device': _sheet_spec(polarization, 'device') for polarization in ('ez', 'hz')},
@@ -204,7 +204,7 @@ FDFD_BACKEND_SELFTEST_CASES = (
                      f'{_DRUDE_CELL * 1e9:g} nm cells (TFSF, Drude pole, q_abs integral), four '
                      'em_fdfd_pec_reflection_phase strips (ez pec, hz pmc / symmetric, ez pec_domain), the lossless hz '
                      'and lossy ez em_fdfd_eigenfrequency_pec_cavity runs (eigenfrequency study), the '
-                     f'fd_joule_heating template coarsened to {_JOULE_CELL * 1e9:g} nm (em_heat_joule + '
+                     f'gold nanowire heated by a beam on {_JOULE_CELL * 1e9:g} nm cells (em_heat_joule + '
                      'heat_em_thermo_optic stationary fixed point) and, since those analytic cases run on the cpu '
                      'only, one small model per feature they alone cover: the graded hz glass strip of '
                      'em_fdfd_fresnel_transmission_graded, the rotated eps_xy slab of em_fdfd_hz_rotated_slab, the two '

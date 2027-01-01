@@ -1,5 +1,5 @@
 """Model-layer definitions of the 'laminar_flow' physics type (settings, features, material vocabulary, validation),
-plus the template and selftests (fluid_heat_convection: coupling/definitions_fluid.py). Loaded lazily by the registry
+plus the selftests (fluid_heat_convection: coupling/definitions_fluid.py). Loaded lazily by the registry
 (physics/fluid/__init__.py must not import it)."""
 import math
 
@@ -28,10 +28,8 @@ from .lattice3d import N_DIRECTIONS_3D
 from .phase_field import PHASE_FIELD_LAUNCHES
 from .rans3d import C_EPS1, C_EPS2, C_MU, PRODUCTION_LIMIT, SIGMA_EPS, SIGMA_K
 from .renderer import FluidRenderer
-from .selftests import HEATED_MICROCHANNEL_DESCRIPTION, HEATED_MICROCHANNEL_LABEL, heated_microchannel_spec
 from .solver import (FLUID_PROPERTY_ARRAYS, FLUID_SCHEMA, MACH_LIMIT, MACH_WARNING, MIN_TAU_OFFSET, PROBE_QUANTITIES,
-                     RELAXATION_CONSEQUENCE, TAU_OFFSET_WARNING, FluidPhysics, march_steps_estimate,
-                     steady_march_steps)
+                     RELAXATION_CONSEQUENCE, TAU_OFFSET_WARNING, FluidPhysics, march_steps_estimate, steady_march_steps)
 from .solver3d import TURBULENCE_MODELS, VISCOSITY_MODELS
 from .solver_models import FluidModelPhysics
 from .solver_phase import TwoPhaseFluidPhysics
@@ -1236,15 +1234,10 @@ def _selftest_cases():
 
 
 def register(registry):
-    """laminar_flow, the 'heated_microchannel' template, then the selftest loader (fluid_heat_convection is registered
-    by coupling/definitions_fluid.py); fluid_flow_3d (definition3d.register), compressible_flow
-    (definition_compressible.register)."""
+    """laminar_flow, then the selftest loader (fluid_heat_convection is registered by coupling/definitions_fluid.py);
+    fluid_flow_3d (definition3d.register), compressible_flow (definition_compressible.register)."""
     from . import definition3d, definition_compressible   # they import this module (shared material Params)
     registry.register_physics(LAMINAR_FLOW)
     definition3d.register(registry)
     definition_compressible.register(registry)
-    registry.register_template('heated_microchannel', HEATED_MICROCHANNEL_LABEL, HEATED_MICROCHANNEL_DESCRIPTION,
-                               heated_microchannel_spec,
-                               summary='Water flowing through a channel in a silica chip carries away the heat of a '
-                                       'heater above it. Steady state.')
     registry.register_selftests(_selftest_cases)

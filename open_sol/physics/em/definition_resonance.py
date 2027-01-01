@@ -1,13 +1,12 @@
 """EM resonance_monitor (A6) over the shared row of model.definition_resonance: the ResonanceProbe declarations of the
 FDTD EM types (em_fdtd_ez / _hz here, em_fdtd_3d through em_resonance_probe), the EM source pulse ends, and register()
-for the 'disk_resonator' template and the resonance self-tests (numerics in core.resonance)."""
+for the resonance self-tests (numerics in core.resonance)."""
 from ...model.definition_helpers import validate_points_inside
 from ...model.definition_resonance import ResonanceProbe
 from ...model.definition_resonance import resonance_monitor_feature as shared_resonance_feature
 from ...model.schema import Param
 from .definition_common import (EZ_PROBE_COMPONENT_TIP, HZ_PROBE_COMPONENT_TIP, PROBE_COMPONENT_CHOICE_LABELS,
                                 _pulse_end, _source_values, apply_field_probe)
-from .selftests_resonance import DISK_RESONATOR_DESCRIPTION, DISK_RESONATOR_LABEL, disk_resonator_spec
 
 _COMPONENT_HELP = {
     'ez': 'ez [V/m] at the centre of the cell containing the point, or hx / hy [A/m] on its +y / +x face (sampled '
@@ -73,9 +72,5 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Register the 'disk_resonator' template and the resonance selftest loader (after the FDTD types)."""
-    registry.register_template(
-        'disk_resonator', DISK_RESONATOR_LABEL, DISK_RESONATOR_DESCRIPTION, disk_resonator_spec,
-        summary='A silicon disk in air rings after a short light pulse near 1550 nm. The resonance finder lists the '
-                'resonances of light circling along the rim (whispering-gallery modes) with their quality factors.')
+    """Register the resonance selftest loader (after the FDTD types)."""
     registry.register_selftests(_selftest_cases)

@@ -1,7 +1,7 @@
-"""Self-tests of the harmonic FDTD (frequency_domain study of em_fdtd_*): em_fdtd_ez against em_fdfd_ez on one model,
-an em_fdtd_hz slab against the Airy transmission off the pulse carrier; the 'cylinder_harmonic_fdtd' template. Also
-the batched box DFT (monitors._BoxDFTBatch, which the harmonic accumulators and DFT monitors use) against its
-per-sample kernels (dft_batch_differences, shared with em3d)."""
+"""Self-tests of the harmonic FDTD (frequency_domain study of em_fdtd_*): em_fdtd_ez against em_fdfd_ez on one model, an
+em_fdtd_hz slab against the Airy transmission off the pulse carrier. Also the batched box DFT (monitors._BoxDFTBatch,
+which the harmonic accumulators and DFT monitors use) against its per-sample kernels (dft_batch_differences, shared with
+em3d)."""
 import cmath
 import math
 
@@ -10,8 +10,8 @@ import numpy as np
 from ...core.constants import C0, MU0
 from ...model.schema import FREQUENCY_DOMAIN_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, normalized_result, vertical_line
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
-                           PhysicsSpec, StudySpec)
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                           StudySpec)
 
 # em_harmonic_fdtd_vs_fdfd: y-periodic strip 4 x 0.5 um, CPML along x, uniform 20 nm mesh (50 cells per vacuum
 # wavelength, 25 in the cylinder), window cell k spanning [20 k, 20 (k + 1)] nm. A vertical line source at the
@@ -57,23 +57,6 @@ _READ_FIELDS = {'re': 'hz_re', 'im': 'hz_im'}   # stored harmonic fields read on
 _SLAB_T_TOLERANCE = 0.01                # max |t - t_Airy| (complex, H_z behind the slab / incident)
 _INCIDENT_TOLERANCE = 0.01              # max |eta0 |H_z incident| / amplitude - 1|
 
-# 'cylinder_harmonic_fdtd' template: dielectric cylinder (eps_r 4, r = 0.3 um) at the centre of a 3 x 3 um CPML box,
-# 20 nm mesh (21 cells per wavelength in the cylinder at 0.85 um), TFSF plane-wave pulse (1 um, bandwidth 0.5) on the
-# box x, y = 1.0..2.0 um; 8 study wavelengths 0.85..1.2 um inside the pulse band (accumulators 8 x 8 B x 22,500 cells).
-CYLINDER_HARMONIC_LABEL = 'Dielectric cylinder, time-domain spectrum'
-CYLINDER_HARMONIC_DESCRIPTION = (
-    'EM FDTD (E_z) in a frequency_domain study (harmonic FDTD): one plane-wave pulse (TFSF box, 1 um, bandwidth 0.5) '
-    'scatters off a dielectric cylinder (eps_r 4, radius r_cyl = 0.3 um) and gives the complex E_z phasor of every '
-    'study wavelength 0.85-1.2 um (8 values, one snapshot each) from a single time-domain run; switch the physics to '
-    'em_fdfd_ez for the same maps by one frequency-domain solve per wavelength.')
-CYLINDER_HARMONIC_SUMMARY = ('A light pulse scatters off a dielectric cylinder of refractive index 2; one time-domain '
-                             'run gives the steady-state field pattern at eight wavelengths between 850 and 1200 nm.')
-_TEMPLATE_DOMAIN = 3e-6                 # m, square
-_TEMPLATE_CELL = 20e-9                  # m
-_TEMPLATE_TFSF = (1.0e-6, 2.0e-6)       # m, box edges in x and y
-_TEMPLATE_RADIUS = 0.3e-6               # m
-
-
 def _harmonic_spec(run):
     """The cylinder-row strip in em_fdtd_ez ('fdtd', gaussian pulse) or em_fdfd_ez ('fdfd', phase 0), frequency_domain
     study at _WAVELENGTH."""
@@ -97,28 +80,6 @@ def _harmonic_spec(run):
 def _harmonic_specs():
     """'fdtd' and 'fdfd': the same strip, mesh and study."""
     return {run: _harmonic_spec(run) for run in _RUNS}
-
-
-def cylinder_harmonic_fdtd_spec():
-    """Template 'cylinder_harmonic_fdtd': TFSF pulse on a dielectric cylinder in em_fdtd_ez, frequency_domain study at
-    8 wavelengths (harmonic FDTD)."""
-    centre = 0.5 * _TEMPLATE_DOMAIN
-    lo, hi = _TEMPLATE_TFSF
-    return ModelSpec(
-        title=CYLINDER_HARMONIC_LABEL,
-        parameters=[ParameterSpec('r_cyl', _TEMPLATE_RADIUS, 'cylinder radius [m]')],
-        domain=DomainSpec(size_x=_TEMPLATE_DOMAIN, size_y=_TEMPLATE_DOMAIN),
-        geometry=[GeometrySpec('cylinder', 'circle', {'cx': centre, 'cy': centre, 'r': 'r_cyl'}),
-                  GeometrySpec('tfsf_box', 'rectangle', {'x0': lo, 'y0': lo, 'x1': hi, 'y1': hi})],
-        materials=[MaterialSpec('dielectric', properties={'eps_r': _CYLINDER_EPS_R, 'sigma_e': 0.0},
-                                selection=['cylinder'])],
-        physics=[PhysicsSpec(_PHYSICS_NAME, 'em_fdtd_ez', features=[
-            FeatureSpec('plane_wave', 'plane_wave_tfsf', ['tfsf_box'],
-                        {'waveform': 'gaussian', 'wavelength': _WAVELENGTH, 'bandwidth': _BANDWIDTH,
-                         'amplitude': _AMPLITUDE})])],
-        mesh=MeshSpec(mode='uniform', dx=_TEMPLATE_CELL),
-        study=StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={'wavelength_start': 0.85e-6, 'wavelength_stop': 1.2e-6,
-                                                               'n_wavelengths': 8}))
 
 
 def _complex_ez(results, run):

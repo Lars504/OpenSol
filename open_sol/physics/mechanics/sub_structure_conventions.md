@@ -30,8 +30,7 @@ discretisations are in the module headers and are not repeated here.
   solver. A fix for one mesh kind goes there or into its hook.
 - A tensor solver writes outputs only through `_show_outputs`, or calls `_extend_into_pml` after its own extra writes: a
   bare `_write_outputs` leaves the PML ring stale.
-- Couplings of a solid with EM types and the optomechanics templates register in `coupling/definitions_mechanics.py`,
-  not here: a physics register sees only the packages before it. The 2D self-test loader reads the EM types when it
+- Couplings of a solid with EM types register in `coupling/definitions_mechanics.py`, not here: a physics register sees only the packages before it. The 2D self-test loader reads the EM types when it
   runs.
 - A solid that `StudySpec.solved_physics` leaves out is a stationary background. Validation and estimators rebind their
   context by `definition_common.background_context`, create reads `solid_study`. A new study check goes through them,
@@ -1107,5 +1106,3 @@ discretisations are in the module headers and are not repeated here.
 - Shared case helpers live in selftests.py, _3d, _fem3d, _eigenfrequency, _formulations and _nonlinear: reuse them.
 - A frequency_response run keeps only the last frequency live. Check earlier ones through frequency_probe series and the
   reaction tables of supports.
-- Template modules (`TEMPLATE_SOURCES`) import no non-template sibling at module level: the registry loads them, and the
-  contract self-test does not follow their imports.

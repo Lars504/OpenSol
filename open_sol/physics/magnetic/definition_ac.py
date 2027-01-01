@@ -1,7 +1,6 @@
 """Model-layer definition of the 'magnetic_fields_ac' physics type (time-harmonic eddy currents at one frequency on
 tensor or triangle meshes: settings, coils with solid conductors, material vocabulary, validation, estimates, scalars)
-plus its template
-and selftests; shares the face / held-region features, mu_dc Params and validate_magnetic_common with
+plus its selftests; shares the face / held-region features, mu_dc Params and validate_magnetic_common with
 definition_magnetostatics. Imports no cupy at module level."""
 import math
 from dataclasses import replace
@@ -59,8 +58,6 @@ from .infinite_elements import INFINITE_ELEMENTS_2D_TRIANGLES, INFINITE_ELEMENTS
 from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, periodic_mesh_axes
 from .saturation import ANDERSON_DEPTH
 from .renderer import MAGNETIC_AC_FIELD_INFOS
-from .selftests_ac import (BUSBAR_DESCRIPTION, BUSBAR_LABEL, NEEDLE_AC_DESCRIPTION, NEEDLE_AC_LABEL,
-                           busbar_proximity_spec, flux_concentrator_needle_ac_spec)
 
 MAGNETIC_AC_TYPE_NAME = 'magnetic_fields_ac'   # = selftests_ac.MAGNETIC_AC_TYPE_NAME (selftests never import this)
 _SHARED_FEATURE_NAMES = ('magnetic_insulation', 'symmetry', 'external_field', 'fixed_potential',
@@ -1312,15 +1309,6 @@ def _selftest_cases():
 
 
 def register(registry):
-    """The magnetic_fields_ac type, the 'busbar_proximity' and 'flux_concentrator_needle_ac' templates, then the
-    selftest loader."""
+    """The magnetic_fields_ac type, then the selftest loader."""
     registry.register_physics(MAGNETIC_FIELDS_AC)
-    registry.register_template(
-        'busbar_proximity', BUSBAR_LABEL, BUSBAR_DESCRIPTION, busbar_proximity_spec,
-        summary='Two copper bars carrying opposite alternating currents: the current crowds onto the facing sides, '
-                'raising the resistance with frequency. Planar, frequency sweep.')
-    registry.register_template(
-        'flux_concentrator_needle_ac', NEEDLE_AC_LABEL, NEEDLE_AC_DESCRIPTION, flux_concentrator_needle_ac_spec,
-        summary='The flux-concentrator needle in an alternating field: eddy currents in the needle reduce the gain '
-                'below its tip as the frequency rises. Axisymmetric, frequency sweep.')
     registry.register_selftests(_selftest_cases)

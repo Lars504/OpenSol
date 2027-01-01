@@ -1,17 +1,16 @@
 """C5 phase-change self-tests: the crystallisation kinetics and mixing on the CPU (isothermal JMAK, melting, linear
 quench against the rate integral, Lorentz-Lorenz mixing), and an isothermal em_fdtd_hz anneal driven by transient heat
-through heat_em_phase_change (fast test kinetics) against the closed-form JMAK crystallinity and the mixed permittivity;
-plus the 'phase_change_gst_switch' template. Specs are built fresh (the em_fdfd_ez anneal is the example
-multiphysics/analytic_phase_change_jmak_anneal)."""
+through heat_em_phase_change (fast test kinetics) against the closed-form JMAK crystallinity and the mixed permittivity.
+Specs are built fresh (the em_fdfd_ez anneal is the example multiphysics/analytic_phase_change_jmak_anneal)."""
 import math
 
 import numpy as np
 
 from ...core.constants import C0, ELEMENTARY_CHARGE, EPS0, K_B
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.selftest_helpers import PERIODIC_Y, vertical_line
-from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           PhysicsSpec, StudySpec)
+from ...model.selftest_helpers import PERIODIC_Y
+from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                           StudySpec)
 
 PHASE_CHANGE_COUPLING = 'heat_em_phase_change'   # = coupling/definitions_phase_change (not imported)
 _EM, _HEAT, _MEDIUM = 'em', 'heat', 'pcm'
@@ -190,42 +189,6 @@ def _anneal_case(case, name, label, text):
                     'cell against the Lorentz-Lorenz mix of (n - j k)^2 at X (sigma_e = -Im eps omega eps0 at 1.55 um).',
         specs=lambda: {'run': _anneal_spec(case)},
         check=lambda results_by_name: _check_anneal(results_by_name, case))
-
-
-# ---- template ----
-GST_SWITCH_LABEL = 'GST phase-change switch'
-GST_SWITCH_DESCRIPTION = ('EM (E_z, frequency domain at 1.55 um) + transient heat, time dependent: a cw line source '
-                          '(3 MV/m) heats a 100 nm GST-225 film on 0.5 um of silica over a 293 K heat sink; '
-                          'em_heat_joule feeds the absorbed power to heat, heat_em_phase_change crystallises the film '
-                          'from its temperature history (more absorbing as it crystallises), and the FDFD re-solves '
-                          'after every heat step; crystallinity and T maps, film temperature and crystallinity traces.')
-GST_SWITCH_SUMMARY = ('A light beam heats a thin phase-change film until it crystallises; the crystalline film absorbs '
-                      'more, heats faster and may melt. Light solved in the frequency domain, heat in time.')
-
-
-def phase_change_gst_switch_spec():
-    """Template 'phase_change_gst_switch' (em_fdfd_ez + transient heat, both couplings)."""
-    size_x, size_y = 3.0e-6, 0.1e-6
-    film = (2.0e-6, 2.1e-6)
-    return ModelSpec(
-        title=GST_SWITCH_LABEL, description=GST_SWITCH_DESCRIPTION, domain=DomainSpec(size_x=size_x, size_y=size_y),
-        geometry=[vertical_line('source_line', 1.0e-6, 0.0, size_y),
-                  GeometrySpec('film', 'rectangle', {'x0': film[0], 'y0': 0.0, 'x1': film[1], 'y1': size_y}),
-                  GeometrySpec('substrate', 'rectangle', {'x0': film[1], 'y0': 0.0, 'x1': size_x, 'y1': size_y}),
-                  GeometrySpec('film_point', 'point', {'x': 0.5 * (film[0] + film[1]), 'y': 0.5 * size_y})],
-        materials=[MaterialSpec('gst', library='gst_225_amorphous', selection=['film']),
-                   MaterialSpec('silica', library='silica', properties={'sigma_e': 0.0}, selection=['substrate'])],
-        physics=[PhysicsSpec(_EM, 'em_fdfd_ez', settings={**PERIODIC_Y, 'wavelength': 1.55e-6},
-                             features=[FeatureSpec('source', 'line_source', ['source_line'], {'amplitude': 3e6}),
-                                       FeatureSpec(_MEDIUM, 'phase_change_medium', ['film'], {})]),
-                 PhysicsSpec(_HEAT, 'heat', settings={'time_mode': 'transient', 'time_step': 5e-9, 'T0': 293.15},
-                             features=[FeatureSpec('sink', 'temperature', ['x_hi'], {'temperature': 293.15}),
-                                       FeatureSpec('film_temperature', 'temperature_probe', ['film_point'])])],
-        couplings=[CouplingSpec('joule', 'em_heat_joule', _EM, _HEAT),
-                   CouplingSpec('phase', PHASE_CHANGE_COUPLING, _HEAT, _EM)],
-        mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 1e-6},
-                        stored_fields=[f'{_EM}.crystallinity', f'{_HEAT}.T']))
 
 
 PHASE_CHANGE_SELFTEST_CASES = (

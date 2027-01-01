@@ -19,8 +19,7 @@ from .definition_vibration3d import register as _register_vibration_3d
 def register(registry):
     """magnetostatics, magnetic_fields_ac, magnetostatics_3d, magnetic_fields_ac_3d, magnetic_fields_transient, then
     magnetic_fields_transient_3d, magnetic_fields_h_transient, magnetic_fields_h_transient_3d, magnetic_fields_h_ac,
-    magnetic_fields_h_ac_3d, magnetostrictive_vibration, magnetostrictive_vibration_3d (type, template, selftests
-    each)."""
+    magnetic_fields_h_ac_3d, magnetostrictive_vibration, magnetostrictive_vibration_3d (type and selftests each)."""
     _register_magnetostatics(registry)
     _register_ac(registry)
     _register_3d(registry)
