@@ -212,6 +212,17 @@ sigma_dc(|E|) of the three currents types, eps_dc(|E|) of electrostatics and ele
   source dirty, not the operator.
 - Terminal matrices leave the Seebeck, motional and pyroelectric loads out; the columns are the operator's.
 
+## Free charge rho = div D (space_charge.py, definition_space_charge.py)
+- Which charge: everything that is not a polarisation written into D. A new polarisation joins `displacement_fields`
+  (transient) or the mean D of `_space_charge_state` (static), or its bound charge is read as free charge.
+- Charge is the weak residual of D, never a derivative of an element-wise D: only so electrodes, interfaces and
+  volumes sum to zero to rounding. The element mean of D is enough on straight elements.
+- A host supplies the `_space_charge_*` hooks; `SpaceChargeMap` knows no solver. What changes the mesh, the parts or the
+  joined corners calls `_drop_space_charge`.
+- A new surface that carries charge (film, shell, plate) joins `_space_charge_parts`, before the facets it lies on.
+- Insulated walls next to a strong gradient show a charge of second order in the element size. It is a share of the
+  volume charge beside them, not physics.
+
 ## Impressed currents, photovoltaic current, photoconductivity (photovoltaic.py, definition_photovoltaic.py)
 - `ImpressedCurrents` serves the static and the transient currents and knows no solver. A new drive is a `CurrentDrive`;
   a new light source writes through `LIGHT_SLOT`, which overwrites (one source per physics).

@@ -12,6 +12,7 @@ import unicodedata
 
 import numpy as np
 
+from ..core.conduction_laws import CONDUCTION_LAWS
 from ..core.constants import C0, ELEMENTARY_CHARGE, EPS0, HBAR, K_B, MU0, N_A, PLANCK
 
 
@@ -79,18 +80,21 @@ COMPLEX_FUNCTION_NAMES = (frozenset(_COMPLEX_ARRAY_FUNCTIONS) | frozenset(_COMPL
                           | frozenset(_SPHERICAL_FUNCTIONS))
 # real-only functions: refuse complex arguments in the complex table (numpy would order complex values
 # lexicographically in min / max, give z/|z| for sign and scipy a complex erf, cupy may not: never silently)
-_REAL_ONLY_FUNCTIONS = ('atan2', 'floor', 'ceil', 'sign', 'min', 'max', 'hypot', *_SPECIAL_FUNCTIONS)
+_REAL_ONLY_FUNCTIONS = ('atan2', 'floor', 'ceil', 'sign', 'min', 'max', 'hypot', *_SPECIAL_FUNCTIONS,
+                        *CONDUCTION_LAWS)
 _COMPLEX_SPELLINGS = {'j0': 'besselj(0, z)', 'j1': 'besselj(1, z)', 'y0': 'bessely(0, z)', 'y1': 'bessely(1, z)',
                       'i0': 'besseli(0, z)', 'i1': 'besseli(1, z)', 'k0': 'besselk(0, z)', 'k1': 'besselk(1, z)'}
 # elementwise only: 3D derived values reduce one z plane at a time (field_access_tensor._evaluate_planes) and 3D
 # builds evaluate per z-slab, so a non-local function (a gradient, a neighbour read) would silently break both
-FUNCTION_NAMES = frozenset(_ARRAY_FUNCTIONS) | frozenset(_SPECIAL_FUNCTIONS) | COMPLEX_FUNCTION_NAMES
+FUNCTION_NAMES = (frozenset(_ARRAY_FUNCTIONS) | frozenset(_SPECIAL_FUNCTIONS) | COMPLEX_FUNCTION_NAMES
+                  | frozenset(CONDUCTION_LAWS))   # core.conduction_laws: named laws of sigma_dc
 _VARIADIC_FUNCTIONS = frozenset({'min', 'max'})
 # (min args, max args or None) in _ARRAY_FUNCTIONS, _SPECIAL_FUNCTIONS, then the complex functions' order
 # (independent of the hash seed)
 FUNCTION_ARITY = {name: (1, 1) for name in (*_ARRAY_FUNCTIONS, *_SPECIAL_FUNCTIONS, *_COMPLEX_ARRAY_FUNCTIONS)}
 FUNCTION_ARITY.update(atan2=(2, 2), pow=(2, 2), hypot=(2, 2), where=(3, 3), min=(2, None), max=(2, None))
 FUNCTION_ARITY.update(dict.fromkeys(_COMPLEX_SPECIAL_FUNCTIONS, (2, 2)), **dict.fromkeys(_SPHERICAL_FUNCTIONS, (2, 3)))
+FUNCTION_ARITY.update(hopping_factor=(6, 6), exponential_factor=(6, 6), field_grading_factor=(4, 4))
 FUNCTION_DESCRIPTIONS = {   # function -> one-line signature and meaning (describe('expressions'))
     'sin': 'sin(x): sine of an angle x in rad (complex x too)',
     'cos': 'cos(x): cosine of an angle x in rad (complex x too)',
@@ -147,6 +151,16 @@ FUNCTION_DESCRIPTIONS = {   # function -> one-line signature and meaning (descri
     'k1': 'k1(x): modified Bessel function of the second kind K_1, for x > 0 (inf at 0, nan below)',
     'erf': 'erf(x): error function (2/sqrt(pi)) * integral of exp(-u**2) from 0 to x, in (-1, 1)',
     'erfc': 'erfc(x): complementary error function 1 - erf(x), accurate where erf(x) is close to 1',
+    'hopping_factor': 'hopping_factor(E, T, W, B, E_ref, T_ref): conductivity of an insulator by hopping between '
+                      'traps, over its value at field E_ref [V/m] and temperature T_ref [K]: exp(-W/k (1/T - '
+                      '1/T_ref)) * (sinh(B E)/(B E)) / (sinh(B E_ref)/(B E_ref)), activation energy W [eV], field '
+                      'coefficient B [m/V]; e.g. sigma_dc = sigma_ref * hopping_factor(currents_E_abs, heat_T, W, B, E_ref, T_ref)',
+    'exponential_factor': 'exponential_factor(E, T, beta, alpha, E_ref, T_ref): exp(beta (E - E_ref) + alpha (T - '
+                          'T_ref)), the conductivity of an insulator over its value at E_ref [V/m], T_ref [K] by '
+                          'exponential field (beta [m/V]) and temperature (alpha [1/K]) coefficients',
+    'field_grading_factor': 'field_grading_factor(E, E_switch, n, E_upper): (1 + (E/E_switch)**n) / (1 + (E/E_upper)'
+                            '**n), the conductivity of a field grading material over its low-field value: constant '
+                            'below the switching field, a power law above it, constant again far above E_upper',
 }
 
 THREE_D_COORDINATE_NAMES = frozenset({'z'})      # 3D models only (validate rejects them in a 2D model)
@@ -596,6 +610,8 @@ def _function_table(xp, complex_values=False):
         table[name] = _variadic(function) if name in _VARIADIC_FUNCTIONS else function
     table['pow'] = _power   # also every ** (_PowerCalls); the operator dispatches to numpy / cupy itself
     xp_special_module = 'scipy.special' if xp is np else 'cupyx.scipy.special'
+    for name, law in CONDUCTION_LAWS.items():
+        table[name] = _dispatching(functools.partial(law, np), functools.partial(law, xp), xp.ndarray)
     for name in _SPECIAL_FUNCTIONS:
         table[name] = _dispatching(_lazy_function('scipy.special', name), _lazy_function(xp_special_module, name),
                                    xp.ndarray)

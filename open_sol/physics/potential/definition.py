@@ -43,8 +43,8 @@ from ...model.field_laws import FIELD_MAGNITUDE, field_laws
 from ...model.definition_periodic import apply_periodic_conditions, closed_axes, periodic_mesh_axes
 from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLTZMANN_EXPONENT, MAX_SPECIES_FIELDS,
                           charge_symmetric, debye_length, ionic_strength, screening_coefficient, stern_capacitance)
-from .renderer import (DESIGN_DENSITY_INFO, MHD_FIELD_INFOS_3D, THREE_D_FIELD_INFOS, CurrentsRenderer,
-                       ElectrostaticsRenderer)
+from .renderer import (DESIGN_DENSITY_INFO, MHD_FIELD_INFOS_3D, SPACE_CHARGE_FIELD_INFOS, THREE_D_FIELD_INFOS,
+                       CurrentsRenderer, ElectrostaticsRenderer)
 from .selftests import THERMO_OPTIC_HEATER_DESCRIPTION, THERMO_OPTIC_HEATER_LABEL, thermo_optic_heater_spec
 from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES,
                      KINDS, NEWTON_MAX_STEP, CURRENTS_POCKELS_SCHEMA,
@@ -79,6 +79,8 @@ from .definition_electrode_reactions import (ELECTRODE_REACTION_FEATURE, REACTIO
                                              electrode_reaction_feature, enabled_reactions, reaction_anchors,
                                              reaction_method_words, reaction_repeat, reaction_scalar_names,
                                              reaction_time_gap)
+from .definition_space_charge import (CURRENTS_SPACE_CHARGE_SCHEMA, hand_material_parts,
+                                      space_charge_features)
 from .definition_hall import HALL_SLOT_DOC, enabled_hall, hall_coupled, hall_features, hall_slot_memory
 from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
                                 with_shell_build_time)
@@ -221,7 +223,9 @@ _SIGMA_DC_HELP = (
     '(electric_currents_transient has them), and in a field that turns within the period (|E| = sqrt(sum |E_k|^2) of '
     'the components) the field comes out too low, by 29 % at most. One '
     'value per element, at its root mean square |E|. Rectangular cells iterate it in the study loop, '
-    'which converges for weak laws only.')
+    'which converges for weak laws only. Insulators: the named laws hopping_factor, exponential_factor and '
+    'field_grading_factor give sigma_dc over one measured value, e.g. 1e-14 * hopping_factor(currents_E_abs, heat_T, '
+    'W, B, E_ref, T_ref) with the measured value 1e-14 S/m at E_ref and T_ref (function list of the expressions).')
 _EPS_DC_HELP = (
     'Sets eps_dc_xx, _yy and _zz (component entries override it; zz read only in 3D models); unset = 1 (vacuum): '
     'every cell takes part, one voltage / terminal anchors everything. NOT the optical eps_r = n^2: lithium niobate '
@@ -329,6 +333,23 @@ POCKELS_MATERIAL_PROPERTIES = (
                              'entry; empty means none.')
       for name in (*POCKELS_TENSOR_ARRAYS, *POCKELS_Z_ARRAYS)),
 )
+_PERMITTIVITY_PROPERTIES = (
+    _permittivity_property('eps_dc', 'Static relative permittivity', _EPS_DC_HELP, tip=_EPS_DC_TIP),
+    _permittivity_property('eps_dc_xx', 'Static relative permittivity along x',
+                           'Overrides eps_dc for this axis.',
+                           tip=_EPS_DC_COMPONENT_TIP.format(axis='x')),
+    _permittivity_property('eps_dc_yy', 'Static relative permittivity along y',
+                           'Overrides eps_dc for this axis.',
+                           tip=_EPS_DC_COMPONENT_TIP.format(axis='y')),
+    _permittivity_property('eps_dc_zz', 'Static relative permittivity along z',
+                           'Overrides eps_dc for this axis (3D electrostatics, solid_mechanics_3d with '
+                           'piezoelectric on; 2D ignores it).',
+                           tip="Static relative permittivity along z, used only in 3D models. Replaces 'Static "
+                               "relative permittivity' for this direction."),
+    _material_property('eps_dc_xy', 'Static relative permittivity, cross term', '1',
+                       help_text=_XY_HELP.format(**_XY_HELP_TEXTS['electrostatics']),
+                       tip='Cross term of a rotated crystal. Usually empty.' + _CROSS_TERM_TIP_END),
+)
 _MATERIAL_PROPERTIES = {   # isotropic entries before their components (components override)
     'currents': (
         _material_property('sigma_dc', 'Static conductivity', 'S/m', 0.0, _SIGMA_DC_HELP, tip=_SIGMA_DC_TIP),
@@ -355,23 +376,10 @@ _MATERIAL_PROPERTIES = {   # isotropic entries before their components (componen
                            tip=_GAUGE_FACTOR_TIP),
         *POCKELS_MATERIAL_PROPERTIES,
         *PHOTOVOLTAIC_MATERIAL_PROPERTIES,
+        *_PERMITTIVITY_PROPERTIES,   # read by the space_charge features only
     ),
     'electrostatics': (
-        _permittivity_property('eps_dc', 'Static relative permittivity', _EPS_DC_HELP, tip=_EPS_DC_TIP),
-        _permittivity_property('eps_dc_xx', 'Static relative permittivity along x',
-                               'Overrides eps_dc for this axis.',
-                               tip=_EPS_DC_COMPONENT_TIP.format(axis='x')),
-        _permittivity_property('eps_dc_yy', 'Static relative permittivity along y',
-                               'Overrides eps_dc for this axis.',
-                               tip=_EPS_DC_COMPONENT_TIP.format(axis='y')),
-        _permittivity_property('eps_dc_zz', 'Static relative permittivity along z',
-                               'Overrides eps_dc for this axis (3D electrostatics, solid_mechanics_3d with '
-                               'piezoelectric on; 2D ignores it).',
-                               tip="Static relative permittivity along z, used only in 3D models. Replaces 'Static "
-                                   "relative permittivity' for this direction."),
-        _material_property('eps_dc_xy', 'Static relative permittivity, cross term', '1',
-                           help_text=_XY_HELP.format(**_XY_HELP_TEXTS['electrostatics']),
-                           tip='Cross term of a rotated crystal. Usually empty.' + _CROSS_TERM_TIP_END),
+        *_PERMITTIVITY_PROPERTIES,
         *POCKELS_MATERIAL_PROPERTIES,
         *pyroelectric_params(),
     ),
@@ -1281,6 +1289,7 @@ def _make_create(kind):
                 physics.set_reaction_iteration(values['reaction_tolerance'], values['reaction_max_iterations'])
             apply_periodic_conditions(ctx, physics_spec, physics)   # ties before the face / electrode features
             apply_contact_layers(ctx, physics_spec, physics, kind)   # dofs split before anything reads them
+            hand_material_parts(ctx, physics_spec, physics, needs_feature=kind == 'currents')
             return physics
         if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # FEM 3D (fem.diffusion3d): element order, diagonal tensors
             from ..mechanics.contact_conduction import announce_contact_links
@@ -1292,6 +1301,7 @@ def _make_create(kind):
             apply_periodic_conditions(ctx, physics_spec, physics)   # ties before the face / electrode features
             apply_contact_layers(ctx, physics_spec, physics, kind)   # dofs split before anything reads them
             announce_contact_links(ctx.spec, physics_spec.name, physics)
+            hand_material_parts(ctx, physics_spec, physics, needs_feature=kind == 'currents')
             return physics
         if ctx.spec.is_3d:
             if kind != 'electrostatics':
@@ -2130,6 +2140,7 @@ def _potential_physics_type(kind):
     else:   # Butler-Volmer, Tafel, linear kinetics (definition_electrode_reactions; element meshes)
         features += (electrode_reaction_feature(), *hall_features(),
                      *photovoltaic_features())   # impressed_current, light_intensity (element meshes)
+    features += space_charge_features(kind)   # free charge: table, curve along a boundary (element meshes)
     scalar_outputs = with_force_scalars(with_breakdown_scalars(_make_scalar_outputs(kind)))
     if kind == 'electrostatics':
         scalar_outputs = _with_stored_energy(scalar_outputs)
@@ -2166,12 +2177,13 @@ def _potential_physics_type(kind):
         optional_material_schema={**OPTIONAL_POCKELS_SCHEMA, **OPTIONAL_PYROELECTRIC_SCHEMA}
         if kind == 'electrostatics' else {
             **OPTIONAL_SEEBECK_SCHEMA, **OPTIONAL_PIEZORESISTIVE_SCHEMA, **OPTIONAL_LIGHT_SCHEMA,
-            **CURRENTS_POCKELS_SCHEMA},
+            **CURRENTS_POCKELS_SCHEMA, **CURRENTS_SPACE_CHARGE_SCHEMA},
         state_fields=state_infos,
         # E_z, z flux, zz: 3D only, both mesh kinds (J_z also 2D with a motional drive, tensor or triangles, as the
         # Lorentz force fields: MHD couplings; lorentz_force_z on tetrahedra only)
         output_fields=field_infos + tuple(THREE_D_FIELD_INFOS[kind].values()) + (
-            tuple(MHD_FIELD_INFOS_3D.values()) if kind == 'currents' else ()),
+            tuple(MHD_FIELD_INFOS_3D.values()) if kind == 'currents' else ())
+        + tuple(SPACE_CHARGE_FIELD_INFOS.values()),   # element meshes (currents: with a space_charge feature)
         source_slots={spec.slot: _SLOT_DOCS[kind],
                       **({**_SEEBECK_SLOT_DOC, **_PIEZORESISTIVE_SLOT_DOC, **HALL_SLOT_DOC,
                           **_MOTIONAL_SLOT_DOC, **LIGHT_SLOT_DOC}
