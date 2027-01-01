@@ -20,7 +20,7 @@ from ...model.definition_force import force_scalars_help, force_time_items, with
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS, axisymmetric_issues,
                                          build_refusal_issues, enabled_feature_entities, evaluates_to, face_conflicts,
                                          geometry_param, is_axisymmetric, linear_solver_cudss, material_follows_state,
-                                         mirror_feature_issues, numpy_calls, plain_number, possible_material_names,
+                                         mirror_feature_issues, numpy_calls, possible_material_names,
                                          reports_model_checks, selected_material_data, superlu_sized,
                                          validate_points_inside)
 from ...model.definition_periodic import closed_axes
@@ -38,11 +38,13 @@ from .body_force import magnetic_force_feature
 from .circuit import kept_factor_krylov_item, kept_factor_newton_work, newton_reuse_tolerance
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_curie import IGNORED_CURIE
+from .definition_h_winding import TRANSPORT_FEATURES, driven_transport, winding_feature, winding_turns
 from .definition_magnetostatics import (BH_CURVE_PARAM, MAGNETOSTATICS_MATERIAL_PROPERTIES, USE_LIBRARY_CURVE,
                                         curve_material_issues, external_field_mirror_issues, mirror_plane_issues,
                                         validate_whole_window)
 from .definition_magnets import (IGNORED_MAGNET_LAW_LINEAR_REMANENCE, JA_INITIAL_PARAMS, library_curve_note,
-                                 magnet_refusal_issues, superconductor_feature)
+                                 magnet_refusal_issues)
+from .definition_superconductor import superconductor_feature
 from .definition_transient import MAGNETIC_TRANSIENT_MATERIAL_PROPERTIES, sets_ja
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
 from .hysteresis import JA_PARAMETERS
@@ -482,16 +484,22 @@ def _validate_conductor(vctx, physics_spec, feature_spec, values):
     return issues
 
 
-_CONDUCTOR_COLUMNS = ('current', 'voltage', 'loss', 'cycle_loss')
-_CONDUCTOR_UNITS = ('A', 'V', 'W', 'J')
+_CONDUCTOR_COLUMNS = ('current', 'voltage', 'loss', 'cycle_loss', 'time', 'energy')
+_CONDUCTOR_UNITS = ('A', 'V', 'W', 'J', 's', 'J')
+STEP_RECORD_TEXT = ("a table ['feature', " + ', '.join(f"'{name}'" for name in _CONDUCTOR_COLUMNS) + '] with a row per '
+                    'accepted step (energy: dissipated since the start; cycle_loss: over the whole common drive period '
+                    'before the time of the row, 0 before one)')
 
 
-def _conductor_result(session, solver, conductor, feature_spec, options):
-    """One table row [feature, current, voltage, loss, cycle_loss] at the latest step (for the thickness)."""
+def h_conductor_result(session, solver, conductor, feature_spec, options):
+    """One table row per accepted step [feature, current, voltage, loss, cycle_loss, time, energy] (in 2D for the
+    thickness; with the mirror images and periodic copies) and the values of the latest as keys."""
     scalars = solver.scalars()
-    row = tuple(scalars.get(f'{conductor.name}_{key}', 0.0) for key in _CONDUCTOR_COLUMNS)
+    latest = {key: scalars.get(f'{conductor.name}_{key}', 0.0) for key in _CONDUCTOR_COLUMNS if key != 'time'}
+    rows = (conductor.history.rows(conductor.name, conductor.joined, solver.region_scale(conductor),
+                                   solver.drive_period()) if scalars else [])
     return {'kind': 'table', 'columns': ['feature', *_CONDUCTOR_COLUMNS], 'units': ['', *_CONDUCTOR_UNITS],
-            'rows': [[conductor.name, *row]], 'time': solver.time, **dict(zip(_CONDUCTOR_COLUMNS, row))}
+            'rows': rows, **latest, 'time': solver.time}
 
 
 def h_apply_probe(ctx, solver, feature_spec, values, selection):
@@ -524,11 +532,8 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
 
 
 def _driven(vctx, physics_spec) -> list:
-    """Names of the enabled conductors whose current may be nonzero (a nonzero amplitude, or drive 'circuit')."""
-    return [feature.name for feature in physics_spec.features
-            if feature.enabled and feature.type == 'conductor'
-            and (feature.params.get('drive', 'current') == 'circuit'
-                 or plain_number(feature.params.get('current', 0.0), vctx.parameters) != 0.0)]
+    """'<type> '<name>'' of the features with a transport current (definition_h_winding.driven_transport)."""
+    return [f"{feature.type} '{feature.name}'" for feature in driven_transport(physics_spec, vctx.parameters)]
 
 
 def h_transport_issues(vctx, physics_spec, path) -> list:
@@ -545,14 +550,14 @@ def h_transport_issues(vctx, physics_spec, path) -> list:
         faces = [face for face in _OUTER_FACES if face in entities and face not in mirrors]
         if faces:
             path_of = feature_path(physics_spec, feature)
-            text = (f"conductor '{driven[0]}' carries a transport current: every outer face that is no mirror "
+            text = (f"{driven[0]} carries a transport current: every outer face that is no mirror "
                     f"plane must hold the applied field, but this {feature.type} sets {', '.join(faces)} (remove "
                     'it; keep the outer faces well away from the conductors)')
             issues.extend(build_refusal_issues(vctx.spec, path_of, text) if feature.type == 'magnetic_insulation'
                           else [Issue('error', path_of, text)])
     for pair in (('x_lo', 'x_hi'), ('y_lo', 'y_hi')):
         if all(face in mirrors for face in pair):
-            issues.append(Issue('error', path, f"conductor '{driven[0]}' carries a transport current between the "
+            issues.append(Issue('error', path, f"{driven[0]} carries a transport current between the "
                                                f'mirror planes {pair[0]} and {pair[1]}: its images would form an '
                                                'infinite row; keep at most one mirror plane per axis'))
     return issues
@@ -718,12 +723,12 @@ def _memory_estimate(settings_values, mesh, context):
                                                               periodic=closed_axes(context.physics_spec, 2)), dofs,
                                                               entries,
                                           value_bytes=FLOAT64_BYTES)
-    conductors = len(enabled_features(context, 'conductor'))
+    conductors = len(enabled_features(context, 'conductor')) + winding_turns(context)
     built_items = (('host matrices (CSR copies, float64)', H_CSR_COPIES * FLOAT64_CSR_ENTRY_BYTES * entries),
                    ('element geometry, Whitney blocks and law arrays (host float64)',
                     H_ELEMENT_VALUES * FLOAT64_BYTES * elements + 3 * INT64_BYTES * elements),
                    ('edge vectors and history (host float64)', H_DOF_VECTORS * FLOAT64_BYTES * dofs),
-                   ('conductor constraints and responses K^-1 C (host float64)',
+                   ('conductor and turn constraints and responses K^-1 C (host float64)',
                     2 * conductors * FLOAT64_BYTES * dofs),
                    ('element results and materials (host float64)', _ELEMENT_RESULTS * FLOAT64_BYTES * elements))
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, tuple(param.name for param in _MATERIAL_PROPERTIES),
@@ -747,10 +752,11 @@ def _memory_estimate(settings_values, mesh, context):
 
 
 def h_circuit_ports(context) -> int:
-    """Enabled conductors with drive 'circuit' (the external circuit's ports; 0 without an external_circuit)."""
+    """Enabled conductors and windings with drive 'circuit' (the external circuit's ports; 0 without an "
+    "external_circuit)."""
     if not enabled_features(context, EXTERNAL_CIRCUIT_FEATURE):
         return 0
-    return circuit_port_count(context.physics_spec, ('conductor',))
+    return circuit_port_count(context.physics_spec, TRANSPORT_FEATURES)
 
 
 # Host work per Newton iteration, counted from the code (bytes read + written by the numpy passes, numpy calls)
@@ -797,13 +803,14 @@ def _time_estimate(settings_values, mesh, context):
     """Per time step (dt_limit = time_step): with superconductors or saturable or hysteretic materials
     NEWTON_ITERATIONS_GUESS Newton iterations (the saturable elements' point evaluations, tangent blocks and line-search
     terms on h_saturable_fraction of the elements; the Jiles-Atherton evaluations with JA_INCREMENTS_GUESS increments on
-    _hysteretic_fraction of them, their forces and blocks not counted), each a
-    tangent assembly, two residuals and 1 + conductors solves (on a recyclable host factor about one factorisation per
-    step and CG re-solves on the kept factor: circuit.kept_factor_newton_work; on cuDSS a factorisation each), a line
-    search of LINE_SEARCH_EVALUATIONS_GUESS law evaluations; a linear model one solve per step on a factor kept while
-    c0 / dt holds (factorised once, twice with bdf2); the accepted step's energies and fields. With an external
-    circuit per tangent also the coupled solve (base + one response per circuit-driven conductor) and, nonlinear, the
-    lift onto the circuit currents, the unmasked tangent beside each assembly, and the sub-steps of its breakpoints and
+    _hysteretic_fraction of them, their forces and blocks not counted), each a tangent assembly, two residuals and 1
+    + conductors solves (each turn of a winding is one; on a recyclable host factor about one factorisation per step
+    and CG re-solves on the kept factor: circuit.kept_factor_newton_work; on cuDSS a factorisation each), a line
+    search of LINE_SEARCH_EVALUATIONS_GUESS law evaluations; a linear model one solve per step on a factor kept
+    while c0 / dt holds (factorised once, twice with bdf2); the accepted step's energies and fields. With an
+    external circuit per tangent also the coupled solve (base + one response per circuit-driven conductor) and,
+    nonlinear, the lift onto the circuit currents, the unmasked tangent beside each assembly, and the sub-steps of
+    its breakpoints and
     adaptive steps (circuit_feature.circuit_substep_item). Adaptive steps, rejections, Newton retakes and the circuit's
     own network solves are not counted (not_estimated). Unknowns without the periodic destination edges (h_unknowns).
     An infinite-element layer: its mapped blocks once (bounded by all elements) and the lift terms per iteration. Per
@@ -815,7 +822,7 @@ def _time_estimate(settings_values, mesh, context):
     bdf2 = settings_values.get('time_scheme') == 'bdf2'
     nonlinear = _nonlinear(context)
     saturable = h_saturable_fraction(context, mesh) * elements
-    conductors = float(len(enabled_features(context, 'conductor')))
+    conductors = float(len(enabled_features(context, 'conductor')) + winding_turns(context))
     iterations = float(NEWTON_ITERATIONS_GUESS) if nonlinear else 1.0
     kind = 'guess' if nonlinear else 'exact'
     counter = ('solvers', context.name, 'counters', 'newton_iterations')
@@ -910,9 +917,9 @@ def _scalar_outputs(settings_values, physics_spec):
     names = ['input_energy', 'magnetic_energy', 'loss_energy', 'hysteresis_energy', 'loss_power',
              'numerical_dissipation', 'energy_balance_error']
     for feature in physics_spec.features:
-        if feature.enabled and feature.type in (SUPERCONDUCTOR_FEATURE, 'conductor'):
+        if feature.enabled and feature.type in (SUPERCONDUCTOR_FEATURE, *TRANSPORT_FEATURES):
             names.extend(f'{feature.name}_{key}' for key in _REGION_KEYS)
-            if feature.type == 'conductor':
+            if feature.type in TRANSPORT_FEATURES:
                 names.extend((f'{feature.name}_current', f'{feature.name}_voltage'))
     return tuple(names)
 
@@ -999,18 +1006,19 @@ _CONDUCTOR_DESCRIPTION = (
     'the held line field of its current, the window edge being the return path; the device voltage of the circuit; '
     'depth the thickness, axisymmetric one turn 2 pi; its power V I includes the stored-energy change; at DC and for '
     'an isolated conductor -lambda x depth), _loss [W], _energy [J], _cycle_loss [J] (AC loss of the last whole drive '
-    'period), _magnetization_x / _y [A/m], and a table row per step.')
+    'period), _magnetization_x / _y [A/m], and ' + STEP_RECORD_TEXT + '.')
 _SC_DESCRIPTION = (
     'E-J power-law superconductor over the selected domains: E = E_c (|J| / J_c)^n sign(J) per element (H formulation: '
-    'J = curl H constant per element, the scalar tangent n E / J; no regularisation needed). Kim model J_c(B) = J_c0 / '
-    '(1 + |B| / B_0) with B the element-mean B of the step start (one step lag) when kim_field > 0. Its materials need '
-    'sigma_dc = 0 (a stabiliser is its own domain; join both in one conductor feature to share the transport '
-    'current); not over another superconductor. A transport current comes from a conductor feature over it, otherwise '
-    'it carries magnetisation (screening) currents only. Scalars <feature>_loss [W] (latest step), _energy [J], '
-    '_cycle_loss [J] (the last whole common drive period, 0 before one; x 2 per mirror plane it reaches, x the copies '
-    'of a periodic condition whose cut it reaches), '
-    '_magnetization_x / _y [A/m] (axisymmetric: 0 and the axial M_z); field J_ratio = |J| / J_c. Large n: small steps '
-    'where the front moves (a failed Newton step is retaken shorter).')
+    'J = curl H constant per element, the scalar tangent n E / J; no regularisation needed). Its materials need '
+    'sigma_dc = 0 (a stabiliser drawn beside it is its own domain; join both in one conductor feature to share the '
+    'transport current; one spread over the cross-section is normal_resistivity); not over another superconductor. A '
+    'transport current comes from a conductor feature over it, otherwise it carries magnetisation (screening) currents '
+    'only. Planar, several pieces without conductor features (superconducting or metal) act as joined at their ends: '
+    'only the sum of their net currents is 0; for isolated pieces put a conductor of current 0 over each. Scalars '
+    '<feature>_loss [W] (latest step), _energy [J], _cycle_loss [J] (the last whole common drive period, '
+    '0 before one; x 2 per mirror plane it reaches, x the copies of a periodic condition whose cut it reaches), '
+    '_magnetization_x / _y [A/m] (axisymmetric: 0 and the axial M_z); field J_ratio = |J| / J_c (1e6 at most: '
+    'where J_c is 0). Large n: small steps where the front moves (a failed Newton step is retaken shorter).')
 _PROBE_DESCRIPTION = 'An element value (B, H, J_z, E_z, q_loss or J_ratio) at the point after every step.'
 _SCALARS_HELP = (
     'Energy bookkeeping (cumulative, J, for the thickness; axisymmetric whole rings; with model mirror planes x 2 per '
@@ -1031,23 +1039,24 @@ _SCALARS_HELP = (
     'numerical_dissipation (the '
     'Newton residual); all x the copies '
     '(cells or sectors) of a periodic_condition. Per enabled '
-    'superconductor and conductor <feature>_loss [W], _energy [J], _cycle_loss [J] (the loss over the last whole '
-    'common period of the drive waveforms, 0 before one; x 2 per mirror plane the region reaches; x the periodic '
+    'superconductor, conductor and winding <feature>_loss [W], _energy [J], _cycle_loss [J] (the loss over the last '
+    'whole common period of the drive waveforms, 0 before one; x 2 per mirror plane the region reaches; x the periodic '
     'copies when it reaches a periodic cut, else one copy), _magnetization_x / _y [A/m] '
     'of its currents, without the remanence of a magnet '
     '(planar: area mean of (y - y_c) J and -(x - x_c) J about its centroid; axisymmetric: 0 and the axial moment pi '
     'int r^2 J_phi dA over the ring volume 2 pi int r dA; of the region joined with its images across the mirror '
     'planes it reaches, of its drawn part across periodic cuts); per conductor <feature>_current [A] (of the joined '
-    'conductor) and _voltage [V].')
+    'conductor) and _voltage [V], per winding the current of a turn and the voltage of all turns in series.')
 _PHYSICS_DESCRIPTION = (
     'Time-domain magnetic fields in 2D, planar or axisymmetric (r, z), by the H formulation: the in-plane magnetic '
     'field on lowest-order edge elements of triangles, the out-of-plane current (planar J_z, axisymmetric J_phi: the '
     'fields J_z / E_z report the azimuthal parts) = curl H constant per element, mu dH/dt + curl(rho(J) J) = 0; '
     'axisymmetric every integral is weighted by r (ring volumes) and the axis x_lo is natural. E-J power-law '
-    'superconductors (with the Kim field dependence), normal conductors (sigma_dc, the out-of-plane conductivity), and '
-    'air_resistivity in every other element; transport currents per conductor feature (axisymmetric ring currents) '
-    'through a Lagrange multiplier on the circulation of H (giving its voltage), the current prescribed or set by an '
-    'external circuit (SPICE-like netlist solved with the field); a uniform applied field held on the '
+    'superconductors (J_c of the field, its angle and the temperature), normal conductors (sigma_dc, the out-of-plane '
+    'conductivity), and air_resistivity in every other element; transport currents per conductor feature (axisymmetric '
+    'ring currents) through a Lagrange multiplier on the circulation of H (giving its voltage), the current prescribed '
+    'or set by an external circuit (SPICE-like netlist solved with the field); whole windings of tapes or wires '
+    'homogenised in one rectangle with a result per turn (winding); a uniform applied field held on the '
     'outer faces or, beside infinite elements (a mapped air layer to infinity), applied at infinity. Model mirror '
     'planes: symmetry features (current even, H_t = 0 held), the planes of other physics '
     '(their parity: perfect magnetic conductor even, magnetic insulation odd, natural); totals count the images. '
@@ -1105,8 +1114,9 @@ _FEATURES = (
                         *waveform_params((('drive', ('current',)),))),
                 summary='Imposes a net transport current through the selected domains and reports their voltage and '
                         'AC loss.',
-                description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=_conductor_result,
+                description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=h_conductor_result,
                 validate=_validate_conductor, grids=H_GRIDS),
+    winding_feature(H_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity',
                               choices=('B_abs', 'B_x', 'B_y', 'H_x', 'H_y', 'J_z', 'E_z', 'q_loss', 'J_ratio'),
@@ -1118,7 +1128,7 @@ _FEATURES = (
                 summary='Records a magnetic quantity at a point after every time step.',
                 description=_PROBE_DESCRIPTION, apply=h_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=H_GRIDS),
-    external_circuit_feature(('conductor',), H_GRIDS, analyses=('transient',)),
+    external_circuit_feature(TRANSPORT_FEATURES, H_GRIDS, analyses=('transient',)),
     circuit_probe_feature(H_GRIDS),
     INFINITE_ELEMENTS_H_2D,
     magnetic_force_feature(2, H_GRIDS, transient=True, h_formulation=True),   # per step (body_force)

@@ -48,11 +48,12 @@ from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_motion2d import (lu_factor_scale, lu_not_estimated, motion_term_features,
                                  moving_conductor_feature_2d, moving_memory_items, moving_scalar_names,
                                  moving_time_items)
-from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTOR_SCALARS_HELP, ja_initial_issues,
-                                 library_curve_note, magnet_material_issues, superconductor_feature,
-                                 superconductor_scalar_names)
+from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
+                                 magnet_material_issues)
 from .definition_periodic import (is_periodic_study, periodic_circuit_size, periodic_cudss_items, periodic_issues,
                                   periodic_memory_items)
+from .definition_superconductor import (SUPERCONDUCTOR_SCALARS_HELP, superconductor_feature,
+                                        superconductor_scalar_names)
 from .definition_transient_homogenization import (HOMOGENIZATION_SCALARS_HELP, LITZ_COIL_DESCRIPTION,
                                                   LITZ_COIL_PARAMS, homogenization_issues,
                                                   homogenization_memory_items, homogenization_scalar_names,
@@ -1003,6 +1004,9 @@ def _memory_estimate(settings_values, mesh, context):
     if _enabled(context, 'superconductor'):   # the degree-4 rule (6 points) and the live J(E) terms per element
         built_items += (('superconductor rule and power-law terms (host float64, all elements counted)',
                          _SUPERCONDUCTOR_VALUES * FLOAT64_BYTES * elements),)
+        if not is_axisymmetric(settings_values):   # the net-current rows of its pieces
+            built_items += (('superconductor net-current border: the bordered matrix (host)',
+                             FLOAT64_CSR_ENTRY_BYTES * (entries + 2 * dofs)),)
     if _enabled(context, 'core_loss'):
         # window sums (3), 2 x 16 projection extremes, 8 parameters, 3 densities per element (all elements counted)
         built_items += (('core-loss windows (host float64, all elements counted)', 46 * FLOAT64_BYTES * elements),)
@@ -1498,7 +1502,8 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'insulation as the mirror of another physics), else on a lone even plane (symmetry), else the lower-left window '
     'corner. Planar eddy currents of plain sigma_dc material depend on c (the conductors are joined at infinity: a '
     'slab centred on c carries no net current, one off c does); a solid_conductor holds its own net current and '
-    'removes the dependence. Mirror planes keep their own condition and the field must fit each (else validation '
+    'removes the dependence, and a superconductor holds a net current of 0 by itself; a conductor off c without either '
+    'is a warning. Mirror planes keep their own condition and the field must fit each (else validation '
     'error; the build raises naming the plane and component): normal to an even plane (symmetry), along an odd plane, '
     'and two odd planes on one axis with a field along them are refused. With an infinite_elements layer the field is '
     'applied at infinity instead (the total A held only on the insulation faces of the region inside the layer; '

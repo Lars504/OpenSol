@@ -43,13 +43,15 @@ from .circuit import RecycledFactor
 from .hysteresis import JA_PARAMETERS
 from .materials import SATURATION_ARRAY
 from .saturation import bh_curve
-from .waveforms import Waveform
+from .superconductor import current_ratio, step_laws
+from .waveforms import Waveform, common_period
 
 CONVERGED = 'converged'   # NewtonExits: the step's Newton loop ends
 RETRY = 'retry'           # NewtonExits: a coupled step takes another iteration (only the circuit test may end it)
 MAGNET_STARTS = ('magnetized', 'ramped')   # what permanent magnets do at the start of a run (module header)
 DEFAULT_MAGNET_RAMP_TIME = 1e-2   # s, 'ramped' (= definition_h)
 HYSTERESIS_ENERGY = 'hysteresis_energy'    # scalar beside h_formulation.ENERGY_NAMES
+OVERCURRENT_FIELD = 10.0  # E / E_c above which a stopped run names the superconductor's current as the cause
 SPAN_TOLERANCE = 1e-6     # x the longest held-edge extent [m]: a held edge shorter along an axis is normal to it
 
 
@@ -191,9 +193,13 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
         if self._start_pending:
             self._magnet_start()
 
+    def transport_regions(self) -> list:
+        """The conductors of features of their own (the 2D type: and its windings)."""
+        return self.conductors
+
     def _refuse_unbound_conductors(self) -> None:
         """ValueError for conductors with drive 'circuit' that no external circuit names (magnetic_fields_h_ac too)."""
-        unbound = [conductor.name for conductor in self.conductors
+        unbound = [conductor.name for conductor in self.transport_regions()
                    if conductor.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(conductor))]
         if unbound:
             raise ValueError(f"{self._label()}: conductor(s) {', '.join(unbound)} have drive 'circuit' but no "
@@ -277,7 +283,40 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
                                                 self.adaptive_time_step, self._label())
             self._history = [(self._controller.t, self.values.copy(), self._lift_factor, self._flux,
                               self._remanent)]
-        self._run_sub_steps(self._controller, t_end)
+        try:
+            self._run_sub_steps(self._controller, t_end)
+        except RuntimeError as error:
+            cause = self._overcurrent(self._controller.t)
+            if cause:
+                raise RuntimeError(f'{error}. {cause}') from error
+            raise
+
+    def _overcurrent(self, time) -> str:
+        """The likely cause of a stopped run: the superconducting element without a normal_resistivity furthest above
+        J_c at the accepted currents (E > OVERCURRENT_FIELD E_c there: the power law carries no more), else ''."""
+        if not any(region.normal_resistivity is None for region in self.superconductors):
+            return ''
+        critical = self._critical(time)
+        fields = [self._element_values[name] for name in ('J_x', 'J_y', 'J_z') if name in self._element_values]
+        ratio = current_ratio(np.sqrt(sum(values[self.elements[self._sc_positions]] ** 2 for values in fields)),
+                              critical)
+        if self._sc_normal is not None:
+            ratio = np.where(np.isfinite(self._sc_normal), 0.0, ratio)
+        worst = int(np.argmax(ratio))
+        if ratio[worst] <= 1.0 or ratio[worst] ** self._sc_index[worst] <= OVERCURRENT_FIELD:
+            return ''
+        position = self._sc_positions[worst]
+        region = self.superconductors[self._sc_owner[worst]]
+        place = ', '.join(f'{value:.4g}' for value in self._centroids[position])
+        states = ''
+        if region.names is not None and region.names.references:
+            column = int(np.searchsorted(region.names.elements, self.elements[position]))
+            states = ', ' + ', '.join(f'{name} = {values[column]:.5g}' for name, values in
+                                      zip(region.names.references, region.names.inputs))
+        return (f"Cause: superconductor '{region.name}' carries more than its critical current: |J| = "
+                f'{ratio[worst]:.4g} J_c at ({place}) m, t = {time:.6g} s (J_c = {critical[worst]:.4g} A/m^2{states}), '
+                'and has no normal_resistivity, so the power law must take all of it and its field grows without '
+                'bound. Set normal_resistivity (the normal state or the stabiliser): it carries what exceeds J_c')
 
     def _sub_step_error(self, attempt, previous, order) -> float:
         norm = self._step_error(attempt, order)
@@ -324,11 +363,46 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
         """Current of each conductor's drawn part [A] at `time` (drive 'circuit': its latest circuit current)."""
         return np.array([conductor.prescribed(time) for conductor in self.conductors])
 
-    def _critical(self) -> np.ndarray:
-        """J_c per superconducting element at the latest accepted element-mean B (Kim: one step lag). A step's
-        J_ratio divides by the J_c it was solved with (its `critical`), never by this after _set_fields moved B on."""
-        parts = [region.critical(self._mean_flux[region.positions]) for region in self.superconductors]
-        return np.concatenate(parts) if parts else np.zeros(0)
+    def field_law_inputs_changed(self) -> None:
+        """State fields of other physics a superconductor's law reads were re-set: each step reads them anew."""
+
+    def _critical(self, time) -> np.ndarray:
+        """J_c per superconducting element for the step to `time`, at the latest accepted element-mean B (one step lag);
+        sets the step's n and rho_n (_sc_index, _sc_normal) beside it. A step's J_ratio divides by the J_c it was
+        solved with (its `critical`), never by this after _set_fields moved B on."""
+        if not self.superconductors:
+            return np.zeros(0)
+        critical, self._sc_index, self._sc_normal = step_laws(self.superconductors, self._sc_owner,
+                                                              self._mean_flux[self._sc_positions], time)
+        return critical
+
+    @staticmethod
+    def _stiffened(before, after) -> bool:
+        """True when the superconductors' resistivity at the state moved onto new currents is far above the one the
+        tangent was built with: its Newton step would overshoot by orders of magnitude."""
+        return bool(before is not None and before.size) and float(after.max()) > 10.0 * float(before.max())
+
+    def _factor_solve(self, matrix, rhs, revision, reference=0.0, block=False):
+        """RecycledFactor.solve (block: solve_block of the columns of rhs); a tangent that is singular in
+        double precision (|J| >> J_c: the power law outweighs the mass by more than 1e16) has the step retaken
+        shorter."""
+        try:
+            if block:
+                return self._factor.solve_block(matrix, rhs, revision)
+            return self._factor.solve(matrix, rhs, revision, reference=reference)
+        except (RuntimeError, ZeroDivisionError) as error:
+            if not self._nonlinear or not (isinstance(error, ZeroDivisionError) or 'singular' in str(error).lower()):
+                raise
+            raise FieldNotConverged(f'{self._label()}: singular tangent ({error}): a shorter step') from error
+
+    def _solve_multipliers(self, schur, rhs) -> np.ndarray:
+        """Schur solve of the current constraints; a singular matrix (the power law overflowed: |J| >> J_c) has the
+        step retaken shorter."""
+        try:
+            return np.linalg.solve(schur, rhs)
+        except np.linalg.LinAlgError as error:
+            raise FieldNotConverged(f'{self._label()}: singular current constraints (|J| >> J_c): a shorter '
+                                    'step') from error
 
     def _magnetic(self, values):
         """(point H, the law there (h_saturation.CurvePoints; beside hysteretic elements h_hysteresis.JoinedPoints: a
@@ -771,6 +845,10 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
             length = float(np.abs(condition.symmetry.shift).max())
             load = length * strength * self._cut_integral(face, axis)
             self._cut_load = load if self._cut_load is None else self._cut_load + load
+
+    def drive_period(self):
+        """Common period [s] of the drives (waveforms.common_period), None without one."""
+        return common_period(self._drive_waveforms())
 
     def _drive_waveforms(self) -> list:
         waveforms = [conductor.waveform for conductor in self.conductors if conductor.amplitude != 0.0]

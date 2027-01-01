@@ -169,17 +169,18 @@ from ...fem.mesher import window_inset
 from ...fem.quadrature import TRIANGLE_DEGREES, triangle_rule
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.sparse_direct import SparseDirectSolver
-from .circuit import RecycledFactor, newton_reuse_tolerance
+from .circuit import RecycledFactor, kept_factor_pays, newton_reuse_tolerance
 from .h_common import (CONVERGED, DEFAULT_MAGNET_RAMP_TIME, HYSTERESIS_ENERGY, MAGNET_STARTS, RETRY, HTransientBase,
                        NewtonExits, check_conducting, row_labels)
 from .h_hysteresis import HYSTERESIS_MODELS
 from .h_saturation import SaturableMass, saturating_elements
+from .h_winding import StepRecord, TurnWinding, check_resolved
 from .materials import MAGNETIC_AC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY, check_vacuum_layer
 from .mirror_fields import check_external_field
 from .operator_cache import scale_key
 from .renderer import MAGNETIC_H_FIELD_INFOS
-from .superconductor import SuperconductorRegion, cycle_energy
-from .waveforms import as_waveform, common_period, waveform_value
+from .superconductor import SuperconductorRegion, current_ratio, parallel_law
+from .waveforms import as_waveform, waveform_value
 
 H_FIELD_NAMES = ('B_x', 'B_y', 'B_abs', 'H_x', 'H_y', 'J_z', 'E_z', 'q_loss', 'J_ratio')
 H_PROBE_COMPONENTS = ('B_abs', 'B_x', 'B_y', 'H_x', 'H_y', 'J_z', 'E_z', 'q_loss', 'J_ratio')
@@ -259,8 +260,12 @@ class TransportConductor:
     voltage: float = 0.0             # V = depth (-lambda + p_c . R_held) [V] of the latest step
     loss: float = 0.0                # int E . J dA of the latest step [W/m]
     energy: float = 0.0
-    times: list = field(default_factory=list)
-    energies: list = field(default_factory=list)
+    history: StepRecord = field(default_factory=StepRecord)   # every accepted step (a turn of a winding keeps none)
+    winding: object = None           # h_winding.TurnWinding of a turn, None: a 'conductor' feature
+    elements: np.ndarray = None      # a turn: its mesh elements (sorted, mask unused) and the share of each inside it
+    share: np.ndarray = None
+    joins: tuple = ('x', 'y')        # axes of the mirror planes that join it with its image (a turn: where its block
+                                     # holds one turn along the normal of the plane)
 
     @property
     def driven(self) -> bool:
@@ -277,17 +282,25 @@ class TransportConductor:
     def clear(self) -> None:
         self.current = self.multiplier = self.voltage = self.loss = self.energy = 0.0
         self.circuit_current = 0j
-        self.times.clear()
-        self.energies.clear()
+        self.history = StepRecord()
 
     def record(self, time, loss, energy_step) -> None:
+        """An accepted step, its current and voltage set before."""
         self.loss = loss
         self.energy += energy_step
-        self.times.append(time)
-        self.energies.append(self.energy)
+        if self.winding is None:
+            self.history.append(time, self.current, self.voltage, loss, self.energy)
+
+    def saved(self) -> tuple:
+        return (self.current, self.multiplier, self.voltage, self.circuit_current, self.loss, self.energy,
+                self.history.copy())
+
+    def restore(self, state) -> None:
+        (self.current, self.multiplier, self.voltage, self.circuit_current, self.loss, self.energy, history) = state
+        self.history = history.copy()
 
     def cycle_loss(self, period) -> float:
-        return cycle_energy(self.times, self.energies, period)
+        return self.history.cycle_loss(period)
 
 
 class MagneticHTransientFEMPhysics(HTransientBase):
@@ -398,6 +411,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self._cut_load = None    # load per unit rate of an external field along periodic cuts (_bind_cut_drive)
         self._net_zero = False   # planar transport currents beside the layer must sum to zero (_bind_infinite)
         self.superconductors, self.conductors, self.probes = [], [], []
+        self.windings = []   # h_winding.TurnWinding; their turns are among the conductors
         self.step_recorders = []      # record(solver) / clear(): model.definition_force.ForceSeries (add_step_recorder)
         self.external = None
         self.circuit = None           # core.circuit.FieldCircuit of an external_circuit feature (its X elements: the
@@ -441,7 +455,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self._controller = None
         self._history = []
         self._rest_magnets()
-        for region in (*self.superconductors, *self.conductors):
+        for region in (*self.superconductors, *self.conductors, *self.windings):
             region.clear()
         if self.circuit is not None:
             self.circuit.reset()
@@ -511,19 +525,30 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         values = {name: window * value for name, value in self._energies.items()}
         values['energy_balance_error'] = (values['input_energy'] - values['magnetic_energy'] - values['loss_energy']
                                           - values[HYSTERESIS_ENERGY] - values['numerical_dissipation'])
-        period = common_period(self._drive_waveforms())
-        for region, touched, copies in zip((*self.superconductors, *self.conductors), self._region_faces,
-                                           self._region_copies):
-            scale = depth * touch_factor(self.mirror_faces, touched) * copies
+        period = self.drive_period()
+        transport = self.transport_regions()
+        for region, touched in zip((*self.superconductors, *transport), self._region_faces):
+            scale = self.region_scale(region)
             magnetisation = self._magnetisation(region.positions, touched)
             values.update({f'{region.name}_loss': scale * region.loss, f'{region.name}_energy': scale * region.energy,
                            f'{region.name}_cycle_loss': scale * region.cycle_loss(period),
                            f'{region.name}_magnetization_x': magnetisation[0],
                            f'{region.name}_magnetization_y': magnetisation[1]})
-        for conductor in self.conductors:
+        for conductor in transport:
             values[f'{conductor.name}_current'] = conductor.current * conductor.joined
             values[f'{conductor.name}_voltage'] = conductor.voltage
         return values
+
+    def transport_regions(self) -> list:
+        """The conductors of features of their own and the windings (whose turns are conductors too)."""
+        return [conductor for conductor in self.conductors if conductor.winding is None] + self.windings
+
+    def region_scale(self, region) -> float:
+        """Loss [W] and energy [J] per value a superconductor, conductor or winding holds (per depth of the drawn part):
+        the depth x 2 per mirror plane it reaches x the copies of a periodic cut it reaches."""
+        number = [*self.superconductors, *self.transport_regions()].index(region)
+        return (self.depth * touch_factor(self.mirror_faces, self._region_faces[number])
+                * self._region_copies[number])
 
     def host_stress_fields(self) -> tuple:
         """((B_x, B_y), (H_x, H_y)) host float64 views (n_elements,) of the latest accepted step, read only: the
@@ -564,10 +589,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
                  'mean_flux': self._mean_flux.copy(),
                  'element_current': self._element_current.copy(),
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
-                 'regions': [(region.loss, region.energy, list(region.times), list(region.energies))
-                             for region in (*self.superconductors, *self.conductors)],
-                 'conductors': [(conductor.current, conductor.multiplier, conductor.voltage, conductor.circuit_current)
-                                for conductor in self.conductors],
+                 'regions': [region.saved() for region in (*self.superconductors, *self.conductors, *self.windings)],
                  'circuit': None if self.circuit is None else self.circuit.snapshot()}
         if materials:
             state['materials'] = {name: np.asarray(to_host(getattr(self.domain.materials, name))).copy()
@@ -576,7 +598,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
 
     def restore_solution(self, state) -> None:
         """The saved step; the time scheme restarts by backward Euler from it."""
-        regions = (*self.superconductors, *self.conductors)
+        regions = (*self.superconductors, *self.conductors, *self.windings)
         if len(state['regions']) != len(regions) or state['values'].shape != self.values.shape:
             raise ValueError(f'{self._label()}: the saved state and this run differ in their dofs or regions')
         self._restore_hysteresis(state)
@@ -592,10 +614,8 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self._mean_flux = state['mean_flux'].copy()
         self._element_current = state['element_current'].copy()
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
-        for region, (loss, energy, times, energies) in zip(regions, state['regions']):
-            region.loss, region.energy, region.times, region.energies = loss, energy, list(times), list(energies)
-        for conductor, values in zip(self.conductors, state['conductors']):
-            conductor.current, conductor.multiplier, conductor.voltage, conductor.circuit_current = values
+        for region, saved in zip(regions, state['regions']):
+            region.restore(saved)
         circuit = state.get('circuit')
         if (circuit is None) != (self.circuit is None):
             raise ValueError(f'{self._label()}: the saved state and this run differ in their external circuit')
@@ -784,13 +804,14 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         return mass, curl
 
     def add_superconductor(self, name, mask, critical_current, power_index=25.0, critical_field=1e-4,
-                           kim_field=0.0) -> SuperconductorRegion:
+                           kim_field=0.0, **law) -> SuperconductorRegion:
         """E = E_c (|J| / J_c)^n sign(J) over the masked window elements (J_c0 [A/m^2], n, E_c [V/m], Kim B_0 [T], 0:
-        J_c independent of B); their materials need sigma_dc = 0, no other superconductor there."""
+        J_c independent of B; law: more SuperconductorRegion fields); their materials need sigma_dc = 0, no other
+        superconductor there."""
         if self.n_steps:
             raise ValueError(f'{self._label()}: superconductors are added before the first step')
-        region = SuperconductorRegion(name, self._mask(mask, f"superconductor '{name}'"), float(critical_current),
-                                      float(power_index), float(critical_field), float(kim_field))
+        region = SuperconductorRegion(name, self._mask(mask, f"superconductor '{name}'"), critical_current,
+                                      power_index, critical_field, kim_field, **law)
         self.superconductors.append(region)
         self._built = False
         return region
@@ -816,6 +837,43 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self.conductors.append(conductor)
         self._built = False
         return conductor
+
+    def add_winding(self, name, cells, current=0.0, waveform='sine', frequency=50.0, phase=0.0, drive='current',
+                    section=None, factors=None, joins=None) -> TurnWinding:
+        """A winding of turns in series (h_winding): cells [((block name, i, j, x, y), (mesh elements, shares))] per
+        turn, each carrying current x waveform [A] along +z (+phi) or, drive 'circuit', the current of the X element
+        naming the winding; section: conductor cross-section [m^2] of a turn (None: its cell); factors: of each turn's
+        J_c (None: 1); joins: per turn the axes of the even mirror planes that cut it (TransportConductor.joins)."""
+        if self.n_steps:
+            raise ValueError(f'{self._label()}: windings are added before the first step')
+        label = f"{self._label()}: winding '{name}'"
+        if drive not in CONDUCTOR_DRIVES:
+            raise ValueError(f'{label} drive must be one of {CONDUCTOR_DRIVES}, got {drive!r}')
+        if not math.isfinite(float(current)):
+            raise ValueError(f'{label} needs a finite current, got {current}')
+        if section is not None and not section > 0.0:
+            raise ValueError(f'{label} needs a conductor cross-section > 0, got {section}')
+        factors = np.ones(len(cells)) if factors is None else np.asarray(factors, dtype=np.float64)
+        joins = [TransportConductor.joins] * len(cells) if joins is None else joins
+        if factors.shape != (len(cells),) or not np.all((factors > 0.0) & np.isfinite(factors)):
+            raise ValueError(f'{label} needs a critical current factor > 0 per turn')
+        mask = np.zeros(self.window.size, dtype=bool)
+        turns, drive_current = [], 0.0 if drive == 'circuit' else float(current)
+        source = as_waveform(waveform, frequency, phase)
+        for number, (((block, *_), (elements, share)), axes) in enumerate(zip(cells, joins, strict=True), start=1):
+            kept = self.window[elements]
+            if not kept.any():
+                raise ValueError(f'{label}: turn {number} (in {block}) covers no element of the window')
+            mask[elements[kept]] = True
+            turns.append(TransportConductor(f'{name}[{number}]', None, drive_current, source, drive=drive,
+                                            elements=elements[kept], share=share[kept], joins=axes))
+        winding = TurnWinding(name, mask, turns, [cell for cell, _ in cells], section, factors)
+        for turn in turns:
+            turn.winding = winding
+        self.conductors.extend(turns)
+        self.windings.append(winding)
+        self._built = False
+        return winding
 
     def add_probe_at(self, point, component='B_abs', name=None) -> FieldProbe:
         """Record a probe_components element value at (x, y) [m] after every step."""
@@ -913,36 +971,73 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self._mass = blocks_csr(self.dofs, self._rows, self._mass_blocks).tocsr()
         superconducting = np.zeros(self.elements.size, dtype=bool)
         for region in self.superconductors:
-            region.positions = np.flatnonzero(region.mask[self.elements])
+            region.bind(np.flatnonzero(region.mask[self.elements]), self.elements)
             if superconducting[region.positions].any():
                 raise ValueError(f"{self._label()}: superconductor '{region.name}' overlaps another superconductor")
             if (sigma[region.positions] > 0.0).any():
                 raise ValueError(f"{self._label()}: superconductor '{region.name}' lies on material with sigma_dc > 0: "
                                  'model a stabiliser as its own domain (a normal conductor beside it)')
             superconducting[region.positions] = True
+        sigma = self._wound(sigma)
         self._rho = np.where(sigma > 0.0, 1.0 / np.where(sigma > 0.0, sigma, 1.0), self.air_resistivity)
         self._rho[superconducting] = 0.0
         positions = [region.positions for region in self.superconductors]
         self._sc_positions = np.concatenate(positions) if positions else np.zeros(0, dtype=np.int64)
         self._superconducting = bool(self._sc_positions.size)   # (as the 3D solver: h_common.NewtonExits reads it)
         self._nonlinear = self._superconducting or self._saturable is not None
-        self._sc_index = np.concatenate([np.full(p.size, r.power_index) for p, r in
-                                         zip(positions, self.superconductors)]) if positions else np.zeros(0)
+        self._sc_owner = np.repeat(np.arange(len(positions)), [p.size for p in positions])   # the region of each
+        self._sc_index, self._sc_normal = np.zeros(0), None   # n and rho_n of the step (_critical)
         self._sc_field = np.concatenate([np.full(p.size, r.critical_field) for p, r in
                                          zip(positions, self.superconductors)]) if positions else np.zeros(0)
         self._bind_held()
         self._bind_cut_drive(superconducting | (sigma > 0.0))
         self._bind_conductors(superconducting, sigma)
         self._bind_remanence(self._weight, self._hidden_positions)
-        self._region_faces = [self._touched(region.positions) for region in (*self.superconductors, *self.conductors)]
+        regions = (*self.superconductors, *self.transport_regions())
+        self._region_faces = [self._touched(region.positions) for region in regions]
         self._region_copies = [self.sector_factor if self._cut[self._element_dofs[region.positions].ravel()].any()
-                               else 1 for region in (*self.superconductors, *self.conductors)]
+                               else 1 for region in regions]
         self._built = True
         self._linear_key = None
         self._response_cache = None
         if self.circuit is not None:   # every cached port response belongs to the old operators and columns
             self.circuit.operator_changed()
             self._noticed_revision = None
+
+    def _wound(self, sigma) -> np.ndarray:
+        """sigma_dc per window element with the conductor share of the windings, which their superconductors get too
+        (SuperconductorRegion.shares)."""
+        for region in self.superconductors:
+            region.shares = None
+        if not self.windings:
+            return sigma
+        share, scaled = (np.sum(parts, axis=0) for parts in
+                         zip(*(winding.conductor_share(self.elements.size) for winding in self._place_windings())))
+        wound = share > 0.0
+        for region in self.superconductors:
+            inside = wound[region.positions]
+            if inside.any():
+                region.shares = tuple(np.where(inside, values[region.positions], 1.0) for values in (share, scaled))
+        return np.where(wound, sigma * share, sigma)
+
+    def _place_windings(self) -> list:
+        """The windings with their turns' elements as positions among the window elements and their fill (the section of
+        a turn cut by a mirror plane is that of both halves); ValueError where two overlap or a conductor does not fit
+        its cell."""
+        taken = np.zeros(self.elements.size, dtype=bool)
+        for winding in self.windings:
+            cells = np.empty(len(winding.turns))
+            for number, turn in enumerate(winding.turns):
+                turn.positions = np.searchsorted(self.elements, turn.elements)
+                planes = [face for face in self._touched(turn.positions)
+                          if self.mirror_faces[face] > 0 and face[0] in turn.joins]
+                cells[number] = touch_factor(self.mirror_faces, planes) * (self._area[turn.positions] @ turn.share)
+            winding.set_fill(self._label(), cells)
+            positions = np.flatnonzero(winding.mask[self.elements])
+            if taken[positions].any():
+                raise ValueError(f"{self._label()}: winding '{winding.name}' overlaps another winding")
+            taken[positions] = True
+        return self.windings
 
     def _bind_infinite(self, mu_xx, mu_yy, sigma) -> None:
         """Refuses anything but air in the infinite-element layer (materials.check_vacuum_layer: taken as mu_dc 1;
@@ -967,7 +1062,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         beyond = np.zeros(self.window.size, dtype=bool)
         beyond[self.elements[hidden]] = True
         claims = [(f"superconductor '{region.name}'", region.mask) for region in self.superconductors]
-        claims += [(f"conductor '{conductor.name}'", conductor.mask) for conductor in self.conductors]
+        claims += [(f"conductor '{conductor.name}'", conductor.mask) for conductor in self.transport_regions()]
         for what, mask in claims:
             if (mask & beyond).any():
                 raise ValueError(f'{label} or the elements beyond it overlap {what}: the layer is air; keep it inside')
@@ -1234,7 +1329,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         outside every conductor feature: all run along z without end, a conductor feature holds the net current of its
         body (0 beside periodic conditions); _bind_cut_drive."""
         free = conducting.copy()
-        for conductor in self.conductors:
+        for conductor in self.transport_regions():
             free &= ~conductor.mask[self.elements]
         return row_labels(self._cut_images(axis)[self._element_dofs[free]])[1]
 
@@ -1267,8 +1362,8 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         and the solution prolonged (P: every tied edge = sign x its class root)."""
         reduction = self._reduction
         if reduction is None:
-            return self._factor.solve(matrix, rhs, revision, reference=reference)
-        return reduction.prolong(self._factor.solve(matrix, reduction.restrict(rhs), revision, reference=reference))
+            return self._factor_solve(matrix, rhs, revision, reference)
+        return reduction.prolong(self._factor_solve(matrix, reduction.restrict(rhs), revision, reference))
 
     def _bind_conductors(self, superconducting, sigma) -> None:
         """Per conductor: its positions, the constraint column C_c (support off the held edges and the other
@@ -1276,8 +1371,10 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         the held-edge profile of its current and mirror images per unit drawn current (0 beside infinite elements: the
         layer carries the field, the outer surface holds 0); the external circuit's port columns of the conductors
         with drive 'circuit' (circuit_ports)."""
-        taken = np.zeros(self.elements.size, dtype=bool)
-        support = np.zeros(self.dofs.n_dofs, dtype=bool)
+        from scipy.sparse import csr_array, vstack   # lazy
+        taken = np.zeros(self.elements.size, dtype=np.int64)     # 1 + the number of the feature that holds it
+        support = np.zeros(self.dofs.n_dofs, dtype=np.int64)
+        features = {id(region): number for number, region in enumerate(self.transport_regions(), start=1)}
         driven = [conductor.name for conductor in self.conductors if conductor.driven]
         mirrored = self._mirror_even | self._mirror_odd
         layer = self._infinite is not None   # the layer carries the conductors' field to infinity: no held profile
@@ -1301,17 +1398,20 @@ class MagneticHTransientFEMPhysics(HTransientBase):
                              'infinite row; model the window up to one plane per axis')
         columns, profiles = [], []
         for conductor in self.conductors:
-            positions = np.flatnonzero(conductor.mask[self.elements])
-            if taken[positions].any():
+            winding = conductor.winding
+            owner = features[id(conductor if winding is None else winding)]   # the turns of a winding share elements
+            positions = (np.flatnonzero(conductor.mask[self.elements]) if winding is None else conductor.positions)
+            if not np.isin(taken[positions], (0, owner)).all():
                 raise ValueError(f"{self._label()}: conductor '{conductor.name}' overlaps another conductor")
             conducting = superconducting[positions] | (sigma[positions] > 0.0)
             check_conducting(self, f"{self._label()}: conductor '{conductor.name}'", conducting,
                              'a superconductor or sigma_dc > 0', 'they keep the air_resistivity and carry almost no '
                              'current; the current flows in the others')
-            taken[positions] = True
+            taken[positions] = owner
+            share = np.ones(positions.size) if winding is None else conductor.share
             column = self._curl_sign * scatter_local(self.dofs.n_dofs, self._element_dofs[positions],
-                                                     self._signs[positions])
-            column[np.abs(column) < 0.5] = 0.0   # interior edges cancel exactly (+-1 sums)
+                                                     self._signs[positions] * share[:, None])
+            column[np.abs(column) < 1e-9] = 0.0   # interior edges cancel (exactly with whole elements)
             edges = np.flatnonzero(column)
             odd = [face for face, sign in self.mirror_faces.items()
                    if sign < 0 and np.isin(self._face_dofs[face], edges).any()]
@@ -1331,15 +1431,15 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             if outside.any():
                 raise ValueError(f"{self._label()}: conductor '{conductor.name}' touches the window edge: keep it "
                                  'inside, with air around it (only the axis and even mirror planes may bound it)')
-            if support[edges].any():
+            if not np.isin(support[edges], (0, owner)).all():
                 raise ValueError(f"{self._label()}: conductor '{conductor.name}' shares an edge with another conductor "
                                  '(join them in one feature: its domains are in parallel)')
-            support[edges] = True
-            area = self._area[positions] * conducting   # the held field circles the conducting elements' centroid
+            support[edges] = owner
+            area = self._area[positions] * conducting * share   # the held field circles their centroid
             centre = (area @ self._centroids[positions]) / area.sum()
             conductor.positions, conductor.column, conductor.centre = positions, column, (float(centre[0]),
                                                                                          float(centre[1]))
-            conductor.joined = touch_factor(self.mirror_faces, even)
+            conductor.joined = touch_factor(self.mirror_faces, [face for face in even if face[0] in conductor.joins])
             profile = np.zeros(self._held.size)
             if conductor.driven and not layer:
                 for reflect, sign in images:
@@ -1350,10 +1450,15 @@ class MagneticHTransientFEMPhysics(HTransientBase):
                     if abs(circles - 1.0) > 1e-6:
                         raise ValueError(f"{self._label()}: the window edge circles conductor '{conductor.name}' "
                                          f'{circles:.6g} times (expected once): its centroid lies outside the window?')
-            columns.append(column)
+            columns.append(csr_array(column[None, :]))
             profiles.append(profile)
-        self._columns = np.array(columns).reshape(len(columns), self.dofs.n_dofs)
-        self._counts = np.einsum('cn,cn->c', self._columns, self._columns)
+        self._columns = vstack(columns, format='csr') if columns else csr_array((0, self.dofs.n_dofs))
+        gram = (self._columns @ self._columns.T).toarray()   # diagonal without windings (disjoint supports)
+        for winding in self.windings:
+            winding.bind(self._label())
+            rows = [self.conductors.index(turn) for turn in winding.turns]
+            check_resolved(self._label(), winding, gram[np.ix_(rows, rows)])
+        self._gram_inverse = np.linalg.inv(gram)   # C^T r = -mu-weighted least squares of the free residual
         self._conductor_profiles = np.array(profiles).reshape(len(profiles), self._held.size)
         self._circuit_rows = np.array([k for k, conductor in enumerate(self.conductors)
                                        if conductor.drive == 'circuit'], dtype=np.int64)
@@ -1368,7 +1473,11 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             column = np.zeros(n_dofs + n_conductors + self._held.size)
             column[n_dofs + k] = 1.0 / conductor.joined
             column[n_dofs + n_conductors:] = self._conductor_profiles[k] / conductor.joined
-            self._port_columns[conductor.name] = column
+            if conductor.winding is None:
+                self._port_columns[conductor.name] = column
+            else:   # one current through every turn: the port voltage is the sum of theirs
+                self._port_columns[conductor.winding.name] = (
+                    self._port_columns.get(conductor.winding.name, 0.0) + column)
 
     def _image_maps(self):
         """[(reflect(point) -> point, sign)] of the identity and the mirror images across the model mirror planes
@@ -1426,17 +1535,16 @@ class MagneticHTransientFEMPhysics(HTransientBase):
 
     # --- time stepping --------------------------------------------------------
     def _law(self, current, critical) -> tuple:
-        """(E, dE/dJ) per window element at J: rho J on the linear elements, the power law on the superconductors
-        (overflow gives inf: the caller rejects it)."""
+        """(E, dE/dJ) per window element at J: rho J on the linear elements, superconductor.parallel_law on the
+        superconductors (overflow gives inf: the caller rejects it)."""
         electric = self._rho * current
         slope = self._rho.copy()
         positions = self._sc_positions
         if positions.size:
+            resistivity, slope[positions] = parallel_law(np.abs(current[positions]), critical, self._sc_index,
+                                                         self._sc_field, self._sc_normal)
             with np.errstate(over='ignore', invalid='ignore'):
-                ratio = current[positions] / critical
-                power = np.abs(ratio) ** (self._sc_index - 1.0)
-                electric[positions] = self._sc_field * power * ratio
-                slope[positions] = self._sc_index * self._sc_field * power / critical
+                electric[positions] = resistivity * current[positions]
         return electric, slope
 
     def _current(self, values, offset=None) -> np.ndarray:
@@ -1518,7 +1626,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             mass_history = mass_history - rate * self._lift_load   # + rate (interface load - M_layer g)
         if self._cut_load is not None:   # external field along periodic cuts: the E jump's load
             mass_history = mass_history + rate * self._cut_load
-        critical = self._critical()
+        critical = self._critical(time)
         values = self.values.copy()
         if len(self._history) >= 2 and self._nonlinear:   # linear predictor from the last two committed states
             (t_now, h_now, *_), (t_before, h_before, *_) = self._history[:2]
@@ -1564,15 +1672,18 @@ class MagneticHTransientFEMPhysics(HTransientBase):
                 values = values + correction
                 lifted = True
                 current = self._current(values, offset)
+                before = slope[self._sc_positions]
                 electric, slope = self._law(current, critical)
                 magnetic = self._magnetic(values)
                 residual = self._residual(values, scale, mass_history, electric, magnetic)
+                if self._stiffened(before, slope[self._sc_positions]):   # a start above J_c: the tangent at the new J
+                    matrix, revision = self._operator(scale, slope, magnetic)
             free_residual = np.where(self._free, residual, 0.0)
             # a kept-factor re-solve is judged against the state (max |h|: the convergence test's scale)
             update = self._solve(matrix, -free_residual, revision, reference=float(np.abs(values).max(initial=0.0)))
             if columns.shape[0]:
                 responses, schur = self._responses(matrix, revision)
-                multipliers = np.linalg.solve(schur, columns @ update - (currents - columns @ values))
+                multipliers = self._solve_multipliers(schur, columns @ update - (currents - columns @ values))
                 update = update - responses.T @ multipliers
             update[~self._free] = 0.0
             size = float(np.abs(update).max(initial=0.0))
@@ -1603,7 +1714,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         magnetic = self._magnetic(values)
         residual = self._residual(values, scale, mass_history, electric, magnetic)
         free_residual = np.where(self._free, residual, 0.0)
-        multipliers = (-(columns @ free_residual) / self._counts if columns.shape[0] else np.zeros(0))
+        multipliers = (-self._gram_inverse @ (columns @ free_residual) if columns.shape[0] else np.zeros(0))
         reactions = residual[self._held]
         voltages = self.depth * (self._conductor_profiles @ reactions - multipliers)
         held_power = float(values[self._held] @ reactions)
@@ -1658,7 +1769,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         multipliers = np.zeros(self._columns.shape[0])
         if multipliers.size:
             responses, schur = self._responses(matrix, revision)
-            multipliers = np.linalg.solve(schur, self._columns @ step - constraint)
+            multipliers = self._solve_multipliers(schur, self._columns @ step - constraint)
             step = step - responses.T @ multipliers
         step[~self._free] = 0.0
         step[self._held] = held
@@ -1673,7 +1784,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         profile's reaction (the device's terminal voltage, the window edge its return path; images in parallel share
         it); no series term, no offset (the field's history is in the right-hand side)."""
         return [(conductor, self._port_columns[conductor.name], -self.depth * conductor.joined, 0.0, 0.0)
-                for conductor in self.conductors if conductor.drive == 'circuit']
+                for conductor in self.transport_regions() if conductor.drive == 'circuit']
 
     def circuit_solve(self, rhs) -> np.ndarray:
         """Solution x = [dh (n_dofs); mu (conductors); nu (held edges)] of the saddle system of the current Newton
@@ -1722,7 +1833,11 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         cached = self._response_cache
         if cached is not None and cached[0] == revision:
             return cached[1], cached[2]
-        responses = np.array([self._solve(matrix, column, revision) for column in self._columns])
+        block = self._columns.toarray()
+        if self._reduction is None and not kept_factor_pays(1 + len(block)):   # many turns: one block solve
+            responses = self._factor_solve(matrix, block.T, revision, block=True).T
+        else:
+            responses = np.array([self._solve(matrix, column, revision) for column in block])
         responses[:, ~self._free] = 0.0
         schur = responses @ self._columns.T
         schur = 0.5 * (schur + schur.T)
@@ -1793,7 +1908,8 @@ class MagneticHTransientFEMPhysics(HTransientBase):
     def _static_search(self, values, update, residual, magnetic) -> float:
         """_line_search of a static curl-free update (no current; scale 1: h_common._static_field)."""
         idle = np.zeros(self.elements.size)
-        return self._line_search(values, update, idle, idle, residual, 1.0, self._critical(), self.time, magnetic)
+        return self._line_search(values, update, idle, idle, residual, 1.0, self._critical(self.time), self.time,
+                                 magnetic)
 
     def _accept(self, step) -> tuple:
         """Commit the step: the external circuit (returns its switches flipped at the step end, () without one), h,
@@ -1833,7 +1949,9 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             region.record(step.time, loss, step.dt * loss)
         for conductor, current, multiplier, voltage in zip(self.conductors, step.currents, step.multipliers,
                                                            step.voltages):
-            loss = float(self._weight[conductor.positions] @ density[conductor.positions])
+            weight = self._weight[conductor.positions]
+            loss = float((weight if conductor.winding is None else weight * conductor.share)
+                         @ density[conductor.positions])
             conductor.current, conductor.multiplier = float(current), float(multiplier)
             conductor.voltage = float(voltage)
             conductor.record(step.time, loss, step.dt * loss)
@@ -1874,7 +1992,9 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self._mean_flux = flux
         ratio = np.zeros(self.elements.size)
         if self._sc_positions.size:
-            ratio[self._sc_positions] = np.abs(step.current[self._sc_positions]) / step.critical   # the step's J_c
+            ratio[self._sc_positions] = current_ratio(np.abs(step.current[self._sc_positions]), step.critical)
+        for winding in self.windings:   # after the records of its turns (_accept)
+            winding.record(step.time, ratio)
         columns = {'B_x': flux[:, 0], 'B_y': flux[:, 1], 'B_abs': np.hypot(flux[:, 0], flux[:, 1]),
                    'H_x': mean_field[:, 0], 'H_y': mean_field[:, 1], 'J_z': current, 'E_z': electric,
                    'q_loss': density, 'J_ratio': ratio}

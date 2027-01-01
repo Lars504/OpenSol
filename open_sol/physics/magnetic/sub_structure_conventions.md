@@ -786,10 +786,23 @@ Model, mirror planes and network: module header.
   numerical_dissipation holds the start-up. In 3D this is the route to a magnetised Jiles-Atherton body: a remanence
   beside ja_ms is refused. M0 far above the anhysteretic curve makes B jump: the model, not a solver fault.
 
-## Superconductors in the 2D A transient (superconductor.py)
-- J(E) at the BDF rate replaces sigma E. The term exists only inside a step (`set_step` in `_attempt`, cleared by
-  `_accept` / `_release_step`): `_constitutive` outside a step has none.
-- Kim J_c uses the step-start element mean of B (lag). The all-natural pin of `_bind_held` is skipped beside them.
+## Superconductors, E-J power law (superconductor.py, definition_superconductor.py)
+- One law for the A type and both H types: the feature, its checks and `law_arguments` live in
+  definition_superconductor.py, the values per step in `SuperconductorRegion.law` / `step_laws`, E(J) with a parallel
+  normal_resistivity in `parallel_law` (H types), J(E) + E / rho_n in `SuperconductorTerms` (A type). Add a field
+  dependence there, never in a solver.
+- J_c, n and rho_n are read once per step at its start (B, the heat temperature, t): no tangent of J_c(B), first order
+  in the step. Fields of other physics arrive through `FieldLawInputs` before the first step (`apply_now`) and after
+  each transfer; `field_law_inputs_changed` drops what was computed with the old ones.
+- J_c <= 0 is the normal state and needs a normal_resistivity (else an error, also for nan). `current_ratio` is capped.
+- A type: J(E) at the BDF rate replaces sigma E. The term exists only inside a step (`set_step` in `_attempt`, cleared
+  by `_accept` / `_release_step`): `_constitutive` outside a step has none. The all-natural pin of `_bind_held` is
+  skipped beside them. Planar, every connected piece holding one (touching plain sigma_dc metal included) has an
+  unknown v and a bordered row of net current 0 (`_bind_pieces`, `_border_size`: rows after `_bordered`'s), except
+  where its image or Ampere's law on all-natural faces already sets the current. Whoever evaluates a state passes the
+  border (`_constitutive(values, border=...)`), or E lacks v.
+- Plain sigma_dc metal off the reference point of a planar external_field carries a net current: a warning names
+  solid_conductor with current 0.
 - Transport currents and 3D superconductors: the H types.
 
 ## H formulation, shared by all H types (h_common.py, h_saturation.py, h_hysteresis.py, definition_h.py)
@@ -841,6 +854,15 @@ the A-type solvers.
   diverges).
 - An external field is held as H_t whatever the material on the face: the feature's B is mu0 x the applied H there.
 - A linear model keeps its factor while c0 / dt holds: invalidate it on any material or face change.
+- Windings (h_winding.py, definition_h_winding.py): a turn is a `TransportConductor` with the `share` of each element in
+  its cell, so turns may share edges and the constraints are not orthogonal: use `_gram_inverse`, never a count per
+  column. Anything per element of a turn is weighted by `share`. Loop over `transport_regions()` for what belongs to a
+  feature (claims, scalars, checks), over `conductors` for constraints. `TRANSPORT_FEATURES` / `driven_transport` name
+  the features that carry a current: test for them, not for 'conductor'.
+- `StepRecord` keeps every accepted step of a conductor or winding (values as drawn: x `joined`, x `region_scale`); the
+  turns keep only their latest step and the largest J_ratio.
+- A tangent or Schur matrix that is singular because |J| >> J_c raises FieldNotConverged (`_factor_solve`,
+  `_solve_multipliers`): the step is retaken shorter. Every solve goes through them.
 
 ## magnetic_fields_h_transient_3d (h_formulation3d.py, ring_sections3d.py, definition_h3d.py)
 - The Newton loop body, the line search and the circuit loop (`_advance`, `_attempt`, `_coupled_step`, `_discard`,

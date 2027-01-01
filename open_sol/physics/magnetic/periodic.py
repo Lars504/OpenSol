@@ -11,13 +11,14 @@ with the edge orientation. The solvers tie the dofs (add_periodic_condition) and
 from functools import partial
 
 from ...fem.periodic_constraints import IMAGE_RTOL, uniform_image_misfit
-from ...model.definition_helpers import enabled_feature_entities, plain_number
+from ...model.definition_helpers import enabled_feature_entities
 from ...model.definition_periodic import (PERIODIC_FEATURE, PERIODICITIES, PeriodicCondition,
                                           apply_periodic_conditions, cut_contact, domain_objects, image_mismatch,
                                           periodic_condition, periodic_faces, periodic_mesh_axes, spec_window,
                                           validation_conditions)
 from ...model.definition_periodic import periodic_feature_type as _shared_feature_type
 from ...model.schema import Issue, resolve_values
+from .definition_h_winding import may_drive
 
 __all__ = ('PERIODIC_FEATURE', 'PERIODICITIES', 'PeriodicCondition', 'apply_periodic_conditions',
            'h_periodic_feature_type', 'periodic_condition', 'periodic_faces', 'periodic_feature_type',
@@ -191,10 +192,9 @@ def _h_condition_issues(vctx, physics_spec, condition, path):
         params = feature.params if isinstance(feature.params, dict) else {}
         if feature.name in rings:
             continue
-        if feature.type == 'conductor' and (params.get('drive', 'current') == 'circuit'
-                                            or plain_number(params.get('current', 0.0), vctx.parameters) != 0.0):
-            issues.append(Issue('error', path, f"conductor '{feature.name}' carries a transport current beside the "
-                                               'periodic condition: the window edge holds the line field of its '
+        if may_drive(feature, vctx.parameters):
+            issues.append(Issue('error', path, f"{feature.type} '{feature.name}' carries a transport current beside "
+                                               'the periodic condition: the window edge holds the line field of its '
                                                'current, which would need the infinite row (or ring) of its periodic '
                                                'copies. Keep its current 0 (an isolated conductor), or model the '
                                                'whole device'))

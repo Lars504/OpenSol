@@ -272,6 +272,18 @@ class RecycledFactor:
         self.last_solution = solution
         return solution
 
+    def solve_block(self, matrix, block, revision) -> np.ndarray:
+        """Host solutions (n, k) of matrix X = block on the factor of `revision` (factorised when it is not held: so
+        many solves do not pay a kept factor), in one library call."""
+        if revision != self.solve_revision:
+            if self.solve_revision is not None:
+                self.expected_solves = self.revision_solves
+            self.solve_revision, self.revision_solves = revision, 0
+        self.revision_solves += block.shape[1]
+        if self.factorization is None or self.revision != revision:
+            self.factorize(matrix, revision)
+        return np.asarray(self.factorization.solve_host_block(block))
+
     def factorize(self, matrix, revision) -> None:
         """Factorise the operator of `revision`: a cuDSS factor (has release) is refreshed on its plan (previous=); a
         symmetric system (complex symmetric or real): LDL^T, else LU."""

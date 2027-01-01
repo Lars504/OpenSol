@@ -15,12 +15,13 @@ from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CS
                                      FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate)
 from ...core.mirror import mirror_faces
 from ...model.definition_bem_exterior import selected_entities
-from ...model.definition_helpers import is_axisymmetric, plain_number
+from ...model.definition_helpers import is_axisymmetric
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...model.definition_infinite import (INFINITE_ELEMENTS_FEATURE, has_infinite_elements,
                                           infinite_elements_feature_type, on_tensor_mesh, tensor_layer_memory)
 from ...model.definition_periodic import PERIODIC_FEATURE
 from ...model.schema import Issue
+from .definition_h_winding import driven_transport
 
 __all__ = ('INFINITE_ELEMENTS_2D', 'INFINITE_ELEMENTS_2D_TRIANGLES', 'INFINITE_ELEMENTS_3D', 'INFINITE_ELEMENTS_AC_3D',
            'INFINITE_ELEMENTS_FEATURE', 'INFINITE_ELEMENTS_H_2D', 'INFINITE_ELEMENTS_H_3D',
@@ -321,7 +322,7 @@ _H_2D_DESCRIPTION = (
     ' crossing it at right angles (build errors). Totals: energies and losses include the layer (with external_field '
     'the energy of the reduced field there, the input the work of the applied field through the interface: the energy '
     'balance stays exact). Element fields read 0 in the layer and beyond. One per physics.')
-_H_2D_DOMAIN_FEATURES = ('superconductor', 'conductor')
+_H_2D_DOMAIN_FEATURES = ('superconductor', 'conductor', 'winding')
 
 
 def _h_2d_issues(vctx, physics_spec, feature_spec, values, path) -> list:
@@ -333,15 +334,12 @@ def _h_2d_issues(vctx, physics_spec, feature_spec, values, path) -> list:
     odd = any(sign < 0 for sign in mirror_faces(vctx.spec, physics_spec.name).values())
     if is_axisymmetric(vctx.values(settings, physics_spec.settings)) or odd:
         return issues
-    driven = [feature.name for feature in physics_spec.features
-              if feature.enabled and feature.type == 'conductor'
-              and (feature.params.get('drive', 'current') == 'circuit'
-                   or plain_number(feature.params.get('current', 0.0), vctx.parameters) != 0.0)]
+    driven = driven_transport(physics_spec, vctx.parameters)
     if len(driven) == 1:
-        issues.append(Issue('error', path, f"conductor '{driven[0]}' carries a transport current beside infinite "
-                                           'elements with no return conductor: a net current in planar 2D has a field '
-                                           'decaying as 1 / r and a logarithmically divergent inductance (no '
-                                           'open-space limit); add the return conductor (the currents must sum to '
+        issues.append(Issue('error', path, f"{driven[0].type} '{driven[0].name}' carries a transport current beside "
+                                           'infinite elements with no return conductor: a net current in planar 2D '
+                                           'has a field decaying as 1 / r and a logarithmically divergent inductance '
+                                           '(no open-space limit); add the return conductor (the currents must sum to '
                                            'zero at every time) or truncate the window without the layer'))
     return issues
 
