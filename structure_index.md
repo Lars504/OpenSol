@@ -28,27 +28,27 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/eme/: lines 1131-1152
 - open_sol/physics/fluid/: lines 1154-1185
 - open_sol/physics/heat/: lines 1187-1231
-- open_sol/physics/magnetic/: lines 1233-1405
-- open_sol/physics/mechanics/: lines 1407-1708
-- open_sol/physics/membrane/: lines 1710-1748
-- open_sol/physics/migration/: lines 1750-1758
-- open_sol/physics/moisture/: lines 1760-1768
-- open_sol/physics/nlfd/: lines 1770-1806
-- open_sol/physics/particles/: lines 1808-1816
-- open_sol/physics/pde/: lines 1818-1830
-- open_sol/physics/potential/: lines 1832-1931
-- open_sol/physics/semiconductor/: lines 1933-2008
-- open_sol/physics/species/: lines 2010-2019
-- open_sol/physics/superfluid/: lines 2021-2151
-- open_sol/plane_wave/: lines 2153-2159
-- open_sol/quantum/: lines 2161-2178
-- open_sol/quantum_well/: lines 2180-2187
-- open_sol/rcwa/: lines 2189-2198
-- open_sol/solvers/: lines 2200-2230
-- open_sol/thin_film/: lines 2232-2238
-- open_sol/times_report/: lines 2240-2248
-- open_sol/viz/: lines 2250-2270
-- open_sol/web/: lines 2272-2311
+- open_sol/physics/magnetic/: lines 1233-1406
+- open_sol/physics/mechanics/: lines 1408-1709
+- open_sol/physics/membrane/: lines 1711-1749
+- open_sol/physics/migration/: lines 1751-1759
+- open_sol/physics/moisture/: lines 1761-1769
+- open_sol/physics/nlfd/: lines 1771-1807
+- open_sol/physics/particles/: lines 1809-1817
+- open_sol/physics/pde/: lines 1819-1831
+- open_sol/physics/potential/: lines 1833-1932
+- open_sol/physics/semiconductor/: lines 1934-2009
+- open_sol/physics/species/: lines 2011-2020
+- open_sol/physics/superfluid/: lines 2022-2152
+- open_sol/plane_wave/: lines 2154-2160
+- open_sol/quantum/: lines 2162-2179
+- open_sol/quantum_well/: lines 2181-2188
+- open_sol/rcwa/: lines 2190-2199
+- open_sol/solvers/: lines 2201-2231
+- open_sol/thin_film/: lines 2233-2239
+- open_sol/times_report/: lines 2241-2249
+- open_sol/viz/: lines 2251-2271
+- open_sol/web/: lines 2273-2312
 
 ## open_sol/
 
@@ -1318,6 +1318,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `moving_band.py`: Air gap between the moving and standing parts of the 2D transient magnetics: the moving band as an analytical element, the annulus of a rotating machine (MovingBand), the strip of a linear one (LinearMovingBand) or the cylindrical gap of a ...
 - `nedelec_common3d.py`: NedelecMagnetics3D: the shared space and helpers of the tetrahedron vector-potential solvers (Nedelec first kind degree 1 / 2 on the window elements): dof maps and outer faces, face kinds, the gauge-consistent coil load int T . curl W, ...
 - `operator_cache.py`: Keyed step-operator cache of the magnetic transient solvers (magnetic_fields_transient on triangles, magnetic_fields_transient_3d on tetrahedra): the c0 / dt key (scale_key, rounded so a landing dt a few ulps off its ladder rung reuses the ...
+- `passive_pieces.py`: Electrically connected pieces of passive metal (meshed conductors, thin layers, impedance walls) in a planar applied field: each has an applied field v of its own that holds its net current at 0
 - `periodic.py`: Periodic and sector (rotational) symmetry of the magnetic element-mesh types: the magnetic texts and rules of the shared 'periodic_condition' feature (model.definition_periodic: PeriodicCondition, validation, apply_periodic_conditions, ...
 - `periodic_band.py`: Moving band in the harmonic-balance periodic steady state of magnetic_fields_transient (periodic_fem.py): a rotor turning at a prescribed constant speed omega_m, theta(t) = theta0 + omega_m t (dynamic motion is refused: its speed is no ...
 - `periodic_circuit.py`: Periodic steady state of an external circuit with diodes, switches or transistors (netlist kinds D, S, M, Q, J) between the harmonics of the field's coils (periodic_fem.PeriodicSteadyState): the field stays in harmonics, the circuit is ...
