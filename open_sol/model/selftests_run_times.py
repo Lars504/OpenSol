@@ -462,7 +462,7 @@ def _check_flow_times(checks, name, flow, record):
     """The boxes, the loops stepped together and the time in no box add up to the wall time, in the saved file too; the
     page has the main tables and escapes what a run said."""
     from ..app_state.flow_story import story
-    from ..app_state.flow_view import box_lines, overview_html, step_html
+    from ..app_state.flow_view import box_lines, step_html, totals_html
     from .flow_times import WHOLE_BOX, times_file
     wall = record['wall_seconds']
     boxes = sum(step.measured_seconds or 0.0 for step in flow.steps)
@@ -472,7 +472,7 @@ def _check_flow_times(checks, name, flow, record):
     whole = sum(row['seconds'] or 0.0 for row in saved if row['phase'] == WHOLE_BOX or row['box'].startswith('loop:'))
     checks.add_bound(f'saved_sum_{name}', abs(whole - wall) / wall, 1e-6)
     checks.add(f'csv_{name}', times_file(flow, '.csv').count('\n') == len(saved) + 1)
-    page = overview_html(flow, '') + story(flow, '')['summary']
+    page = totals_html(flow, '') + story(flow, '')['summary']
     details = ''.join(step_html(flow, step) for step in flow.steps)
     checks.add(f'page_{name}', 'Where the time went' in page and 'Measured time' in details
                and all(box_lines(flow, step)[1] for step in flow.steps)
@@ -485,7 +485,7 @@ def _check_flow_times(checks, name, flow, record):
                and ('stepped together' in details) == bool(flow.run.shared))
     if name == 'failed':
         run = replace(flow.run, message='<b>&')
-        checks.add('flow_escapes', '<b>&' not in overview_html(replace(flow, run=run), ''))
+        checks.add('flow_escapes', '<b>&' not in totals_html(replace(flow, run=run), ''))
 
 
 def _check_run_times(_results_by_name):

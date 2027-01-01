@@ -1,8 +1,8 @@
 # open_sol/web — conventions & gotchas
 
-The browser GUI: a stdlib HTTP server (`server.py`, one extension module per panel) and plain JavaScript (`static/`).
-Rules both GUIs share are in the app_state sub file: read that too. Read "Read always", then the sections of the files
-you touch (`grep '^#'`).
+The GUI: a stdlib HTTP server (`server.py`, one extension module per panel) and plain JavaScript (`static/`) that the
+user's browser shows. Its rules and texts are in `app_state`: read that sub file too. Read "Read always", then the
+sections of the files you touch (`grep '^#'`).
 
 Contracts are written where they live; change them together with `static/`: routes, SSE events and the extension
 contract in the docstrings of `server.py` and each `*_api.py`; the plugin contract in the header of `static/app.js`;
@@ -85,8 +85,7 @@ canvas and plot APIs in the headers of `canvas.js` and `plot.js`; the form proto
 
 ## Model canvas (scene_api, scene_edit, scene_draw, scene_transform, scene_export, canvas.js)
 Mirrors of Python, change both sides:
-- `placePlot` = gui.canvas `_place_plot`; the highlight split = gui.canvas `_draw_entities`; `scaleBarLayout` /
-  `scaleBarOrigin` = viz.curve_figure `scale_bar_layout` / `scale_bar_origin`; `tickJson` =
+- `scaleBarLayout` / `scaleBarOrigin` = viz.curve_figure `scale_bar_layout` / `scale_bar_origin`; `tickJson` =
   `plot_export.drawn_axis_ticks`; `snapPick` / `gridStep` in draw_tools.js = `canvas_draw_shapes`.
 - Drawing style constants come with the scene's `style`: never retype a colour (only the dark theme's own are JS).
 
@@ -126,6 +125,9 @@ Views, tools, edits:
   events carry no click count: use `pointer.clicks`.
 - Quality colours belong to the mesh object (`app.mesh_quality`, keyed by identity) and stay out of exports.
 
+Open points: the Figure box of the canvas has no typed x / y limits, tick steps or colour bar tick step (the view is the
+zoom). File > Export layout and Import layout are not yet driven in a browser.
+
 ## Canvas animation and movies (animation_api, animation.js)
 - ONE prepared animation per process, of the shown field. Never post an animation frame to `/api/scene/field`: that
   makes the animation stale. A stale frame request answers `{stale: true}`, not an error.
@@ -154,8 +156,8 @@ Views, tools, edits:
 - Series with non-finite or decreasing x are drawn point by point (slow).
 - `viewState().ticks` exist only after the first draw.
 - The export draws one y axis: a visible right-axis series is refused.
-- The tick rule exists in plot.js, `app_state.results_plots.axis_tick_strings` and gui `_ArticleAxis`. The export
-  refuses labels that differ from the Python rule, so a one-sided change shows at the first export.
+- The tick rule exists in plot.js and in `app_state.results_plots.axis_tick_strings`. The export refuses labels that
+  differ from the Python rule, so a one-sided change shows at the first export.
 - Style defaults, choices and series colours come from `GET /api/plot/controls`; never retype them.
 
 ## Mesh and estimates (mesh_api, mesh.js)
@@ -182,8 +184,8 @@ Views, tools, edits:
   flow.js.
 - A new chart colour needs its dark value in `flow_view.CHART_DARK`, a colour of `DETAILS_CSS` its page colour in
   flow.js under `.flow-body.flow-body` (fewer classes lose against the scoped rules of the server).
-- Buttons of the browser only (data-flow-action) are added by flow_api, never in `flow_view`: the Qt window shows its
-  HTML too. In the whole-page view the status bar is covered: tell a refusal with `OS.alert`.
+- Buttons (data-flow-action) are added by flow_api, never in `flow_view`. In the whole-page view the status bar is
+  covered: tell a refusal with `OS.alert`.
 
 ## Compare runs (compare_api, compare.js)
 - Rules and texts are `app_state.run_compare`. A run that cannot be read is a column with its problem text, not an HTTP

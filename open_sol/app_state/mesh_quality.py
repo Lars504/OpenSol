@@ -4,7 +4,7 @@ neighbour size ratio), their per-element values (fem.quality / the mesh data's s
 and cached by MeshQualityCache), the colour scale (score 0 = worst .. 1 = best on QUALITY_COLORMAP), what one view
 draws (quality_view: element polygons at least QUALITY_FILL_MIN_PX across as fills, the smaller ones as a
 worst-per-block image, as canvas_model.mesh_view's lines vs shade; tensor grids: a worst-per-block image), the worst
-elements to outline and the legend (title, summary, explanation, colour bar ticks, histogram). Qt-free, numpy only:
+elements to outline and the legend (title, summary, explanation, colour bar ticks, histogram). numpy only:
 the browser canvas draws it (web.scene_api GET /api/scene/mesh_view ?quality=)."""
 import math
 import threading

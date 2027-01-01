@@ -1,10 +1,10 @@
-"""Compare runs rules (the browser's Compare runs view: web.compare_api, static/compare.js), Qt-free: what differs
-between the runs' models (labelled rows, only where they differ) and their solver choices, what each run cost (times,
-memory, solver work, mesh size, each with its ratio to the reference run), what it gave (derived values with their
-difference to the reference, the same curve of every run in one plot, a field of every run on ONE colour scale and
-its difference to the reference, on a common grid when the cells differ). The first run is the reference. Inputs are
-summary dicts as io.results_io.load_summary / loaded_summary return them, ModelSpecs, result dicts and FieldDatas;
-every text is made here (the browser formats no number). numpy only."""
+"""Compare runs rules (the browser's Compare runs view: web.compare_api, static/compare.js): what differs between the
+runs' models (labelled rows, only where they differ) and their solver choices, what each run cost (times, memory, solver
+work, mesh size, each with its ratio to the reference run), what it gave (derived values with their difference to the
+reference, the same curve of every run in one plot, a field of every run on ONE colour scale and its difference to the
+reference, on a common grid when the cells differ). The first run is the reference. Inputs are summary dicts as
+io.results_io.load_summary / loaded_summary return them, ModelSpecs, result dicts and FieldDatas; every text is made
+here (the browser formats no number). numpy only."""
 import dataclasses
 import json
 import math

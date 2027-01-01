@@ -1,5 +1,5 @@
 """Export plot of the browser's curve plots (static/plot.js): POST /api/plot/export writes the figure as the screen
-drew it (WYSIWYG, like gui.plot_controls.PlotPanel.export) through viz.curve_figure.save_curve_figure.
+drew it (WYSIWYG) through viz.curve_figure.save_curve_figure.
 
 Request {view_state: plot.viewState(), series: [{name, x, y}] (the data of the view_state series; matched by
 position when the names line up, else by unique name; x / y binary as plot.js OSPlot.encodeArray {$base64, dtype}
@@ -25,8 +25,8 @@ from .jsonify import ARRAY_KEY
 
 CSS_PX_PER_INCH = 96.0                 # plot.js sizes are CSS px
 PX_PER_PT = CSS_PX_PER_INCH / 72.0     # plot.js widths / marker sizes are px, CurveData's pt
-FORMATS = ('pdf', 'svg', 'eps', 'png')   # as gui.plot_view.PLOT_FILE_TYPES
-# plot.js dash -> matplotlib line style ('' = no line), pyqtgraph symbol -> matplotlib marker (gui plot_controls)
+FORMATS = ('pdf', 'svg', 'eps', 'png')
+# plot.js dash -> matplotlib line style ('' = no line), plot.js symbol -> matplotlib marker
 _LINE_STYLES = {'solid': '-', 'dash': '--', 'dot': ':', 'dashdot': '-.',
                 'dashdotdot': (0, (3.7, 1.6, 0.6, 1.6, 0.6, 1.6)), 'none': ''}
 _MARKERS = {'': '', 'o': 'o', 's': 's', 't': 'v', 't1': '^', 't2': '>', 't3': '<', 'd': 'd', '+': 'P', 'x': 'X',

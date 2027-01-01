@@ -1,7 +1,7 @@
-"""Sweep sliders of the model canvas, shared by both GUIs (Qt `gui.canvas_sweep`, browser `web.scene_api`): the swept
-parameters and their values (one slider each), the sweep value the canvas shows (a running sweep's, the shown
-results', else the sliders' choice), its estimates (document.at_sweep_values) and the texts of the slider labels and
-the size / memory status line. View only: validation, Compute, forms and the 3D preview stay the document's."""
+"""Sweep sliders of the model canvas (`web.scene_api`): the swept parameters and their values (one slider each), the
+sweep value the canvas shows (a running sweep's, the shown results', else the sliders' choice), its estimates
+(document.at_sweep_values) and the texts of the slider labels and the size / memory status line. View only: validation,
+Compute, forms and the 3D preview stay the document's."""
 from dataclasses import dataclass
 
 from ..core.constants import TETRAHEDRON_MESH

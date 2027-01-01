@@ -1,7 +1,6 @@
-"""Model tree and its context menus as data, Qt-free and shared by both GUIs: the nodes in display order (labels,
-mesh-size texts, plain-text tooltips, mesh colours, disabled state), issue placement on them, and per node the menu
-entries (`node_actions`) run by `run_node_action`. gui.model_tree builds its QTreeWidget and QMenus from it,
-web.model_view sends the same data as JSON."""
+"""Model tree and its context menus as data: the nodes in display order (labels, mesh-size texts, plain-text tooltips,
+mesh colours, disabled state), issue placement on them, and per node the menu entries (`node_actions`) run by
+`run_node_action`. web.model_view sends them as JSON."""
 from dataclasses import dataclass
 
 from ..core.constants import TENSOR_MESH
@@ -22,7 +21,7 @@ from .material_form import library_label
 from .mesh_texts import (MESH_KIND_LABELS, coupling_mesh_text, mesh_color, mesh_kind_problem, mesh_kind_shown,
                          mesh_summary_text, physics_mesh_name, several_meshes)
 
-# derived-value operation -> GUI text (settings drop-downs, model tree, Derived values table; gui.forms re-exports it)
+# derived-value operation -> GUI text (settings drop-downs, model tree, Derived values table)
 DERIVED_OPERATION_LABELS = (('mean', 'Mean'), ('max', 'Maximum'), ('min', 'Minimum'), ('integral', 'Integral'),
                             ('last', 'Last sample'), ('at', 'Value at a position'),
                             ('argmax', 'Position of the maximum'), ('fwhm', 'Width at half maximum'),
@@ -59,7 +58,7 @@ RESULT_SETTING_ADDERS = {'derived_value': ('Add derived value', 'add_derived_val
 _MESHES_TIP = ('The meshes of the model: each physics runs on one of them (its Mesh setting). One mesh is enough for '
                'most models; a second one lets a slowly varying physics such as heat use coarser cells than a wave '
                'physics. Fields and heat sources are carried between meshes automatically.')
-# Physics group tooltip and form intro (both GUIs)
+# Physics group tooltip and form intro
 PHYSICS_GROUP_TIP = ('The equations solved, e.g. electromagnetic waves or heat: right-click Physics and choose Add '
                      'physics. Each physics holds its sources, boundaries and monitors as features (right-click it).')
 _ONE_MESH_TIP ='The model needs at least one mesh.'
@@ -375,10 +374,10 @@ def _misfit_entries(entries) -> list:
 
 
 def node_actions(document, path) -> list:
-    """Context menu of tree node `path` as data (both GUIs draw it): a list of entries {label, op, args, enabled,
-    reason, prefix, checked, color, children} (children non-empty: a submenu; op RENAME_OP: the front end asks for
-    args['new_name'] first) and SEPARATOR dicts {separator: True} (collapse leading, trailing and repeated ones, as
-    QMenu does); [] = no menu. A right click on an object of document.geometry_group acts on the whole group."""
+    """Context menu of tree node `path` as data: a list of entries {label, op, args, enabled, reason, prefix, checked,
+    color, children} (children non-empty: a submenu; op RENAME_OP: the front end asks for args['new_name'] first) and
+    SEPARATOR dicts {separator: True} (the front end collapses leading, trailing and repeated ones); [] = no menu. A
+    right click on an object of document.geometry_group acts on the whole group."""
     spec, registry = document.spec, document.registry
     path = tuple(path)
     head = path[0]

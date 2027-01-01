@@ -1,4 +1,4 @@
-/* open_sol web GUI core: a thin view over the Python server (open_sol/web). Every decision (validation, expressions,
+/* open_sol GUI core: a thin view over the Python server (open_sol/web). Every decision (validation, expressions,
    estimates, undo, every text of the run status, the menus' rules) is the server's: the page sends commands (POST
    /api/command) and redraws from GET /api/state whenever an /events message says the document changed.
    Self-contained: no external scripts, fonts or CDNs.
@@ -24,8 +24,8 @@
                              panels of one area show as tabs (lower order first); mount(el) runs once (at OS.start, or
                              at once when registered later), update(state) after every state refetch, shown(el) each
                              time the panel comes to the front of its area. The area is the
-                             panel's default: the layout puts some elsewhere (PANEL_AREAS: Results beside the canvas,
-                             as the Qt Results dock) and the user moves a tab with its right-click menu (kept while
+                             panel's default: the layout puts some elsewhere (PANEL_AREAS: Results beside the
+                             canvas) and the user moves a tab with its right-click menu (kept while
                              this server process runs).
                              Built-in panels: 'settings' (middle), 'log' / 'issues' / 'progress' (bottom).
      OS.formRenderer         set by forms.js: fn(el, node_path, state) -> true when it drew the form of that node
@@ -55,8 +55,8 @@
      OS.beforeQuit(fn)       fn() -> Promise<bool>, asked before Quit stops the server: false keeps it (a document of
                              the plugin with unsaved changes); OS.leaving: the page is going (no unload question)
      OS.start()              called once by index.html
-   Menus (gui.main_window._create_menus): File, Edit, Geometry, Study, View, Examples, Help, built when opened from
-   the server's lists (recent files, examples, windows, canvas tools). Shortcuts as Qt, except the keys a
+   Menus: File, Edit, Geometry, Study, View, Examples, Help, built when opened from
+   the server's lists (recent files, examples, windows, canvas tools). Shortcuts are the usual ones, except the keys a
    browser keeps for itself: New Alt+N (Ctrl+N), New window Alt+Shift+N (Ctrl+Shift+N), Duplicate in new window
    Alt+Shift+D, Quit Alt+Q (Ctrl+Q); Open Ctrl+O, Save Ctrl+S, Save As Ctrl+Shift+S, Undo Ctrl+Z, Redo Ctrl+Y /
    Ctrl+Shift+Z, Delete node Del (model tree or canvas focused), Build F7, Compute F8, What's this Shift+F1.
@@ -259,7 +259,7 @@ async function refresh() {
       S.dirty = { dirty: !!S.state.dirty, path: S.state.path || '' };
       if (!S.startupShown && S.started) {
         S.startupShown = true;
-        for (const e of S.state.startup_errors || []) {   // gui.app: the error line, then the 'Open failed' dialog
+        for (const e of S.state.startup_errors || []) {   // the error line, then the 'Open failed' dialog
           const text = typeof e === 'string' ? e : e.message || JSON.stringify(e);
           logLine('error', text);
           alertDialog('Open failed', text);
@@ -318,7 +318,7 @@ function render() {
 
 /* ======================================================================== panels (tabbed areas) and the layout */
 /* Where a panel shows by default when that is not its registered area: Results beside the model canvas, tabbed with
-   Settings, as Qt's Results dock beside the central canvas (both visible: a profile line drawn on the canvas shows in
+   Settings (canvas and results both visible: a profile line drawn on the canvas shows in
    the Results profile plot at once). A tab's right-click menu moves it; the choice is layout 'area_<id>'. */
 const PANEL_AREAS = { results: 'middle' };
 const AREA_TITLES = { middle: 'Settings column', right: 'View column', bottom: 'Output (bottom)' };
@@ -412,7 +412,7 @@ function showPanel(id, remember = true) {
       postJSON('/api/settings', { key: 'front_tabs', value: { [panel.area]: id } })
         .catch((e) => showError('Front tab not saved', e.message, e.traceback));
     }
-    if (paneHidden(panel.area)) setLayout({ [`${panel.area}_hidden`]: 0 });   // as raising a hidden Qt dock
+    if (paneHidden(panel.area)) setLayout({ [`${panel.area}_hidden`]: 0 });
     if (panel.area === 'bottom' && bottomCollapsed()) setLayout({ bottom_collapsed: null });   // a raised tab opens
   }
 }
@@ -572,7 +572,7 @@ function wireToolbar() {
   $('btnStop').onclick = () => run('stop');
 }
 
-/* MainWindow._compute: validation errors refuse it (the Validation tab in front, the status text; no log line) */
+/* validation errors refuse it (the Validation tab in front, the status text; no log line) */
 const VALIDATION_REFUSAL = /^\d+ validation errors?: /;   // server._cmd_compute's text
 async function compute() {
   await flushEdits();
@@ -622,8 +622,8 @@ function renderDrawTools() {
 
 const togglePause = () => run(S.state && S.state.run && S.state.run.paused ? 'resume' : 'pause');
 
-/* ================================================================================== files (gui.main_window) */
-/* MainWindow._confirm_discard_changes: true when the model may be replaced (clean, saved, or discarded) */
+/* ================================================================================== files */
+/* true when the model may be replaced (clean, saved, or discarded) */
 async function confirmDiscard() {
   await flushEdits();
   const state = await getJSON('/api/state');   // the dirty flag after the flushed edits
@@ -647,13 +647,13 @@ async function save(asNew) {
   return fileOp('save', file ? { file } : {}, 'Save failed');
 }
 
-/* a failed new / open / save / window start (Qt _report_file_failure): an error line in Messages, then the dialog */
+/* a failed new / open / save / window start: an error line in Messages, then the dialog */
 function reportFileFailure(title, text) {
   logLine('error', `${title}: ${String(text).replace(/\n/g, ' ')}`);
   return alertDialog(title, text);
 }
 
-/* a file operation: its status text on success; a refusal goes to reportFileFailure (the server composes Qt's texts:
+/* a file operation: its status text on success; a refusal goes to reportFileFailure (the server composes the texts:
    'Could not open <path>:\n<reason>') */
 async function fileOp(op, args, failure) {
   const sent = stateRequests;
@@ -740,7 +740,7 @@ function showShutdown(d) {
   if (d.state === 'stopped') { setConn(false, 'stopped'); window.close(); }
 }
 
-/* ---- Save run (MainWindow._save_run; folder rules: app_state.file_rules via web/run_api.py) ---- */
+/* ---- Save run (folder rules: app_state.file_rules via web/run_api.py) ---- */
 async function saveRun() {
   let info;
   try { info = await getJSON('/api/run/save_info'); } catch (e) { showError('Save run failed', e.message, e.traceback); return; }
@@ -749,7 +749,7 @@ async function saveRun() {
   folder.value = info.folder; name.value = info.name;
   const target = el('div', { class: 'hint' }), err = el('div', { class: 'err', hidden: true });
   let token = 0;
-  // the target line and the red name problem follow every keystroke (gui.helpers.ask_run_directory validates live)
+  // the target line and the red name problem follow every keystroke
   const update = async () => {
     const mine = ++token;
     try {
@@ -1158,7 +1158,7 @@ async function importLayout() {
   addFiles.focus();
 }
 
-/* ========================================================================================== menu bar (Qt menus) */
+/* ========================================================================================== menu bar */
 const SEP = { separator: true };
 const item = (label, runFn, opts = {}) => ({ label, run: runFn, enabled: opts.enabled ?? !!runFn, reason: opts.tip || '',
                                              key: opts.key || '', checked: opts.checked ?? null });
@@ -1264,7 +1264,7 @@ function canvasShow(mode) {
   emit('canvas_show', { mode });
 }
 
-/* MainWindow._show_results: the tree's Results node selected (the field view), the Results panel in front */
+/* the tree's Results node selected (the field view), the Results panel in front */
 function showResults() {
   canvasShow('field');
   if (panels.has('results')) showPanel('results');
@@ -1341,7 +1341,7 @@ function wireMenubar() {
     const button = el('button', { text: label, dataset: { index: String(index) } });
     button.addEventListener('click', () => (menubarOpen === index ? closeMenu() : openMenubarMenu(index)));
     button.addEventListener('pointerenter', () => { if (menubarOpen !== null && menubarOpen !== index) openMenubarMenu(index); });
-    button.addEventListener('keydown', (e) => {   // a focused menubar title (QMenuBar keys)
+    button.addEventListener('keydown', (e) => {   // a focused menubar title
       const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
       if (step) { e.preventDefault(); bar.children[(index + step + MENUS.length) % MENUS.length].focus(); }
       else if (e.key === 'ArrowDown') { e.preventDefault(); openMenubarMenu(index); }
@@ -1367,7 +1367,7 @@ async function openMenubarMenu(index) {
 }
 
 /* ================================================================================== what's this / about */
-/* GET /api/about once: the About title / text and the What's this tip (app_state.defaults, Qt's wording) */
+/* GET /api/about once: the About title / text and the What's this tip (app_state.defaults) */
 let aboutReply = null;
 function aboutTexts() {
   if (!aboutReply) {
@@ -1389,7 +1389,7 @@ function whatsThisClick(e) {
   e.preventDefault();
   e.stopPropagation();
   endWhatsThis();
-  const described = e.target.closest('[data-whatsthis]');   // forms.js: a setting's help text (Qt setWhatsThis)
+  const described = e.target.closest('[data-whatsthis]');   // forms.js: a setting's help text
   const target = described || e.target.closest('[title]');
   const text = described ? described.dataset.whatsthis : target ? target.getAttribute('title') : '';
   whatsThisPopup = el('div', { class: 'whatsthis', text: text || 'No description here.' });
@@ -1407,7 +1407,7 @@ async function showAbout() {
              el('footer', {}, el('span', { class: 'grow' }), el('button', { class: 'primary', text: 'OK', onclick: closeModal }))], () => {});
 }
 
-/* ========================================================================== keyboard shortcuts (Qt actions) */
+/* ========================================================================== keyboard shortcuts */
 const deleteScope = (target) => $('treePane').contains(target);   // the canvas handles Del itself (canvas.js)
 /* An Escape used here (closing a dialog, What's this or a menu) is defaultPrevented: flow.js / compare.js leave Focus
    only on an Escape nobody used. This listener is added before any panel mounts (start), so it runs before theirs. */
@@ -1423,7 +1423,7 @@ function onKeyDown(e) {
     if (e.key === 'F7') return act(() => { if (!(S.state && S.state.run && S.state.run.running)) flushed('build'); });
     if (e.key === 'F8') return act(() => { if (!(S.state && S.state.run && S.state.run.running)) compute(); });
     if (e.key === 'F1' && e.shiftKey) return act(startWhatsThis);
-    if (e.key === 'F10' && !e.shiftKey) return act(() => openMenubarMenu(0));   // the menu bar by key (Qt: F10 / Alt)
+    if (e.key === 'F10' && !e.shiftKey) return act(() => openMenubarMenu(0));   // the menu bar by key
     if (e.key === 'Escape') { if (menuEl || menubarOpen !== null) e.preventDefault(); closeMenu(); }   // also a menu still loading
     if (e.key === 'Delete' && !text && deleteScope(e.target)) act(deleteNode);
     return;
@@ -1436,7 +1436,7 @@ function onKeyDown(e) {
     return;
   }
   if (e.altKey) return;
-  // Ctrl / Cmd keys by the letter typed (Qt: Ctrl+Z is the key labelled Z on QWERTZ / AZERTY too); a layout typing no
+  // Ctrl / Cmd keys by the letter typed (Ctrl+Z is the key labelled Z on QWERTZ / AZERTY too); a layout typing no
   // Latin letter (Cyrillic, Greek...) falls back to the key's QWERTY position
   const letter = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : /^Key[A-Z]$/.test(code) ? code.slice(3).toLowerCase() : '';
   if (letter === 's') return act(() => save(e.shiftKey));
@@ -1447,7 +1447,7 @@ function onKeyDown(e) {
 }
 
 /* ==================================================================================================== model tree */
-let rangeAnchor = null;   // geometry object a Shift+click range starts from (gui.model_tree's _range_anchor)
+let rangeAnchor = null;   // geometry object a Shift+click range starts from
 const isObjectPath = (path) => Array.isArray(path) && path.length === 2 && path[0] === 'geometry';
 
 /* Ctrl+click on an object toggles it in the selected objects, Shift+click selects the objects from the anchor to it
@@ -1524,7 +1524,7 @@ function renderTree() {
       if (keyboardInput) openNodeMenu(r.left + 24, r.bottom, node.path);
       else openNodeMenu(e.clientX, e.clientY, node.path);
     });
-    // gui.model_tree.node_hovered: the canvas highlights the hovered node's entities (canvas.js OS.highlight)
+    // the canvas highlights the hovered node's entities (canvas.js OS.highlight)
     row.addEventListener('pointerenter', () => { if (OS.highlight) OS.highlight({ node: node.path }); });
     if (key === selectedKey) selectedRow = row;
     const li = el('li', { class: open || !kids.length ? '' : 'collapsed' }, row);
@@ -1544,8 +1544,7 @@ function renderTree() {
     else renaming.finish(null);   // the node is gone
   }
   // a new selection is scrolled to (by click, key, issue or the server), never on a redraw alone (a toggle, a state
-  // refetch): the user's scroll position stays; vertically only (QTreeWidget.scrollToItem), a long label never
-  // scrolls the tree sideways
+  // refetch): the user's scroll position stays; vertically only, a long label never scrolls the tree sideways
   if (selectedRow && selectedKey !== treeScrolledKey) {
     treeScrolledKey = selectedKey;
     const scroller = $('tree').parentElement, left = scroller.scrollLeft;
@@ -1557,20 +1556,20 @@ function renderTree() {
 
 const RESULTS_KEY = pathKey(['computed_results']);   // app_state COMPUTED_RESULTS_NODE
 /* the view of a node the user picked in the tree (click or keys): the Results node shows the results, others the
-   settings (MainWindow._on_tree_item_clicked; Qt's Settings dock is always visible beside the Results dock) */
+   settings */
 function showNodeView(key) {
   if (key === RESULTS_KEY) showResults();
   else if (panels.has('settings')) showPanel('settings');
 }
 
-/* tree keys (QTreeWidget): Up / Down / Home / End move the selection over the shown rows, Left collapses or goes to
+/* tree keys: Up / Down / Home / End move the selection over the shown rows, Left collapses or goes to
    the parent, Right expands or goes to the first child, F2 renames (the node menu's Rename entry) */
 function treeKey(e) {
   if (e.target.closest('input.rename') || !S.state) return;
   const rows = [...$('tree').querySelectorAll('.row')].filter((r) => r.offsetParent !== null);
   const at = rows.findIndex((r) => r.dataset.path === pathKey(S.state.selected));
   const node = at >= 0 ? findTreeNode(S.state.selected) : null;
-  // a key selection shows that node's view as a click does (Qt shows the Settings and Results docks side by side)
+  // a key selection shows that node's view as a click does
   const go = (row) => { if (row) { select(JSON.parse(row.dataset.path)); row.focus(); showNodeView(row.dataset.path); } };
   const kids = node && node.children && node.children.length;
   const keys = {
@@ -1615,7 +1614,7 @@ async function renameFromKey(path) {
   if (entry && entry.enabled) runMenuEntry(entry);
 }
 
-/* right click on the tree's empty area: the model node's menu (gui.model_tree: no item -> ('model',)) */
+/* right click on the tree's empty area: the model node's menu */
 function treeBackgroundMenu(e) {
   if (e.target.closest('.row')) return;
   e.preventDefault();
@@ -1660,7 +1659,7 @@ function findTreeNode(path) {
 }
 
 /* ---- node context menus (tree right click, the settings header's Actions button) ----
-   GET /api/tree/actions?path=<JSON> -> {actions}: app_state.tree.node_actions, the Qt tree's menus as data; entries
+   GET /api/tree/actions?path=<JSON> -> {actions}: app_state.tree.node_actions; entries
    {label, op, args, enabled, reason (tooltip), prefix (of a refusal), checked (null: no check mark), color (mesh
    swatch), children (non-empty: a submenu)} or {separator: true}. An entry runs through POST /api/tree/action {op,
    args}; 'rename_node' asks for args.new_name first. Every rule (what fits, why not) is the server's. */
@@ -1680,7 +1679,7 @@ function closeMenu() {
    is a search box: while it holds text, the entries search(text) returns replace the menu's own */
 function openMenu(entries, x, y) {
   entries = visibleEntries(entries);
-  if (!entries.length) return;             // no menu (as an empty QMenu is not shown)
+  if (!entries.length) return;             // no menu
   if (menuEl) menuEl.remove();
   // the focused element outside any menu (another menubar menu opened from a menu keeps the first one's)
   const opener = menuReturnTarget(document.activeElement);
@@ -1691,10 +1690,10 @@ function openMenu(entries, x, y) {
   const layer = menuLayer(entries, x, y, 0);
   const search = menuSearch(layer);
   if (search) search.focus();   // typing searches at once
-  else if (keyboardInput) focusMenuEntry(layer, 0, 1);   // opened by a key: the keys walk it (QMenu)
+  else if (keyboardInput) focusMenuEntry(layer, 0, 1);   // opened by a key: the keys walk it
 }
 
-/* ---- menu keys (QMenu / QMenuBar): Up / Down / Home / End walk the enabled entries, Right / Enter open a submenu,
+/* ---- menu keys: Up / Down / Home / End walk the enabled entries, Right / Enter open a submenu,
    Left closes it (on a menubar menu: the next menubar menu), Escape closes and gives the focus back; F10 opens the
    File menu, Left / Right / Down on a focused menubar title */
 let keyboardInput = false;   // the last input was a key (a menu it opens takes the focus)
@@ -1756,7 +1755,7 @@ function menuKey(e) {
       if (menubarOpen !== null) return act(() => openMenubarMenu((menubarOpen + MENUS.length - 1) % MENUS.length));
       return;
     case 'Escape': return act(() => { closeMenu(); restoreMenuFocus(); });
-    case 'Tab': return act(() => { closeMenu(); restoreMenuFocus(); });   // QMenu keeps no Tab focus chain
+    case 'Tab': return act(() => { closeMenu(); restoreMenuFocus(); });   // no Tab focus chain in a menu
     default: return;
   }
 }
@@ -1771,7 +1770,7 @@ async function openNodeMenu(x, y, path) {
   openMenu(reply && reply.actions, x, y);
 }
 
-/* leading, trailing and repeated separators dropped (QMenu collapses them) */
+/* leading, trailing and repeated separators dropped */
 function visibleEntries(entries) {
   const out = [];
   for (const entry of entries || []) {
@@ -1892,7 +1891,7 @@ async function runMenuEntry(entry) {
   refreshAfter(sent);
 }
 
-/* the tree row of `path` turns into a name editor (as the Qt tree's in-place edit): Enter / leaving it gives the new
+/* the tree row of `path` turns into a name editor: Enter / leaving it gives the new
    name, Escape or an unchanged name null */
 let renaming = null;   // {key, old, value, start, end, finish} of the tree row being renamed in place
 
@@ -1960,7 +1959,7 @@ function renderSettings(state) {
 
 /* ============================================================================================ validation issues */
 const issuesHost = el('div', { class: 'issuelist' });
-/* MainWindow._refresh_validation: Level / Node / Message (the issue's own path); a double click selects its node and
+/* Level / Node / Message (the issue's own path); a double click selects its node and
    shows its settings; the tab title counts errors and warnings */
 function renderIssues(state) {
   const issues = state.issues || [];
@@ -1992,7 +1991,7 @@ function renderStatus() {
   $('filePath').title = S.dirty.path ? `Model file: ${S.dirty.path}` : 'The model has no file yet: Save As names one';
   $('runState').textContent = r.running ? (r.paused ? 'paused' : r.job === 'build' ? 'building' : 'running')
     : r.built ? (r.results_current === false ? 'built (out of date)' : 'built') : '';
-  // MainWindow._update_title: '<name>[*] - open_sol' (the mark while modified)
+  // '<name>[*] - open_sol' (the mark while modified)
   document.title = `${baseName(S.dirty.path) || 'Untitled'}${S.dirty.dirty ? '*' : ''} - open_sol`;
 }
 
@@ -2008,14 +2007,14 @@ function notice(text, bad) {
 }
 
 /* ============================================================================ messages / progress (bottom) */
-const LOG_MAX = 5000;      // lines kept (the Qt Messages view's maximum block count)
+const LOG_MAX = 5000;      // lines kept
 const logEl = el('pre', { class: 'log' });
 let logCount = 0;
-// the view follows new lines while it was at its end when last seen (Qt's text view): judged only while it is
-// shown, so lines added behind another tab or a hidden pane still bring it to the end when it shows again
+// the view follows new lines while it was at its end when last seen: judged only while it is shown, so lines added
+// behind another tab or a hidden pane still bring it to the end when it shows again
 let logFollows = true;
 function logToEnd() { const scroller = logEl.parentElement; if (scroller) scroller.scrollTop = scroller.scrollHeight; }
-/* 'HH:MM:SS [level] message', coloured by level (MainWindow.log_message); a multi-line message stays one block */
+/* 'HH:MM:SS [level] message', coloured by level; a multi-line message stays one block */
 function logEntry(level, message, clock) {
   level = String(level || 'info').toLowerCase();
   return el('div', { class: level }, el('span', { class: 'time', text: `${clock || timeStamp()} [${level}] ` }),
@@ -2073,7 +2072,7 @@ function showJobLog(lines) {
   if (logFollows) logToEnd();
 }
 function clearLog() { logEl.replaceChildren(); logCount = 0; setBadge('log', ''); }
-// the Qt Messages view's context menu: its standard Copy / Select all, then Clear messages
+// the Messages view's context menu: Copy / Select all, then Clear messages
 function selectedLogText() {
   const sel = getSelection();
   return sel && !sel.isCollapsed && logEl.contains(sel.anchorNode) ? sel.toString() : '';
@@ -2156,8 +2155,8 @@ const EVENT_HANDLERS = {
   log: (d) => { heard([heardKey(d.level, d.message)]); logLine(d.level, d.message); },
   job_log: (d) => showJobLog(d.lines),
   run_status: (d) => showRunStatus(d),
-  status: (d) => { if (d.text != null) notice(d.text); if (d.tab && panels.has(d.tab)) showPanel(d.tab); },   // MainWindow.show_status
-  alert: (d) => alertDialog(d.title, d.text),   // run_api: a failure Qt shows in a message box
+  status: (d) => { if (d.text != null) notice(d.text); if (d.tab && panels.has(d.tab)) showPanel(d.tab); },
+  alert: (d) => alertDialog(d.title, d.text),   // run_api: a failure shown in a message box
   shutdown: (d) => showShutdown(d),
   error: (d) => { heard([heardKey('error', d.message)]); showError('Server error', d.message, d.traceback); },
 };
@@ -2209,8 +2208,8 @@ function connect() {
 }
 
 /* ==================================================================================================== colormaps */
-/* OS.colormap(name) -> Promise<Uint8Array(256 * 3)>: a matplotlib colormap table (GET /api/results/colormap, the
-   names pyqtgraph takes, so both GUIs colour alike), fetched once per name */
+/* OS.colormap(name) -> Promise<Uint8Array(256 * 3)>: a matplotlib colormap table (GET /api/results/colormap),
+   fetched once per name */
 const COLORMAPS = new Map();
 function colormapTable(name) {
   if (!name) throw new Error('colormap: no name');
@@ -2274,7 +2273,7 @@ function choose(title, text, buttons, info = '') {
   });
 }
 
-/* a message with OK (QMessageBox.critical / warning): Promise resolved when closed; the text keeps its line breaks */
+/* a message with OK: Promise resolved when closed; the text keeps its line breaks */
 function alertDialog(title, text) {
   return new Promise((resolve) => {
     const ok = el('button', { class: 'primary', text: 'OK', onclick: () => closeModal() });
@@ -2296,8 +2295,8 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
   const nameInput = el('input', { type: 'text', placeholder: 'file name' });
   nameInput.value = initialName;
   const fail = (text) => { err.textContent = text; err.hidden = false; };
-  // save: a name typed without a suffix gets the first filter suffix before the existence check (Qt setDefaultSuffix,
-  // gui.helpers.ask_save_path), so the Replace question asks about the file really written
+  // save: a name typed without a suffix gets the first filter suffix before the existence check, so the Replace
+  // question asks about the file really written
   const defaultSuffix = saving && suffixes ? String(filter[0]) : '';
   let goToken = 0;          // the latest folder asked for: a slower listing landing after it is dropped
   let checking = false;     // save: the target's existence check is in flight (a second Enter / click waits)
@@ -2343,7 +2342,7 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
       return row;
     }) : [el('div', { class: 'empty', text: folders ? '(no folders here)' : '(empty folder)' })]));
   };
-  // open_many (Qt getOpenFileNames): click picks one file, Ctrl/Cmd+click toggles, Shift+click picks a range
+  // open_many: click picks one file, Ctrl/Cmd+click toggles, Shift+click picks a range
   const pickedText = () => picked.length === 1 ? baseName(picked[0])
     : picked.map((path) => `"${baseName(path)}"`).join(' ');
   const pickRows = (row, ev) => {
@@ -2367,7 +2366,7 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
   const isFullPath = (name) => /^([a-zA-Z]:)?[\\/]/.test(name);
   const typedPath = (name) => isFullPath(name) ? name : listing ? joinPath(listing.dir, name) : null;
   const NO_FOLDER = 'No folder is shown: open a folder or type the full path.';
-  // typed names of open_many: "a.csv" "b.csv" (Qt's form) or one bare name
+  // typed names of open_many: "a.csv" "b.csv" or one bare name
   const typedPaths = (typed) => {
     const quoted = [...typed.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     return (quoted.length ? quoted : [typed]).map(typedPath);
@@ -2436,14 +2435,14 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
 }
 
 /* OS.fileDialog({mode: 'open' | 'open_many' | 'save' | 'folder', title, kind, initialName, filter, startDir}) ->
-   Promise<path | null> (open_many: Promise<[path, ...] | null>, Ctrl/Shift+click picks several files, as Qt
-   getOpenFileNames): the server-side file browser (paths are the server's). The start folder is startDir, else GET
+   Promise<path | null> (open_many: Promise<[path, ...] | null>, Ctrl/Shift+click picks several
+   files): the server-side file browser (paths are the server's). The start folder is startDir, else GET
    /api/start_dir?kind= (app_settings.start_directory: the model's folder, else the last folder of this kind this
    process used, else the newest recent model's folder); a picked
    file is remembered for `kind` (POST /api/start_dir; a picked folder is remembered by the operation that uses it,
    e.g. Save run). kind: an app_settings DIRECTORY_KINDS entry ('model', 'run', 'export', 'import'). filter: file
    suffixes shown (['.csv', '.txt']; folders always). null when cancelled. Save mode adds the first filter suffix to a
-   name typed without one (Qt setDefaultSuffix) and asks before replacing the file it resolves to. */
+   name typed without one and asks before replacing the file it resolves to. */
 const FILE_DIALOG_MODES = ['open', 'open_many', 'save', 'folder'];
 async function fileDialog({ mode = 'open', title = '', kind = 'model', initialName = '', filter = null,
                             startDir = null } = {}) {
@@ -2498,7 +2497,7 @@ const OS = window.OS = {
   registerPanel,
   formRenderer: null,
   showError: (message, traceback) => showError('Error', message, traceback),
-  alert: alertDialog,   // OS.alert(title, text) -> Promise: a message box with OK (Qt QMessageBox.warning)
+  alert: alertDialog,   // OS.alert(title, text) -> Promise: a message box with OK
   modal: openModal,     // OS.modal(children, onCancel) -> {close, open}: a dialog of these nodes (edit_tools.js)
   choose,               // OS.choose(title, text, buttons) -> Promise<key>
   beforeQuit: (fn) => { quitGuards.push(fn); },
@@ -2574,7 +2573,7 @@ async function start() {
   document.addEventListener('pointerdown', (e) => {
     if (menuEl && !menuEl.contains(e.target) && !$('menubar').contains(e.target)) { closeMenu(); menuOpener = null; }
   });
-  // a tab / window closed with unsaved changes asks first (the browser's own question: Qt's closeEvent)
+  // a tab / window closed with unsaved changes asks first (the browser's own question)
   window.addEventListener('beforeunload', (e) => { if (S.dirty.dirty && !S.quitting && !S.reloading) { e.preventDefault(); e.returnValue = ''; } });
   $('btnTheme').onclick = () => applyTheme(THEMES[(THEMES.indexOf(S.theme) + 1) % THEMES.length]);
   darkQuery.addEventListener('change', () => emit('theme', resolvedTheme()));

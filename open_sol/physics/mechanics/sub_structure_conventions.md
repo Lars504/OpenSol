@@ -131,7 +131,7 @@ discretisations are in the module headers and are not repeated here.
   (`_build_harmonic_operators`), never taken from the solve-precision device CSR: a 'single' linear node must not
   perturb the pencil.
 - `select_resonance` makes no static solve, so n_solves stays 0 and reactions raise `core.solver_base.ResultNotSolved`,
-  which GUIs and reports show as a note. A new result that a study may not define raises the same class; any other
+  which the GUI and reports show as a note. A new result that a study may not define raises the same class; any other
   exception is a warning.
 - ModalPencil vouches its terms symmetric (`symmetric_known`) without a check: a term that breaks it drops the vouch.
 

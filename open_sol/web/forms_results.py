@@ -1,7 +1,6 @@
 """Result settings forms of the browser GUI (web.forms_schema's protocol, web.forms_core): the Result settings root,
 the derived values / analytic curves / derived curves roots, derived plots, the derived value, analytic curve and
-derived curve forms and the Results node (mirrors gui.result_settings_form; texts, rules and edits from
-app_state.result_settings)."""
+derived curve forms and the Results node (texts, rules and edits from app_state.result_settings)."""
 from functools import partial
 
 from ..app_state.form_text import curve_inputs_text, parse_curve_inputs
@@ -92,7 +91,7 @@ def _build_derived(form):
         form.add(fields, choice_field('point', 'Point', described['point_entries'], derived.point,
                                       DERIVED_POINT_TIP), set_attribute('point'))
     values = form.section('Value', described['hint'])
-    stored = derived_values(spec, name)   # every attribute, also those this source type does not show (Qt: ignored)
+    stored = derived_values(spec, name)   # every attribute, also those this source type does not show
     form.param_fields(values, described['params'], stored,
                       form.context(expression_names=described['expression_names']), 'value.', set_attribute,
                       declared=stored)
@@ -130,7 +129,7 @@ def _build_curve(form):
                                       CURVE_INTERFACE_TIP), set_attribute('interface'))
         form.add(fields, choice_field('projection', 'Projection', CURVE_PROJECTION_CHOICES, curve.projection,
                                       CURVE_PROJECTION_TIP), set_attribute('projection'))
-    stored = curve_values(spec, name)   # every attribute, also those this target does not show (Qt: ignored)
+    stored = curve_values(spec, name)   # every attribute, also those this target does not show
     form.param_fields(form.section('Curve', described['hint']), described['params'], stored,
                       form.context(expression_names=described['expression_names']), 'curve.', set_attribute,
                       declared=stored)

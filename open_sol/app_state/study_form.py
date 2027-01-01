@@ -1,7 +1,6 @@
-"""Qt-free rules of the study form both GUIs share (gui.settings_panel aliases them, web.forms_schema describes its study
-form with them): the sweep, stored cut plane and mesh refinement Params and texts, the sweep preview, the refinement
-switch-on blocker, the stored-field entries and the study edits (type, sweep, mesh refinement) as document.mutate
-apply functions."""
+"""Rules of the study form (web.forms_schema describes its study form with them): the sweep, stored cut plane and mesh
+refinement Params and texts, the sweep preview, the refinement switch-on blocker, the stored-field entries and the study
+edits (type, sweep, mesh refinement) as document.mutate apply functions."""
 from ..core.constants import TETRAHEDRON_MESH
 from ..model.expressions import ExpressionError, error_message, evaluate_parameters, evaluate_scalar
 from ..model.schema import Param, known_physics
@@ -153,12 +152,12 @@ ADAPTATION_TIP = ('Repeats the study on finer and finer meshes until a derived v
 ADAPTATION_OFF_HINT = 'Run the study again on finer meshes until a derived value stops changing.'
 ADAPTATION_NO_TARGET_LABEL = 'None (scattering parameters alone)'
 ADAPTATION_MAX_LEVELS = 100      # 'Maximum number of refinements' range: 1 .. this
-MAX_SPIN_INT = 2_147_483_647     # largest value of a Qt spin box ('Maximum number of cells')
+MAX_SPIN_INT = 2_147_483_647     # largest 'Maximum number of cells'
 DEFAULT_DELTA_S = 0.02           # AdaptationSpec.delta_s when the scattering-parameter stop is switched on
 
 
 def study_adaptation(spec):
-    """spec.study.adaptation; KeyError when the study has none (a form refresher then rebuilds the form)."""
+    """spec.study.adaptation; KeyError when the study has none."""
     if spec.study.adaptation is None:
         raise KeyError('the study has no mesh refinement')
     return spec.study.adaptation

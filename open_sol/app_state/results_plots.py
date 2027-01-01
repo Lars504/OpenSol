@@ -1,4 +1,4 @@
-"""Result curve plot rules both GUIs share (Qt gui.plot_view.ResultPlotView, browser web.results_api + static/plot.js):
+"""Result curve plot rules (web.results_api, static/plot.js):
 axis texts and the nm wavelength axis, curve axis tick texts, unit-group texts, the Export curve data table (series on other abscissae on
 one x, the preview / metadata refusals), the Compare data reading and the analytic-curve overlays of a fetched 1D
 result (which AnalyticCurveSpecs a drawn series takes and their evaluated lines). numpy only."""
@@ -13,7 +13,6 @@ from ..model.expressions import ExpressionError, error_message
 METRES_PER_NM = 1e-9   # every wavelength axis and label of the results views is in nm
 WAVELENGTH_AXIS_LABEL = 'Wavelength (nm)'
 NO_AXIS_UNITS = frozenset({'', '1', 'a.u.', 'dB', 'deg'})   # shown in the label instead of SI-prefixed axis units
-TABLE_FILE_TYPES = (('NumPy archive', '.npz'), ('CSV table', '.csv'))   # (dialog label, suffix); first = default
 PLOT_FILE_TYPES = (('PDF document', '.pdf'), ('SVG drawing', '.svg'), ('EPS figure', '.eps'), ('PNG image', '.png'))
 EXPORT_ERRORS = (OSError, ValueError, RuntimeError, TypeError, KeyError)   # RuntimeError: e.g. a font matplotlib lacks
 ALL_COMPARED_PLOTS = 'All plots (each over the plot of the same name)'   # Compare data choice of a multi-plot file
@@ -23,7 +22,7 @@ SERIES_COLORS = ('#1f77b4', '#d62728', '#2ca02c', '#ff7f0e', '#9467bd', '#8c564b
 REFERENCE_COLOR = '#9a9a9a'   # derived references (Sweep, Derived curves): grey dotted, off the SERIES_COLORS palette
 POINT_MARKER = ('o', 5)       # (symbol, size px) of point data (tables, spectra, sweep values)
 COMPARED_DASHES = ('dash', 'dot', 'dashdot', 'dashdotdot')   # line style per compared set, cycled
-# a failing analytic curve: reported in the view's error line, not drawn (gui.helpers.USER_ERRORS + TypeError)
+# a failing analytic curve: reported in the view's error line, not drawn (defaults.USER_ERRORS + TypeError)
 CURVE_ERRORS = (ValueError, KeyError, ExpressionError, TypeError)
 COMPARE_TIP = ('Draw other curves over this plot, to compare runs with other parameters or other plots of this '
                'run.\n\n'
@@ -39,17 +38,13 @@ EXPORT_DATA_TIP = ('Save the curves with the model title and the parameter value
                    '- Shown plot: every curve of the chosen plot (all units), NPZ or CSV (x and one column per '
                    'curve)\n'
                    '- All plots: every plot of this view in one NPZ file')
-
-
-
-
-TICK_EXTRA_PLACES = 3   # decimals a tick step may need beyond pyqtgraph's ceil(-log10(step)) (plot.js mirrors it)
+TICK_EXTRA_PLACES = 3   # decimals a tick step may need beyond ceil(-log10(step)) (plot.js mirrors it)
 
 
 def tick_places(step):
-    """Decimals of the tick labels at a shown step: those the step itself needs (pyqtgraph's ceil(-log10(step)) for its
-    1-2-5 steps; a user step 2.5 or 0.25 keeps the digit pyqtgraph drops, so a tick at 2.5 reads '2.5', never a tie
-    rounded to '2'), at most TICK_EXTRA_PLACES more. plot.js `tickPlaces` mirrors it."""
+    """Decimals of the tick labels at a shown step: those the step itself needs (ceil(-log10(step)) for the automatic
+    1-2-5 steps; a user step 2.5 or 0.25 one more, so a tick at 2.5 reads '2.5', never a tie rounded to '2'), at most
+    TICK_EXTRA_PLACES more. plot.js `tickPlaces` mirrors it."""
     if not step > 0.0:
         return 0
     places = max(0, math.ceil(-math.log10(step) - 1e-9))
@@ -62,10 +57,10 @@ def tick_places(step):
 
 
 def axis_tick_strings(values, scale, spacing, log=False):
-    """Tick texts of a curve axis (pyqtgraph AxisItem.tickStrings with the decimals of `tick_places`; plot.js draws
-    the same and plot_export writes these): linear values (data units) x scale (the SI prefix factor) with the
-    decimals of the spacing, '%g' below 1e-3 or from 1e4; a float-noise zero reads '0'. log: values are log10 view
-    coordinates, texts 10ⁿ / m·10ⁿ (canvas_field.log_tick_strings)."""
+    """Tick texts of a curve axis (decimals by `tick_places`; plot.js draws the same and plot_export writes these):
+    linear values (data units) x scale (the SI prefix factor) with the decimals of the spacing, '%g' below 1e-3 or from
+    1e4; a float-noise zero reads '0'. log: values are log10 view coordinates, texts 10ⁿ / m·10ⁿ
+    (canvas_field.log_tick_strings)."""
     if log:
         from .canvas_field import log_tick_strings
         return log_tick_strings(values, scale)

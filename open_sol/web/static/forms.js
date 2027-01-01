@@ -193,7 +193,7 @@ function createForm(source) {
   }
 
   /* ---------------------------------------------------------------------------------------------- plain texts */
-  // GUI texts (tips, summaries, notes): '\n\n' paragraphs, '- ' list lines (gui.forms.rich_tooltip's reading)
+  // GUI texts (tips, summaries, notes): '\n\n' paragraphs, '- ' list lines
   function plainBlocks(text) {
     const out = [];
     for (const paragraph of String(text || '').split('\n\n')) {
@@ -474,7 +474,7 @@ function createForm(source) {
     return list;
   }
 
-  /* the model view's hover highlight of a selection entry (gui.forms.SelectionPicker.entities_hovered) */
+  /* the model view's hover highlight of a selection entry */
   function hoverEntity(entity, fill) {
     const want = entity == null ? null : JSON.stringify([entity, !!fill]);
     if (want === S.hovered) return;
@@ -489,8 +489,8 @@ function createForm(source) {
       list._hover = true;
       list.addEventListener('mouseleave', () => hoverEntity(null));
     }
-    // the list's own checked keys (gui.forms.CheckList._checked: earlier order kept, new keys appended): a toggle
-    // commits these, never the description's value, which is stale until the refetch after the last commit lands
+    // the list's own checked keys (earlier order kept, new keys appended): a toggle commits these, never the
+    // description's value, which is stale until the refetch after the last commit lands
     list._checked = (field.value || []).slice();
     if (!field.choices.length) {   // a selection's hint from Python (form_text.EMPTY_SELECTION_HINTS)
       list.replaceChildren(h('span', { class: 'empty', text: field.empty_text || '(nothing to select)' }));

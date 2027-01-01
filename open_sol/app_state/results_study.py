@@ -1,7 +1,6 @@
-"""Convergence (mesh refinement levels, summary 'convergence') and Estimation (summary 'estimation') result views both
-GUIs share (Qt gui.results_convergence / gui.estimation_results, browser web.results_api): table rows, info and
-Richardson texts, the refinement level line, the plots as xy dicts, the adapted meshes of the last level as estimates
-(the canvas' 'Show mesh'), and the 'Use fitted values' edit. Qt-free; numpy only."""
+"""Convergence (mesh refinement levels, summary 'convergence') and Estimation (summary 'estimation') result views
+(web.results_api): table rows, info and Richardson texts, the refinement level line, the plots as xy dicts, the adapted
+meshes of the last level as estimates (the canvas' 'Show mesh'), and the 'Use fitted values' edit. numpy only."""
 import copy
 import math
 

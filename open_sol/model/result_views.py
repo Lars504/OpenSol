@@ -1,7 +1,7 @@
-"""Data side of the result views both GUIs share (Qt gui.results*, browser web.results_api): sorted curve xy dicts,
-the Sweep tab's plots (labels and xy per analytic.sweep_quantities entry) and the Derived values / Derived curves
-texts and checks (operation text, reference verdict, curve error notes, worker-side evaluation). numpy only, no
-session import (a `session` argument is a model.session.Session on the worker thread)."""
+"""Data side of the result views (web.results_api, web.results_views): sorted curve xy dicts, the Sweep tab's plots
+(labels and xy per analytic.sweep_quantities entry) and the Derived values / Derived curves texts and checks (operation
+text, reference verdict, curve error notes, worker-side evaluation). numpy only, no session import (a `session` argument
+is a model.session.Session on the worker thread)."""
 import math
 
 import numpy as np
@@ -93,7 +93,7 @@ def final_value(result):
 
 def sweep_plot_label(quantity, parameter, axis, result_series):
     """Sweep tab plot name of an analytic.sweep_quantities entry (axis: the derived series' x label; result_series:
-    {key: number of its 'result' entries}); the Qt view keys its overlays by it."""
+    {key: number of its 'result' entries})."""
     kind, name, series = quantity
     if kind == 'derived':
         return f'Derived value: {name}'
@@ -125,7 +125,7 @@ def sweep_xy(sweep, quantity_kind, name, series):
     """(xy or None, value_results) of one sweep_quantities entry: scalars vs the swept parameter (derived, final), table
     bands '<column>_<k>' (series = the column), or one curve per swept value (result key and series, derived series
     name: analytic.sweep_overlay_xy; ValueError for a table the bands cannot be built from). value_results: per-value
-    curves {curve name: (parameter value, that value's result)} (the Qt overlays), None for scalars and tables."""
+    curves {curve name: (parameter value, that value's result)}, None for scalars and tables."""
     parameter, parameter_values = sweep['parameter'], np.asarray(sweep['values'], dtype=np.float64)
     in_order = bool(sweep.get('continued'))
     per_value_results = list(sweep.get('results') or [])[:parameter_values.size]
@@ -162,8 +162,8 @@ def sweep_xy(sweep, quantity_kind, name, series):
 # ---- derived values / curves ----
 def operation_text(derived, label=str):
     """Text of a DerivedValueSpec's operation with its at / point / over_time / exceeded part / fit / degree /
-    window / wavelength; label: the
-    operation key's text (str: the key, as in CSV exports; the Qt table passes gui.forms.derived_operation_text)."""
+    window / wavelength; label: the operation key's text (str: the key, as in CSV exports; the table of the Derived
+    values tab passes app_state.tree.derived_operation_text)."""
     text = label(derived.operation)
     if derived.operation == 'at':   # a source abscissa, or a field's point object
         text += f' {derived.at if derived.at is not None else derived.point}'
@@ -193,8 +193,8 @@ def derived_expression_text(derived):
 
 def derived_reference_check(derived, value, parameters):
     """(reference or None, reference error text or None, relative error (NaN unless both known), verdict 'passes' |
-    'fails' | None (the headless self-test gate against tolerance)) of a derived value; parameters: the session's
-    (Qt: the panel's curve parameters), None = not evaluated (no session)."""
+    'fails' | None (the headless self-test gate against tolerance)) of a derived value; parameters: the session's,
+    None = not evaluated (no session)."""
     if derived.reference is None or parameters is None:
         return None, None, math.nan, None
     try:

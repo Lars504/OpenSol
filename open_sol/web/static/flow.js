@@ -1,4 +1,4 @@
-/* Solve flow panel (gui.solve_flow_view's window, as a look into the solver): the reading path of the run as numbered
+/* Solve flow panel (a look into the solver): the reading path of the run as numbered
    cards (app_state.flow_story: the equation of each step as MathML, what its symbols mean, a small picture of the
    method on this model's mesh, the method's name and what it costs in memory and time, estimated and measured), the
    totals as its last section, beside the chart of boxes and arrows drawn by the server (open_sol/web/flow_api.py:
@@ -14,7 +14,7 @@
    Layout: wide, the chart and details on the left, the cards on the right; narrow (NARROW_PX), the cards alone, the chart behind
    'Show chart'. Focus gives the whole window to the panel (Esc returns); 'Open in its own tab' opens this page with
    ?view=flow, the same app in focus for good (same server, events and theme). Redrawn after document edits, estimate
-   changes and every build / run end, only while visible (debounced as the Qt window). Panel id 'flow' (right area);
+   changes and every build / run end, only while visible (debounced). Panel id 'flow' (right area);
    the solver form's 'Show solve flow…' button shows it (OS.showPanel('flow')).
    Running step: story.running maps each run status flow_stage (phase, progress stage) to its boxes, cards and text
    (app_state.flow_story.running_view), so every progress event marks at once; a stage made at run time asks
@@ -23,9 +23,9 @@
 (function () {
   'use strict';
 
-  const REFRESH_DELAY_MS = 400;      // gui.solve_flow_view._REFRESH_DELAY_MS
-  const WHEEL_ZOOM_BASE = 1.0015;    // gui.solve_flow_view._WHEEL_ZOOM_BASE (per wheel delta unit)
-  const PICTURE_SCALE = 2;           // gui.solve_flow_view._PICTURE_SCALE
+  const REFRESH_DELAY_MS = 400;
+  const WHEEL_ZOOM_BASE = 1.0015;    // zoom factor per wheel delta unit
+  const PICTURE_SCALE = 2;
   const MIN_DRAG_PX = 3;
   const NARROW_PX = 900;             // below: the cards alone, the chart behind 'Show chart', no details
   const RUN_HOLD_MS = 2500;          // the last running step stays marked this long after the job's status clears
@@ -285,8 +285,8 @@
   }
 
   function keepCentre() {
-    // the chart's centre stays put when the window (or the split) is resized, as the Qt view keeps the chart in
-    // view; widths of 0 (panel or chart hidden) are skipped so a resize while hidden is made up when shown again
+    // the chart's centre stays put when the window (or the split) is resized; widths of 0 (panel or chart hidden) are
+    // skipped so a resize while hidden is made up when shown again
     const width = F.chart.clientWidth;
     if (!width) return;
     if (!F.opened && F.svg) { F.opened = true; F.chartWidth = width; zoomWidth(); return; }   // first time shown
@@ -508,7 +508,7 @@
     if (F.run && F.run.keys[0]) revealBox(F.run.keys[0]);
   }
 
-  // ---- pan / zoom (gui.solve_flow_view._FlowView, _fit, _zoom_to) ----
+  // ---- pan / zoom ----
   function applyTransform() {
     if (F.svg) F.svg.style.transform = `translate(${F.tx}px, ${F.ty}px) scale(${F.scale})`;
   }
@@ -595,7 +595,7 @@
     chart.addEventListener('pointercancel', end);
   }
 
-  // ---- Save picture… (.png as the Qt window; .svg also) ----
+  // ---- Save picture… (.png / .svg) ----
   async function savePicture() {
     const path = await OS.fileDialog({ mode: 'save', title: 'Save solve flow picture', kind: 'export',
                                        initialName: 'solve_flow.png', filter: ['.png', '.svg'] });
@@ -606,7 +606,7 @@
       const reply = await OS.post('/api/flow/picture', body);
       OS.notice(`Saved the solve flow picture to ${reply.path}`);
     } catch (error) {
-      OS.alert('Save picture', `Could not write ${path}:\n${error.message || error}`);   // Qt: a warning box
+      OS.alert('Save picture', `Could not write ${path}:\n${error.message || error}`);
     }
   }
 

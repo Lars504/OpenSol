@@ -1,4 +1,4 @@
-/* open_sol web GUI: model estimates (the mesh form's estimate texts). Server side: open_sol/web/mesh_api.py (GET
+/* open_sol GUI: model estimates (the mesh form's estimate texts). Server side: open_sol/web/mesh_api.py (GET
    /api/estimates, POST /api/mesh/memory_override). Panel 'estimates' (middle, order 50): memory bars against the
    budgets (red over budget), the memory verdict and the 'Override memory warning' tick box, tables of the meshes (in
    their colours, mesh_texts.mesh_color from the server), memory by mesh / physics / owner, run times. Meshes are

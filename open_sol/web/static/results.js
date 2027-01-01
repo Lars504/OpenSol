@@ -1,4 +1,4 @@
-/* open_sol web GUI: Results panel (the browser's gui/results*.py). Every rule, text and number comes from the server's
+/* open_sol GUI: Results panel. Every rule, text and number comes from the server's
    /api/results routes (open_sol/web/results_api.py, results_views.py: app_state rules); big arrays arrive as binary
    through /array/<id>. This file only lays out the controls, draws (OSPlot curves, the far-field polar plot) and
    keeps the choices. The Field tab has no map of its own: the chosen field is drawn by the model canvas (the
@@ -9,16 +9,16 @@
    (and brings the panel to the front); the app theme reaches it by postMessage; OS.showViewer(mode) raises it.
    Tabs (hidden without content, Field and Line profile always): Field, Probes, Spectra,
    Far field, DFT, Curves & tables, Derived values, Derived curves, Sweep, Parity sectors, Convergence, Estimation,
-   Parameter study, Iterations (a tab plugin: iterations.js), Line profile. Each curve plot is a PlotView (gui.plot_view.ResultPlotView:
+   Parameter study, Iterations (a tab plugin: iterations.js), Line profile. Each curve plot is a PlotView (
    plot / unit / series choice, Export curve data, Compare data, Export plot, the settings box OSPlot.createControls over
    the shared 'curve_plot_style'; All units (stacked): one plot per unit group; Link x axes: zoom / pan / hover tied
    across plots of one x quantity).
-   OS events: listens to 'field_cut_requested' {axis, position} (a cut chosen in another view, gui
-   ResultsPanel._on_canvas_cut_requested) and 'profile_line' {p0: [u, v], p1: [u, v], z?} (the canvas profile line,
+   OS events: listens to 'field_cut_requested' {axis, position} (a cut chosen in another view)
+   and 'profile_line' {p0: [u, v], p1: [u, v], z?} (the canvas profile line,
    metres in the shown field's axes: a drawn-line profile of the shown field); emits 'profile_line_set' {p0: null,
    p1: null} (Draw profile line: start the canvas profile tool with its default line) and 'results_meshes' {level,
    text, meshes: [names]} after every views load that changes it (the meshes of the last refinement level the results
-   live on, level 0 / [] = the model's: gui canvas.set_results_meshes; the server-side rule is
+   live on, level 0 / [] = the model's; the server-side rule is
    app_state.results_study.adapted_mesh_estimates). */
 'use strict';
 
@@ -65,12 +65,12 @@
   }
   const selectedValues = (select) => [...select.selectedOptions].map((o) => o.value);
 
-  // the shared curve PlotStyle (app_settings 'curve_plot_style', as the Qt _SharedPlotStyle): ONE object edited by
-  // every plot's settings box (OSPlot.styleStore; its load also brings the plot definitions)
+  // the shared curve PlotStyle (app_settings 'curve_plot_style'): ONE object edited by every plot's settings box
+  // (OSPlot.styleStore; its load also brings the plot definitions)
   const styleStore = OSPlot.styleStore('curve_plot_style', (text) => setMessage(text, true));
   const loadPlotStyle = () => styleStore.load();
 
-  /* dropdown menu of a button: items() -> [{label, action, disabled} | {label, items: [...]} (a submenu, Qt's 'Add
+  /* dropdown menu of a button: items() -> [{label, action, disabled} | {label, items: [...]} (a submenu, 'Add
      plot of this run') | 'sep'], shown as the page's menus (OS.menu: keys, submenus, focus); a second click closes it */
   function menuEntries(items) {
     return items.map((item) => {
@@ -189,7 +189,7 @@
     if (!R.msg) return;
     R.msg.textContent = text || '';
     R.msg.classList.toggle('bad', !!bad);
-    R.msg.classList.toggle('ok', !bad && !!text);   // the Qt message line: red errors, green reports
+    R.msg.classList.toggle('ok', !bad && !!text);   // red errors, green reports
   }
 
   /* ============================================================================================== PlotView */
@@ -345,7 +345,7 @@
       }
       this.evictedRetry = false;
       if (token !== this.drawToken || plot !== this.shownPlot()) return;   // a newer draw / payload
-      if (plot.has_log) {   // the plot's own log axes; a user toggle stays until they change (Qt rule)
+      if (plot.has_log) {   // the plot's own log axes; a user toggle stays until they change
         const key = JSON.stringify([plot.name, plot.log_x, plot.log_y]);
         if (key !== this.logModesKey) { this.logModesKey = key; this.controls.setLogModes(plot.log_x, plot.log_y); }
       }
@@ -457,7 +457,7 @@
                 action: () => { this.compared = []; this.refresh(); } }];
     }
 
-    async addFile() {   // several files at once (Qt getOpenFileNames); failures are one message after the loop
+    async addFile() {   // several files at once; failures are one message after the loop
       const paths = await OS.fileDialog({ mode: 'open_many', title: 'Compare curve data', kind: 'import',
                                           filter: ['.npz', '.csv'] });
       if (!paths) return;
@@ -496,7 +496,7 @@
   }
 
   // one OSPlot per host, recreated only when its axes change (labels, units, log modes): data changes go through
-  // setSeries so the user's zoom survives a redraw (the Qt rule)
+  // setSeries so the user's zoom survives a redraw.
   // controls (OSPlot.createControls) apply the Curves tab settings of `context`, the style and the axis limits
   function drawPlot(host, holder, options, series, controls, context) {
     const { xlabel, ylabel, xunit, yunit, xlog, ylog } = options;
@@ -663,8 +663,7 @@
     selectTab(R.tab);
   }
 
-  /* New / Open (a new document generation): every shown result was the old model's (gui ResultsPanel
-     _on_document_replaced) */
+  /* New / Open (a new document generation): every shown result was the old model's */
   function forgetResults() {
     stopReplay();
     F.shown = null;
@@ -698,7 +697,7 @@
     F.symmetricBox = el('input', { type: 'checkbox', onchange: () => { F.symmetric = F.symmetricBox.checked; styleChanged(); } });
     F.unfold = el('input', { type: 'checkbox', title: T.unfold_tip, onchange: () => reshow() });
     F.mesh = el('input', { type: 'checkbox', title: T.show_mesh_tip, onchange: () => {
-      // the canvas field view's mesh (gui: canvas.set_show_field_mesh)
+      // the canvas field view's mesh
       if (typeof OS.canvasShowFieldMesh === 'function') OS.canvasShowFieldMesh(F.mesh.checked);
     } });
     F.keptSel = el('select', { title: T.sweep_value_tip, onchange: () => onKeptValue() });
@@ -735,8 +734,7 @@
         el('button', { text: 'Show in viewer', title: T.viewer_tip, onclick: () => showInViewer() }),
         el('button', { text: 'Export figure…', title: 'Write the shown field as a figure (PDF, SVG, EPS or PNG)',
                        onclick: () => exportFigure() })));
-    // the canvas Figure box (Axes / Labels / Exports of 'canvas_plot_style'; its Export plot writes the canvas), as
-    // the Qt Field tab embeds the canvas PlotPanel
+    // the canvas Figure box (Axes / Labels / Exports of 'canvas_plot_style'; its Export plot writes the canvas)
     if (typeof OS.canvasFigureBox === 'function') OS.canvasFigureBox(page);
   }
 
@@ -753,8 +751,8 @@
     fillSelect(F.physics, v.physics.map((p) => [p.name, p.text, p.tip]), had);
     if (!had && v.primary_physics) F.physics.value = v.primary_physics;
     fillComponents(true);
-    // the physics' own cut positions again for new results (a rebuild can change its mesh: gui _on_built) or another
-    // physics (the first one included); a document edit keeps them
+    // the physics' own cut positions again for new results (a rebuild can change its mesh) or another physics (the
+    // first one included); a document edit keeps them
     if (newResults || F.physics.value !== had) fetchCutCentres();
     fillSelect(F.cmap, v.colormaps.map((name, i) => [i ? name : '', name]), F.cmap.value);
     const planes = planeChoices();
@@ -803,8 +801,8 @@
     if (F.physics.value === physics) onFieldChosen();   // else the newer choice shows its own field
   }
 
-  // 3D, several meshes (a physics tip names its mesh): the shown physics' own cut positions (gui
-  // _fetch_mesh_cut_centres); until they land, and when refused, the views' planes. The latest request wins.
+  // 3D, several meshes (a physics tip names its mesh): the shown physics' own cut positions; until they land, and when
+  // refused, the views' planes. The latest request wins.
   let cutToken = 0;
   async function fetchCutCentres() {
     const token = ++cutToken, physics = F.physics.value;
@@ -818,7 +816,7 @@
     fillPositions(true);
   }
 
-  function onFieldChosen() {   // gui _apply_field_choice: symmetric default, live field; then show
+  function onFieldChosen() {   // symmetric default, live field; then show
     const s = selection();
     if (!s) return;
     F.symmetric = null;
@@ -828,8 +826,8 @@
     showChosen();
   }
 
-  // the worker's live field follows the chosen field, also when a views load refills the lists (gui _fill_field_list
-  // -> _apply_field_choice): else a new model's run keeps the old model's choice (a 'not available' warning per frame)
+  // the worker's live field follows the chosen field, also when a views load refills the lists:
+  // else a new model's run keeps the old model's choice (a 'not available' warning per frame)
   function sendLiveField(s) {
     const key = `${s.physics}.${s.component}`;
     if (key === F.liveSent) return;
@@ -843,8 +841,8 @@
     else showState();
   }
 
-  // a cut chosen elsewhere (another view): pick the nearest cell centre on that axis (gui _on_canvas_cut_requested);
-  // the field is read once the cuts settle (a dragged cut line sends a burst)
+  // a cut chosen elsewhere (another view): pick the nearest cell centre on that axis; the field is read once the cuts
+  // settle (a dragged cut line sends a burst)
   const CUT_DELAY_MS = 120;
   OS.on('field_cut_requested', ({ axis, position }) => {
     const planes = planeChoices();
@@ -861,8 +859,7 @@
     }
     if (currentPlane() !== before) { clearTimeout(F.cutTimer); F.cutTimer = setTimeout(onPlaneChosen, CUT_DELAY_MS); }
   });
-  // the canvas' Show in viewer button: one handler for both buttons (the Qt GUI's View in browser: canvas
-  // view_in_browser_requested -> MainWindow._view_in_browser)
+  // the canvas' Show in viewer button: one handler for both buttons
   OS.on('viewer_requested', () => showInViewer());
 
   function fieldQuery(extra) {
@@ -914,8 +911,8 @@
       unfold: F.unfold.checked, sweep_value: reply.sweep_value, ...fieldStyle() } }));
   }
 
-  function fieldStyle() {   // the colours the canvas field view and 3D preview planes follow (gui canvas set_colormap /
-    // set_symmetric, show_field's color_range: the fixed replay limits); canvas.js listens to 'os:field-style' too
+  function fieldStyle() {   // the colours the canvas field view and 3D preview planes follow (color_range: the
+    // fixed replay limits); canvas.js listens to 'os:field-style' too
     const reply = F.shown && F.shown.reply;
     const fixed = F.shown && F.shown.kind === 'frame' && F.fixed.checked && reply && reply.fixed_levels;
     return { colormap: F.cmap.value || null, symmetric: F.symmetricBox.checked,   // '': the field's own
@@ -926,7 +923,7 @@
     if (F.shown) window.dispatchEvent(new CustomEvent('os:field-style', { detail: fieldStyle() }));
   }
 
-  function showState(quiet) {   // gui show_selected_field: the session state
+  function showState(quiet) {   // the session state
     stopReplay();
     if (!selection()) { if (!quiet) setMessage('No fields yet: build the model first.', true); return; }
     if (!R.views.available || R.views.busy) return;
@@ -1207,7 +1204,7 @@
 
   /* ================================================================================================ Viewer */
   /* The Viewer panel (View column, right of the Model tab; the 3D preview's tab before). 'Result page': the chosen
-     field's self-contained page (the Qt GUI's View in browser page: viz field_viewer / mode_player) in an iframe of
+     field's self-contained page (viz field_viewer / mode_player) in an iframe of
      /page/<id>; '3D model': canvas.js's 3D preview (3D models only: else the page alone, no switch). The Viewer has
      its own Field list (the film views of helium films, then every physics' fields; a choice there writes that page); Show in viewer (Field tab, canvas)
      sets it to the Field tab's shown field and writes the page (one write in flight: the latest wins); failures show
@@ -1614,8 +1611,8 @@
   }
 
   // fillTable(box, headers, rows, tips?): box shows the table (headers null: none). The same table again keeps the
-  // shown one (Qt _fill_result_table: a refresh during a run does not rebuild it); rows are added TABLE_CHUNK at a
-  // time as the end comes into view, so a long table result costs its visible rows, not one DOM row per value
+  // shown one (a refresh during a run does not rebuild it); rows are added TABLE_CHUNK at a time as the end comes into
+  // view, so a long table result costs its visible rows, not one DOM row per value
   const TABLE_CHUNK = 500;
   function fillTable(box, headers, rows, tips) {
     const signature = JSON.stringify([headers, rows, tips || null]);
@@ -1788,7 +1785,7 @@
   }
 
   // the drawn line, then the line curves (kept by name; when the curve list changes while no line is drawn, the
-  // first curve: gui _update_profile_choices)
+  // first curve)
   function fillProfileChoices(v) {
     const current = PR.choice.value;
     const names = v.profile_choices.filter((c) => c.curve).map((c) => c.curve);

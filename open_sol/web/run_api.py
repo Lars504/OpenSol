@@ -1,16 +1,16 @@
-"""Run status and Save run of the browser GUI (gui.main_window's progress / memory texts, build issues and _save_run).
+"""Run status and Save run of the browser GUI: progress and memory texts, build issues, the Save run dialog.
 
 app.run_status (app_state.run_status.RunStatus) follows the pump's events through app.on_event hooks, in event
 order on the hook thread; after each change the server sends:
   run_status {label, label_tip, overall, stage_fraction, bar_text, fields: [[key, label, text]], build_memory:
              [[stage, size]], memory: {fraction, percent, text, warning} | null, memory_tip, memory_legend,
              save_run: {enabled, reason}, build_memory_tip, build_memory_headers, bar_tip, memory_starting}
-  status     {text | null, tab: 'log' | 'issues' | 'results' | null}: a status-bar message (Qt show_status; null:
+  status     {text | null, tab: 'log' | 'issues' | 'results' | null}: a status-bar message (null:
              none) and the panel to raise (a study start raises Results and selects the tree's Results node)
   alert      {title, text}: a message box (Save run failed; its log line comes first)
 and the RunStatus log lines as `log` events (so they also go to app.job_log, the saved run's log.txt). A build's
 warnings and a failed build's issues are app.build_issues (revision, [Issue]): /api/state lists them with the
-document's issues while the document is at the revision the job was requested at (MainWindow._refresh_validation).
+document's issues while the document is at the revision the job was requested at.
 
 Routes:
   GET  /api/run/status                 the run_status payload (page start / reconnect)
@@ -37,7 +37,7 @@ _JOB_LABELS = {'build': 'Building…', 'run': 'Starting…'}
 
 
 class RunFollower:
-    """MainWindow's run bookkeeping for one server: the RunStatus, the job's requested revision and model file."""
+    """Run bookkeeping of one server: the RunStatus, the job's requested revision and model file."""
 
     def __init__(self, app):
         self.app = app
@@ -70,8 +70,8 @@ class RunFollower:
 
     # ---- payload ----
     def save_run_state(self) -> dict:
-        """Save run is offered for the worker's last run even after New / Open (the raw bridge, as
-        MainWindow._update_run_actions: the old model's run is saved with its own model file)."""
+        """Save run is offered for the worker's last run even after New / Open (the raw bridge: the old model's run is
+        saved with its own model file)."""
         pump = self.app.pump
         enabled = not pump.busy and pump.results_spec is not None and pump.last_study_summary is not None
         return {'enabled': enabled, 'reason': '' if enabled else NO_RUN_TO_SAVE}
@@ -116,8 +116,8 @@ class RunFollower:
         self._publish(lines)
 
     def _on_study_started(self, data, _job):
-        """MainWindow._on_study_started: the tree's Results node selected (not for a job of a replaced model), the
-        Results panel in front (a status event without text)."""
+        """A study started: the tree's Results node selected (not for a job of a replaced model), the Results panel in
+        front (a status event without text)."""
         app = self.app
         with app.doc_lock:
             self.status.study_started()

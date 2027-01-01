@@ -472,7 +472,7 @@ class Results(ResultsPages):
     def snapshot_field(self, index, name, physics=None, plane=None, native=False):
         """FieldData of snapshot index (as in snapshots(); negative counts from the end), name as in field(): native
         window cells with x_centers / y_centers up to 250,000 cells, else the cell under each pixel centre (x_centers
-        None, reduction 'nearest'; FieldData.display: the peak-per-pixel image the GUIs show, display paths only;
+        None, reduction 'nearest'; FieldData.display: the peak-per-pixel image the GUI shows, display paths only;
         tetrahedra with the study setting cut_samples: display.values are the finer samples of the same plane).
         Triangle meshes: an image, with the numbers in .elements and .triangulation as in field().
         3D: plane None = the mid-height z cut, (axis, position [m]) = the study stored_cuts plane on that axis nearest

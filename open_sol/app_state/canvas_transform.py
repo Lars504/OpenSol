@@ -1,6 +1,6 @@
-"""Canvas edits of existing geometry both GUIs share: move / nudge, rotate, scale, mirror, duplicate, copy / cut / paste,
-linear and polar arrays, booleans, align / distribute, convert to polygon and the selection's properties readout (web:
-web.scene_transform with static/edit_tools.js; Qt: none yet). Each operation is one undoable document edit.
+"""Canvas edits of existing geometry: move / nudge, rotate, scale, mirror, duplicate, copy / cut / paste, linear and
+polar arrays, booleans, align / distribute, convert to polygon and the selection's properties readout
+(web.scene_transform with static/edit_tools.js). Each operation is one undoable document edit.
 
 Edits act in the drawing (x-y) plane of the top view; heights (z0 / z1 / z) never change. What the user wrote stays
 where the edit allows: an offset folds into an expression ('w/2' moved by 1 µm -> 'w/2 + 1e-06'), so does a factor
@@ -1135,7 +1135,7 @@ def select_domain(document, model, x0, y0, x1, y1) -> str:
     return note
 
 
-# ---- the operations the GUIs offer ----
+# ---- the operations offered ----
 @dataclass(frozen=True)
 class EditField:
     """A typed value of an edit dialog."""

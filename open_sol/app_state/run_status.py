@@ -1,9 +1,8 @@
-"""Run status texts both GUIs show (Qt gui.main_window, browser web.server -> `run_status` event): the toolbar
-progress line and bar, the Progress tab rows (`PROGRESS_FIELDS`) and build-memory table, the memory gauge text and
-tooltip, and the log lines of build / study ends. `RunStatus` is the state of one window's last Build / Compute
-request; its handlers take the worker's events (attribute access: Progress, SweepStep, BuildSummary, MemoryStatus,
-DeviceInfo) and return the log lines the front end writes to Messages. Plain text only (the Qt front end passes
-tooltips through rich_tooltip)."""
+"""Run status texts of the GUI (web.server -> `run_status` event): the toolbar progress line and bar, the Progress tab
+rows (`PROGRESS_FIELDS`) and build-memory table, the memory gauge text and tooltip, and the log lines of build / study
+ends. `RunStatus` is the state of one window's last Build / Compute request; its handlers take the worker's events
+(attribute access: Progress, SweepStep, BuildSummary, MemoryStatus, DeviceInfo) and return the log lines the front end
+writes to Messages. Plain text only."""
 import math
 import numbers
 import time
@@ -12,7 +11,6 @@ from ..core.gpu_memory import estimate_range_text, format_bytes
 from .form_text import NO_VALUE, format_quantity
 from .results_text import format_duration, study_summary_text
 
-PROGRESS_STEPS = 1000            # bar resolution (Qt QProgressBar range)
 MEMORY_WARNING_FRACTION = 0.9    # the gauge turns red above this fraction of the budget
 PROGRESS_FIELDS = (('status', 'Status'), ('stage', 'Current stage'), ('stages', 'Stages'),
                    ('time', 'Simulated time'), ('tick', 'Step / iteration / wavelength'),
@@ -173,11 +171,10 @@ def derived_values_text(summary) -> str:
 
 
 class RunStatus:
-    """The progress texts of one window (MainWindow's _start_job / _on_progress / ... state). The front end reads
-    `label` (toolbar text, its tooltip `label_tip`), `overall` / `stage_fraction` (0..1 bars), `bar_format` (Qt
-    QProgressBar format: '%p%' or 'Stage i/n: %p%'), `fields` (PROGRESS_FIELDS key -> text), `build_memory`
-    (rows), `memory` (memory_gauge dict or None) and `tooltip_lines` after each call. Handlers returning a list give
-    the (level, text) lines to log, in order."""
+    """The progress texts of one window. After each call `snapshot()` holds what the front end shows:
+    `label` (toolbar text, its tooltip `label_tip`), `overall` / `stage_fraction` (0..1 bars), `bar_text` ('45%' or
+    'Stage i/n: 45%'), `fields` (PROGRESS_FIELDS key -> text), `build_memory` (rows), `memory` (memory_gauge dict or
+    None) and the memory tooltip. Handlers returning a list give the (level, text) lines to log, in order."""
 
     def __init__(self, clock=time.monotonic):
         self._clock = clock
@@ -195,7 +192,7 @@ class RunStatus:
         self.build_memory = []
         self.overall = 0.0
         self.stage_fraction = 0.0
-        self.bar_format = '%p%'
+        self.bar_stage = ''
         self.label = self.label_tip = ''
         # what the solve flow marks as running (app_state.flow_story.running_boxes): 'build' / 'study' / '' and the
         # study's progress stage name ('' : none named)
@@ -217,7 +214,7 @@ class RunStatus:
     def reset(self, label):
         """Empty bars and blank rows (the device memory row is kept); label becomes the status text."""
         self.overall = self.stage_fraction = 0.0
-        self.bar_format = '%p%'
+        self.bar_stage = ''
         for key in self.fields:
             if key != 'gpu':                  # kept until the next MemoryStatus
                 self.fields[key] = NO_VALUE
@@ -284,7 +281,7 @@ class RunStatus:
         stage_line = f'Stage {stage_index + 1}/{len(stages)} {stage_name}' if several_stages else stage_name
         self.overall = overall
         self.stage_fraction = stage_fraction
-        self.bar_format = f'Stage {stage_index + 1}/{len(stages)}: %p%' if several_stages else '%p%'
+        self.bar_stage = f'Stage {stage_index + 1}/{len(stages)}: ' if several_stages else ''
         headline = f'{stage_line}: {message}' if stage_line and message != stage_name else message
         label_parts = [headline, eta_line] + ([self.sweep_text] if self.sweep_text else [])
         self.label = ' | '.join(label_parts)
@@ -322,7 +319,7 @@ class RunStatus:
         self.phase = self.stage_name = ''
         status = summary.get('status', 'completed')
         duration = format_duration(summary.get('wall_time'))
-        self.bar_format = '%p%'
+        self.bar_stage = ''
         if status == 'completed':
             self.overall = self.stage_fraction = 1.0
             text = f'Completed in {duration}'
@@ -342,7 +339,7 @@ class RunStatus:
         in_sweep = self.sweep_position is not None
         self.phase = self.stage_name = ''
         self.sweep_position = None
-        self.bar_format = '%p%'           # drop the 'Stage i/n' of the failed run
+        self.bar_stage = ''               # drop the 'Stage i/n' of the failed run
         if self.build_failed_in_job and not in_sweep:
             return []
         self.set_text('Failed')
@@ -360,8 +357,8 @@ class RunStatus:
         return [('info', f'Built {summary.title!r}: {text}')]
 
     def build_failed(self, message, traceback_text, build_memory, with_issues) -> list:
-        """Log lines of a failed build; the traceback only when no issues point at the nodes (Qt: Validation tab
-        then, else Messages)."""
+        """Log lines of a failed build; the traceback only when no issues point at the nodes (the Validation tab
+        shows those)."""
         self.build_failed_in_job = True
         self.phase = self.stage_name = ''
         self.set_text('Build failed')
@@ -385,9 +382,8 @@ class RunStatus:
 
     @property
     def bar_text(self) -> str:
-        """bar_format with %p filled in as QProgressBar does (whole percent, rounded down)."""
-        percent = int(round(PROGRESS_STEPS * self.overall)) * 100 // PROGRESS_STEPS
-        return self.bar_format.replace('%p', str(percent))
+        """bar_stage and the whole percent, rounded down (to a tenth first: 0.29 * 100 is 28.999...)."""
+        return f'{self.bar_stage}{int(round(1000 * self.overall)) // 10}%'
 
     def snapshot(self) -> dict:
         """JSON-ready state for the browser (web.server `run_status` event and /api/state)."""

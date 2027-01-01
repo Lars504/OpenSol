@@ -1,6 +1,6 @@
 # open_sol/method_compare — conventions & gotchas
 
-Root rules: structure_conventions.md. `compare` on the command line and the 'Compare methods' dialog of the browser GUI
+Root rules: structure_conventions.md. `compare` on the command line and the 'Compare methods' dialog of the GUI
 (`web/method_compare_api.py`) run the solver choices of one step of a model against the model as written.
 
 - No hand-kept list of solvers: `catalog` asks the registry and the solver rules of `model.schema`. A new solver type or

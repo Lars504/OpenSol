@@ -1,4 +1,4 @@
-"""numpy-only plot helpers shared by viz and the GUI (no matplotlib, no Qt): axis units, colour limits, safe ratios, dB
+"""numpy-only plot helpers shared by viz and the GUI (no matplotlib): axis units, colour limits, safe ratios, dB
 normalisation, the probe FFT, line profiles of native fields, the line sets of triangle meshes and plane cuts of
 tetrahedron meshes."""
 import math

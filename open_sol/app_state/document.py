@@ -1,6 +1,6 @@
-"""Model document shared by the Qt and browser GUIs: the edited ModelSpec with undo/redo, file state, the current
-tree node and node operations. Qt-free (app_state.signals); CPU-side checks (parameters, mesh estimate, validation)
-are cached per revision; nothing here touches the GPU."""
+"""Model document of the GUI: the edited ModelSpec with undo/redo, file state, the current tree node and node
+operations, with signals (app_state.signals); CPU-side checks (parameters, mesh estimate, validation) are cached per
+revision; nothing here touches the GPU."""
 import copy
 import math
 import os
@@ -1264,7 +1264,7 @@ class ModelDocument(SpecEstimates):
     def _check_not_reentrant(self):
         if self._in_mutation:
             raise RuntimeError('ModelDocument edits are not re-entrant: defer edits made from a changed / '
-                               'node_selected handler (Qt GUI: QTimer.singleShot(0, ...))')
+                               'node_selected handler until the emitting call has returned')
 
     def _set_current(self, path, on_canvas=False):
         node = self._existing_node(path)
@@ -1503,8 +1503,8 @@ class ModelDocument(SpecEstimates):
 def results_inputs(spec_dict):
     """Spec dict content a build / run (and the mesh / memory / time estimates) depends on: everything but title,
     description (free text), the derived values, analytic and derived curves (post-processing of a session) and the
-    app (model.app: read by the app front ends only); a new top-level dict, spec_dict unchanged. The derived curves and
-    values a sensor feature reads stay in: its result is evaluated on the session's own spec; so do the values a
+    app (model.app: read by api.run_app / app_page only); a new top-level dict, spec_dict unchanged. The derived curves
+    and values a sensor feature reads stay in: its result is evaluated on the session's own spec; so do the values a
     threshold switch watches, which steer the run."""
     inputs = {key: value for key, value in spec_dict.items()
               if key not in ('title', 'description', 'derived_values', 'analytic_curves', 'derived_curves',

@@ -10,7 +10,7 @@ the quantum wells (quantum_well_*, run from quantum_well.selftests), of the disp
 laser.selftests), of the optical link package (photonic_link_*, run from photonic_link.selftests,
 selftests_verilog_a and selftests_travelling_wave), of the photonic circuits (photonic_circuit_*, run from
 photonic_circuit.selftests, selftests_variation, selftests_temperature and selftests_feedback), of the circuit view of
-the web GUI (web_circuit_*, run from web.selftests) and of the electrical circuit engine of core (mna_*, run from
+the GUI (web_circuit_*, run from web.selftests) and of the electrical circuit engine of core (mna_*, run from
 core.selftests_circuit) and of its superconducting film formulas (superconducting_film, run from
 core.selftests_superconducting_film)."""
 import copy
@@ -1737,7 +1737,7 @@ ANALYTIC_SELFTEST_CASES = (
         max_wall_time=60.0),
     SelfTestCase(
         name='web_circuit_edits',
-        label='Web GUI: photonic circuit view, edits and files',
+        label='GUI: photonic circuit view, edits and files',
         description='Requests of web.circuit_api without a browser (no model run): examples, placing, connecting, a '
                     'refusal, undo, renaming, a problem at its field, relative file names on Save. error = number of '
                     'failed sub-checks, tolerance 0.',
@@ -1746,7 +1746,7 @@ ANALYTIC_SELFTEST_CASES = (
         max_wall_time=20.0),
     SelfTestCase(
         name='web_circuit_results',
-        label='Web GUI: photonic circuit view, runs and results',
+        label='GUI: photonic circuit view, runs and results',
         description='Requests of web.circuit_api without a browser (no model run): a ring spectrum and a fibre link '
                     'run, thinned curves keep their extremes, numbers and every plot, outdated results, saved files. '
                     'error = number of failed sub-checks, tolerance 0.',

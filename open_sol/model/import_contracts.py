@@ -17,7 +17,7 @@ SCOPES = ('module', 'registration', 'any')
 REGISTER_FUNCTION = 'register'   # definition modules' register(registry), run by get_registry
 # Module names below the package (relative, dotted, packages as '<package>.__init__'); fnmatch patterns ('*' crosses
 # dots). External targets are absolute module names ('scipy.sparse'); an external pattern also covers its submodules.
-PHYSICS_RUNTIME_LAYERS = ('gui.*', 'app_state.*', 'web.*', 'api', 'api.*', 'io.*', 'viz.*', 'simulation',
+PHYSICS_RUNTIME_LAYERS = ('app_state.*', 'web.*', 'api', 'api.*', 'io.*', 'viz.*', 'simulation',
                           'mesh_study.*', 'model.meshing',
                           'model.builder', 'model.build_masks', 'model.study', 'model.study_*', 'model.session',
                           'model.field_access*',
@@ -85,8 +85,6 @@ CONTRACTS = (
              'threadpoolctl inside functions only, so open_sol imports without them',
              importers=('solvers.host_direct',), scope='module',
              external_never=('mumps', 'pydiso', 'threadpoolctl')),
-    Contract('qt_only_in_gui', 'only gui imports PySide6 / pyqtgraph (api, CLI, describe, io and viz stay headless)',
-             importers=('*',), external_never=('PySide6', 'pyqtgraph'), skip=tree('gui')),
     Contract('core_imports_core', 'core imports nothing outside core but its listed exceptions',
              importers=tree('core'), only=tree('core'),
              allowed=(('core.fv_diffusion', 'solvers.pcg'), ('core.fv_diffusion', 'solvers.sparse_direct', 'function'),
@@ -117,7 +115,7 @@ CONTRACTS = (
              'imported inside functions only, so open_sol imports without them', importers=('*',), scope='module',
              external_never=('klayout', 'kfactory', 'gdsfactory')),
     Contract('fem_below_model', 'fem never imports model, physics, coupling or the front ends', importers=tree('fem'),
-             never=tree('model', 'physics', 'coupling', 'gui', 'app_state', 'web', 'io', 'viz', 'mesh_study', 'api')
+             never=tree('model', 'physics', 'coupling', 'app_state', 'web', 'io', 'viz', 'mesh_study', 'api')
              + ('simulation',),
              skip=SELFTEST_MODULES),
     Contract('fem_init_no_core', 'fem/__init__ never imports core', importers=('fem.__init__',), never=tree('core')),
@@ -132,7 +130,7 @@ CONTRACTS = (
                                   'model.curve_chords', 'model.braced_text', 'model.switches', 'solvers.roles')),
     Contract('model_analytic', 'model.analytic imports only model.expressions at module level (GUI-thread safe)',
              importers=('model.analytic',), scope='module', only=('model.expressions',)),
-    Contract('model_result_views', 'model.result_views (the result-view data both GUIs share) imports only '
+    Contract('model_result_views', 'model.result_views (the data of the result views) imports only '
              'model.analytic, model.expressions and core.solver_base (ResultNotSolved; standard library only) at module '
              'level (GUI-thread safe, no session)', importers=('model.result_views',), scope='module',
              only=('model.analytic', 'model.expressions', 'core.solver_base')),
@@ -184,7 +182,7 @@ CONTRACTS = (
                         'model.definition_force', 'model.definition_sensor', 'model.definition_switch'),
              never=tree('physics')),
     Contract('quantum_pure', 'open_sol.quantum (the Gaussian quantum numerics) imports only itself and core: never '
-             'physics, model, api, gui or io', importers=tree('quantum'), only=tree('quantum', 'core'),
+             'physics, model, api, web or io', importers=tree('quantum'), only=tree('quantum', 'core'),
              skip=SELFTEST_MODULES),
     Contract('quantum_module_level', 'open_sol.quantum imports only core.constants, core.model_check (standard library '
              'only) and itself at module level (numpy there, scipy inside functions): the package imports light',
@@ -194,7 +192,7 @@ CONTRACTS = (
              'selftests modules may compare against it)', importers=('*',), never=tree('quantum'),
              skip=tree('quantum') + ('model.quantum_seam',) + SELFTEST_MODULES),
     Contract('circuit_pure', 'open_sol.circuit (the classical coupled-mode circuit numerics) imports only itself and '
-             'core: never physics, model, api, gui or io (its selftests module compares against physics inside its '
+             'core: never physics, model, api, web or io (its selftests module compares against physics inside its '
              'checks)', importers=tree('circuit'), only=tree('circuit', 'core'), skip=SELFTEST_MODULES),
     Contract('circuit_module_level', 'open_sol.circuit imports only core.constants, core.sparameters (the shared '
              'S-parameter format, numpy only), core.raman (numpy only), core.model_check (standard library only) and '
@@ -207,7 +205,7 @@ CONTRACTS = (
              'selftests modules', importers=('*',), never=tree('circuit'),
              skip=tree('circuit', 'photonic_circuit') + SELFTEST_MODULES),
     Contract('rcwa_pure', 'open_sol.rcwa (the Fourier modal method on plain numbers) imports only itself, core and '
-             'open_sol.materials (library media): never physics, model, api, gui or io', importers=tree('rcwa'),
+             'open_sol.materials (library media): never physics, model, api, web or io', importers=tree('rcwa'),
              only=tree('rcwa', 'core', 'materials'), skip=SELFTEST_MODULES),
     Contract('rcwa_module_level', 'open_sol.rcwa imports only core.constants, core.model_check (standard library '
              'only) and itself at module level (numpy there; open_sol.materials, which imports physics.em, inside '
@@ -215,7 +213,7 @@ CONTRACTS = (
              only=('core.constants', 'core.model_check') + tree('rcwa'), skip=SELFTEST_MODULES),
     Contract('plane_wave_pure', 'open_sol.plane_wave (bands of photonic crystals on plain numbers) imports only '
              'itself, core, solvers.block_eigen (its eigensolver) and open_sol.materials: never physics, model, '
-             'api, gui or io', importers=tree('plane_wave'),
+             'api, web or io', importers=tree('plane_wave'),
              only=tree('plane_wave', 'core', 'materials') + ('solvers.block_eigen',),
              skip=SELFTEST_MODULES),
     Contract('plane_wave_module_level', 'open_sol.plane_wave imports only core.constants, core.model_check, '
@@ -233,7 +231,7 @@ CONTRACTS = (
              'imports open_sol.quantum: classical runs and get_registry never load it)', importers=tree('physics'),
              scope='module', never=('model.quantum_seam',)),
     Contract('thin_film_pure', 'open_sol.thin_film (the transfer-matrix solver) imports only itself, core and '
-             'materials: never physics, model, api, gui or io', importers=tree('thin_film'),
+             'materials: never physics, model, api, web or io', importers=tree('thin_film'),
              only=tree('thin_film', 'core', 'materials'), skip=SELFTEST_MODULES),
     Contract('thin_film_module_level', 'open_sol.thin_film imports only core.constants, core.model_check (standard '
              'library only) and itself at module level (open_sol.materials inside functions: it imports physics.em)',
@@ -243,7 +241,7 @@ CONTRACTS = (
              'analytic reference of EM self-tests; a model seam feeding it would become its one caller here)',
              importers=('*',), never=tree('thin_film'), skip=tree('thin_film') + SELFTEST_MODULES),
     Contract('quantum_well_pure', 'open_sol.quantum_well (subbands and gain on plain numbers) imports only itself, '
-             'core and materials: never physics, model, api, gui or io', importers=tree('quantum_well'),
+             'core and materials: never physics, model, api, web or io', importers=tree('quantum_well'),
              only=tree('quantum_well', 'core', 'materials'), skip=SELFTEST_MODULES),
     Contract('quantum_well_module_level', 'open_sol.quantum_well imports only core.constants, core.model_check '
              '(standard library only) and itself at module level (open_sol.materials inside functions: it imports '
@@ -279,7 +277,7 @@ CONTRACTS = (
     Contract('photonic_circuit_pure', 'open_sol.photonic_circuit (saved circuits, their spectrum and data link) '
              'imports only itself, circuit, photonic_link, light core modules and, of model, the descriptor, '
              'expression and parameter classes and the run-free sampling and report of parameter studies: never '
-             'physics, api, gui or io', importers=tree('photonic_circuit'),
+             'physics, api, web or io', importers=tree('photonic_circuit'),
              only=('core.constants', 'core.model_check', 'core.picklable_error', 'core.sparameters',
                    'core.circuit_export', 'core.host_memory', 'core.memory_shortage', 'core.kernels',
                    'model.schema', 'model.expressions', 'model.spec', 'model.sampling', 'model.parameter_study')
@@ -308,18 +306,16 @@ CONTRACTS = (
     Contract('fluid_acoustics_lazy', 'physics.fluid imports physics.acoustics inside functions only',
              importers=tree('physics.fluid'), scope='module', never=tree('physics.acoustics')),
     Contract('viz_below_model', 'viz never imports model (viz.scene_figure duck-types Scene3D) or the front ends',
-             importers=tree('viz'), never=tree('model', 'gui', 'app_state', 'web', 'api')),
+             importers=tree('viz'), never=tree('model', 'app_state', 'web', 'api')),
     Contract('viz_physics_lazy', 'viz imports physics inside functions only', importers=tree('viz'), scope='module',
              never=tree('physics')),
-    Contract('app_state_headless', 'app_state (the model document both GUIs share) never imports gui, web or api',
-             importers=tree('app_state'), never=tree('gui', 'web', 'api')),
-    Contract('gui_on_top', 'gui is imported by nothing outside gui', importers=('*',), never=tree('gui'),
-             skip=tree('gui')),
-    Contract('api_importers', 'the api package is imported only by the package root, __main__ and mesh_study (gui, '
+    Contract('app_state_headless', 'app_state (the model document and the rules of the GUI) never imports web or api',
+             importers=tree('app_state'), never=tree('web', 'api')),
+    Contract('api_importers', 'the api package is imported only by the package root, __main__ and mesh_study (web, '
              'model.selftests_film_page, _mesh, _progress, _surrogate and _time inside functions)',
              importers=('*',), never=tree('api'),
              skip=('__init__', '__main__') + tree('api', 'mesh_study'),
-             allowed=(('gui.*', 'api.*', 'function'), ('web.*', 'api.*', 'function'),
+             allowed=(('web.*', 'api.*', 'function'),
                       ('method_compare.child', 'api.*', 'function'),   # the process of one case
                       ('model.selftests_film_page', 'api.*', 'function'),
                       ('model.selftests_mesh', 'api.*', 'function'),

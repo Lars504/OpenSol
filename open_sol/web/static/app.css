@@ -1,4 +1,4 @@
-/* open_sol web GUI. Theme variables are the viz pages' (open_sol/viz/field_viewer.html): change both together. */
+/* open_sol GUI. Theme variables are the viz pages' (open_sol/viz/field_viewer.html): change both together. */
 :root {
   --bg: #f4f5f7;
   --panel: #ffffff;
@@ -246,7 +246,7 @@ button.danger { color: var(--error); border-color: var(--error); }
 .menu button.off { opacity: 0.45; cursor: default; }
 .menu button.off:hover { background: none; }
 .menu button .check { width: 1em; flex: none; }
-/* full titles (as Qt): one line while the window is wide enough, wrapped (never clipped or elided) when not */
+/* full titles: one line while the window is wide enough, wrapped (never clipped or elided) when not */
 .menu button .label { flex: 1; white-space: normal; overflow-wrap: anywhere; }
 .menu button .sub { flex: none; opacity: 0.7; }
 .menu button .key { flex: none; margin-left: 18px; color: var(--ink-3); font-size: 11px; }
@@ -313,7 +313,7 @@ fieldset legend { color: var(--ink-3); font-size: 11px; font-weight: 650; text-t
 .kv .stagebar { width: 120px; height: 8px; accent-color: var(--accent); }
 .panelbar { display: flex; justify-content: flex-end; padding: 3px 8px; position: sticky; top: 0;
             background: var(--panel); }
-/* the Progress tab's build memory table (MainWindow._build_memory_table) */
+/* the Progress tab's build memory table */
 .memtable { border-collapse: collapse; margin: 4px 10px 10px; font-size: 12px; }
 .memtable th { text-align: left; color: var(--ink-3); font-weight: 600; padding: 2px 14px 2px 0;
                border-bottom: 1px solid var(--rule); }

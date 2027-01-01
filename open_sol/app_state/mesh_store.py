@@ -1,15 +1,14 @@
-"""Element meshes for display, shared by both GUIs (Qt `gui.mesh_preview` wraps it in Qt signals and a QTimer, the
-browser server `web.mesh_api` drives it from the worker pump): the worker session's built triangle / tetrahedron
-meshes and mesher previews ('Build mesh', automatic previews of the mesh view), kept as host data
+"""Element meshes for display (`web.mesh_api` drives the store from the worker pump): the worker session's built
+triangle / tetrahedron meshes and mesher previews ('Build mesh', automatic previews of the mesh view), kept as host data
 (viz.common.TriangleMeshLines, or TetrahedronMeshData the canvas cuts by its shown plane) with a key of the inputs they
 were made from, so a view shows a mesh only while the model would still give it. Their element counts go to the
 document (set_element_counts), whose memory estimate is then that of the built mesh.
 
-One thread at a time (the document's: Qt GUI thread, the server under its lock). The front end gives a `bridge` with
-WorkerBridge's call / call_without_session / results_spec (gui.worker_bridge or web.worker_pump: callbacks on the
-document's thread, dropped once the document is replaced), an auto-preview timer (start() restarts a single shot of
-AUTO_PREVIEW_DELAY_S that calls run_auto_previews; stop()), and forwards the worker events of current jobs to on_built,
-on_build_failed, on_study_finished and on_study_failed and the document's `replaced` to on_document_replaced."""
+One thread at a time (the document's: the server under its lock). The front end gives a `bridge` with WorkerJobs' call /
+call_without_session / results_spec (web.worker_pump: callbacks under the document's lock, dropped once the document is
+replaced), an auto-preview timer (start() restarts a single shot of AUTO_PREVIEW_DELAY_S that calls run_auto_previews;
+stop()), and forwards the worker events of current jobs to on_built, on_build_failed, on_study_finished and
+on_study_failed and the document's `replaced` to on_document_replaced."""
 import math
 import time
 from dataclasses import dataclass
@@ -210,7 +209,7 @@ class ElementMeshStore:
                                                        title=f"Build mesh '{mesh_name}'{at_text} time by stage"))
 
         def failed(error):
-            message = getattr(error, 'message', error)   # web pump: TaskFailed; Qt bridge: the message
+            message = error.message   # of a TaskFailed
             self._finish_preview(mesh_name, key)
             self._failures[mesh_name] = (key, str(message).splitlines()[0] if message else 'failed')
             self.changed.emit(mesh_name)
@@ -258,7 +257,7 @@ class ElementMeshStore:
                 self.changed.emit(mesh_name)
 
             def failed(error):
-                message = str(getattr(error, 'message', error))
+                message = str(error.message)
                 self.message.emit(f"Factor entries of mesh '{mesh_name}' not counted: "
                                   f"{message.splitlines()[0] if message else ''}")
             self._bridge.call_without_session(lambda: dissection.count(element, order, part, periodic), on_result=done,
@@ -293,7 +292,7 @@ class ElementMeshStore:
                 self.changed.emit(mesh_name)
 
         def failed(error):
-            message = str(getattr(error, 'message', error))
+            message = str(error.message)
             self.message.emit(f"Mesh '{mesh_name}' made earlier not read: {message.splitlines()[0] if message else ''}")
         self._bridge.call_without_session(run, on_result=done, on_error=failed)
 
@@ -348,7 +347,7 @@ class ElementMeshStore:
             for name, (key, counts) in kept.items():
                 self._keep_counts(name, key, counts)
         def failed(error):   # the estimate keeps its own counts: say why the built ones are not used
-            message = str(getattr(error, 'message', error))
+            message = str(error.message)
             first = message.splitlines()[0] if message else ''
             self.message.emit(f'Element counts of the failed build not read: {first}')
         self._bridge.call_without_session(kept_element_mesh_counts, on_result=done, on_error=failed)
@@ -364,7 +363,7 @@ class ElementMeshStore:
                 self.changed.emit(name)
 
         def failed(error):   # a sweep rebuilt meanwhile: StudyFinished fetches again
-            message = str(getattr(error, 'message', error))
+            message = str(error.message)
             if 'session changed' not in message:
                 self.message.emit(f'Built element meshes not shown: {message.splitlines()[0] if message else ""}')
         self._bridge.call(built_mesh_drawings, on_result=done, on_error=failed)

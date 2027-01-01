@@ -218,11 +218,10 @@ _SPEC_FIELD_HELP = {
                                 'several spectra on one plot, a sum or ratio of results or a result scaled to '
                                 'physical units; shown in the GUI Derived curves tab, in summary.json derived_curves '
                                 'and with figures=True in figures/derived_<plot>.png. They do not change the run.',
-    'ModelSpec.app': 'Optional app over the model (AppSpec; null = none): an interactive page or form with menus, '
+    'ModelSpec.app': 'Optional app over the model (AppSpec; null = none): an interactive page with menus, '
                      'sliders and number inputs for the parameters a user sets, and the values, field images and '
                      'curves shown back. python -m open_sol app <model> runs it headless '
-                     '(--set, --html for a self-contained page over an input grid), python -m open_sol.gui --app '
-                     '<model> opens it as a form. It does not change the run.',
+                     '(--set, --html for a self-contained page over an input grid). It does not change the run.',
     'ParameterSpec.name': 'Identifier; not a reserved expression name (function, constant, x, y, z, t, value) '
                           'nor a physics field name.',
     'ParameterSpec.expression': 'Number or expression of other parameters and constants, e.g. "550*nm"; it must '
@@ -896,7 +895,7 @@ _SPEC_FIELD_HELP = {
                                   'reference. Used only by selftest --examples, which fails the example above it or '
                                   'when the curve fails; null = reported, never failed.',
     'AppSpec.title': "Window / page title; '' = the model title.",
-    'AppSpec.description': 'Free text (Markdown in the GUI form) shown above the inputs.',
+    'AppSpec.description': 'Free text shown above the inputs.',
     'AppSpec.inputs': 'AppInputSpecs: the parameters the app user sets, at most one per parameter. A run replaces '
                       'each by its number (other parameters depending on it follow) and drops the study sweep.',
     'AppSpec.outputs': 'AppOutputSpecs shown after each run, in order: derived values, field images and curve plots.',
@@ -910,11 +909,11 @@ _SPEC_FIELD_HELP = {
     'AppInputSpec.min': 'Smallest accepted value (a number; null = unbounded). Values out of [min, max] are refused '
                         '(CLI exit code 2). The HTML page needs both min and max (its slider grid).',
     'AppInputSpec.max': 'Largest accepted value (a number > min; null = unbounded).',
-    'AppInputSpec.step': 'Step of the GUI spin box or slider (a number > 0; null = (max - min) / 100 with both '
-                         'bounds, else 1 % of the default, or 1 for a default of 0; a slider needs it).',
+    'AppInputSpec.step': 'Step of a slider (a number > 0; a slider needs it: (max - min) / step is a whole number). '
+                         'The HTML page steps through its --points grid instead.',
     'AppInputSpec.unit': "Unit shown with the value, free text ('' = none).",
     'AppInputSpec.description': 'Tooltip text of the input.',
-    'AppInputSpec.widget': "Control of the input: 'number' (spin box), 'slider' (needs min, max and step, (max - "
+    'AppInputSpec.widget': "Control of the input: 'number', 'slider' (needs min, max and step, (max - "
                            "min) / step a whole number), 'combo' (a menu of the choices), 'checkbox' (the value 0 or "
                            "1); '' = automatic: 'combo' with choices, else 'number'. The HTML page draws number and "
                            'slider inputs as sliders over its --points grid. Rules: spec notes "App layout".',
@@ -1226,8 +1225,7 @@ _RESULTS_NOTES = (
         'runs --points values (default 5) per slider / number input over [min, max] and every value of a combo / '
         'checkbox input (at most 64 runs, in DIR/runs/run_<k>) and writes one self-contained page with a control per '
         'input, laid out by AppSpec.layout when given (default DIR/<model stem>_app.html; api.app_page); '
-        '--list prints the inputs and outputs only. Exit 1 when a run did not complete or an output failed. '
-        'python -m open_sol.gui --app MODEL.json opens the same app as a form.',
+        '--list prints the inputs and outputs only. Exit 1 when a run did not complete or an output failed.',
         'show PATH [--out DIR] [--figures] [--series NAME] [--vectors streamlines|arrows] [--html [FILE]] [--what NAME] [--fields LIST] '
         '[--samples N] [--no-geometry] [--times csv|json] '
         '[--set NAME=EXPR ...] '
@@ -1609,7 +1607,7 @@ _RESULTS_NOTES = (
         'derived_curves {name: {plot, label, unit, x_label, x_unit, x [abscissa values], y [values], with a '
         'reference also y_reference and curve_error {max, rms, n_points (, note)}} or {plot, error}} of every derived '
         'curve over the final results (a sweep: its last value).',
-        'iteration_history [stream] (core.iteration_log, also the GUIs\' live Iterations tab): one record per '
+        'iteration_history [stream] (core.iteration_log, also the GUI\'s live Iterations tab): one record per '
         'recorded iterative loop of the run (CG / GMRES / LOBPCG residuals per solver role, nonlinear updates, the '
         'coupled fixed point, feedback rounds, harmonic pulse decay, optimization objective, estimation cost; not '
         'ARPACK or direct solves) = {key, physics ("" = the study), task, method, quantity, tolerance (null: none), '
@@ -2496,7 +2494,7 @@ _RESULTS_NOTES = (
         'the written path: '
         'Results.export_html of such a '
         'live session '
-        '(the GUI View in browser buttons, canvas and Results Field tab: planes = the shown 3D cut); the session '
+        '(the GUI Show in viewer buttons, canvas and Results Field tab: planes = the shown 3D cut); the session '
         'stays open.',
         'run_app(model, out_dir, values=None, progress=None, backend=None, max_wall_time=None) -> app record: one run '
         'of the model app (ModelSpec.app) at values {parameter: number or expression} over the input defaults '
@@ -2994,7 +2992,7 @@ def _spec_notes():
             'cells; a larger window holds cell samples: the cell under each pixel centre of square pixels of '
             'max(finest cell, sqrt(window area / 250,000)) (native_shape set, x_centers None, FieldData.reduction '
             '{mode "nearest", per_pixel, unit, exact}), the values profiles, curve errors and exports read, which can '
-            'skip features finer than a pixel; FieldData.display holds the image the GUIs show: uniform pixels (per '
+            'skip features finer than a pixel; FieldData.display holds the image the GUI shows: uniform pixels (per '
             'axis one per finest cell, both axes shrunk by one factor to 250,000 pixels), each the peak of the cells '
             'it overlaps (the maximum; a signed field the value of largest magnitude with its sign), so a one-cell '
             'feature survives. Session.display_field (live frames) gives such images, its reduction= also "mean" '

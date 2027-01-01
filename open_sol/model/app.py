@@ -1,15 +1,14 @@
 """App over a model (ModelSpec.app, an AppSpec): validation of its inputs and outputs, the input values of one run
-(defaults, range checks), the spec of that run and the input grid of an HTML app page. CPU only and GUI-thread safe
-(module level: model expressions / schema / spec only); the outputs of a finished run are read on the worker by
-model.app_outputs; the layout tree and the input controls live in model.app_layout. Front ends: api.run_app /
-api.app_page, `python -m open_sol app`, gui.app_form."""
+(defaults, range checks), the spec of that run and the input grid of an HTML app page. CPU only (module level: model
+expressions / schema / spec only); the outputs of a finished run are read by model.app_outputs; the layout tree and
+the input controls live in model.app_layout. Callers: api.run_app / api.app_page, `python -m open_sol app`."""
 import itertools
 import math
 import numbers
 
 import numpy as np
 
-from .app_layout import (app_layout, discrete_values, input_control, input_widget, layout_plain, layout_problems,
+from .app_layout import (app_layout, check_input, discrete_values, input_widget, layout_plain, layout_problems,
                          snap_choice, widget_problems)
 from .expressions import ExpressionError, evaluate_parameters, evaluate_scalar, is_identifier
 from .schema import Issue
@@ -230,15 +229,6 @@ def app_run_spec(spec, values=None):
     return run
 
 
-def input_step(app_input, default) -> float:
-    """GUI spin-box step (AppInputSpec.step)."""
-    if _number(app_input.step):
-        return float(app_input.step)
-    if _number(app_input.min) and _number(app_input.max):
-        return (float(app_input.max) - float(app_input.min)) / 100.0
-    return abs(default) / 100.0 if default != 0.0 else 1.0
-
-
 def app_grid(spec, points=DEFAULT_GRID_POINTS):
     """({parameter: [grid values]}, [values dict per run]) of an app page: `points` evenly spaced values over [min, max]
     of every slider / number input (each needs both bounds; points >= 2), every value of a combo / checkbox input;
@@ -251,7 +241,7 @@ def app_grid(spec, points=DEFAULT_GRID_POINTS):
     defaults = app_defaults(spec)
     axes = {}
     for app_input in app.inputs:
-        input_control(app_input, defaults[app_input.parameter])
+        check_input(app_input, defaults[app_input.parameter])
         values = discrete_values(app_input)
         if values is not None:
             axes[app_input.parameter] = values
@@ -277,7 +267,7 @@ def app_page_data(spec, axes, runs, markdown) -> dict:
     layout = app_layout(app)
     inputs = []
     for item in app.inputs:
-        input_control(item, defaults[item.parameter])
+        check_input(item, defaults[item.parameter])
         values = axes[item.parameter]
         labels = None
         if input_widget(item) == 'combo':

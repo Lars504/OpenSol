@@ -1,5 +1,5 @@
 """Active iteration log: per-iteration convergence values of the iterative solvers (residuals, update sizes, fixed-point
-changes, objectives) recorded while a run computes, for the GUIs' live Iterations plots and summary.json
+changes, objectives) recorded while a run computes, for the GUI's live Iterations plots and summary.json
 'iteration_history'.
 
 A log is active per thread (`activated(log)` / `recording()`); solvers fetch it once per solve

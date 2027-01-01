@@ -10,8 +10,8 @@ pass. Checks:
 - one example per kind of model (physics types, study, mesh kind, solver settings: _representatives) builds its solve
   flow from the estimates, and every equation, symbol and diagram reachable from it (model-level boxes, each physics'
   governing equations, each step of its solve method, with the box's diagram context) renders; the reading path
-  (app_state.flow_story.story, a card for every box, the running map of every progress stage), every box's details (flow_view.step_html, the Qt text) and the running boxes of each
-  progress stage the flow runs build;
+  (app_state.flow_story.story, a card for every box, the running map of every progress stage), every box's
+  details (flow_view.step_html) and the running boxes of each progress stage the flow runs build;
 - every progress stage name of the study modules (model/study*.py) maps to a solve flow stage
   (flow_story.PROGRESS_STAGES), whose title the flow builder makes.
 A failure names the example, physics, step and field ('heat/cooling_fin.json · heat · iterate · equation: ...').

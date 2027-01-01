@@ -121,7 +121,7 @@ def stored_snapshot_field(snapshot, key, plane=None):
 def nearest_snapshot_cut(snapshot, key, plane=None):
     """FieldData of 'physics.component' key in a snapshot: the default cut (plane None), else (3D) the cut it holds on
     plane's axis nearest plane's position (the mid-height z cut or a stored cut, so each sweep value's own positions);
-    KeyError when none. Host snapshots too (the GUIs' kept sweep values)."""
+    KeyError when none. Host snapshots too (the GUI's kept sweep values)."""
     if plane is None:
         return snapshot.fields[key]
     held = [fields[key] for fields in [snapshot.fields, *snapshot.cuts]
@@ -132,7 +132,7 @@ def nearest_snapshot_cut(snapshot, key, plane=None):
 
 
 def read_snapshot_field(session, index, key, plane=None):
-    """Worker read of snapshot `index` of a session for both GUIs: Session.snapshot_field (the stored field, else
+    """Worker read of snapshot `index` of a session for the GUI: Session.snapshot_field (the stored field, else
     rendered at exactly `plane` from the snapshot's kept solution) when it has either, else nearest_snapshot_cut."""
     physics, component = split_key(key, 'physics.component')
     snapshot = session.snapshots[index]
@@ -161,7 +161,7 @@ def stored_line_profile(snapshot, name, key, start, end, height=None):
 
 
 def read_snapshot_line(session, index, name, key, start, end, plane=None, sampling='nearest'):
-    """Worker read of a line curve in snapshot `index` of a session for both GUIs: the stored profile of this line
+    """Worker read of a line curve in snapshot `index` of a session for the GUI: the stored profile of this line
     (stored_line_profile), else read from the snapshot's kept solution; None when it has neither or a cut holds the
     line's cells (a line of two coordinates on other meshes than tetrahedra)."""
     physics, component = split_key(key, 'physics.component')

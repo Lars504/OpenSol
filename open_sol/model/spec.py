@@ -497,7 +497,7 @@ class AppInputSpec:
     label: str = ''                                # '' = the parameter name
     min: float | int | None = None                 # None = no bound (a page grid needs both)
     max: float | int | None = None
-    step: float | int | None = None                # form step; None = (max - min) / 100 (or 1 % of the value)
+    step: float | int | None = None                # slider step: (max - min) / step must be a whole number
     unit: str = ''
     description: str = ''
     widget: str = ''                               # model.app_layout.WIDGET_KINDS; '' = automatic
@@ -518,7 +518,7 @@ class AppOutputSpec:
 
 @dataclass
 class AppSpec:
-    """An app over the model (model.app; python -m open_sol app, the GUI app form, viz.app_page)."""
+    """An app over the model (model.app; python -m open_sol app, viz.app_page)."""
     title: str = ''                                # '' = the model title
     description: str = ''
     inputs: list = field(default_factory=list)     # AppInputSpec

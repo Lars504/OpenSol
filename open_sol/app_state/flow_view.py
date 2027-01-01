@@ -1,7 +1,7 @@
-"""Solve flow chart of a model (Solvers > Show solve flow), shared by both GUIs (Qt `gui.solve_flow_view` draws it with
-QPainter, the browser's `web.flow_api` as SVG): the model.solve_flow chart of the document laid out as boxes, arrows,
-coupling links and repetition brackets in scene units (px at 100 %), each box's texts and bars, and the details HTML
-of the clicked step or of the totals. Qt-free; text widths (eliding) are the renderer's."""
+"""Solve flow chart of a model (Solvers > Show solve flow; `web.flow_api` draws it as SVG): the model.solve_flow chart
+of the document laid out as boxes, arrows, coupling links and repetition brackets in scene units (px at 100 %), each
+box's texts and bars, and the details HTML of the clicked step or of the totals. Text widths (eliding) are the
+renderer's."""
 import html
 import math
 from dataclasses import dataclass
@@ -65,8 +65,8 @@ LINK_COLOR = '#8a4fbf'
 LOOP_COLOR = '#7a5c2e'
 CHART_BACKGROUND = '#ffffff'
 BAR_TRACK_DARK_RGBA = (255, 255, 255, 30)
-# the browser chart follows the page theme: each fixed chart colour above is a CSS variable there
-# (CHART_VARIABLES, chart_palette_css) with this dark value; the Qt window and the saved picture keep the light ones
+# the chart follows the page theme: each fixed chart colour above is a CSS variable there (CHART_VARIABLES,
+# chart_palette_css) with this dark value; the saved picture keeps the light ones
 CHART_DARK = {**dict(zip((KIND_COLORS[kind] for kind in KIND_COLORS),
                          ('#22344d', '#1d3c38', '#30401f', '#243f29', '#2b4a26', '#4a3620', '#372c4b', '#34373b',
                           '#4d2424'))),
@@ -111,9 +111,9 @@ INTRO = ('Every step of a run of this model, top to bottom: the build (mesh, mat
 # --- the flow of a document -----------------------------------------------------------------------------------------
 
 def measured_inputs(document, results_spec, build_summary, study_summary, available=True, failed_run=None) -> tuple:
-    """(build record, study summary, note) of the last build / run (the WorkerBridge's results_spec and summaries)
-    when its results are of the current model (results_inputs equal), else (None, None, why there are no measured
-    values); available False: the window has no worker. failed_run (WorkerJobs.failed_run: {spec, summary}): the last run
+    """(build record, study summary, note) of the last build / run (WorkerJobs' results_spec and summaries) when its
+    results are of the current model (results_inputs equal), else (None, None, why there are no measured values);
+    available False: the window has no worker. failed_run (WorkerJobs.failed_run: {spec, summary}): the last run
     when it failed; its summary (status, message, run_times) then takes the place of the study summary."""
     if not available:
         return None, None, 'Measured values: not available in this window.'
@@ -372,7 +372,7 @@ def arrow_head(tip, direction, size=ARROW_HEAD) -> tuple:
 # --- box texts ------------------------------------------------------------------------------------------------------
 
 def share(value, largest) -> float:
-    """value / largest in [0, 1]; 0 for a zero or non-finite pair (NaN geometry can crash Qt's painter)."""
+    """value / largest in [0, 1]; 0 for a zero or non-finite pair."""
     if not largest or not math.isfinite(largest) or not math.isfinite(value):
         return 0.0
     return min(max(float(value) / float(largest), 0.0), 1.0)
@@ -456,46 +456,6 @@ def build_steps(flow) -> list:
     set-ups, then the couplings): by row, then lane."""
     return sorted((step for step in flow.steps if step.kind in ('model', 'mesh', 'materials', 'setup', 'couplings')),
                   key=lambda step: (step.row, step.lane_start))
-
-
-def _story_html(flow) -> str:
-    """The run from the user's side, one line per stage in run order: the meshes, the materials, the set-up of each
-    physics, per study step the solve steps of the physics at work in it (their FlowMethod; without one: what the
-    study step does) and the results."""
-    several = sum(1 for step in flow.steps if step.kind == 'setup') > 1
-
-    def box_line(step):
-        return f'<b>{html.escape(step.title)}</b>: {html.escape(step.subtitle)}'
-
-    lines = [box_line(step) for step in build_steps(flow)]
-    for stage in flow.stages:   # the study's steps: the solve steps of the physics at work, else what the step does
-        name = stage.title + (f' ({stage.subtitle})' if stage.subtitle else '')
-        works = [flow.step(key) for key in stage.boxes if flow.step(key).kind == 'physics_work']
-        listed = False
-        for work in works:
-            method = flow.method_of(work)
-            if method is None:
-                continue
-            listed = True
-            prefix = f'{html.escape(work.title)}: ' if several else ''
-            lines += [f'<b>{prefix}{html.escape(item.step.title)}</b><br>{html.escape(item.step.text)}'
-                      for item in method.steps]
-        unlisted = [work.title for work in works if flow.method_of(work) is None]
-        if unlisted and listed:
-            lines.append(f"<b>{html.escape(name)}</b>: also {html.escape(', '.join(unlisted))} (solve steps not "
-                         'listed yet)')
-        elif not listed:
-            lines.append(f'<b>{html.escape(name)}</b><br>{html.escape(stage.explanation)}')
-    lines += [box_line(step) for step in flow.steps if step.kind == 'output']
-    if not lines:
-        return ''
-    return '<h3>How this model is solved</h3><ol>' + ''.join(f'<li>{line}</li>' for line in lines) + '</ol>'
-
-
-def overview_html(flow, measured_note='') -> str:
-    """The Qt window's overview: the run as a list (the browser shows it as app_state.flow_story's cards) and
-    totals_html."""
-    return _story_html(flow) + totals_html(flow, measured_note)
 
 
 def totals_html(flow, measured_note='') -> str:
@@ -582,8 +542,7 @@ def _largest_html(flow, count=8, work_items=2) -> str:
 
 
 def plain_equation_html(tex) -> str:
-    """An equation as escaped plain text lines (math_markup.tex_to_plain: the Qt details have no MathML), '' for
-    none."""
+    """An equation as escaped plain text lines (math_markup.tex_to_plain), '' for none."""
     if not tex:
         return ''
     return '<br><span class="eq">' + html.escape(tex_to_plain(tex)).replace('\n', '<br>') + '</span>'

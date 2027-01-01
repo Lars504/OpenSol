@@ -1,7 +1,7 @@
-"""Line profile result view both GUIs share (Qt gui.results_profile / canvas profile ROI, browser web.results_api):
-the profile choices (the drawn line, the line analytic curves), what a line curve's profile reads (fetch plan), the
-worker-side reads, the profile dicts of a fetched field / line of the solution / drawn line, the info text, the plot
-and the raw export. Qt-free; numpy only (a `session` argument is a model.session.Session on the worker thread)."""
+"""Line profile result view (web.results_api): the profile choices (the drawn line, the line analytic curves), what a
+line curve's profile reads (fetch plan), the worker-side reads, the profile dicts of a fetched field / line of the
+solution / drawn line, the info text, the plot and the raw export. numpy only (a `session` argument is a
+model.session.Session on the worker thread)."""
 from ..model.analytic import (field_on_tetrahedra, is_segment_3d, line_curve, line_endpoints, line_plane,
                               snapshot_index, split_key)
 from ..model.expressions import error_message
@@ -228,7 +228,7 @@ def drawn_line_profile(field_data, start, end, mid_run=False, mesh='', display=N
     """Profile dict along a line drawn over field_data (start / end [m] in its (u, v) axes): the field's own cells
     (never a decimated display grid; viz.common.line_profile over the display extent, as the canvas shows it), or
     solution, the drawn_line_solution of tetrahedra.
-    display: its display_grid (values, extent, native) when the caller holds it (the Qt canvas, per drag move)."""
+    display: its display_grid (values, extent, native) when the caller holds it."""
     if solution is not None:
         distance, samples = solution.distance, solution.values
     else:

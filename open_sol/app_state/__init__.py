@@ -1,3 +1,2 @@
-"""Front-end state shared by the Qt GUI (gui) and the browser GUI (web): the model document, its Qt-free signals,
-the Examples menu catalog and start-up defaults.
-Headless: never imports PySide6, gui or web."""
+"""State, rules and texts of the GUI (open_sol.web draws them): the model document and its signals, the forms, the
+model canvas, the results, the Examples menu catalog and start-up defaults. Never imports web."""

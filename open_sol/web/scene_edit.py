@@ -1,6 +1,6 @@
-"""Model canvas edits of the browser (gui.canvas_interaction without Qt): the canvas tools, Add object kinds, the select
-tool's click, the draw tools and the editable ROI of the current object. Every rule is app_state.canvas_edit's;
-canvas.js keeps the tool state machine, drags ROI handles / rubber bands locally and commits once on release.
+"""Model canvas edits of the browser: the canvas tools, Add object kinds, the select tool's click, the draw tools and
+the editable ROI of the current object. Every rule is app_state.canvas_edit's; canvas.js keeps the tool state machine,
+drags ROI handles / rubber bands locally and commits once on release.
 
 Routes (registered by scene_api; every one takes scene_api's view query, so the edit uses the shown layer / view):
   GET  /api/scene/tools        {tools: [{name, label, view (canvas_edit.tool_view: the only view it is offered in,
@@ -44,7 +44,7 @@ from ..model.expressions import error_message
 from . import scene_api, scene_draw
 
 _STALE = 'The model changed while editing: try again.'
-# tooltips and fixed texts of the canvas and 3D preview controls (the Qt widgets'; canvas.js shows them as given)
+# tooltips and fixed texts of the canvas and 3D preview controls (canvas.js shows them as given)
 _TEXTS = {'viewer_tip': RESULTS_VIEWER_TIP, **{name.lower(): getattr(canvas_texts, name) for name in (
     'VIEW_TIP', 'LAYER_TIP', 'CUT_TIP', 'STRETCH_TIP', 'PREVIEW_TIP', 'PREVIEW_STRETCH_TIP',
     'PREVIEW_PLANES_TIP', 'PREVIEW_RESET_TIP', 'PREVIEW_EXPORT_TIP', 'PREVIEW_NOTHING_TEXT', 'CANVAS_NOTHING_TEXT',
@@ -158,7 +158,7 @@ def _get_draw_preview(app, req):
 
 
 def _post_draw(app, req):
-    """Add a drawn object (gui.canvas_interaction: _handle_drag finish, point click, _finish_polygon)."""
+    """Add a drawn object."""
     body = _body(req)
     kind = body.get('kind')
     if kind not in DRAW_TOOLS:
@@ -188,7 +188,7 @@ def _post_draw(app, req):
         params, _ = drawn_shape(model, kind, (start[0] / scale, start[1] / scale), (end[0] / scale, end[1] / scale),
                                 bool(body.get('free')), pixel)
         if params is None:
-            return {'ok': False, 'error': ''}   # degenerate: nothing added, nothing to say (as the Qt canvas)
+            return {'ok': False, 'error': ''}   # degenerate: nothing added, nothing to say
     with app.doc_lock:
         if not _current(app, model):
             return {'ok': False, 'error': _STALE}
@@ -202,7 +202,7 @@ def _post_draw(app, req):
 
 # ---- ROI ----
 def _post_roi_commit(app, req):
-    """One undoable edit of the current object from its dragged ROI handles (gui.canvas_interaction._commit_roi)."""
+    """One undoable edit of the current object from its dragged ROI handles."""
     body = _body(req)
     name, kind, geometry = body.get('name'), body.get('kind'), body.get('geometry')
     if not isinstance(name, str) or not isinstance(kind, str) or not isinstance(geometry, dict):
@@ -237,13 +237,13 @@ def _post_roi_commit(app, req):
 
 # ---- Del ----
 def _post_delete(app, _req):
-    """Edit > Delete node from the canvas (gui.model_tree.delete_current): one undoable edit, or the refusal text."""
+    """Edit > Delete node from the canvas: one undoable edit, or the refusal text."""
     with app.doc_lock:
         operation, label = delete_target(app.document)
         if operation is not None:
             try:
                 operation()
-            except (ValueError, KeyError) as exc:   # the document's user errors (gui.helpers.run_user_operation)
+            except (ValueError, KeyError) as exc:   # the document's user errors
                 label = f'{label}: {error_message(exc)}'
             else:
                 return {'ok': True}
