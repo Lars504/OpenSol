@@ -74,15 +74,23 @@ class MeshMasks:
         clamped zero-stride grids."""
         return self.domain.coordinate_grids(clamp_to_physical=True)[:2]
 
-    def field_coordinates(self):
-        """{'x', 'y'(, 'z')} of a field expression BuildContext.eval_field evaluates at once (every cell or element)."""
-        return dict(zip(('x', 'y'), self.coordinate_grids()))
+    def field_coordinates(self, dtype=DTYPE):
+        """{'x', 'y'(, 'z')} of a field expression BuildContext.eval_field evaluates at once (every cell or element);
+        another dtype than float32: fresh arrays of the same points that were never rounded to float32."""
+        grids = self.coordinate_grids() if dtype == DTYPE else self._fresh_coordinate_grids(dtype)
+        return dict(zip(('x', 'y'), grids))
+
+    def _fresh_coordinate_grids(self, dtype):
+        """coordinate_grids in `dtype`, from the host's float64 centres (zero-stride views), not kept."""
+        x_centres, y_centres = (self.xp.asarray(centres, dtype=dtype) for centres in self.domain.mask_centres()[:2])
+        shape = (x_centres.size, y_centres.size)
+        return (self.xp.broadcast_to(x_centres[:, None], shape), self.xp.broadcast_to(y_centres[None, :], shape))
 
     def dynamic_coordinates(self):
         """{'x', 'y'(, 'z')} zero-stride grids a state- / time-dependent expression captures (2D: x, y)."""
         return dict(zip(('x', 'y'), self.coordinate_grids()))
 
-    def plane_coordinates(self, window_x=slice(None), window_y=slice(None)):
+    def plane_coordinates(self, window_x=slice(None), window_y=slice(None), dtype=DTYPE):
         raise ValueError('plane_coordinates works on 3D tensor grids only')
 
     # ---- boundaries and points ----
@@ -200,10 +208,13 @@ class _MappedGrids:
         """2D float32 full-grid drawing-plane (x, y) cell centres [m] (DomainMap.to_physical; clamped: PML
         and ghost cells take the nearest window centre, so an object at the window edge continues outward)."""
         if self._mapped_grids is None:
-            x_centres, y_centres = self.domain.mask_centres()[:2]
-            x_mapped, y_mapped = self.ctx.domain_map.to_physical(x_centres[:, None], y_centres[None, :])
-            self._mapped_grids = tuple(self.xp.asarray(values, dtype=DTYPE) for values in (x_mapped, y_mapped))
+            self._mapped_grids = self._fresh_coordinate_grids(DTYPE)
         return self._mapped_grids
+
+    def _fresh_coordinate_grids(self, dtype):
+        x_centres, y_centres = self.domain.mask_centres()[:2]
+        mapped = self.ctx.domain_map.to_physical(x_centres[:, None], y_centres[None, :])
+        return tuple(self.xp.asarray(values, dtype=dtype) for values in mapped)
 
 
 class MappedMasks(_MappedGrids, CartesianMasks):
@@ -355,18 +366,19 @@ class BoxMasks(MeshMasks):
         return tuple(slice(min(box[axis].start for box in boxes), max(box[axis].stop for box in boxes))
                      for axis in range(3))
 
-    def field_coordinates(self):
+    def field_coordinates(self, dtype=DTYPE):
         """xy centres with a length-1 z axis: the result stays one xy layer."""
-        return dict(zip(('x', 'y'), (values[:, :, None] for values in self.plane_coordinates())))
+        return dict(zip(('x', 'y'), (values[:, :, None] for values in self.plane_coordinates(dtype=dtype))))
 
     def dynamic_coordinates(self):
         return dict(zip(('x', 'y', 'z'), self.domain.coordinate_grids(clamp_to_physical=True)))
 
-    def plane_coordinates(self, window_x=slice(None), window_y=slice(None)):
-        """Device float32 drawing-plane (x, y) [m] of the cells of a full-grid (window x, window y) box, broadcastable
-        to (bx, by): the clamped 1D centres."""
-        x_centres, y_centres, _ = self.domain.host_centres()
-        return self.xp.asarray(x_centres[window_x])[:, None], self.xp.asarray(y_centres[window_y])[None, :]
+    def plane_coordinates(self, window_x=slice(None), window_y=slice(None), dtype=DTYPE):
+        """Device drawing-plane (x, y) [m] in `dtype` of the cells of a full-grid (window x, window y) box,
+        broadcastable to (bx, by): the clamped 1D centres."""
+        x_centres, y_centres, _ = self.domain.mask_centres()
+        return (self.xp.asarray(x_centres[window_x], dtype=dtype)[:, None],
+                self.xp.asarray(y_centres[window_y], dtype=dtype)[None, :])
 
 
 class SectorMasks(_MappedGrids, BoxMasks):
@@ -390,9 +402,9 @@ class SectorMasks(_MappedGrids, BoxMasks):
         coordinates['z'] = self.domain.coordinate_grids(clamp_to_physical=True)[2]
         return coordinates
 
-    def plane_coordinates(self, window_x=slice(None), window_y=slice(None)):
+    def plane_coordinates(self, window_x=slice(None), window_y=slice(None), dtype=DTYPE):
         """The cropped mapped centres."""
-        x_mapped, y_mapped = self.coordinate_grids()
+        x_mapped, y_mapped = self.coordinate_grids() if dtype == DTYPE else self._fresh_coordinate_grids(dtype)
         return x_mapped[window_x, window_y], y_mapped[window_x, window_y]
 
 
@@ -405,6 +417,11 @@ class TriangleMasks(MeshMasks):
         inside = np.asarray(rasterize(name, self.ctx.resolved_geometry, centroids[:, 0], centroids[:, 1], np),
                             dtype=np.bool_)
         return (slice(0, len(inside)),), self.xp.asarray(inside)
+
+    def _fresh_coordinate_grids(self, dtype):
+        """The clamped element centroids."""
+        centroids = self.domain.host_centroids(clamp_to_physical=True)
+        return tuple(self.xp.asarray(centroids[:, axis], dtype=dtype) for axis in range(2))
 
     def boundary_edges(self, selection):
         """Sorted int64 mesh edges of a boundary / line selection (outer faces, domain object outlines, line entities;
@@ -435,9 +452,12 @@ class TetrahedraMasks(MeshMasks):
         inside = element_membership(self.domain.mesh, name, self.ctx.resolved_geometry)
         return (slice(0, len(inside)),), self.xp.asarray(inside)
 
-    def field_coordinates(self):
+    def field_coordinates(self, dtype=DTYPE):
         """The clamped element centroids."""
-        return dict(zip(('x', 'y', 'z'), self.domain.coordinate_grids(clamp_to_physical=True)))
+        if dtype == DTYPE:
+            return dict(zip(('x', 'y', 'z'), self.domain.coordinate_grids(clamp_to_physical=True)))
+        centroids = self.domain.host_centroids(clamp_to_physical=True)
+        return {name: self.xp.asarray(centroids[:, axis], dtype=dtype) for axis, name in enumerate('xyz')}
 
     def dynamic_coordinates(self):
         return dict(zip(('x', 'y', 'z'), self.domain.coordinate_grids(clamp_to_physical=True)))
