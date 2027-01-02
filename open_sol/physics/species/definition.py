@@ -16,6 +16,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, axisymmetr
 from ...model.expressions import Expression, ExpressionError, compile_expression, evaluate_scalar
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path)
+from ...model.varied_values import stays_idle
 from ...solvers.direct_estimates import mesh_superlu_bytes
 from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
 from ...solvers.roles import SolverRole
@@ -618,7 +619,8 @@ def _drive_issues(vctx, physics_spec, features) -> list:
     if charged and not (given or POTENTIAL_SLOT in written):
         issues.append(Issue('warning', path, 'a species is charged but nothing gives the electric potential: its '
                                              'charge has no effect'))
-    if not charged and (given or POTENTIAL_SLOT in written):
+    if not charged and (given or POTENTIAL_SLOT in written) and all(
+            stays_idle(vctx, feature.params, ('charge_number',)) for feature, _ in features):
         issues.append(Issue('warning', path, 'an electric potential is given, but every species has charge number 0: '
                                              'it has no effect'))
     for slot, kind in ((VELOCITY_SLOT, VELOCITY_FEATURE), (POTENTIAL_SLOT, POTENTIAL_FEATURE)):

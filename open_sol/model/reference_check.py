@@ -7,16 +7,20 @@ reference, error, tolerance, flags) and the warning that names those missing the
 import math
 from typing import NamedTuple
 
+import numpy as np
+
 from .analytic import (FFT_SERIES, RATIO_SERIES, built_parameters, curve_error, derived_curve_plots,
                        feature_curve_samples, field_plane_height, is_segment_3d, line_cell_curve_values, line_endpoints,
-                       line_plane, misses_tolerance, parameters_with, snapshot_index, split_key, sweep_curve_values,
-                       sweep_simulated)
+                       line_plane, misses_tolerance, no_reference_text, parameters_with, snapshot_index, split_key,
+                       sweep_curve_values, sweep_simulated, uncompared_curve)
 from .derived_units import derived_units
 from .expressions import error_message
 from .field_data import analysis_data
 from .interface_sampling import interface_line_profile, line_curve_field_keys
+from .reference_parameters import missing_parameters
 
 EXACT_ERROR = 1e-9   # below this a simulated quantity matches its reference suspiciously well
+NO_REFERENCE = 'reference_unavailable'   # flag: the reference has no value at the parameters of the run (of all runs)
 NO_TOLERANCE_SERIES = (FFT_SERIES, RATIO_SERIES)   # never compared: validate says so of a tolerance there
 
 
@@ -24,8 +28,8 @@ NO_TOLERANCE_SERIES = (FFT_SERIES, RATIO_SERIES)   # never compared: validate sa
 def comparison_entries(spec, summary) -> tuple:
     """(entries of the derived values with a reference, entries of the analytic curves, then the derived curves with a
     reference) of a run summary: kind, name, error (of several runs the worst, NaN when one has none), tolerance, ratio,
-    flags (over_tolerance, nonfinite, not_compared, suspicious_exact); per_value_error with a sweep or parameter
-    study."""
+    flags (over_tolerance, nonfinite, not_compared, suspicious_exact, reference_unavailable); with a sweep or parameter
+    study per_value_error and, where the reference has no value in some runs, unavailable (their indices: no miss)."""
     runs = _run_table(summary)
     derived = [_derived_entry(item, summary, runs) for item in spec.derived_values if item.reference is not None]
     curves = [_curve_entry(curve, summary, summary.get('sweep')) for curve in spec.analytic_curves]
@@ -46,20 +50,36 @@ def _derived_entry(derived, summary, runs):
     if runs is not None and name in (runs.get('error') or {}):
         values, references = runs['derived'].get(name, []), runs['reference'].get(name, [])
         errors = [float(error) for error in runs['error'][name]]
-        error = worst_error(errors)
+        unavailable = [index for index, (value, reference) in enumerate(zip(values, references))
+                       if _no_reference(value, reference)]
+        error = worst_error(_without(errors, unavailable))
+        all_unavailable = bool(errors) and len(unavailable) == len(errors)
     else:
         values = float(summary.get('derived', {}).get(name, math.nan))
         references = float(summary.get('derived_reference', {}).get(name, math.nan))
-        errors = None
+        errors, unavailable = None, []
         error = float(summary.get('derived_error', {}).get(name, math.nan))
+        all_unavailable = _no_reference(values, references)
     reference_list = references if isinstance(references, list) else [references]
-    flags = _flags(error, derived.tolerance, exact_possible=any(float(reference) != 0.0
-                                                                for reference in reference_list))
+    flags = [NO_REFERENCE] if all_unavailable else _flags(
+        error, derived.tolerance, exact_possible=any(float(reference) != 0.0 for reference in reference_list))
     entry = {'kind': 'derived', 'name': name, 'value': values, 'reference': references, 'error': error,
              'tolerance': derived.tolerance, 'ratio': _ratio(error, derived.tolerance), 'flags': flags}
     if errors is not None:
         entry['per_value_error'] = errors
+    if unavailable:
+        entry['unavailable'] = unavailable
     return entry
+
+
+def _no_reference(value, reference) -> bool:
+    """Whether a derived value is there and only its reference has none (validation refuses a reference that cannot be
+    read: what is left has no value at these parameters)."""
+    return math.isfinite(float(value)) and not math.isfinite(float(reference))
+
+
+def _without(items, indices) -> list:
+    return [item for index, item in enumerate(items) if index not in indices]
 
 
 def _curve_entry(curve, summary, sweep):
@@ -87,15 +107,19 @@ def _derived_curve_entry(curve, summary):
 
 def _compared_entry(kind, name, records, tolerance):
     """Entry of curve_error records (one, or one per sweep value): error = the worst max."""
-    error = worst_error([float(record['max']) for record in records])
     notes = list(dict.fromkeys(record['note'] for record in records if record.get('note')))
-    compared = all(int(record['n_points']) > 0 for record in records)
-    return {'kind': kind, 'name': name, 'error': error,
-            'rms': worst_error([float(record['rms']) for record in records]),
-            'n_points': sum(int(record['n_points']) for record in records), 'tolerance': tolerance,
-            'ratio': _ratio(error, tolerance),
-            'flags': _flags(error, tolerance, exact_possible=True) if compared else ['not_compared'],
-            'note': '; '.join(notes)}
+    unavailable = [index for index, record in enumerate(records) if record.get('unavailable')]
+    left = _without(records, unavailable)
+    error = worst_error([float(record['max']) for record in left])
+    compared = all(int(record['n_points']) > 0 for record in left)
+    entry = {'kind': kind, 'name': name, 'error': error,
+             'rms': worst_error([float(record['rms']) for record in left]),
+             'n_points': sum(int(record['n_points']) for record in left), 'tolerance': tolerance,
+             'ratio': _ratio(error, tolerance),
+             'flags': ([NO_REFERENCE] if not left else
+                       _flags(error, tolerance, exact_possible=True) if compared else ['not_compared']),
+             'note': '; '.join(notes)}
+    return {**entry, 'unavailable': unavailable} if unavailable else entry
 
 
 def _flags(error, tolerance, exact_possible):
@@ -132,14 +156,14 @@ def _ratio(error, tolerance):
 def missed_tolerance_warning(spec, summary):
     """Text naming every derived value and curve of a finished run that misses its tolerance, or has no value to
     compare; None without one, and for a run that was stopped or failed (its values are not the result). In a sweep or
-    parameter study the worst run and how many miss."""
+    parameter study the worst run and how many miss. A reference without a value is no miss: the run has told it."""
     if spec is None or summary.get('status') not in ('completed', 'partial'):
         return None
     derived, curves = comparison_entries(spec, summary)
     units = derived_units(spec, {})   # of the model alone: a GUI run and its saved report write the same text
     texts = [_derived_text(entry, summary, units.get(entry['name'], '')) for entry in derived
-             if misses_tolerance(entry['error'], entry['tolerance'])]
-    texts += [_curve_text(entry, summary) for entry in curves if misses_tolerance(entry['error'], entry['tolerance'])
+             if _misses(entry)]
+    texts += [_curve_text(entry, summary) for entry in curves if _misses(entry)
               and entry.get('series') not in NO_TOLERANCE_SERIES]
     if not texts:
         return None
@@ -148,18 +172,20 @@ def missed_tolerance_warning(spec, summary):
             '(the error falls as they get finer); if it stays, the reference may not hold for these parameters')
 
 
+def _misses(entry) -> bool:
+    return misses_tolerance(entry['error'], entry['tolerance']) and NO_REFERENCE not in entry['flags']
+
+
 def _derived_text(entry, summary, unit):
     errors, at, count = entry.get('per_value_error'), '', ''
     unit = f' {unit}' if unit else ''
     value, reference, error = entry['value'], entry['reference'], entry['error']
     if errors is not None:
-        index, at, count = _worst_run(errors, entry['tolerance'], summary)
+        index, at, count = _worst_run(entry, summary)
         value, reference, error = (float(column[index]) for column in (value, reference, errors))
     name = f"derived value '{entry['name']}'"
     if not math.isfinite(value):
         return f"{name} has no value{at}{'' if math.isnan(reference) else f', reference {reference:.6g}{unit}'}{count}"
-    if not math.isfinite(error):
-        return f'{name} is {value:.6g}{unit}{at}, but its reference has no value{count}'
     kind = 'relative error' if reference != 0.0 else 'error'
     return (f"{name} is {value:.6g}{unit}{at}, reference {reference:.6g}{unit}, {kind} {error:.3g} (tolerance "
             f"{entry['tolerance']:.3g}){count}")
@@ -168,7 +194,7 @@ def _derived_text(entry, summary, unit):
 def _curve_text(entry, summary):
     errors, at, count, error = entry.get('per_value_error'), '', '', entry['error']
     if errors is not None:
-        index, at, count = _worst_run(errors, entry['tolerance'], summary)
+        index, at, count = _worst_run(entry, summary)
         error = errors[index]
     name = f"{'analytic' if entry['kind'] == 'curve' else 'derived'} curve '{entry['name']}'"
     if not math.isfinite(error):
@@ -178,10 +204,12 @@ def _curve_text(entry, summary):
     return f"{name}: largest {size}{at} (tolerance {entry['tolerance']:.3g}){count}"
 
 
-def _worst_run(errors, tolerance, summary) -> tuple:
+def _worst_run(entry, summary) -> tuple:
     """(index of the run with the largest error that misses, else of the first without one; text of that run; text of
-    how many miss)."""
-    missed = [index for index, error in enumerate(errors) if misses_tolerance(error, tolerance)]
+    how many miss), the runs whose reference has no value left out."""
+    errors, unavailable = entry['per_value_error'], entry.get('unavailable', ())
+    missed = [index for index, error in enumerate(errors)
+              if index not in unavailable and misses_tolerance(error, entry['tolerance'])]
     finite = [index for index in missed if math.isfinite(errors[index])]
     worst = max(finite, key=lambda index: errors[index]) if finite else missed[0]
     sweep, lost = summary.get('sweep'), len(missed) - len(finite)
@@ -202,13 +230,19 @@ def curve_errors(spec, study_summary, fetch, line_profile) -> tuple:
     parameters, sweep = built_parameters(spec, study_summary), study_summary.get('sweep')
     final, per_value = {}, {}
     for curve in spec.analytic_curves:
+        missing = missing_parameters(curve, spec, parameters)
         try:
             if curve.target == 'sweep':
                 if sweep is None:
                     raise ValueError('the study has no sweep')
-                final[curve.name] = curve_error(sweep_simulated(curve.series, sweep),
-                                                sweep_curve_values(curve.expression, spec, sweep['values']),
-                                                per_point=True)
+                simulated = sweep_simulated(curve.series, sweep)
+                analytic = sweep_curve_values(curve.expression, spec, sweep['values'])
+                final[curve.name] = (curve_error(simulated, analytic, per_point=True)
+                                     if np.isfinite(analytic).any() else
+                                     uncompared_curve('reference not available: no value at any swept value',
+                                                      unavailable=True))
+            elif missing:
+                final[curve.name] = uncompared_curve(no_reference_text(missing), unavailable=True)
             elif curve.target == 'line':
                 profile = line_profile(curve, parameters)
                 final[curve.name] = curve_error(profile.samples, line_cell_curve_values(
@@ -221,23 +255,26 @@ def curve_errors(spec, study_summary, fetch, line_profile) -> tuple:
             final[curve.name] = _uncompared_curve(exc)
         if sweep is not None and curve.target not in ('sweep', 'line'):
             per_value[curve.name] = [_value_curve_error(curve, value_results.get(curve.target),
-                                                        parameters_with(spec, sweep['parameter'], value))
+                                                        spec, parameters_with(spec, sweep['parameter'], value))
                                      for value, value_results in zip(sweep['values'], sweep['results'])]
     return final, per_value
 
 
-def _value_curve_error(curve, result, parameters):
+def _value_curve_error(curve, result, spec, parameters):
     """curve_error record of a feature-target curve on one sweep value's result (None: the value failed)."""
     try:
         if result is None:
             raise KeyError(f'no result {curve.target!r} for this sweep value')
+        missing = missing_parameters(curve, spec, parameters)
+        if missing:
+            return uncompared_curve(no_reference_text(missing), unavailable=True)
         return curve_error(*feature_curve_samples(curve, result, parameters))
     except Exception as exc:   # text only
         return _uncompared_curve(exc)
 
 
 def _uncompared_curve(exc):
-    return {'max': math.nan, 'rms': math.nan, 'n_points': 0, 'note': f'{type(exc).__name__}: {error_message(exc)}'}
+    return uncompared_curve(f'{type(exc).__name__}: {error_message(exc)}')
 
 
 # ---- a live session (the GUI: a headless run compares in its summary, api.run_pipeline) ----

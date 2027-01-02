@@ -7,6 +7,7 @@ from ...core.model_check import ERROR
 from ...fem.diffusion import painted_fraction
 from ...model.definition_helpers import evaluates_to, merged_materials, plain_number, spec_merged_materials
 from ...model.schema import Issue, Param, model_check_level, refusal_issue
+from ...model.varied_values import stays_idle
 from .fields_ac import DISPERSION_PROPERTY_NAMES
 from .fields_transient import (FERRO_MODELS, FERRO_PARAMETERS, MAX_FERRO_FEEDBACK, ferro_feedback_refusal,
                                ferro_parameter_problems)
@@ -95,8 +96,9 @@ def ferroelectric_issues(vctx) -> list:
             continue
         path = ('material', material.name)
         if not evaluates_to(properties.get('ferro_ps'), vctx.parameters, lambda value: value != 0.0):
-            issues.append(Issue('warning', path, 'ferro_* parameters without ferro_ps > 0 have no effect (no '
-                                                 'ferroelectric hysteresis)'))
+            if stays_idle(vctx, properties, ('ferro_ps',)):
+                issues.append(Issue('warning', path, 'ferro_* parameters without ferro_ps > 0 have no effect (no '
+                                                     'ferroelectric hysteresis)'))
             continue
         missing = [name for name in _REQUIRED if properties.get(name) is None]
         if missing:

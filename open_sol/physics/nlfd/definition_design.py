@@ -7,6 +7,7 @@ from ...core.design_density import DESIGN_FEATURE_TYPES, POLING_FEATURE
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine
 from ...model.definition_helpers import preview_selection_mask
 from ...model.schema import OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.varied_values import stays_idle
 from ..em.definition_common import object_result
 from ..em.definition_design import _line_in_mask
 from ..em.definition_feature_validation import _selected_shapes
@@ -275,7 +276,7 @@ def _validate_poling_design(vctx, physics_spec, feature_spec, values):
     if vctx.study_type != OPTIMIZATION_STUDY:
         issues.append(Issue('info', path, f'poling_design keeps its starting pattern in a {vctx.study_type} study; '
                                           f'only an {OPTIMIZATION_STUDY} study changes it'))
-    elif values['initial_scale'] == 0.0:
+    elif values['initial_scale'] == 0.0 and stays_idle(vctx, feature_spec.params, ('initial_scale',)):
         issues.append(Issue('warning', path, 'initial_scale 0 starts without any chi2: a harmonic-power objective '
                                              'grows with d^2, so its gradient is zero there and nothing moves; start '
                                              'from e.g. 0.5'))

@@ -41,6 +41,7 @@ from ...model.definition_force import FORCE_FEATURE, force_scalars_help, with_fo
 from ...model.definition_infinite import has_infinite_elements
 from ...model.field_laws import FIELD_MAGNITUDE, field_laws
 from ...model.definition_periodic import apply_periodic_conditions, closed_axes, periodic_mesh_axes
+from ...model.varied_values import stays_idle
 from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLTZMANN_EXPONENT, MAX_SPECIES_FIELDS,
                           charge_symmetric, debye_length, ionic_strength, screening_coefficient, stern_capacitance)
 from .renderer import (DESIGN_DENSITY_INFO, MHD_FIELD_INFOS_3D, SPACE_CHARGE_FIELD_INFOS, THREE_D_FIELD_INFOS,
@@ -562,6 +563,8 @@ def _validate_electrolyte(vctx, physics_spec, feature_spec, values):
     if any(valence == 0.0 for valence in valences):
         return [Issue('error', path, 'electrolyte valences must be non-zero (an uncharged species does not screen)')]
     if scale == 0.0:
+        if not stays_idle(vctx, feature_spec.params, ('concentrations',)):
+            return []
         return [Issue('warning', path, 'every ion concentration is 0: the electrolyte neither screens nor anchors '
                                        'the solve')]
     issues = []

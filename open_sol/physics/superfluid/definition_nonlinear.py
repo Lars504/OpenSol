@@ -13,6 +13,7 @@ from ...model.definition_helpers import plain_number, preview_selection_mask, st
 from ...model.expressions import ExpressionError
 from ...model.geometry import preview_pixel_centers
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.varied_values import stays_idle
 from ..acoustics.signals import SIGNAL_KINDS, Signal
 from .definition_common import (_LOAD_PARAMS, _PART_PARAM, DAMPING_FEATURE, EIGEN_STUDIES, EVAPORATION_FEATURE,
                                 FILM_FEATURE, FILM_GRIDS, FILM_TEMPERATURE_FEATURE, FILM_TYPE_NAME, HELD_EDGE_FEATURE,
@@ -307,7 +308,8 @@ def _uniform_issues(values, names, what, path) -> list:
 
 def _validate_signal(vctx, physics_spec, feature_spec, values):
     issues, path = _validate_in_time(vctx, physics_spec, feature_spec, values), feature_path(physics_spec, feature_spec)
-    if values['pressure'] in (0, 0.0) and values['potential'] in (0, 0.0):
+    if (values['pressure'] in (0, 0.0) and values['potential'] in (0, 0.0)
+            and stays_idle(vctx, feature_spec.params, ('pressure', 'potential'))):
         issues.append(Issue('warning', path, 'pressure and potential are both 0: it pushes nothing'))
     return issues + _uniform_issues(values, ('pressure', 'potential'), 'pressure', path)
 
@@ -346,6 +348,8 @@ def _validate_heat_signal(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', path, _MIXED))
     change = values[kind]
     if change in (0, 0.0):
+        if not stays_idle(vctx, feature_spec.params, (kind,)):
+            return issues
         return issues + [Issue('warning', path, f'{kind} is 0: it moves nothing')]
     issues += _uniform_issues(values, (kind,), kind.replace('_', ' '), path)
     if kind == POWER and values['signal'] != 'gaussian_pulse':
@@ -388,7 +392,8 @@ def _power_issues(vctx, physics_spec, values, settings, power, duration, expecte
 
 def _validate_initial(vctx, physics_spec, feature_spec, values):
     issues = _validate_in_time(vctx, physics_spec, feature_spec, values)
-    if values['thickness_change'] in (0, 0.0) and values['velocity_potential'] in (0, 0.0):
+    if (values['thickness_change'] in (0, 0.0) and values['velocity_potential'] in (0, 0.0)
+            and stays_idle(vctx, feature_spec.params, ('thickness_change', 'velocity_potential'))):
         issues.append(Issue('warning', feature_path(physics_spec, feature_spec),
                             'thickness change and velocity potential are both 0: the film starts at rest'))
     return issues

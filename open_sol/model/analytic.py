@@ -109,6 +109,22 @@ def relative_error(value, reference):
     return difference / abs(reference) if reference != 0.0 else difference
 
 
+def no_reference_text(missing) -> str:
+    """Why a reference is left out: the parameters it reads that have no value (model.reference_parameters)."""
+    return (f"reference not available: parameter{'s' if len(missing) > 1 else ''} "
+            f"{', '.join(map(repr, missing))} without a finite value here")
+
+
+def reference_problem(raw, parameters, exc) -> str:
+    """Text of a reference expression that failed with exc over the parameters: the names without a value there, which
+    validation has found to be parameters, else the message."""
+    try:
+        missing = sorted(referenced_names(raw) - set(parameters))
+    except ExpressionError:
+        missing = []
+    return no_reference_text(missing) if missing else f'reference not available: {error_message(exc)}'
+
+
 def misses_tolerance(error, tolerance) -> bool:
     """The one test of an error against the tolerance of a reference: of a derived value its relative_error, of a curve
     the max of its curve_error. An error without a value misses; without a tolerance (None) nothing does."""
@@ -126,7 +142,7 @@ def derived_references(derived_specs, parameters, values):
             reference = evaluate_scalar(derived.reference, parameters)
         except ExpressionError as exc:
             reference = math.nan
-            messages.append(f"derived value '{derived.name}' reference: {exc}")
+            messages.append(f"derived value '{derived.name}': {reference_problem(derived.reference, parameters, exc)}")
         references[derived.name] = reference
         errors[derived.name] = relative_error(values.get(derived.name, math.nan), reference)
     return references, errors, messages
@@ -1559,7 +1575,7 @@ def sweep_curve_values(expression, spec, swept_values):
     """float64 curve values at each swept value (every parameter re-evaluated with the swept one; NaN where that
     fails)."""
     compiled = compile_expression(expression)
-    compiled.check_names(evaluate_parameters(spec.parameters, errors={}))
+    compiled.check_names({item.name for item in spec.parameters})
     values = np.full(len(swept_values), np.nan)
     for index, value in enumerate(swept_values):
         try:
@@ -1827,9 +1843,12 @@ def derived_curve_reference(curve, x, values, parameters):
     parameters); a failing reference: (None, uncompared record with a note)."""
     expression = curve.reference if isinstance(curve.reference, str) else repr(float(curve.reference))
     try:
+        missing = sorted(referenced_names(expression) - {*DERIVED_CURVE_VARIABLES, *parameters})
+        if missing:
+            return None, uncompared_curve(no_reference_text(missing), unavailable=True)
         reference = curve_values(expression, parameters, {'x': np.asarray(x, dtype=np.float64)})
     except (ValueError, KeyError, TypeError) as exc:   # ExpressionError included
-        return None, {'max': math.nan, 'rms': math.nan, 'n_points': 0, 'note': f'reference: {error_message(exc)}'}
+        return None, uncompared_curve(f'reference: {error_message(exc)}')
     return reference, curve_error(values, reference)
 
 
@@ -1900,6 +1919,13 @@ def _free_series_name(base, series):
 
 
 # ---- curve errors (summary.json curve_error) ----
+def uncompared_curve(note, unavailable=False) -> dict:
+    """curve_error record of a curve that was not compared; unavailable: its reference has no value at these
+    parameters, which misses no tolerance (key 'unavailable')."""
+    record = {'max': math.nan, 'rms': math.nan, 'n_points': 0, 'note': note}
+    return {**record, 'unavailable': True} if unavailable else record
+
+
 def curve_error(simulated, analytic, per_point=False):
     """{max, rms, n_points} of |simulated - analytic| on the points where both are finite, relative to the analytic
     range ptp (an absolute T against its rise, not ~300 K; a flat curve: max |analytic|, 0: absolute); per_point (sweep

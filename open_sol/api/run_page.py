@@ -378,7 +378,7 @@ def _extreme_text(record) -> str:
 
 
 def _unit(unit, temperature):
-    return ByUnit(unit, '°C') if temperature else unit
+    return ByUnit(unit, '°C') if temperature else '' if unit == '1' else unit
 
 
 def _small(unit, limits, temperature, word=''):

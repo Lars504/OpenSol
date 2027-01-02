@@ -137,6 +137,8 @@ def _check_analytic_calculus(results_by_name):
     _add_table_checks(checks)
     _add_level_checks(checks)
     _add_tolerance_checks(checks)
+    _add_unavailable_checks(checks)
+    _add_varied_checks(checks)
     return checks.result()
 
 
@@ -211,6 +213,53 @@ def _add_tolerance_checks(checks):
                text)
     checks.add('silent', missed_tolerance_warning(spec, {**summary, 'status': 'cancelled'}) is None
                and missed_tolerance_warning(spec, {**summary, 'derived_error': {'far': 0.1}}) is None)
+
+
+def _add_unavailable_checks(checks):
+    """A parameter without a value that only references read (reference_parameters) is left out and misses no tolerance;
+    read by the model as well it is an error."""
+    from .expressions import ExpressionError
+    from .reference_check import NO_REFERENCE, comparison_entries, missed_tolerance_warning
+    from .reference_parameters import model_parameters
+    spec = ModelSpec(parameters=[ParameterSpec('load', '1.2'), ParameterSpec('angle', 'acos(load)'),
+                                 ParameterSpec('closed_form', '2*angle'), ParameterSpec('size', '3*load')],
+                     derived_values=[DerivedValueSpec('tilt', '1', reference='closed_form', tolerance=0.1)])
+    told = {}
+    values = model_parameters(spec, unavailable=told)
+    checks.add('left_out', sorted(values) == ['load', 'size'] and sorted(told) == ['angle', 'closed_form'], told)
+    checks.add('there_at_another_value', abs(model_parameters(spec, changed={'load': 0.5})['angle'] - math.pi / 3) < 1e-12)
+    spec.derived_values[0].expression = 'size + angle'
+    checks.add_raises('read_by_the_model', lambda: model_parameters(spec), ExpressionError)
+    summary = {'status': 'completed', 'derived': {'tilt': 1.0}, 'derived_reference': {'tilt': math.nan},
+               'derived_error': {'tilt': math.nan}}
+    table = {'label': ['a', 'b'], 'derived': {'tilt': [1.0, 2.1]}, 'reference': {'tilt': [math.nan, 2.0]},
+             'error': {'tilt': [math.nan, 0.05]}}
+    runs = {**summary, 'parameter_study': {'table': table}}
+    single, several = (comparison_entries(spec, record)[0][0] for record in (summary, runs))
+    checks.add('no_miss', single['flags'] == [NO_REFERENCE] and several['flags'] == [] and several['unavailable'] == [0]
+               and several['error'] == 0.05 and missed_tolerance_warning(spec, summary) is None
+               and missed_tolerance_warning(spec, runs) is None, [single, several])
+
+
+def _add_varied_checks(checks):
+    """varied_values: a load of 0 in the model does nothing only where no value of the study changes it."""
+    from types import SimpleNamespace
+
+    from .spec import ParameterStudySpec, VariedParameterSpec
+    from .varied_values import stays_equal, stays_idle
+    spec = ModelSpec(parameters=[ParameterSpec('g', 0.0), ParameterSpec('other', 1.0)])
+    vctx, load = SimpleNamespace(spec=spec, parameters={'g': 0.0, 'other': 1.0}), {'a_x': '9.81*g', 'a_y': 0.0}
+
+    def found(**study):
+        spec.study = StudySpec(**study)
+        return stays_idle(vctx, load, ('a_x', 'a_y')), stays_equal(vctx, load, ('a_x', 'a_y'))
+
+    def chosen(method, **options):
+        return ParameterStudySpec(parameters=[VariedParameterSpec('g', **options)], method=method)
+    cases = [found(), found(sweep=SweepSpec('other', values=[1.0, 2.0])), found(sweep=SweepSpec('g', values=[0.0])),
+             found(sweep=SweepSpec('g', values=[0.0, 2.0])), found(parameter_study=chosen('grid', values=[0.0, 3.0])),
+             found(parameter_study=chosen('monte_carlo', spread=0.1))]
+    checks.add('idle_at_every_value', cases == 3 * [(True, True)] + 3 * [(False, False)], cases)
 
 
 def _two_wave(y, period, forward, backward):

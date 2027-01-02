@@ -7,7 +7,7 @@ from dataclasses import replace
 from ..core import run_times
 from ..core.gpu_memory import format_bytes
 from ..core.memory_shortage import worst_shortage
-from .expressions import evaluate_parameters
+from .reference_parameters import model_parameters
 from .kept_fields import KeptFields, kept_run_indices
 from .parameter_study import RUN_STATES, report_message, resolve_parameter_study, study_report
 from .schema import refusal_issue, resolve_values
@@ -27,7 +27,7 @@ def run_parameter_study(spec, registry, build, emit, control, service, on_sessio
     after StudyFailed: the nominal run failed, or no run could be computed. Other failed runs are listed in the table
     and the loop goes on; a cancelled study reports the finished runs ('partial')."""
     try:
-        parameters = evaluate_parameters(spec.parameters)
+        parameters = model_parameters(spec)
         resolved, errors, _, refusals = resolve_parameter_study(spec, parameters)
         issues = [refusal_issue(spec, ('study',), text, consequence) for text, consequence in refusals]
         errors = errors + [issue.message for issue in issues if issue.level == 'error']

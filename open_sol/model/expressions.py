@@ -796,10 +796,13 @@ def is_identifier(name):
             and unicodedata.normalize('NFKC', name) == name)
 
 
-def evaluate_parameters(parameter_specs, errors=None):
+def evaluate_parameters(parameter_specs, errors=None, without_value=None):
     """(name, expression) pairs or ParameterSpecs in any order -> {name: float} in input order, evaluated in
-    dependency order. errors=dict -> partial mode: failures stored as {name: message}, never raises."""
+    dependency order. errors=dict -> partial mode: failures stored as {name: message}, never raises.
+    without_value=set -> gets the names of the failures whose expression is sound but has no finite value at these
+    numbers (acos(1.2), 1/0), and of those that fail only because they use such a parameter."""
     order, raw_values, dependencies, failures = [], {}, {}, {}
+    valueless = set() if without_value is None else without_value
     dependent_failures = set()   # names failing only because a dependency failed
     for item in parameter_specs:
         name, raw = item if isinstance(item, (tuple, list)) else (item.name, item.expression)
@@ -846,11 +849,15 @@ def evaluate_parameters(parameter_specs, errors=None):
         if failed:
             failures[name] = f"depends on '{failed[0]}', which has an error"
             dependent_failures.add(name)
+            if valueless.issuperset(failed):
+                valueless.add(name)
         else:
             try:
                 values[name] = evaluate_scalar(raw_values[name], values)
             except ExpressionError as exc:
                 failures[name] = str(exc)
+                if not _is_number(raw_values[name]):
+                    valueless.add(name)
         for dependent in dependents.get(name, ()):
             waiting[dependent].discard(name)
             if not waiting[dependent]:

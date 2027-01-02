@@ -11,6 +11,7 @@ from .expression_derivatives import differentiate
 from .expressions import (ExpressionError, evaluate_parameters, evaluate_scalar, expression_from_tree,
                           parse_expression, referenced_names)
 from .schema import OPTIMIZATION_STUDY, Issue, Param, feature_path
+from .varied_values import stays_equal
 
 SHAPE_REGION = 'shape_region'
 _WIDTHS, _POLYGON = 'widths', 'polygon'
@@ -124,9 +125,16 @@ class _ParameterFormulas:
     (parameters that depend on a varied one included)."""
 
     def __init__(self, parameters, varied, raw_values):
-        self._parameters = [(item.name, item.expression) for item in parameters]
         self._varied, self._raw_values = tuple(varied), tuple(raw_values)
-        expressions = dict(self._parameters)
+        expressions = {item.name: item.expression for item in parameters}
+        needed, pending = set(self._varied), [name for raw in self._raw_values for name in referenced_names(raw)]
+        while pending:   # the others (of references, say) may have no value at the varied ones
+            name = pending.pop()
+            if name in expressions and name not in needed:
+                needed.add(name)
+                pending.extend(referenced_names(expressions[name]))
+        expressions = {name: raw for name, raw in expressions.items() if name in needed}
+        self._parameters = list(expressions.items())
         self._partials = {}      # raw expression -> {live name: Expression of its derivative}
         self._dependents = []    # live parameters other than the varied ones, each after those it uses
         self._live = set(self._varied)
@@ -297,7 +305,7 @@ def validate_shape(vctx, physics_spec, feature_spec, values, plane='xy') -> list
             issues.append(Issue('warning', path, f"the shape parameters ({', '.join(names)}) are also used by {shown}: "
                                                  'these keep the start values while the optimisation changes the '
                                                  'shape; use parameters of their own for the shape'))
-    if values['eps_min'] == values['eps_max']:
+    if values['eps_min'] == values['eps_max'] and stays_equal(vctx, feature_spec.params, ('eps_min', 'eps_max')):
         issues.append(Issue('warning', path, f"eps_min equals eps_max ({values['eps_min']!r}): the shape does not "
                                              'change the permittivity, so there is nothing to optimise'))
     if vctx.study_type != OPTIMIZATION_STUDY:

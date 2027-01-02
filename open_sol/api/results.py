@@ -32,6 +32,7 @@ from ..model.interface_sampling import interface_line_profile, line_curve_field_
 from ..model.kept_fields import KEPT_RUNS
 from ..model.parameter_study import histogram_xy, table_rows
 from ..io.run_status import read_run_status, run_status_lines
+from ..model.reference_parameters import missing_parameters
 from ..model.scene_3d import build_scene, object_cut_targets
 from ..model.schema import get_registry
 from ..model.session import (PICTURE_READ, VOLUME_MAX_BYTES, analysis_data, display_data, live_snapshot_index,
@@ -1339,6 +1340,7 @@ class Results(ResultsPages):
         if not curves or kind not in CURVE_RESULT_KINDS or kind == 'table':
             return []
         parameters = self._built_parameters()
+        curves = self._available_curves(curves, parameters)
         if kind == 'far_field':   # save_result_figure colours curve k like far_field_wavelengths(result)[k % n]
             drawn = [float(wavelength) for wavelength in far_field_wavelengths(result)]
             return [(curve.name if len(drawn) == 1 else f'{curve.name}, {wavelength_label(wavelength)}',
@@ -1346,12 +1348,17 @@ class Results(ResultsPages):
                     for curve in curves for wavelength in drawn]
         return [(curve.name, *feature_curve(curve, result, parameters), curve.series) for curve in curves]
 
+    def _available_curves(self, curves, parameters) -> list:
+        """The analytic curves without those of a parameter that has no value here (the run has warned of them)."""
+        return [curve for curve in curves if not missing_parameters(curve, self.spec, parameters)]
+
     def _table_curve_figure(self, key, x_column, path):
         """PNG of a table result's numeric columns vs x_column ('' = row) with its curves of that x_column dashed."""
         result = self._data.results[key]
         parameters = self._built_parameters()
         curves = [(curve.name, *feature_curve(curve, result, parameters), curve.series)
-                  for curve in self.spec.analytic_curves if curve.target == key and curve.x_column == x_column]
+                  for curve in self._available_curves(self.spec.analytic_curves, parameters)
+                  if curve.target == key and curve.x_column == x_column]
         return save_result_figure(table_xy(result, x_column), path, title=f"{self._titled(key)} vs {x_column or 'row'}",
                                   curves=curves)
 
@@ -1360,10 +1367,10 @@ class Results(ResultsPages):
         curve dashed."""
         parameters = self._built_parameters()
         profile = self._line_profile(curve, parameters)
-        curve_distance, curve_values = line_curve(curve.expression, parameters, profile.start, profile.end,
-                                                  z=profile.height)
+        curves = [(curve.name, *line_curve(curve.expression, parameters, profile.start, profile.end, z=profile.height))
+                  for curve in self._available_curves([curve], parameters)]
         return save_line_profile_figure(profile.distance, profile.samples, profile.info.label, profile.info.shown_unit,
-                                        path, title=profile.title, curves=[(curve.name, curve_distance, curve_values)])
+                                        path, title=profile.title, curves=curves)
 
     def _line_profile(self, curve, parameters):
         """_CurveProfile of the field along a line curve: final state (its plane) or its snapshot; the figure and

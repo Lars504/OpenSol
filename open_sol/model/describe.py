@@ -810,7 +810,9 @@ _SPEC_FIELD_HELP = {
     'DerivedValueSpec.reference': 'Optional analytic value (number or expression of parameters only, in the unit '
                                   'of the derived value); summary.json derived_reference and derived_error = '
                                   '|value - reference| / |reference| (|value - reference| for a zero reference); '
-                                  'the GUI shows both beside the value and dashes it over the sweep plot.',
+                                  'the GUI shows both beside the value and dashes it over the sweep plot. Where it, '
+                                  'or a parameter that only references read, has no value (acos(1.2)), a warning '
+                                  'says so and the value is not compared.',
     'DerivedValueSpec.tolerance': 'Optional number >= 0 or null: largest accepted derived_error (relative, absolute '
                                   'for a zero reference; a sweep or parameter study: at every value). A run that '
                                   'misses it, or has no value to compare, warns (log, summary.json warnings); '
@@ -1634,7 +1636,8 @@ _RESULTS_NOTES = (
         'analytic| / ptp(analytic) (the analytic range: an absolute temperature against its rise; max |analytic| for a '
         'flat curve, absolute when that is 0), rms likewise; target sweep: |simulated - analytic| / |analytic| per '
         'swept value (curves spanning decades). A curve that cannot be compared (series fft or ratio, series "" '
-        'with several candidates, no result) has max and rms NaN, n_points 0 and a note.',
+        'with several candidates, no result) has max and rms NaN, n_points 0 and a note; with unavailable true its '
+        'reference has no value at these parameters, which misses no tolerance.',
         'derived_curves {name: {plot, label, unit, x_label, x_unit, x [abscissa values], y [values], with a '
         'reference also y_reference and curve_error {max, rms, n_points (, note)}} or {plot, error}} of every derived '
         'curve over the final results (a sweep: its last value).',
@@ -1875,15 +1878,18 @@ _RESULTS_NOTES = (
         'run_status, message, wall_time, out_dir, worst_ratio, flags, backend (the run\'s; null when the file did not '
         'load), timing, vram, counts, vram_deviation, vram_part, vram_verdict, vram_max_bytes, count_deviation, count_item (as a selftest run / case), derived '
         '[{kind, name, value, reference, error, '
-        'tolerance, ratio, flags (+ per_value_error in a sweep)}], curves [{kind, name, target, series, error (the '
+        'tolerance, ratio, flags (+ per_value_error in a sweep, unavailable [indices of the values whose reference '
+        'has no value, left out of error])}], curves [{kind, name, target, series, error (the '
         'curve_error max; a sweep: the worst value), rms, n_points, tolerance, ratio, flags, note (+ '
-        'per_value_error)}]}. A sweep derived value: value / reference lists per value, error the worst value.',
-        'Flags: over_tolerance, nonfinite, not_compared (curve without simulated counterpart), suspicious_exact '
+        'per_value_error, unavailable)}]}. A sweep derived value: value / reference lists per value, error the worst value.',
+        'Flags: over_tolerance, nonfinite, not_compared (curve without simulated counterpart), '
+        'reference_unavailable (the reference has no value at the parameters of the run), suspicious_exact '
         '(error < 1e-9 for a simulated quantity with a non-zero reference: the reference likely reads the result), '
         'sweep_not_converging (the sweep changes the mesh dx, auto mode points_per_wavelength, and the error at the '
         'finest mesh is not below the one at the coarsest; not when every error is below 1e-9). An entry with a '
         'tolerance fails on over_tolerance, '
-        'nonfinite or not_compared; error: the run did not complete (failed, partial, timeout) or raised.',
+        'nonfinite, not_compared or reference_unavailable; error: the run did not complete (failed, '
+        'partial, timeout) or raised.',
     )),
     ('Digests', (
         'field: {physics, component, label, unit, shape [nx, ny], min, max, mean (area-weighted over the cell '

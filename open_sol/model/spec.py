@@ -428,6 +428,9 @@ class StudySpec:
     # (study.sweep_value_spec / parameter_set_spec): a plain class attribute, no field (as ModelSpec.source_folder), so
     # never saved; copy() keeps it
     reused_sweep = None
+    # the values of the study this is one run of (varied_values.VariedValues; a sweep, parameter study or estimation),
+    # None otherwise; an attribute as reused_sweep
+    varied = None
 
     def solves(self, physics_name) -> bool:
         """False when solved_physics lists other physics only (physics_name then runs as a background physics)."""

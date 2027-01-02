@@ -12,12 +12,13 @@ from ..core.model_check import ModelCheck
 from ..core.picklable_error import PicklableError
 from .analytic import split_key
 from .estimation import curve_model, fit_statistics, resolve_estimation, weighted_residuals
-from .expressions import evaluate_parameters
+from .reference_parameters import model_parameters
 from .meshing import element_meshes_kept
 from .schema import model_check_level
 from .study import (LogEvent, Progress, StudyFailed, _build_and_run, _clamped_fraction, _collect_baseline,
                     _emit_study_failed, _fail_sweep_setup, _parity_sectors_requested, _record_failure, release_session,
                     run_clock, summed_runs)
+from .varied_values import varied_values
 
 _STAGE = 'Parameter estimation'
 _ESTIMATION_STREAM = IterationStream(
@@ -48,7 +49,7 @@ def run_estimation(spec, registry, build, emit, control, service, on_session):
     None after a failure of the first evaluation (StudyFailed emitted). The releases collect only objects made since
     the first (study._collect_baseline)."""
     try:
-        resolved, errors, _ = resolve_estimation(spec, evaluate_parameters(spec.parameters))
+        resolved, errors, _ = resolve_estimation(spec, model_parameters(spec))
         if errors:
             raise ValueError('; '.join(errors))
         sectors = _parity_sectors_requested(spec, registry)
@@ -221,6 +222,7 @@ class _Estimation:
         for name, value in zip(self.resolved.names, values):
             point_spec.parameter(name).expression = repr(float(value))
         point_spec.study.estimation = None
+        point_spec.study.varied = varied_values(self.spec)
         previous, self.session, self.session_key, self.session_summary = self.session, None, None, None
         if self.sectors:
             from .study_sectors import _merge_runs, _run_sectors   # it imports study's helpers, as this module

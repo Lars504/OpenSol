@@ -13,6 +13,7 @@ from ...core.constants import C0, FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, MemoryEstimate
 from ...core.wavelengths import wavelength_label
 from ...model.schema import FREQUENCY_DOMAIN_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
+from ...model.varied_values import stays_idle
 from ..em.definition_common import object_result
 from ..em.library_nonlinear import (MATERIAL_CHOICE, check_library_data, validated_library_values, with_library_chi2,
                                     with_library_chi3)
@@ -445,7 +446,8 @@ def _validate_medium(vctx, physics_spec, feature_spec, values):
         tensor = chi2_tensor(values) if order == 2 else chi3_tensor(values)
     except ValueError as exc:
         return issues + [Issue('error', path, str(exc))]
-    if not np.abs(tensor).max() > 0.0:
+    strengths = CRYSTAL_CLASSES[values['crystal_class']] if order == 2 else ('n2', 'tpa_beta', 'chi3_real', 'chi3_imag')
+    if not np.abs(tensor).max() > 0.0 and stays_idle(vctx, feature_spec.params, strengths):
         issues.append(Issue('warning', path, f'chi{order} is 0: the medium generates nothing'))
     generations = [_values_of(vctx, physics_spec, feature)
                    for feature in _enabled(physics_spec, HARMONIC_GENERATION)]

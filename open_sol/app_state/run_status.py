@@ -8,6 +8,7 @@ import numbers
 import time
 
 from ..core.gpu_memory import estimate_range_text, format_bytes
+from ..model.result_views import rate_text
 from .form_text import NO_VALUE, format_quantity
 from .results_text import format_duration, study_summary_text
 
@@ -165,8 +166,9 @@ def derived_values_text(summary) -> str:
         return ''
     references, errors = summary.get('derived_reference') or {}, summary.get('derived_error') or {}
     return 'Derived values: ' + ', '.join(
-        f'{name} = {value:.6g}' + (f' (reference {references[name]:.6g}, relative error {errors[name]:.6g})'
-                                   if name in references else '')
+        f'{name} = {value:.6g}' + ('' if name not in references else ' (reference not available)'
+                                   if math.isnan(references[name]) else
+                                   f' (reference {references[name]:.6g}, relative error {errors[name]:.6g})')
         for name, value in derived.items())
 
 
@@ -296,7 +298,7 @@ class RunStatus:
         else:
             fields['time'] = format_quantity(progress.t, 's')
         fields['tick'] = NO_VALUE if progress.tick is None else f'{progress.tick:,}'
-        fields['speed'] = (f'{progress.ticks_per_second:.4g} {progress.tick_unit}s/s'
+        fields['speed'] = ((rate_text(progress.ticks_per_second, progress.tick_unit) or NO_VALUE)
                            if finite(progress.ticks_per_second) else NO_VALUE)
         fields['elapsed'] = format_duration(progress.wall_elapsed)
         fields['eta'] = f'{eta} (this stage)' if several_stages and self.sweep_position is None else eta

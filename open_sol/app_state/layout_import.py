@@ -12,9 +12,10 @@ import threading
 from ..io.fab_import import (CELL_HINT, GDS_SUFFIXES, IMPORT_SUFFIXES, STL_SUFFIXES, UNIT_HINT, UNITLESS_SUFFIXES,
                              import_format, read_layout)
 from ..io.stack_io import STACK_SUFFIX, read_stack, write_stack
-from ..model.expressions import error_message, evaluate_parameters, evaluate_scalar
+from ..model.expressions import error_message, evaluate_scalar
 from ..model.layout_import import (OFFSET_HINT, OUTSIDE_NOTE, SLICES_HINT, check_sidewall_angle, layer_material_name)
 from ..model.process_stack import mask_fills_window, mask_layers, parse_mask, stack_of_layers, unlisted_layers
+from ..model.reference_parameters import model_parameters
 from ..model.spec import ModelSpec, _expression_names, _to_plain
 from .layout_export import FILE_UNITS
 
@@ -336,7 +337,7 @@ def import_arguments(spec, body) -> dict:
     def number(text, label):
         nonlocal parameter_values
         if parameter_values is None:
-            parameter_values = evaluate_parameters(spec.parameters) if target == 'add' else {}
+            parameter_values = model_parameters(spec) if target == 'add' else {}
         return _number(text, parameter_values, label)
 
     materials, chosen, names = {}, [], set()

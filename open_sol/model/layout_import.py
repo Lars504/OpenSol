@@ -10,10 +10,11 @@ import re
 
 import numpy as np
 
-from .expressions import error_message, evaluate_parameters, is_identifier
+from .expressions import error_message, is_identifier
 from .geometry import domain_size, domain_size_z
 from .polygon_booleans import boolean, loops, ring_area
 from .polygon_offset import check_taper, offset_region, tidied_rings
+from .reference_parameters import model_parameters
 from .spec import DomainSpec, GeometrySpec, MaterialSpec, ModelSpec, RESERVED_ENTITY_NAMES
 
 SLICES_HINT = 'give slices'   # the advice of messages that need the slices= option (a GUI puts its own words there)
@@ -170,7 +171,7 @@ def _margin(margin, extent, z_values) -> float:
 def _outside_domain(spec, lower, upper, z_span) -> list:
     """A note when the moved layout leaves the given model's domain (Cartesian sizes only)."""
     try:
-        values = evaluate_parameters(spec.parameters)
+        values = model_parameters(spec)
         size_x, size_y = domain_size(spec, values)
         size_z = domain_size_z(spec, values) if z_span is not None else None
     except ValueError:

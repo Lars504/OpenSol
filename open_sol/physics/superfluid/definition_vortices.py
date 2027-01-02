@@ -14,6 +14,7 @@ from ...model.definition_helpers import EXPORT_CLASH_NOTE, count_value, validate
 from ...model.expressions import ExpressionError
 from ...model.geometry import GEOMETRY_KINDS, bounding_box, cad_file_path
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
+from ...model.varied_values import stays_idle
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, CREST_COLUMNS, CREST_TEXT, EIGEN_STUDIES, FILM_TYPE_NAME,
                                 SOLID_COLUMNS, LIGHT_DRIVE_FEATURE, SURFACE_TYPE_NAME, enabled)
 from .laws import CIRCULATION_QUANTUM
@@ -489,7 +490,7 @@ def _motion_result(session, solver, motion, feature_spec, options):
 # ---- validation ----
 def _validate_quantum_number(vctx, physics_spec, feature_spec, values):
     if feature_spec.type == SPREAD_FEATURE:
-        return [] if values['net_quanta'] else [
+        return [] if values['net_quanta'] or not stays_idle(vctx, feature_spec.params, ('net_quanta',)) else [
             Issue('info', feature_path(physics_spec, feature_spec), 'net_quanta is 0: there is no vortex')]
     if values['quantum_number'] == 0:
         return [Issue('error', feature_path(physics_spec, feature_spec),

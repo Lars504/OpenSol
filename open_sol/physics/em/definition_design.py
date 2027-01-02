@@ -7,6 +7,7 @@ from ...model.definition_shape import (SHAPE_DESCRIPTION, SHAPE_PARAMS, SHAPE_RE
 from ...model.geometry import expand_entities
 from ...model.schema import (GYRATION_PROPERTY_NAMES, OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path,
                              known_physics, permittivity_arrays)
+from ...model.varied_values import stays_equal
 from ...core.design_density import DESIGN_FEATURE_TYPES, design_region_result
 from ...core.shape_map import shape_region_result
 from .definition_common import (_effective_material, axis_pole_refusal, background_permittivity,
@@ -338,7 +339,8 @@ def _validate_design_region(vctx, physics_spec, feature_spec, values):
         issues += _optimization_overlap_issues(vctx, physics_spec, feature_spec, path)
     issues += _design_material_issues(vctx, physics_spec, feature_spec, values) if 'void_material' in values else []
     named, loss = bool(values.get('void_material') or values.get('solid_material')), design_loss(values)
-    if values.get('eps_min') == values.get('eps_max') and not named and (loss is None or loss[0] == loss[1]):
+    if (values.get('eps_min') == values.get('eps_max') and not named and (loss is None or loss[0] == loss[1])
+            and stays_equal(vctx, feature_spec.params, ('eps_min', 'eps_max'))):
         issues.append(Issue('warning', path, f"eps_min equals eps_max ({values.get('eps_min')!r}): the density does "
                                              'not change the permittivity, so there is nothing to optimise'))
     if loss is not None and None in loss:

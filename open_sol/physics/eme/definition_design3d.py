@@ -17,6 +17,7 @@ from ...model.definition_shape import (SHAPE_DESCRIPTION, SHAPE_REGION, SHAPE_SU
                                        shape_params, validate_shape)
 from ...model.geometry import expand_entities
 from ...model.schema import OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.varied_values import stays_equal
 from ..em.definition_common import object_result
 from ..em.definition_design import _PARAMS as _PLANAR_DESIGN_PARAMS
 from ..em3d.definition_design3d import box_object_cells, design_object_materials
@@ -129,7 +130,7 @@ def _cell_issues(vctx, feature_spec, path) -> list:
 def _validate_design_region(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if values['eps_min'] == values['eps_max']:
+    if values['eps_min'] == values['eps_max'] and stays_equal(vctx, feature_spec.params, ('eps_min', 'eps_max')):
         issues.append(Issue('warning', path, f"eps_min equals eps_max ({values['eps_min']!r}): the density does not "
                                              'change the permittivity, so there is nothing to optimise'))
     if vctx.study_type != OPTIMIZATION_STUDY:

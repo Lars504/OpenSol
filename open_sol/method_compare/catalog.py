@@ -6,7 +6,7 @@ import itertools
 from dataclasses import dataclass
 
 from ..core.run_times import solver_step
-from ..model.expressions import evaluate_parameters
+from ..model.reference_parameters import model_parameters
 from ..model.schema import (expected_auto_choice, fill_defaults, known_physics, resolved_solvers, solver_backend,
                             solver_grid)
 from ..solvers.roles import SOLVER_ROLES, resolved_precision, solver_misfit, unavailable_reason
@@ -121,7 +121,7 @@ def _size_decides(values, backend) -> bool:
 
 def solver_boxes(spec, registry, parameters=None) -> list:
     """The Boxes of the model whose solver can be chosen, in model order; ValueError where a solver node is wrong."""
-    parameters = evaluate_parameters(spec.parameters) if parameters is None else parameters
+    parameters = model_parameters(spec) if parameters is None else parameters
     boxes = []
     for physics_spec, physics_type in known_physics(spec, registry):
         backend, grid = solver_backend(spec), solver_grid(spec, physics_spec)
@@ -158,7 +158,7 @@ def box_choices(spec, registry, box, backends=None, parameters=None, ask_device=
     """([Choice], [{'label', 'backend', 'reason'}] not offered) of a Box on the backends (None: the model's own). The
     settings that are no choice (tolerances, iteration limits) stay those of the model where it uses the same solver
     type; else they are the defaults of the type. 'auto' is no choice of its own: it runs as one of the others."""
-    parameters = evaluate_parameters(spec.parameters) if parameters is None else parameters
+    parameters = model_parameters(spec) if parameters is None else parameters
     own_backend = solver_backend(spec)
     physics_spec = spec.physics_by_name(box.physics)
     physics_type, grid = registry.physics_type(physics_spec.type), solver_grid(spec, physics_spec)

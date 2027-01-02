@@ -8,8 +8,9 @@ import numpy as np
 
 from ..core.solver_base import ResultNotSolved
 from .analytic import (DEGREE_FIT_OPERATIONS, PASSAGES, ROW_DERIVED_OPERATIONS, derived_curve_plots, misses_tolerance,
-                       relative_error, split_key, sweep_derived_xy, sweep_overlay_xy, sweep_quantities, sweep_table_xy)
-from .expressions import ExpressionError, error_message, evaluate_scalar
+                       reference_problem, relative_error, split_key, sweep_derived_xy, sweep_overlay_xy,
+                       sweep_quantities, sweep_table_xy)
+from .expressions import ExpressionError, evaluate_scalar
 
 _REFERENCE_ERRORS = (ValueError, KeyError, ExpressionError)   # a failing reference: shown as its error text
 
@@ -45,6 +46,17 @@ def count_text(count, noun) -> str:
     else:
         plural = noun + 's'
     return f'{count} {plural}'
+
+
+def rate_text(per_second, unit) -> str:
+    """'1234 steps/s', '1.5 steps/s', and below one per second the time of one: '2.4 s per step', '3.5 min per step'
+    (from 2 minutes); '' without a rate yet (none done, or not finite)."""
+    if not math.isfinite(per_second) or per_second <= 0.0:
+        return ''
+    if per_second >= 1.0:
+        return f"{per_second:{'.0f' if per_second >= 10.0 else '.2g'}} {unit}s/s"
+    seconds = 1.0 / per_second
+    return f'{seconds:.3g} s per {unit}' if seconds < 120.0 else f'{seconds / 60.0:.3g} min per {unit}'
 
 
 # ---- curve xy ----
@@ -210,7 +222,7 @@ def derived_reference_check(derived, value, parameters):
     try:
         reference = float(evaluate_scalar(derived.reference, parameters))
     except _REFERENCE_ERRORS as exc:
-        return None, error_message(exc), math.nan, None
+        return None, reference_problem(derived.reference, parameters, exc), math.nan, None
     relative = relative_error(value, reference)
     verdict = None
     if math.isfinite(relative) and derived.tolerance is not None:

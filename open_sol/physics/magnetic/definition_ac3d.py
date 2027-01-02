@@ -28,6 +28,7 @@ from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_periodic import closed_axes, enabled_periodic
 from ...model.geometry import SHEET_KIND
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
+from ...model.varied_values import SIGMA_DC_ENTRIES, stays_idle
 from ...solvers.direct_estimates import (SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS,
                                          mesh_factor_entries, size_factor_entries)
 from ...solvers.host_direct import host_library_remedy
@@ -839,6 +840,7 @@ def _validate_ac_3d(vctx, physics_spec, settings_values):
                                                  f'or {host_library_remedy()}'))
     if not everywhere and reports_model_checks(vctx, physics_spec, MAGNETIC_AC_3D_TYPE_NAME) and not any(
             conducts(properties, vctx.parameters, 'sigma_dc') or sets_london_depth(properties, vctx.parameters)
+            or not stays_idle(vctx, properties, SIGMA_DC_ENTRIES)
             for _, properties, _ in selected_material_data(vctx.spec)):
         issues.append(Issue('info', path, 'no selected material sets sigma_dc > 0: the solve is magnetostatics at '
                                           'phase 0 (no eddy currents)'))

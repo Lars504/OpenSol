@@ -12,7 +12,7 @@ from ..core.backend import to_host
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.error_indicators import interpolation_indicator, relative_field
 from ..core.renderer import primary_field_info
-from .expressions import evaluate_parameters
+from .reference_parameters import model_parameters
 from .geometry import resolve_geometry
 from .mesh_refinement import (adaptive_mesh_problem, adaptive_mesh_spec, frozen_mesh_spec, refined_axes,
                               uniform_mesh_spec, window_cells, window_widths)
@@ -164,7 +164,7 @@ def run_adaptation(spec, registry, build, emit, control, service, on_session):
 def _setup(spec, registry):
     """_Setup of spec.study.adaptation; ValueError when its meshes cannot be refined that way."""
     adaptation = spec.study.adaptation
-    parameters = evaluate_parameters(spec.parameters)
+    parameters = model_parameters(spec)
     meshes = list(adaptation.meshes) or [mesh_spec.name for mesh_spec in spec.used_meshes()]
     if adaptation.method == 'adaptive':
         for name in meshes:   # 3D swept prisms refused (mesh_refinement module header)

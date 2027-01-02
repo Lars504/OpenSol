@@ -7,6 +7,7 @@ from ..core.constants import TENSOR_MESH
 from ..core.model_check import model_check_of
 from ..model.definition_helpers import mesh_kind_of
 from ..model.schema import CouplingType, Issue, Param
+from ..model.varied_values import stays_idle
 from ..physics.em.mode_perturbation import mode_intensity
 from ..physics.potential.definition_photovoltaic import source_text_issues
 from ..physics.potential.photovoltaic import LIGHT_ARRAYS, LIGHT_INTENSITY_SLOT, MODE_LIGHT_COUPLING
@@ -92,7 +93,7 @@ def _validate_mode_light(vctx, coupling_spec, values):
                                            f"'{target_spec.name}' has no time"))
     elif waveform:
         issues.extend(source_text_issues(vctx, waveform, coupling_spec.name, path))
-    if values['power'] == 0.0:
+    if values['power'] == 0.0 and stays_idle(vctx, coupling_spec.params, ('power',)):
         issues.append(Issue('warning', path, 'power is 0: no light'))
     return issues
 

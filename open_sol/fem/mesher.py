@@ -122,6 +122,10 @@ class SizeField:
         return np.concatenate([np.zeros((0, 3)), *(np.column_stack([points, np.full(len(points), size)])
                                                    for size, arrays in self._sources.items() for points in arrays)])
 
+    def sizes(self) -> set:
+        """Every size [m] the field is made of: h_max, regions, sources; floored at h_min."""
+        return {max(size, self.h_min) for size in (self.h_max, *(size for _, size in self._regions), *self._sources)}
+
     def __call__(self, points) -> np.ndarray:
         from scipy.spatial import cKDTree
 

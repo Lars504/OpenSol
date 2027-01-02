@@ -1,25 +1,18 @@
 """Element sizes as densities on a raster: the size field of a meshing.TriangleSizing / TetrahedronSizing at the points
 of a uniform grid, and from it elements per area or volume. Read by the estimates of model.meshing and by physics
 definitions that count the elements on a surface: nothing of the model runtime is imported here."""
+import copy
 import math
-from dataclasses import replace
 
 import numpy as np
 
-from .geometry import bounding_box, contains_points_3d, point_z, rasterize_window, z_extent
+from .geometry import bounding_box, contains_points_3d, point_z, z_extent
 
-# thin / point sources (_thin_source_density): the mesher builds the steep band beside a refined film finer still; their
-# density above the h_max floor x this (built / estimate of selftest mesh_triangle_estimate thin_film: 49676 vs 3400 +
-# 38666 band -> 1.2; the hirsch E5 film was counted ~0.87-0.89 x built without it)
-TRIANGLE_BAND_FILL = 1.2
 _TETRAHEDRON_SUBVOXEL_POINTS = 8   # midpoint samples of the signed distance across a voxel (its mean 1 / h^3)
 SIZE_POINT_STEPS = 8            # MeshSpec.size_points sizes are rounded down to 2^(k / SIZE_POINT_STEPS)
-_SUBPIXEL_VARIATION = 1.25      # estimate: raster pixels where size points vary h by more than this are sub-sampled,
-_SUBPIXEL_SPACING = 0.5         # ... at this x the finest size there,
-_MAX_SUBSAMPLES = 32            # ... at most this many samples per axis
-_MAX_TOTAL_SUBSAMPLES = 8_000_000
-_MAX_CURVATURE_SUBSAMPLES = 200_000   # the same for curved outlines alone (many of them: their errors average out)
-_SUBSAMPLE_CHUNK = 1_000_000
+_CELL_VARIATION = 1.25          # a raster cell is split while the size may vary by more than this from its centre
+_MAX_CELLS = 2_000_000          # ... and while there are at most this many cells
+_QUARTERS = 0.5 * np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]])   # their centres / their sides
 
 
 def quantised_size_points(entries, h_min, dimensions=2) -> np.ndarray:
@@ -55,112 +48,45 @@ def size_point_function(size_points, growth, h_max):
     return sizes
 
 
-def triangle_size_field(sizing, shapes, x_centres, y_centres) -> np.ndarray:
-    """Target element size h [m] at the (nx, ny) points of 1D uniform centre arrays: min(h_max, object sizes inside /
-    along / at their objects growing by (growth - 1) x distance outside, curvature_factor x radius near the outlines of
-    circles that the raster resolves, sizing.size_points), floored at h_min (S7.5 2.2). The raster form of the estimate;
-    the other curved outlines come in as size points (_curvature_points). Region and outline sources of one size share
-    one distance transform of their union (sized_unions)."""
-    from scipy.ndimage import binary_erosion
-    x_centres = np.asarray(x_centres, dtype=np.float64)
-    y_centres = np.asarray(y_centres, dtype=np.float64)
-    x, y = np.meshgrid(x_centres, y_centres, indexing='ij')
-    sampling = (float(x_centres[1] - x_centres[0]) if len(x_centres) > 1 else 1.0,
-                float(y_centres[1] - y_centres[0]) if len(y_centres) > 1 else 1.0)
-    slope = sizing.growth - 1.0
-    size = np.full(x.shape, sizing.h_max)
-
-    def add_source(distance, source_size):
-        np.minimum(size, source_size + slope * distance, out=size)
-
-    unions = SizedUnions(x.shape)
-    for name, object_size in sizing.object_sizes.items():
-        shape = shapes.get(name)
-        if shape is None:
-            continue
-        values = shape.values
-        if shape.kind == 'point':
-            add_source(np.hypot(x - values['x'], y - values['y']), object_size)
-        elif shape.kind == 'line':
-            add_source(_segment_distance(x, y, values), object_size)
-        else:
-            window, mask = rasterize_window(name, shapes, x_centres, y_centres, np)
-            if mask.any():
-                unions.add(object_size, window, mask)
-            else:   # no pixel centre inside (thinner than a pixel): a source at the distance to its bounding box
-                x0, y0, x1, y1 = bounding_box(name, shapes)
-                add_source(np.hypot(np.maximum(np.maximum(x0 - x, x - x1), 0.0),
-                                    np.maximum(np.maximum(y0 - y, y - y1), 0.0)), object_size)
-    for name, shape in shapes.items():
-        if shape.kind != 'circle' or not max(sampling) <= sizing.curvature_factor * shape.values['r'] < sizing.h_max:
-            continue
-        radius = float(shape.values['r'])
-        window, mask = rasterize_window(name, shapes, x_centres, y_centres, np)
-        if mask.any():
-            unions.add(sizing.curvature_factor * radius, window, mask & ~binary_erosion(mask))
-    unions.apply(add_source, sampling)
-    if len(sizing.size_points):
-        point_sizes = size_point_function(sizing.size_points, sizing.growth, sizing.h_max)
-        np.minimum(size, point_sizes(np.column_stack([x.ravel(), y.ravel()])).reshape(x.shape), out=size)
-    return np.maximum(size, sizing.h_min)
-
-
-def _curvature_points(sizing, shapes, pixel_sides) -> np.ndarray:
-    """Float64 (n, 3) [x, y, h] size points of the curved outlines that triangle_size_field leaves out, by the mesher's
-    own rule (SizeField.add_curve: the arcs of a rounded rectangle, an ellipse at its local radius; a spline has none:
-    the mesher sees its chords), and of circles whose curvature size is below a pixel."""
-    from ..fem.mesher import SizeField
-    from .triangle_meshing import _shape_curves
-    size_field = SizeField(sizing.h_max, sizing.growth, sizing.h_min)
-    for shape in shapes.values():
-        if shape.kind == 'circle' and max(pixel_sides) <= sizing.curvature_factor * shape.values['r']:
-            continue
-        for curve in _shape_curves(shape):
-            size_field.add_curve(curve, sizing.curvature_factor, sizing.h_min)
-    return quantised_size_points(size_field.source_points(), sizing.h_min)
-
-
-def raster_density(sizing, shapes, centres, pixel_sides) -> tuple:
-    """(4 / (sqrt(3) h^2) per raster pixel, smallest h [m]) of the 2D size field: object sizes (thin and point objects
-    by their pixel means: _thin_source_density), curved outlines and size points."""
-    thin = _thin_sources(sizing, shapes, pixel_sides)
-    raster_sizing = replace(
-        sizing, object_sizes={name: size for name, size in sizing.object_sizes.items() if name not in thin},
-        size_points=np.concatenate([sizing.size_points, _curvature_points(sizing, shapes, pixel_sides)]))
-    if len(raster_sizing.size_points):
-        max_subsamples = _MAX_TOTAL_SUBSAMPLES if len(sizing.size_points) else _MAX_CURVATURE_SUBSAMPLES
-        density, smallest = _size_point_density(raster_sizing, shapes, centres, pixel_sides, max_subsamples)
-    else:
-        size = triangle_size_field(raster_sizing, shapes, *centres)
-        density, smallest = 4.0 / (math.sqrt(3.0) * size ** 2), float(size.min())
-    if thin:
-        density = np.maximum(density, _thin_source_density(sizing, thin, centres, pixel_sides))
-        smallest = min(smallest, min(size for _, size in thin.values()))
-    return density, smallest
-
-
-class SizedUnions:
-    """Distance sources grouped by size (S2): min over the sources of one size of s + g d_i = s + g d(their union), so
-    each size needs one distance transform of the OR of its rasters (region masks or outlines), not one per source."""
-
-    def __init__(self, shape):
-        self.shape = tuple(shape)
-        self.unions = {}
-
-    def add(self, size, window, mask):
-        """OR a cropped bool raster (window = one slice per axis) into its size's union; empty masks are skipped."""
-        if not mask.any():
-            return
-        union = self.unions.get(float(size))
-        if union is None:
-            union = self.unions[float(size)] = np.zeros(self.shape, dtype=bool)
-        union[tuple(window)] |= mask
-
-    def apply(self, add_source, sampling):
-        """add_source(distance to the union [m], size) once per size."""
-        from scipy.ndimage import distance_transform_edt
-        for size, union in self.unions.items():
-            add_source(distance_transform_edt(~union, sampling=sampling), size)
+def raster_density(sizing, shapes, centres, pixel_sides, size_field=None) -> tuple:
+    """(mean of 4 / (sqrt(3) h^2) over each pixel of the raster of two 1D centre arrays, smallest h [m]) of the
+    mesher's own size field (size_field; None: triangle_meshing.mesher_size_field of sizing and shapes). A pixel is split
+    into quarters, each again, until the size is nearly constant in every cell, so films, gaps and points far thinner
+    than a pixel count in full. The elements grow no faster than FEATURE_GROWTH whatever growth is asked for."""
+    from .narrow_features import FEATURE_GROWTH
+    from .triangle_meshing import mesher_size_field
+    size_field = copy.copy(mesher_size_field(sizing, shapes) if size_field is None else size_field)
+    size_field.growth = min(size_field.growth, 1.0 + FEATURE_GROWTH)
+    counts = tuple(len(axis_centres) for axis_centres in centres)
+    points = np.stack(np.meshgrid(*centres, indexing='ij'), axis=-1).reshape(-1, 2)
+    sides = np.array(pixel_sides, dtype=np.float64)
+    pixel, share = np.arange(len(points)), 1.0   # the pixel of each cell; a cell's part of its pixel
+    size = size_field(points)
+    mean, smallest, n_cells = np.zeros(len(points)), float(size.min()), len(points)
+    parent = None
+    while True:
+        # the size changes by at most growth - 1 per length: from the centre to a corner
+        reach = (size_field.growth - 1.0) * 0.5 * float(np.hypot(*sides))
+        split = size > _CELL_VARIATION * (size - reach)
+        if parent is not None:   # four equal quarters as large as their whole: a region of one size
+            split &= ~np.repeat((size == parent).reshape(-1, 4).all(axis=1), 4)
+        split = np.flatnonzero(split)
+        room = (_MAX_CELLS - n_cells) // 3
+        if len(split) > room:   # the finest ones first
+            split = np.sort(split[np.argsort(size[split], kind='stable')[:max(room, 0)]])
+        whole = np.ones(len(size), dtype=bool)
+        whole[split] = False
+        mean += np.bincount(pixel[whole], weights=share / size[whole] ** 2, minlength=len(mean))
+        if not len(split):
+            break
+        sides, share, n_cells = 0.5 * sides, 0.25 * share, n_cells + 3 * len(split)
+        points = (points[split][:, None, :] + _QUARTERS * sides).reshape(-1, 2)
+        pixel, parent = np.repeat(pixel[split], 4), np.repeat(size[split], 4)
+        size = size_field(points)
+        smallest = min(smallest, float(size.min()))
+    # a cell's centre lies beside the source, not on it: the size of the source that the smallest one comes from
+    sources = [size for size in size_field.sizes() if smallest / _CELL_VARIATION <= size <= smallest]
+    return 4.0 / math.sqrt(3.0) * mean.reshape(counts), min(sources, default=smallest)
 
 
 def _segment_distance(x, y, values):
@@ -171,125 +97,6 @@ def _segment_distance(x, y, values):
     fraction = (np.clip(((x - start_x) * along_x + (y - start_y) * along_y) / length_squared, 0.0, 1.0)
                 if length_squared > 0.0 else np.zeros_like(x))
     return np.hypot(x - (start_x + fraction * along_x), y - (start_y + fraction * along_y))
-
-
-def _thin_sources(sizing, shapes, pixel_sides) -> dict:
-    """{name: ((x0, y0, x1, y1) bounding box [m], size [m])} of the refined objects a centre raster under-samples:
-    points, axis-parallel lines and objects whose box is thinner than a pixel along x or y (size floored at h_min,
-    capped at h_max)."""
-    thin = {}
-    for name, object_size in sizing.object_sizes.items():
-        shape = shapes.get(name)
-        if shape is None:
-            continue
-        box = bounding_box(name, shapes)
-        if shape.kind == 'line':
-            if box[2] > box[0] and box[3] > box[1]:   # a slanted line keeps its exact segment distance
-                continue
-        elif shape.kind != 'point' and box[2] - box[0] >= pixel_sides[0] and box[3] - box[1] >= pixel_sides[1]:
-            continue
-        thin[name] = (tuple(float(value) for value in box),
-                      min(max(float(object_size), sizing.h_min), sizing.h_max))
-    return thin
-
-
-def _thin_source_density(sizing, thin, centres, pixel_sides) -> np.ndarray:
-    """(nx, ny) density 4 / (sqrt(3) h^2) of the _thin_sources, each alone (h = min(h_max, size + (growth - 1) d), d the
-    distance to its box), the max over them: sampled at the pixel centres, then a box thin along one axis takes the
-    exact mean across each pixel along that axis (x its overlap with the long extent), and a point (or a box thin both
-    ways) the mean over the disk of the pixel's area in the pixel that holds it; the part above 1 / h_max^2 x
-    TRIANGLE_BAND_FILL. The band within a pixel of a film holds most of its elements (~ 1 / ((growth - 1) size) per side
-    and unit length), which a centre sample misses."""
-    x_centres, y_centres = (np.asarray(values, dtype=np.float64) for values in centres)
-    pixel_x, pixel_y = pixel_sides
-    slope, h_max = sizing.growth - 1.0, sizing.h_max
-    density = np.zeros((x_centres.size, y_centres.size))
-    for (x0, y0, x1, y1), size in thin.values():
-        distance_x = np.maximum(np.maximum(x0 - x_centres, x_centres - x1), 0.0)
-        distance_y = np.maximum(np.maximum(y0 - y_centres, y_centres - y1), 0.0)
-        source = 1.0 / np.minimum(size + slope * np.hypot(distance_x[:, None], distance_y[None, :]), h_max) ** 2
-        thin_x, thin_y = x1 - x0 < pixel_x, y1 - y0 < pixel_y
-        if thin_x and thin_y:
-            i = min(max(int(0.5 * (x0 + x1) / pixel_x), 0), x_centres.size - 1)
-            j = min(max(int(0.5 * (y0 + y1) / pixel_y), 0), y_centres.size - 1)
-            radius = math.sqrt(pixel_x * pixel_y / math.pi)
-            source[i, j] = max(source[i, j], _disk_mean(size, slope, h_max, radius))
-        elif thin_y:
-            across = _band_mean(y0, y1, y_centres - 0.5 * pixel_y, y_centres + 0.5 * pixel_y, size, slope, h_max)
-            along = np.clip(np.minimum(x_centres + 0.5 * pixel_x, x1) - np.maximum(x_centres - 0.5 * pixel_x, x0),
-                            0.0, None) / pixel_x
-            source = np.maximum(source, along[:, None] * across[None, :])
-        else:
-            across = _band_mean(x0, x1, x_centres - 0.5 * pixel_x, x_centres + 0.5 * pixel_x, size, slope, h_max)
-            along = np.clip(np.minimum(y_centres + 0.5 * pixel_y, y1) - np.maximum(y_centres - 0.5 * pixel_y, y0),
-                            0.0, None) / pixel_y
-            source = np.maximum(source, across[:, None] * along[None, :])
-        np.maximum(density, source, out=density)
-    floor = 1.0 / h_max ** 2
-    return 4.0 / math.sqrt(3.0) * (floor + TRIANGLE_BAND_FILL * np.maximum(density - floor, 0.0))
-
-
-def _growth_integral(near, far, size, slope, h_max):
-    """int_near^far dd / min(h_max, size + slope d)^2 for 0 <= near <= far (arrays) [1/m]."""
-    cap = max(h_max - size, 0.0) / slope
-    low, high = np.minimum(near, cap), np.minimum(far, cap)
-    graded = (1.0 / (size + slope * low) - 1.0 / (size + slope * high)) / slope
-    return graded + (np.maximum(far, cap) - np.maximum(near, cap)) / h_max ** 2
-
-
-def _band_mean(low_edge, high_edge, pixel_low, pixel_high, size, slope, h_max):
-    """Mean of 1 / h^2 over each pixel interval [pixel_low, pixel_high] (arrays) across a band source [low_edge,
-    high_edge]: size inside, size + slope d outside (capped at h_max)."""
-    inside = np.clip(np.minimum(pixel_high, high_edge) - np.maximum(pixel_low, low_edge), 0.0, None) / size ** 2
-    below = _growth_integral(np.clip(low_edge - pixel_high, 0.0, None), np.clip(low_edge - pixel_low, 0.0, None),
-                             size, slope, h_max)
-    above = _growth_integral(np.clip(pixel_low - high_edge, 0.0, None), np.clip(pixel_high - high_edge, 0.0, None),
-                             size, slope, h_max)
-    return (inside + below + above) / (pixel_high - pixel_low)
-
-
-def _disk_mean(size, slope, h_max, radius) -> float:
-    """Mean of 1 / h^2 over the disk of `radius` around a point source (h = min(h_max, size + slope r))."""
-    graded_radius = min(radius, max(h_max - size, 0.0) / slope)
-    ratio = (size + slope * graded_radius) / size
-    graded = (math.log(ratio) + 1.0 / ratio - 1.0) / slope ** 2
-    flat = (radius ** 2 - graded_radius ** 2) / (2.0 * h_max ** 2)
-    return 2.0 * (graded + flat) / radius ** 2
-
-
-def _size_point_density(sizing, shapes, centres, pixel_sides, max_subsamples=_MAX_TOTAL_SUBSAMPLES) -> tuple:
-    """(4 / (sqrt(3) h^2) per raster pixel, smallest h) with size points: the pixel-centre value, averaged over s x s
-    sub-samples in pixels where the size points set h and may vary it by more than _SUBPIXEL_VARIATION inside the
-    pixel (the object part of the field taken at the pixel centre), so adapted sizes below the raster are counted."""
-    base = triangle_size_field(replace(sizing, size_points=np.zeros((0, 3))), shapes, *centres).ravel()
-    x, y = np.meshgrid(*centres, indexing='ij')
-    flat = np.column_stack([x.ravel(), y.ravel()])
-    point_sizes = size_point_function(sizing.size_points, sizing.growth, sizing.h_max)
-    at_centres = point_sizes(flat)
-    size = np.maximum(np.minimum(base, at_centres), sizing.h_min)
-    density = 4.0 / (math.sqrt(3.0) * size ** 2)
-    smallest = float(size.min())
-    finest = np.maximum(at_centres - (sizing.growth - 1.0) * 0.5 * math.hypot(*pixel_sides), sizing.h_min)
-    flagged = np.flatnonzero((at_centres < base) & (at_centres > _SUBPIXEL_VARIATION * finest))
-    if flagged.size:
-        samples = np.clip(np.ceil(max(pixel_sides) / (_SUBPIXEL_SPACING * finest[flagged])), 2, _MAX_SUBSAMPLES)
-        total = float(np.sum(samples ** 2))
-        if total > max_subsamples:
-            samples = np.maximum(np.floor(samples * math.sqrt(max_subsamples / total)), 2)
-        samples = samples.astype(np.int64)
-        for count in np.unique(samples):
-            group = flagged[samples == count]
-            fractions = (np.arange(count) + 0.5) / count - 0.5
-            offset_x, offset_y = np.meshgrid(fractions * pixel_sides[0], fractions * pixel_sides[1], indexing='ij')
-            offsets = np.column_stack([offset_x.ravel(), offset_y.ravel()])
-            per_chunk = max(1, _SUBSAMPLE_CHUNK // len(offsets))
-            for start in range(0, group.size, per_chunk):
-                rows = group[start:start + per_chunk]
-                sub = point_sizes((flat[rows][:, None, :] + offsets[None]).reshape(-1, 2)).reshape(len(rows), -1)
-                sizes = np.maximum(np.minimum(sub, base[rows, None]), sizing.h_min)
-                density[rows] = np.mean(4.0 / (math.sqrt(3.0) * sizes ** 2), axis=1)
-                smallest = min(smallest, float(sizes.min()))
-    return density.reshape(x.shape), smallest
 
 
 def tetrahedron_element_density(sizing, shapes, centres, size_z, solids=(), surfaces=()) -> tuple:

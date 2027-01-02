@@ -5,6 +5,7 @@ solid_magnetic_stress_permeability (inverse magnetostriction: the solid's stress
 registered by definitions.register."""
 from ..model.definition_helpers import is_axisymmetric
 from ..model.schema import CouplingType, Issue, Param
+from ..model.varied_values import stays_idle
 from ..physics.magnetic.magnetoelastic import (MagnetostrictionStress, VillariPermeability,
                                                make_maxwell_force_transforms)
 from ..physics.magnetic.materials import SATURATION_ARRAY
@@ -109,7 +110,7 @@ def _validate_maxwell(vctx, coupling_spec, values):
 def _validate_writer(vctx, coupling_spec, values, magnetic, solid):
     issues = _geometry_issues(vctx, coupling_spec, magnetic, solid)
     path = ('coupling', coupling_spec.name)
-    if not values.get('magnetostriction'):
+    if not values.get('magnetostriction') and stays_idle(vctx, coupling_spec.params, ('magnetostriction',)):
         issues.append(Issue('warning', path, 'magnetostriction is 0: the coupling changes nothing'))
     for other in vctx.spec.couplings:
         if (other is not coupling_spec and other.enabled and other.type == coupling_spec.type

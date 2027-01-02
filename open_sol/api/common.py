@@ -20,6 +20,7 @@ from ..model.expressions import error_message, evaluate_parameters
 from ..model.fab_layout import plane_layout, solid_layout
 from ..model.layout_import import layout_model
 from ..model.process_stack import ProcessStack, mask_layers, parse_mask, process_stack_model
+from ..model.reference_parameters import model_parameters
 from ..model.scene_3d import build_scene
 from ..model.schema import get_registry, node_label
 from ..model.spec import ModelSpec, check_nested_specs
@@ -89,7 +90,7 @@ def export_layout(spec, path, parameters=None, layers='material', z=None, thickn
     suffix = fab_format(path)
     model_spec = _as_spec(spec)
     apply_parameters(model_spec, parameters)
-    values = evaluate_parameters(model_spec.parameters)
+    values = model_parameters(model_spec)
     if tolerance is None:
         tolerance = (database_unit if suffix == '.gds' else _GERBER_TOLERANCE if suffix == '.gbr'
                      else 1e-3 * (1e-6 if unit is None else unit))

@@ -22,7 +22,7 @@ from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESUL
                        split_curve_input, split_key)
 from .braced_text import text_names
 from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_NAMES, ExpressionError,
-                          compile_expression, error_message, evaluate_parameters, evaluate_scalar, is_identifier,
+                          compile_expression, error_message, evaluate_scalar, is_identifier,
                           is_reserved_name, referenced_names)
 from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, evaluates_to, holds_azimuthal_order,
                                  is_axisymmetric, merged_materials, mesh_kind_of, ring_angle_conflict)
@@ -65,6 +65,7 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, EIGENFREQ
 from .spec import (OUTER_FACES, OUTER_FACES_3D, PART_SEPARATOR, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS,
                    outer_faces)
 from .periodic_sides import periodic_side_issues
+from .reference_parameters import model_parameters, unavailable_texts
 from .switches import with_switches
 from .symmetry_check import symmetry_issues
 from .unset_values import unset_value_issues
@@ -226,6 +227,8 @@ class _Validator:
         self.n_errors = 0
         self.reported_gaps = {}   # unset material values named so far (unset_values: told once per model)
         inputs = estimates.inputs
+        self.unavailable = inputs.unavailable   # parameters without a value that references alone read
+        self.unavailable_at = {}   # {name: [texts of the sweep values or parameter sets that leave it without one]}
         meshes, mesh_errors = dict(estimates.meshes), dict(estimates.mesh_errors)
         default_name = next(iter(meshes), '')
         self.vctx = ValidationContext(spec=spec, registry=registry, parameters=inputs.parameters,
@@ -396,6 +399,8 @@ class _Validator:
             order.setdefault(parameter.name if isinstance(parameter.name, str) else repr(parameter.name), index)
         for name, message in sorted(parameter_errors.items(), key=lambda item: order.get(item[0], len(order))):
             self.error(path, f"parameter '{name}': {message}")
+        for text in unavailable_texts(self.spec, self.unavailable):
+            self.warning(path, text)
         field_names = self.state_names | frozenset(self.output_names)
         for parameter in self.spec.parameters:
             if parameter.name in field_names and parameter.name not in parameter_errors:
@@ -2381,6 +2386,7 @@ class _Validator:
                 values = ', '.join(f'{name} = {value:g}' for name, value in resolved.run_values(index).items())
                 self.append(Issue(level if not resolved.sampled else 'warning', tuple(path),
                                   f'parameter study: {resolved.labels[index]} ({values}): {text}', memory=shortage))
+        self._tell_unavailable(path)
 
     def _sweep_base_ok(self) -> bool:
         """Whether the base model evaluates, so that the problems of other parameter values are theirs."""
@@ -2709,6 +2715,14 @@ class _Validator:
                     text, level, shortage = problem
                     self.append(Issue(level, tuple(path), f'sweep value {index + 1} ({sweep.parameter} = {value:g}): '
                                                           f'{text}', memory=shortage))
+        self._tell_unavailable(path)
+
+    def _tell_unavailable(self, path):
+        """Warnings of the parameters that only references read and that some varied values leave without a value."""
+        reasons = {name: f"no value at {'; '.join(places[:3])}{' ...' if len(places) > 3 else ''}"
+                   for name, places in self.unavailable_at.items()}
+        for text in unavailable_texts(self.spec, reasons):
+            self.warning(path, text)
 
     def _check_sweep_peak(self, path, sweep, sweep_points):
         """The peak search of a sweep (SweepSpec.peak_value): its settings, its derived value and its start values."""
@@ -2763,10 +2777,11 @@ class _Validator:
         estimate over memory_budget / host_budget: memory_check_level, a warning while the value's element
         meshes await their build, which decides on the built counts), as the study builds it (expressions replaced
         by the values); None without one."""
-        parameter_errors, geometry_errors = {}, {}
-        parameters = evaluate_parameters([(item.name, repr(float(values[item.name])) if item.name in values
-                                           else item.expression) for item in self.spec.parameters],
-                                         errors=parameter_errors)
+        parameter_errors, geometry_errors, unavailable = {}, {}, {}
+        parameters = model_parameters(self.spec, parameter_errors, unavailable, changed=values)
+        for name in unavailable.keys() - self.unavailable.keys():
+            self.unavailable_at.setdefault(name, []).append(
+                ', '.join(f'{varied} = {value:g}' for varied, value in values.items()))
         if parameter_errors:
             name, message = next(iter(parameter_errors.items()))
             return f"parameter '{name}': {message}", 'error', None
@@ -2995,13 +3010,14 @@ class _Validator:
                                  'unit of an xy result, the 0-based row of a table)')
             elif derived.at is not None and (derived.operation != 'at' or derived.source is None):
                 self.warning(path, "at is used only by operation 'at' over a source (over fields: point)")
-            for what, raw in (('at', derived.at), ('reference', derived.reference)):
-                message = None if raw is None else self._scalar(raw)[1]
-                if what == 'at' and raw == FOLLOWED_ROW:   # of a resonance_table (model.resonance_follow)
-                    message = (None if (self.spec.study.settings or {}).get('follow_resonance') else
-                               f'{FOLLOWED_ROW} needs follow_resonance of an eigenfrequency study')
-                if message is not None:
-                    self.error(path, f'{what}: {message}')
+            message = None if derived.at is None else self._scalar(derived.at)[1]
+            if derived.at == FOLLOWED_ROW:   # of a resonance_table (model.resonance_follow)
+                message = (None if (self.spec.study.settings or {}).get('follow_resonance') else
+                           f'{FOLLOWED_ROW} needs follow_resonance of an eigenfrequency study')
+            if message is not None:
+                self.error(path, f'at: {message}')
+            if derived.reference is not None:
+                self._check_reference_value(path, derived.reference)
             self._check_tolerance(path, derived.tolerance)
             if not isinstance(derived.unit, str) or len(derived.unit) > UNIT_LENGTH or not derived.unit.isprintable():
                 self.error(path, f"unit: a text of at most {UNIT_LENGTH} characters, e.g. 'W/m', got "
@@ -3009,6 +3025,21 @@ class _Validator:
             if derived.tolerance is not None and derived.reference is None:
                 self.warning(path, 'tolerance: applies to derived_error, which needs a reference; set one or clear '
                                    'the tolerance')
+
+    def _check_reference_value(self, path, raw):
+        """The reference of a derived value: one that cannot be read is an error, one without a finite value at these
+        parameters a warning (the run leaves it out)."""
+        names = _referenced_or_empty(raw)
+        if not names.isdisjoint(self.unavailable) and names <= self.vctx.parameters.keys() | self.unavailable.keys():
+            return   # the warning of the parameter names it (check_parameters)
+        message = self._scalar(raw)[1]
+        if message is None:
+            return
+        if isinstance(raw, str) and names and names <= self.vctx.parameters.keys():
+            self.warning(path, f'reference: {message}; it is not available at these parameters, so the value is not '
+                               'compared')
+        else:
+            self.error(path, f'reference: {message}')
 
     def _check_derived_by(self, path, derived, available_names):
         """Issues at path for DerivedValueSpec.by, the expression that chooses the sample of 'at_max' / 'at_min'."""
@@ -3218,7 +3249,7 @@ class _Validator:
                 self.error(path, f'expression: {exc}')
 
     def check_analytic_curves(self):
-        parameter_names = frozenset(self.vctx.parameters)
+        parameter_names = frozenset(self.vctx.parameters) | self.unavailable.keys()
         for curve in self.spec.analytic_curves:
             path = ('curve', curve.name)
             variables = None   # None: target unresolved, its variables unknown
@@ -3299,7 +3330,7 @@ class _Validator:
                                'study, so the snapshot profile fails')
 
     def check_derived_curves(self):
-        parameter_names = frozenset(self.vctx.parameters)
+        parameter_names = frozenset(self.vctx.parameters) | self.unavailable.keys()
         for curve in self.spec.derived_curves:
             path = ('derived_curve', curve.name)
             aliases = []
