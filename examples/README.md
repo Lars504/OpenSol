@@ -245,7 +245,7 @@ films' rows above.
 
 | Script | What it shows |
 |---|---|
-| [membrane/phononic_logic_gate_circuit.py](membrane/phononic_logic_gate_circuit.py) | Logic gates and a majority vote from vibrating membranes, as a phononic circuit (`open_sol.circuit.CircuitNetwork`, no field solve): a bistable membrane behind a combiner as AND or OR gate with its truth table and drive margin, a phonon diode to the next stage, three gates and a voter with errors from fabrication, drive and thermal noise (one gate 4.4 %, the vote 0.9 %; at 300 K the noise does nothing). CPU, 12 s. |
+| [membrane/phononic_logic_gate_circuit.py](membrane/phononic_logic_gate_circuit.py) | Logic gates and a majority vote from vibrating membranes, as a phononic circuit (`open_sol.circuit.CircuitNetwork`, no field solve): a bistable membrane behind a combiner as AND or OR gate with its truth table and drive margin, a phonon diode to the next stage, three gates and a voter with errors from fabrication, drive and thermal noise (one gate 4.4 %, the vote 0.9 %; at 300 K the noise does nothing), and three coupled membranes as a memory that repairs one wrong bit: the window of drive power and coupling, and its errors beside the voter's. CPU, 19 s. |
 
 ## Mechanics
 
