@@ -10,45 +10,45 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/circuit/: lines 136-150
 - open_sol/core/: lines 152-243
 - open_sol/coupling/: lines 245-324
-- open_sol/fem/: lines 326-442
-- open_sol/io/: lines 444-453
-- open_sol/laser/: lines 455-462
-- open_sol/materials/: lines 464-533
-- open_sol/mesh_study/: lines 535-545
-- open_sol/method_compare/: lines 547-556
-- open_sol/model/: lines 558-736
-- open_sol/photonic_circuit/: lines 738-757
-- open_sol/photonic_link/: lines 759-773
-- open_sol/physics/: lines 775-779
-- open_sol/physics/acoustics/: lines 781-838
-- open_sol/physics/ale/: lines 840-846
-- open_sol/physics/em/: lines 848-1012
-- open_sol/physics/em/solvers/: lines 1014-1038
-- open_sol/physics/em3d/: lines 1040-1139
-- open_sol/physics/eme/: lines 1141-1162
-- open_sol/physics/fluid/: lines 1164-1196
-- open_sol/physics/heat/: lines 1198-1250
-- open_sol/physics/magnetic/: lines 1252-1426
-- open_sol/physics/mechanics/: lines 1428-1729
-- open_sol/physics/membrane/: lines 1731-1769
-- open_sol/physics/migration/: lines 1771-1779
-- open_sol/physics/moisture/: lines 1781-1789
-- open_sol/physics/nlfd/: lines 1791-1827
-- open_sol/physics/particles/: lines 1829-1837
-- open_sol/physics/pde/: lines 1839-1851
-- open_sol/physics/potential/: lines 1853-1952
-- open_sol/physics/semiconductor/: lines 1954-2029
-- open_sol/physics/species/: lines 2031-2040
-- open_sol/physics/superfluid/: lines 2042-2172
-- open_sol/plane_wave/: lines 2174-2180
-- open_sol/quantum/: lines 2182-2199
-- open_sol/quantum_well/: lines 2201-2208
-- open_sol/rcwa/: lines 2210-2219
-- open_sol/solvers/: lines 2221-2251
-- open_sol/thin_film/: lines 2253-2259
-- open_sol/times_report/: lines 2261-2269
-- open_sol/viz/: lines 2271-2291
-- open_sol/web/: lines 2293-2332
+- open_sol/fem/: lines 326-443
+- open_sol/io/: lines 445-454
+- open_sol/laser/: lines 456-463
+- open_sol/materials/: lines 465-534
+- open_sol/mesh_study/: lines 536-546
+- open_sol/method_compare/: lines 548-557
+- open_sol/model/: lines 559-737
+- open_sol/photonic_circuit/: lines 739-758
+- open_sol/photonic_link/: lines 760-774
+- open_sol/physics/: lines 776-780
+- open_sol/physics/acoustics/: lines 782-839
+- open_sol/physics/ale/: lines 841-847
+- open_sol/physics/em/: lines 849-1013
+- open_sol/physics/em/solvers/: lines 1015-1039
+- open_sol/physics/em3d/: lines 1041-1140
+- open_sol/physics/eme/: lines 1142-1163
+- open_sol/physics/fluid/: lines 1165-1197
+- open_sol/physics/heat/: lines 1199-1251
+- open_sol/physics/magnetic/: lines 1253-1427
+- open_sol/physics/mechanics/: lines 1429-1730
+- open_sol/physics/membrane/: lines 1732-1770
+- open_sol/physics/migration/: lines 1772-1780
+- open_sol/physics/moisture/: lines 1782-1790
+- open_sol/physics/nlfd/: lines 1792-1828
+- open_sol/physics/particles/: lines 1830-1838
+- open_sol/physics/pde/: lines 1840-1852
+- open_sol/physics/potential/: lines 1854-1953
+- open_sol/physics/semiconductor/: lines 1955-2030
+- open_sol/physics/species/: lines 2032-2041
+- open_sol/physics/superfluid/: lines 2043-2173
+- open_sol/plane_wave/: lines 2175-2181
+- open_sol/quantum/: lines 2183-2200
+- open_sol/quantum_well/: lines 2202-2209
+- open_sol/rcwa/: lines 2211-2220
+- open_sol/solvers/: lines 2222-2252
+- open_sol/thin_film/: lines 2254-2260
+- open_sol/times_report/: lines 2262-2270
+- open_sol/viz/: lines 2272-2292
+- open_sol/web/: lines 2294-2333
 
 ## open_sol/
 
@@ -389,6 +389,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `quadrature.py`: Quadrature of the FEM path: Dunavant rules of degree 2 / 4 / 5 / 6 on the reference triangle (0, 0), (1, 0), (0, 1), their s x s subdivisions (transfers), and Gauss-Legendre on [0, 1] (edges)
 - `quadrature3d.py`: Quadrature on the reference tetrahedron (0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1): the centroid (degree 1), the symmetric 4-point rule (degree 2), symmetric positive rules of 14 points (degree 5: requests 4-5) and 24 points (degree 6) and ...
 - `quality.py`: Triangle quality measures: element angles, aspect ratios and the MeshQuality record (check.json / self-tests); the per-element measures the mesh view colours by (smallest angle, radius ratio) and the per-cell ones of tensor grids ...
+- `reduced_bordered.py`: Reduced frequency sweep of a harmonic system that is no polynomial in omega: fixed matrices times any smooth functions of omega plus a low-rank term of a few rows that changes freely with it (the waves of sound ports), trained until the ...
 - `reduced_harmonic.py`: Reduced-order frequency sweeps of a linear harmonic system A(omega) x = b(omega) on its solved unknowns: ReducedHarmonicModel = a Galerkin projection on an orthonormal basis grown by greedy moment matching at expansion frequencies ...
 - `reduced_outputs.py`: Cheap outputs of reduced frequency sweeps: the field policy of a sweep (fields published only for stored snapshots and the last frequency) and ReducedRows, chosen rows of x = P V y + x0 and of A_s x precomputed as small dense blocks, so a ...
 - `renderer.py`: Shared renderer of triangle-mesh physics: fem_field(component) -> (Lagrange DofMap, host float64 coefficients) from the physics' own fem_field (nodal P1 / P2 unknowns, P0 element fields); Session rasterises and samples them. device_field ...
@@ -813,7 +814,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_rays.py`: Self-test of ray_acoustics against the image-source solution of a rectangular room (specular walls): every isolated arrival of image order <= 3 at three receivers carries E0 prod_w (1 - alpha_w)^(hits_w) / (2 pi c) x the receiver disc mean ...
 - `selftests_rays3d.py`: Self-tests of ray_acoustics_3d: a shoebox room with specular walls against its image sources (Allen-Berkley), every cluster of overlapping arrivals at three spherical receivers carrying sum E0 prod_w (1 - alpha_w)^(hits_w) / (4 pi c) x the ...
 - `selftests_reduced_sweep.py`: Self-tests of pressure_acoustics frequency sweeps with sweep_method adaptive: the plane-wave duct of selftests_harmonic driven by a vibrating end ((j omega) loads: moment matching) and by a held pressure under a background plane wave ...
-- `selftests_sound_ports.py`: Self-test of the sound ports and periodic faces of pressure_acoustics where no example reaches: Bloch orders of two axes on tetrahedra, several diffracted orders of a rigid grating and the section modes of a round pipe (the coupled panel ...
+- `selftests_sound_ports.py`: Self-test of the sound ports and periodic faces of pressure_acoustics where no example reaches: Bloch orders of two axes on tetrahedra, several diffracted orders of a rigid grating, the section modes of a round pipe and a cell one element ...
 - `selftests_thermoviscous.py`: Self-tests of the pressure_acoustics thermoviscous losses (narrow_region, thermoviscous_boundary_layer, fluid_attenuation): a closed duct driven by a held pressure against p0 cos(k_eff (L - x)) / cos(k_eff L) with k_eff from closed forms ...
 - `selftests_thermoviscous_full.py`: Self-tests of thermoviscous_acoustics (the full linearised Navier-Stokes, continuity and energy solve): narrow ducts against the low-reduced-frequency closed forms (slits: Stinson F = tan(k h / 2) / (k h / 2); tube: F = 2 J1(k a) / (k a ...
 - `selftests_transient.py`: Self-tests of pressure_acoustics_transient: a 1D duct with rho c absorbing ends (an initial Gaussian splitting into d'Alembert halves, Newmark P2 and explicit P1; a piston pulse p = rho c v(t - x / c)) and an axisymmetric monopole against ...
