@@ -46,6 +46,8 @@ from ...fem.pml import DEFAULT_PML_REFLECTION, pml_ring
 from ...fem.reduced_outputs import field_policy, wants_fields
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.sampling import Location, evaluate, locator
+from .joined_solve import CellTerms, JoinedSystem, PeriodicTies
+from .sound_ports import port_result
 from .thermoviscous import BoundaryLayer, FluidAttenuation, LossOperators, NarrowRegion, loss_terms
 
 ACOUSTIC_HARMONIC_SCHEMA = {'rho': 0.0, 'sound_speed': 0.0}   # the elastic_waves MaterialGrid arrays of the same names
@@ -253,9 +255,10 @@ class FrequencyProbe:
     weights: np.ndarray = None
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(eq=False)
 class SurfaceMonitor:
-    """Surface mean / weighted integral of p over mesh entities (2D edges, 3D faces) chosen on one side: unit / weight
+    """Surface mean / weighted integral of p over the mesh entities (2D edges, 3D faces) chosen on one side that border
+    the fluid; filled at each build (AcousticHarmonicBase._weigh_monitor): unit / weight
     loads (full numbering), measure and weight integral (whole rings / per metre of depth in planar 2D), records; over
     model mirror planes the loads carry the per-entity integrand factors and the measures the unfolded ones
     (AcousticHarmonicBase._mirror_factors)."""
@@ -263,12 +266,13 @@ class SurfaceMonitor:
     side: str
     entities: np.ndarray
     weight: object
-    unit_load: np.ndarray
-    weight_load: np.ndarray
-    area: float
-    weight_integral: float
     mean_record: HarmonicProbeRecord
     weighted_record: HarmonicProbeRecord
+    selected: np.ndarray = None
+    unit_load: np.ndarray = None
+    weight_load: np.ndarray = None
+    area: float = 0.0
+    weight_integral: float = 0.0
     quadrature: object = None   # (points (k, q, d), unit weights (k, q), weight x unit weights) of p_b, None: loads
     integrand_factors: object = None   # float64 per mesh entity: the p integrand factor, None: 1 everywhere
 
@@ -283,6 +287,14 @@ class _BackgroundTerms:
     dof_points: np.ndarray
     in_window: np.ndarray
     n_source_elements: int
+
+
+def touches_fluid(pairs, active) -> np.ndarray:
+    """Bool per mesh entity of its (k, 2) adjacent elements (-1: none): one of them is active. The outline of an object
+    at the window edge also has pieces without fluid, whose end nodes the fluid may use: a term integrated there would
+    load those nodes."""
+    first, second = pairs[:, 0], pairs[:, 1]
+    return active[first] | ((second >= 0) & active[np.maximum(second, 0)])
 
 
 # ---- dimension-free physics ----
@@ -304,7 +316,7 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
     faces = FACES_2D
 
     def __init__(self, domain, order=2, linear_solver=None, *, axisymmetric=False, pml_faces=(),
-                 pml_reflection=DEFAULT_PML_REFLECTION, pml_frequency=None):
+                 pml_reflection=DEFAULT_PML_REFLECTION, pml_frequency=None, periodic=(), bloch_k=()):
         if order not in (1, 2):
             raise ValueError(f'{self.type_label}: element order must be 1 (linear) or 2 (quadratic), got {order!r}')
         pml_faces = tuple(pml_faces)
@@ -319,6 +331,13 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
         self.pml_faces = pml_faces
         self.pml_reflection = float(pml_reflection)
         self.pml_frequency = None if pml_frequency is None else float(pml_frequency)
+        self.periodic_axes = tuple(bool(value) for value in (*periodic, False, False, False)[:3])   # x, y, z
+        self.bloch_k = tuple(float(value) for value in (*bloch_k, 0.0, 0.0, 0.0)[:3])               # [rad/m]
+        if any(self.periodic_axes) and axisymmetric:
+            raise ValueError(f'{self.type_label}: periodic faces need a planar or 3D model, not an axisymmetric one')
+        layered = [face for face in pml_faces if self.periodic_axes['xyz'.index(face[0])]]
+        if layered:
+            raise ValueError(f"{self.type_label}: {', '.join(layered)} cannot be periodic and carry a PML")
         self.finalize_notes = []
         self.mirror_planes = {}   # {face: sign}: the model's mirror planes (set_mirror_faces; kept over prepare)
         self.prepare(domain)
@@ -352,6 +371,9 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
         self.fluid_attenuations = []     # thermoviscous.FluidAttenuation
         self._losses = None              # thermoviscous.LossOperators of the built system, or None (lossless)
         self.structure_couplings = []    # structure_coupling.StructureCoupling (at most one; bound per study)
+        self.sound_ports = []            # sound_ports.SoundPort (one per outer face)
+        self._cell_terms = None          # joined_solve.CellTerms of the built system (periodic faces, sound ports)
+        self._port_omega_max = 0.0       # [rad/s] the highest frequency of the planned sweep
         self.system = None
         self.pml = None
         self._system_dirty = True
@@ -403,6 +425,9 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
             parts.append(f'thermoviscous losses: {self._losses.n_terms} frequency-dependent terms')
         for coupling in self.structure_couplings:
             parts.append(f"structure coupling with '{coupling.solid_name}' (monolithic per frequency)")
+        if any(self.periodic_axes):
+            parts.append('periodic along ' + ', '.join(axis for axis, on in zip('xyz', self.periodic_axes) if on))
+        parts += [port.text() for port in self.sound_ports]
         self.finalize_notes = ['; '.join(parts)]
 
     def materials_changed(self, names) -> None:
@@ -458,6 +483,8 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
                                  f"{', '.join(self.faces)} with sign +1 / -1")
             if face in self.pml_faces:
                 raise ValueError(f'{self._label()}: {face} carries a PML, so it cannot be a mirror plane')
+            if self.periodic_axes['xyz'.index(face[0])]:
+                raise ValueError(f'{self._label()}: {face} is a periodic face, so it cannot be a mirror plane')
             if self._axisymmetric and face == 'x_lo':
                 raise ValueError(f'{self._label()}: x_lo is the rotation axis (r = 0), not a mirror plane')
             planes[face] = int(sign)
@@ -477,10 +504,34 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
             if target in self.pml_faces:
                 raise ValueError(f'{self._label()}: {target} carries a PML (its inner side), so it takes no boundary '
                                  'condition: turn the PML off there or remove the feature')
+            if self.periodic_axes['xyz'.index(target[0])]:
+                raise ValueError(f'{self._label()}: {target} is a periodic face, so it takes no boundary condition')
         else:
             target = self._off_mirror_planes(np.unique(np.asarray(target, dtype=np.int64)))
         self.boundaries.append(AcousticBoundary(target, kind, value, int(power), impedance))
         self._system_dirty = True
+
+    def add_sound_port(self, port) -> None:
+        """A sound_ports.SoundPort on an outer face of its own (no PML, periodic or mirror face, no other condition on
+        it: checked at the build)."""
+        face = port.face
+        if face not in self.faces or (self._axisymmetric and face not in ('y_lo', 'y_hi')):
+            raise ValueError(f"{self._label()}: {port.text()}: " + (
+                'a rotationally symmetric port closes a pipe along the axis: y_lo or y_hi' if self._axisymmetric else
+                f"expected one of {', '.join(self.faces)}"))
+        if face in self.pml_faces or face in self.mirror_planes or self.periodic_axes['xyz'.index(face[0])]:
+            raise ValueError(f'{self._label()}: {port.text()}: the face already carries a PML, a mirror plane or '
+                             'periodicity')
+        if any(other.face == face for other in self.sound_ports):
+            raise ValueError(f'{self._label()}: two sound ports share the face {face}')
+        if port.incident and any(other.incident for other in self.sound_ports):
+            raise ValueError(f'{self._label()}: two sound ports send in a wave: one at most (the others receive)')
+        self.sound_ports.append(port)
+        self._system_dirty = True
+
+    def sound_port_result(self, port) -> dict:
+        """'xy' result of a sound port (sound_ports.port_result)."""
+        return port_result(port, self.sound_ports, 'W/m' if self.dimensions == 2 and not self._axisymmetric else 'W')
 
     def add_obstacle(self, mask) -> None:
         """Make the masked elements a rigid obstacle (excluded: no pressure inside, a sound-hard outline)."""
@@ -609,8 +660,23 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
         selected = np.unique(np.concatenate(parts)).astype(np.int64) if parts else np.zeros(0, dtype=np.int64)
         if not selected.size:
             raise ValueError(f"{self._label()}: surface '{name}' selects no boundary on side {side}")
+        integral_unit = 'Pa m' if self.dimensions == 2 and not self._axisymmetric else 'Pa m^2'
+        monitor = SurfaceMonitor(
+            name=name, side=side, entities=selected, weight=weight,
+            mean_record=HarmonicProbeRecord('p_mean', unit='Pa', label=f'Mean pressure on {name}'),
+            weighted_record=HarmonicProbeRecord('p_weighted', unit=integral_unit,
+                                                label=f'Weighted pressure integral on {name}'))
+        self.surface_monitors.append(monitor)
+        self._system_dirty = True
+        return monitor
+
+    def _weigh_monitor(self, monitor) -> None:
+        """Loads, measures and the background rule of a surface monitor on its entities that border the fluid."""
+        selected = monitor.entities[touches_fluid(self._entity_pairs(monitor.entities), self._active)]
+        if not selected.size:
+            raise ValueError(f"{self._label()}: surface '{monitor.name}' borders no fluid element")
         measure, integrand = self._mirror_factors(selected)
-        entity_weight = _as_entity_callable(weight)
+        entity_weight = _as_entity_callable(monitor.weight)
         unit_load = np.real(self._entity_load(selected, _factored(1.0, integrand)))
         weight_load = self._entity_load(selected, _factored(entity_weight, integrand))
         if measure is integrand:   # no mirror plane, or only even ones touched: one set of loads
@@ -625,16 +691,10 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
                 unit_weights = unit_weights * integrand[selected][:, None]
             quadrature = (points, unit_weights, unit_weights * _weight_values(entity_weight, points, selected))
         ring = self._ring()
-        integral_unit = 'Pa m' if self.dimensions == 2 and not self._axisymmetric else 'Pa m^2'
-        monitor = SurfaceMonitor(
-            name=name, side=side, entities=selected, weight=weight, unit_load=unit_load, weight_load=weight_load,
-            area=ring * float(area_load.sum()), weight_integral=ring * complex(weight_measure_load.sum()).real,
-            mean_record=HarmonicProbeRecord('p_mean', unit='Pa', label=f'Mean pressure on {name}'),
-            weighted_record=HarmonicProbeRecord('p_weighted', unit=integral_unit,
-                                                label=f'Weighted pressure integral on {name}'),
-            quadrature=quadrature, integrand_factors=integrand)
-        self.surface_monitors.append(monitor)
-        return monitor
+        monitor.selected, monitor.unit_load, monitor.weight_load = selected, unit_load, weight_load
+        monitor.area = ring * float(area_load.sum())
+        monitor.weight_integral = ring * complex(weight_measure_load.sum()).real
+        monitor.quadrature, monitor.integrand_factors = quadrature, integrand
 
     def surface_result(self, monitor) -> dict:
         """'xy' result of a SurfaceMonitor: series p_mean_re / _im / _abs / _phase [Pa] and p_weighted_* (Pa m planar
@@ -706,6 +766,8 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
         for monitor in self.surface_monitors:
             monitor.mean_record.clear()
             monitor.weighted_record.clear()
+        for port in self.sound_ports:
+            port.clear()
         self.reduced_sweep, self._field_policy, self._unpublished_omega = None, None, None
         self._power_balance = DrivenPowerBalance()
         if self.system is not None:
@@ -727,7 +789,14 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
             raise ValueError(f"{self._label()}: sweep_method '{method}' needs a pencil polynomial in omega, but the "
                              'thermoviscous / attenuation losses are not (sqrt(omega), Bessel functions): use '
                              "sweep_method 'direct'")
+        if method != 'direct' and (self.sound_ports or any(self.periodic_axes)):
+            raise ValueError(f"{self._label()}: sweep_method '{method}' needs a pencil polynomial in omega, which "
+                             "sound ports and periodic faces are not: use sweep_method 'direct'")
         if method == 'direct':
+            if np.size(frequencies):
+                self._port_omega_max = 2.0 * math.pi * float(np.max(frequencies))
+                if self._cell_terms is not None:
+                    self._cell_terms.omega_max = self._port_omega_max
             self._field_policy = field_policy(options, frequencies)
             return None
         frequencies = np.asarray(frequencies, dtype=np.float64).ravel()
@@ -775,6 +844,8 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
         if fields:
             self._show_solution(frequency, omega)
         self._unpublished_omega = None if fields else omega
+        for port in self.sound_ports:
+            port.record(frequency, system.solution)
         self._add_power_balance(system, frequency, omega)
         self._record(frequency, omega)
 
@@ -789,6 +860,7 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
         if not system.fields_current:
             self._power_balance.skip(NO_FIELD_REASON)
             return
+        entries = [port.records[-1] for port in self.sound_ports]
         reduced = system.reduced_model is not None
         if reduced:   # the model carries the frequency loads itself (plan_frequency_response)
             system.set_frequency_load(self._driven_load(omega))
@@ -796,9 +868,18 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
         if reduced:
             system.set_frequency_load(None)
         factor = self._ring() / (2.0 * omega)   # P = Im(p^H f) / (2 omega)
-        self._power_balance.add(frequency, {'sources': factor * products['loads'], 'held': factor * products['held']},
-                                {'losses': factor * products['lossy'], 'walls': factor * products['damping']},
-                                apparent=factor * products['apparent'])
+        sources, power_in, power_out = factor * products['loads'], {}, {}
+        if entries:   # the ports' loads are no sources of their own: waves in and out (drawn part, as the others)
+            port_load = self._cell_terms.at(omega)['load']
+            if port_load is not None:
+                sources -= factor * float(np.sum((np.conj(system.solution) * port_load).imag))
+            powers = [[value * self._ring() / port.power_scale for value in port.powers(entry)]
+                      for port, entry in zip(self.sound_ports, entries)]
+            power_in['waves_in'] = sum(pair[0] for pair in powers)
+            power_out['waves_out'] = sum(pair[1] for pair in powers)
+        self._power_balance.add(frequency, {'sources': sources, 'held': factor * products['held'], **power_in},
+                                {'losses': factor * products['lossy'], 'walls': factor * products['damping'],
+                                 **power_out}, apparent=factor * products['apparent'])
 
     def _set_direct_load(self, omega) -> None:
         """The system's frequency load (_driven_load) and held offsets (-p_b) of a direct solve at omega [rad/s]."""
@@ -815,6 +896,10 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
             load += background_load
             if self._losses is not None:   # the loss operator on p_b (total-field form, module header)
                 load -= self._losses.full_product(omega, background_nodal)
+        if self._cell_terms is not None:
+            port_load = self._cell_terms.at(omega)['load']
+            if port_load is not None:
+                load[self.system.global_ids] += port_load
         return load
 
     def publish_frequency_response(self):
@@ -934,14 +1019,39 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
         system.loss_terms = self._losses
         self._active_dofs = np.zeros(self.full.n_dofs, dtype=bool)
         self._active_dofs[system.global_ids] = True
+        self._cell_terms = system.cell_terms = self._cell_preparation(system)
         self._background_terms = self._background_preparation() if self.background is not None else None
         self._background_cache = self._background_nodal_cache = None
+        for monitor in self.surface_monitors:
+            self._weigh_monitor(monitor)
         self._system_dirty = False
         self.assembly_seconds += time.perf_counter() - started
 
+    def _cell_preparation(self, system):
+        """joined_solve.CellTerms of the periodic faces and sound ports on the built system, None without any."""
+        if not self.sound_ports and not any(self.periodic_axes):
+            return None
+        if self.background is not None:
+            raise ValueError(f'{self._label()}: a background pressure field does not go with periodic faces or sound '
+                             'ports: a sound port sends the plane wave in')
+        taken = {boundary.target for boundary in self.boundaries if isinstance(boundary.target, str)}
+        for port in self.sound_ports:
+            if port.face in taken:
+                raise ValueError(f'{self._label()}: {port.text()}: another boundary condition acts on the face')
+        ties = None
+        if any(self.periodic_axes):
+            ties = PeriodicTies(lambda wavenumbers: self._bloch_cell(wavenumbers).on_solid_map(system.global_ids),
+                                self.periodic_axes[:self.dimensions])
+        for port in self.sound_ports:
+            port.bind(self, system)
+        cell = CellTerms(system, ties, self.sound_ports, self.bloch_k)
+        cell.omega_max = self._port_omega_max
+        return cell
+
     def _apply_boundaries(self, system) -> None:
         """Every boundary in feature order on the window entities of its faces (the last feature per face only) or on
-        its object entities; impedances keep their damping for the background term, motions their loads."""
+        its object entities, those that border the fluid (touches_fluid); impedances keep
+        their damping for the background term, motions their loads."""
         last_on_face = {boundary.target: index for index, boundary in enumerate(self.boundaries)
                         if isinstance(boundary.target, str)}
         for index, boundary in enumerate(self.boundaries):
@@ -956,6 +1066,12 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
                 entities = boundary.target
             if not len(entities) or boundary.kind == 'hard':
                 continue
+            entities = entities[touches_fluid(self._entity_pairs(entities), self._active)]
+            if not len(entities):
+                if isinstance(boundary.target, str):   # a face wholly behind obstacles
+                    continue
+                raise ValueError(f'{self._label()}: a {boundary.kind} boundary on an object outline borders no fluid '
+                                 'element: it would do nothing')
             if boundary.kind == 'soft':
                 condition = HarmonicCondition('dirichlet', 0.0)
             elif boundary.kind == 'pressure':
@@ -1001,6 +1117,8 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
                      if source_elements.any() else None)
         faces = tuple(face for face in self.faces
                       if face not in self.pml_faces and not (self._axisymmetric and face == 'x_lo'))
+        # all entities of a face, behind obstacles too: there the flux cancels the boundary term of the void's volume
+        # operators (void_window above)
         face_entities = tuple((face, self._window_face_entities(face)) for face in faces)
         dof_points = self.full.dof_points()
         return _BackgroundTerms(admittance, operators, face_entities, dof_points, self._in_window(dof_points),
@@ -1112,9 +1230,9 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
             return complex(np.sum(unit_weights * values)), complex(np.sum(weighted_weights * values))
         weight, factors = _as_entity_callable(monitor.weight), monitor.integrand_factors
         mean = complex(np.sum(self._entity_load(
-            monitor.entities, _factored(lambda points, kept: background.values(points, omega), factors))))
+            monitor.selected, _factored(lambda points, kept: background.values(points, omega), factors))))
         weighted = complex(np.sum(self._entity_load(
-            monitor.entities, _factored(lambda points, kept: _weight_values(weight, points, kept)
+            monitor.selected, _factored(lambda points, kept: _weight_values(weight, points, kept)
                                         * background.values(points, omega), factors))))
         return mean, weighted
 
@@ -1183,6 +1301,15 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
         return self.element_map
 
     # --- subclass hooks ----------------------------------------------------------
+    def _bloch_cell(self, wavenumbers):
+        """mechanics bloch3d.BlochCell3D of the full-mesh map at the wavenumbers [rad/m] of the axes."""
+        raise NotImplementedError
+
+    def _entity_trace(self, entities) -> tuple:
+        """(quadrature points (P, d), CSR Q (full dofs x P)) of outer mesh entities: int phi_i f ds = (Q f(points))_i
+        (x r axisymmetric)."""
+        raise NotImplementedError
+
     def _dof_maps(self) -> tuple:
         raise NotImplementedError
 
@@ -1274,7 +1401,7 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
         raise NotImplementedError
 
 
-class AcousticHarmonicSystem(ScalarHarmonicSystem):
+class AcousticHarmonicSystem(JoinedSystem, ScalarHarmonicSystem):
     """fem.harmonic.ScalarHarmonicSystem whose frequency_terms are the pressure_acoustics loss terms (loss_terms: a
     thermoviscous.LossOperators set at the build, None = lossless)."""
     loss_terms = None
@@ -1294,6 +1421,18 @@ class AcousticHarmonicSystem(ScalarHarmonicSystem):
         self._store_solution(solution.copy())
         self.last_omega = float(omega)
         self.n_solves += 1
+
+
+def _trace_matrix(dofs, values, n_dofs):
+    """CSR (n_dofs, k q) of weighted basis values (k, q, n) of entities with dofs (k, n) at their quadrature points; a
+    dof of the element off its entity (0 up to round-off at every point) is left out."""
+    from scipy.sparse import coo_matrix
+    count, rule, _ = values.shape
+    size = np.abs(values).max(axis=1, keepdims=True)
+    on_entity = np.broadcast_to(size > 1e-10 * size.max(axis=2, keepdims=True), values.shape)
+    rows = np.broadcast_to(dofs[:, None, :], values.shape)[on_entity]
+    columns = np.broadcast_to(np.arange(count * rule).reshape(count, rule, 1), values.shape)[on_entity]
+    return coo_matrix((values[on_entity], (rows, columns)), shape=(n_dofs, count * rule)).tocsr()
 
 
 def _weight_values(weight, points, kept):
@@ -1384,6 +1523,18 @@ class PressureAcousticsFEMPhysics(AcousticHarmonicBase):
         if self._axisymmetric:
             line_weights = line_weights * points[..., 0]
         return points, line_weights
+
+    def _bloch_cell(self, wavenumbers):
+        from ..mechanics.bloch2d import triangle_bloch_cell
+        return triangle_bloch_cell(self.full, self.periodic_axes[:2], wavenumbers)
+
+    def _entity_trace(self, entities) -> tuple:
+        _, dofs, basis, weights, lengths, points = _edge_quadrature(self.full, np.asarray(entities, dtype=np.int64),
+                                                                    2 * self.order + 2 + int(self._axisymmetric))
+        line_weights = weights[None, :] * lengths
+        if self._axisymmetric:
+            line_weights = line_weights * points[..., 0]
+        return points.reshape(-1, 2), _trace_matrix(dofs, basis * line_weights[..., None], self.full.n_dofs)
 
     def _entity_pairs(self, entities) -> np.ndarray:
         return self.mesh.edge_elements[np.asarray(entities, dtype=np.int64)]

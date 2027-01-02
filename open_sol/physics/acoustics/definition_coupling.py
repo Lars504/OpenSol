@@ -10,6 +10,7 @@ from ...model.definition_helpers import azimuthal_order_of, is_axisymmetric
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path, refusal_issue
 from ...core.memory_estimate import superlu_host_bytes
 from ...solvers.direct_estimates import joined_entries, mesh_factor_entries
+from .definition_ports import joined, joined_size
 
 FEATURE = 'structure_coupling'
 _SOLID_TYPE = 'solid_mechanics'   # = mechanics.definition.SOLID_TYPE_NAME (the triangles solid)
@@ -31,6 +32,7 @@ _ENTRIES_PER_ENTRY = {2: 5, 3: 10}
 # host CSR copies of a frequency: the solid's summed free block, the fluid block, bmat's result and the equilibrated
 # copy of factorize_host
 _MONOLITHIC_COPIES = 4
+_JOINED_COPIES = 2   # more with periodic faces or sound ports: the tie products of joined_solve.joined_matrix
 _FACTOR_ITEM = 'structure coupling: monolithic fluid-solid factor (complex SuperLU, counted fill, bounded)'
 _COPIES_ITEM = 'structure coupling: monolithic system copies per frequency (bounded)'
 
@@ -56,7 +58,8 @@ def coupled_size(mesh, order) -> tuple:
 
 def coupled_factor(values, mesh, context, complex_values=False) -> tuple:
     """(unknowns, stored entries, SuperLU bytes) of the monolithic system of a structure_coupling, quadratic: the solid
-    on its own elements, the pressure on all of the mesh (bounded), the interface blocks as if at every solid dof."""
+    on its own elements, the pressure on all of the mesh (bounded), the interface blocks as if at every solid dof; with
+    the border of the fluid's sound ports and the closed axes of a periodic cell."""
     from ..mechanics.definition_common import solid_part, solid_scalar_dofs
     dimensions = 3 if mesh.kind == TETRAHEDRON_MESH else 2
     dofs = int(mesh.n_nodes) + int(mesh.n_edges)
@@ -65,9 +68,15 @@ def coupled_factor(values, mesh, context, complex_values=False) -> tuple:
     solid_dofs = solid_scalar_dofs(context.spec, mesh, settings)
     unknowns = dofs + dimensions * solid_dofs
     entries = lagrange_entries_per_dof(mesh, 2) * (dofs + dimensions * (dimensions + 2) * solid_dofs)
-    fill = joined_entries(mesh_factor_entries(mesh, 2, dofs),
-                          mesh_factor_entries(mesh, 2, dimensions * solid_dofs, dimensions,
-                                              part=solid_part(context.spec, mesh, settings)))
+    physics_spec = getattr(context, 'physics_spec', None)
+    fluid_settings = (physics_spec.settings if physics_spec is not None else None) or {}
+    size = (joined_size(fluid_settings, mesh, context, unknowns, entries) if joined(fluid_settings, context)
+            else {'rows': unknowns, 'entries': entries, 'border_factor': 0, 'periodic': ()})
+    fill = size['border_factor'] + joined_entries(
+        mesh_factor_entries(mesh, 2, dofs, periodic=size['periodic']),
+        mesh_factor_entries(mesh, 2, dimensions * solid_dofs, dimensions, periodic=size['periodic'],
+                            part=solid_part(context.spec, mesh, settings)))
+    unknowns, entries = size['rows'], size['entries']
     return unknowns, entries, superlu_host_bytes(fill, unknowns, entries, complex_values)
 
 
@@ -164,6 +173,18 @@ def validate_coupling(vctx, physics_spec, feature_spec, values, study_type):
     solid_settings, fluid_settings = _settings(vctx, solid), _settings(vctx, physics_spec)
     if not solid_settings or not fluid_settings:
         return issues
+    axes = [[axis for axis in 'xyz' if values_of.get(f'periodic_{axis}')]
+            for values_of in (solid_settings, fluid_settings)]
+    if three_d and (axes[0] or axes[1]):
+        issues.append(Issue('error', path, 'periodic axes are not available with a structure coupling in 3D: turn '
+                                           'periodic_* off in both physics'))
+    elif axes[0] != axes[1]:
+        issues.append(Issue('error', path, f"the solid '{name}' is periodic along {', '.join(axes[0]) or 'no axis'}, "
+                                           f"the fluid '{physics_spec.name}' along {', '.join(axes[1]) or 'no axis'}: "
+                                           'set the same periodic axes in both'))
+    elif any(solid_settings.get(f'bloch_k{axis}') for axis in axes[0]):
+        issues.append(Issue('warning', path, f"bloch_k of '{name}' is not read: the coupled solve takes the Bloch wave "
+                                             f"vector of '{physics_spec.name}' for both"))
     if three_d:
         if solid_settings.get(_PIEZOELECTRIC):
             issues.append(Issue('error', path, f"the solid '{name}' is piezoelectric: not with a structure coupling "
@@ -197,9 +218,12 @@ def _memory_estimate(values, n_selected_cells, mesh, context):
     if mesh is None or mesh.kind not in (TRIANGLE_MESH, TETRAHEDRON_MESH):
         return MemoryEstimate()
     _, entries, factor = coupled_factor(values, mesh, context, complex_values=True)
+    physics_spec = getattr(context, 'physics_spec', None)
+    settings = (physics_spec.settings if physics_spec is not None else None) or {}
+    copies = _MONOLITHIC_COPIES + (_JOINED_COPIES if joined(settings, context) else 0)
     return MemoryEstimate.from_items(host_items=(
         (solver_item('linear', _FACTOR_ITEM), factor),
-        (_COPIES_ITEM, int(_MONOLITHIC_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries))))
+        (_COPIES_ITEM, int(copies * COMPLEX128_CSR_ENTRY_BYTES * entries))))
 
 
 STRUCTURE_COUPLING_FEATURES = (
@@ -219,7 +243,9 @@ STRUCTURE_COUPLING_FEATURES = (
                             'load), a background field loads the solid with its p_b. Planar plane-strain (plane '
                             'stress only with model_check overridden) or axisymmetric m = 0 solids (3D: '
                             'solid_mechanics_3d, not piezoelectric) in the displacement '
-                            "formulation; one coupling per physics and per solid; sweep_method 'direct' only "
+                            "formulation; one coupling per physics and per solid; sweep_method 'direct' only. A "
+                            'periodic cell (2D: the same periodic axes in both physics) carries one Bloch wave vector, '
+                            'set by the sound_port that sends or bloch_k of the fluid; sound_port goes with either '
                             '(selftests pressure_acoustics_structure_coupling(_3d): a piston-driven elastic layer '
                             'radiating into a fluid).'),
 )

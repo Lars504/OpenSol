@@ -20,8 +20,10 @@ _BALANCE_TOLERANCE = 1e-6    # acoustic_energy_balance residual (the discrete id
 
 # ---- 1. duct: x in [0, _DUCT_LENGTH], sound-hard side walls, rho c impedance on x_lo / x_hi ----
 # pulse runs: p(x, 0) = exp(-((x - _PULSE_CENTRE) / _PULSE_SIGMA)^2), at rest: p = (g(x - c t) + g(x + c t)) / 2, the
-# halves leaving through the absorbing ends (exact at normal incidence). piston: x_lo moves with v(t) = _PISTON_VELOCITY
-# exp(-((t - _PISTON_DELAY) / _PISTON_WIDTH)^2) into the fluid, x_hi absorbs: p = rho c v(t - x / c).
+# halves leaving through the absorbing ends (exact at normal incidence). piston: the outline of a rigid plug over the
+# first _PISTON_PLUG of the duct moves with v(t) = _PISTON_VELOCITY exp(-((t - _PISTON_DELAY) / _PISTON_WIDTH)^2) into
+# the fluid (its pieces along the duct walls border no fluid and drive nothing), x_hi absorbs:
+# p = rho c v(t - (x - plug) / c).
 _DUCT_LENGTH = 1.0           # m
 _DUCT_WIDTH = 0.005          # m: one Newmark element (a 1D field)
 _PULSE_CENTRE = 0.5          # m
@@ -34,6 +36,7 @@ _PISTON_DELAY = 4e-4         # s
 _PISTON_PROBES = (0.2, 0.35, 0.5)   # m
 _PISTON_DURATION = 2.2e-3    # s: the pulse has passed x = 0.5 m (0.4 ms + 1.46 ms + 3 w)
 _NEWMARK_ELEMENT = 0.005     # m, P2
+_PISTON_PLUG = _NEWMARK_ELEMENT   # m
 _NEWMARK_STEP = 2e-6         # s: lags a pulse exp(-(t / w)^2) by ~0.33 t dt^2 / w^3 of its peak (~2e-3 here)
 _EXPLICIT_ELEMENT = 0.0025   # m, P1 lumped (CFL step ~0.6 h / c; error ~5e-3)
 _EXPLICIT_STEP_BOUND = 1e-5  # s: above the CFL step, which therefore sets dt
@@ -83,9 +86,12 @@ def _duct_spec(run):
     absorbing = [FeatureSpec('absorbing', 'impedance', ['x_lo', 'x_hi'] if run != 'piston_newmark' else ['x_hi'])]
     if run == 'piston_newmark':
         geometry, probes = _probe_geometry([(x, 0.5 * _DUCT_WIDTH) for x in _PISTON_PROBES])
-        drive = [FeatureSpec('piston', 'vibrating_boundary', ['x_lo'], {
-            'quantity': 'velocity', 'signal': 'gaussian_pulse', 'amplitude': _PISTON_VELOCITY,
-            'width': _PISTON_WIDTH, 'delay': _PISTON_DELAY})]
+        geometry.append(GeometrySpec('plug', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _PISTON_PLUG,
+                                                           'y1': _DUCT_WIDTH}))
+        drive = [FeatureSpec('rigid', 'rigid_obstacle', ['plug']),
+                 FeatureSpec('piston', 'vibrating_boundary', ['plug'], {
+                     'quantity': 'velocity', 'signal': 'gaussian_pulse', 'amplitude': _PISTON_VELOCITY,
+                     'width': _PISTON_WIDTH, 'delay': _PISTON_DELAY})]
         duration = _PISTON_DURATION
     else:
         geometry, probes = _probe_geometry([(x, 0.5 * _DUCT_WIDTH) for x in _PULSE_PROBES])
@@ -102,7 +108,8 @@ def _duct_spec(run):
 
 def _duct_expected(run, x, times):
     if run == 'piston_newmark':
-        return _RHO * _C * _PISTON_VELOCITY * _gaussian((times - x / _C - _PISTON_DELAY) / _PISTON_WIDTH)
+        return _RHO * _C * _PISTON_VELOCITY * _gaussian(
+            (times - (x - _PISTON_PLUG) / _C - _PISTON_DELAY) / _PISTON_WIDTH)
     return 0.5 * (_gaussian((x - _C * times - _PULSE_CENTRE) / _PULSE_SIGMA)
                   + _gaussian((x + _C * times - _PULSE_CENTRE) / _PULSE_SIGMA))
 
@@ -190,8 +197,9 @@ _DUCT_DESCRIPTION = (
     f'Gershgorin CFL step): initial_pressure exp(-((x - {_PULSE_CENTRE:g}) / {_PULSE_SIGMA:g})^2) at rest against '
     "d'Alembert (g(x - c t) + g(x + c t)) / 2 at x = "
     f"{', '.join(f'{x:g}' for x in _PULSE_PROBES)} m over {_PULSE_DURATION:g} s (the halves leave through the "
-    f'absorbing ends). piston_newmark: x_lo vibrating_boundary velocity {_PISTON_VELOCITY:g} m/s x gaussian (width '
-    f'{_PISTON_WIDTH:g} s, delay {_PISTON_DELAY:g} s), x_hi absorbing: p = rho c v(t - x / c) at x = '
+    f'absorbing ends). piston_newmark: the outline of a rigid plug (x < {_PISTON_PLUG:g} m) with '
+    f'vibrating_boundary velocity {_PISTON_VELOCITY:g} m/s x gaussian (width '
+    f'{_PISTON_WIDTH:g} s, delay {_PISTON_DELAY:g} s), x_hi absorbing: p = rho c v(t - (x - plug) / c) at x = '
     f"{', '.join(f'{x:g}' for x in _PISTON_PROBES)} m over {_PISTON_DURATION:g} s. Max |p - p_exact| over every "
     f"sample within {_DUCT_TOLERANCE['pulse_newmark']:g} (Newmark) / {_DUCT_TOLERANCE['pulse_explicit']:g} "
     '(explicit) of the peak, and each run\'s acoustic_energy_balance residual (discrete energy change = load + held '

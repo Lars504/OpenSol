@@ -73,9 +73,11 @@ PURPOSES |= dict.fromkeys(('design search', 'parameter search', 'best parameters
                            'optimize without gradients', 'gradient free optimization', 'bayesian optimization'),
                           'results.python_api.optimize_parameters')
 PURPOSES |= dict.fromkeys(('transmission loss', 'sound transmission loss', 'sound transmission', 'sound insulation',
-                           'sound through a wall', 'sound through a panel', 'oblique incidence sound',
-                           'sound at oblique incidence', 'sound at an angle', 'incident sound', 'incident sound wave'),
-                          'pressure_acoustics.background_pressure_field')
+                           'sound reduction index', 'sound absorption', 'sound through a wall',
+                           'sound through a panel', 'oblique incidence sound', 'sound at oblique incidence',
+                           'sound at an angle', 'incident plane sound wave', 'incident sound',
+                           'incident sound wave', 'diffuse field sound', 'soundproof wall',
+                           'acoustic metamaterial'), 'pressure_acoustics.sound_port')
 # Weight of an entry with Entry.subjects in a search that names none of them, and its highest score over the best other
 # hit: with the bonus of _search for a sentence (up to 1.5) it stays behind that one.
 _OFF_SUBJECT, _OFF_SUBJECT_TOP = 0.3, 0.6
@@ -1078,8 +1080,7 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('temperature dependent heat transfer coefficient', 'search', 'heat.convection'),
     ('tune a parameter to reach a target', 'search', 'spec.EstimationSpec'),
     ('design search', 'search', 'results.python_api.optimize_parameters'),
-    ('transmission loss', 'search', 'pressure_acoustics.background_pressure_field'),
-    ('oblique incidence sound', 'search', 'pressure_acoustics.background_pressure_field'),
+    ('transmission loss', 'search', 'pressure_acoustics.sound_port'),
     ('results.python_api.parameter_study', 'entry', 'results.python_api.parameter_study'),
     ('parameters in a waveform', 'search', 'expressions.parameters_in_waveforms'),
     ('materials.lorentz', 'entry', 'materials.lorentz'), ('nk_fit', 'entry', 'materials.nk_fit'),
@@ -1092,7 +1093,9 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('carrier lifetime', 'search', 'drift_diffusion.lifetime'),
     ('residence time', 'search', 'particles_electrostatics_space_charge'),
     ('vortex readout', 'search', 'goals.helium_vortices.light_spot'),
-    ('detection limit', 'search', 'noise_equivalent_input.measurement'))
+    ('detection limit', 'search', 'noise_equivalent_input.measurement'),
+    ('sound insulation', 'search', 'pressure_acoustics.sound_port'),
+    ('oblique incidence sound', 'search', 'pressure_acoustics.sound_port'))
 _CHECKED_TOOLS = (    # query, answer, tool among the first two of them
     ('KerrResonator', 'tool', 'open_sol.circuit.KerrResonator'),
     ('KerrResonator.steady_state', 'tool', 'open_sol.circuit.KerrResonator.steady_state'),

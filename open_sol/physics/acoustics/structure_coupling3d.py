@@ -37,7 +37,8 @@ class TetrahedronInterface:
             raise ValueError(f"{self._label()}: '{self.solid_name}' runs on another mesh: both physics need one mesh")
         refusals = [text for text, flag in (('piezoelectric on', solid.piezoelectric),
                                             ('an elastic PML', bool(solid.pml_faces)),
-                                            ('periodic (Bloch) axes', any(solid.periodic))) if flag]
+                                            ('periodic (Bloch) axes', any(solid.periodic) or self.periodic_cell))
+                    if flag]
         if refusals:
             raise ValueError(f"{self._label()}: the solid '{self.solid_name}' has {', '.join(refusals)}: not with a "
                              'structure coupling')

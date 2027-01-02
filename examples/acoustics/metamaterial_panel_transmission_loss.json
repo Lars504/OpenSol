@@ -1,0 +1,143 @@
+{
+  "title": "Sound insulation of a metamaterial panel: periodic bars on rubber (pressure_acoustics sound_port, structure_coupling, reciprocity and power balance)",
+  "description": "Steel bars on rubber strips, one every 30 mm, turn a plasterboard panel into a locally resonant wall (an acoustic metamaterial). Near 1.1 kHz the bars swing against the panel and hold it still: the sound insulation rises more than 20 dB above that of a plain wall of the same mass. Just above, near 1.6 kHz, it falls below it. Sound at 45 degrees.\n\n### Model\n- Planar, one periodic cell (`L_c` = 30 mm): pressure_acoustics around a `panel`, a `rubber` strip and a `bar` of solid_mechanics (plane strain), joined by a structure_coupling; `periodic_x` in every physics, the phase step set by the angle of the incoming sound.\n- The same structure is solved twice on one mesh: `sound_down` sends the plane wave in from above, `sound_up` from below along the way back (angle `-theta`). Their sound_ports absorb what leaves and report transmission and absorption.\n- No material has a loss, so that no sound may disappear (see below). A real rubber has a loss factor of about 0.1, which makes peak and dip lower.\n- Quadratic triangles, 4 mm, 1 mm in the rubber; 100 Hz - 4 kHz, 40 frequencies. Only the straight-on order carries sound here: the next one starts at c_f / (L_c (1 + sin(theta))) = 6.7 kHz.\n\n### Checks\nNo closed formula holds for this wall, so the model is checked by what must be true for any lossless one:\n- Power: R + T = 1. `lost_power` is the largest absorption over the sweep.\n- Reciprocity: the wall passes as much sound from above as from below, although only one side has bars.\n- Mesh: see the notes.\n\n### Curves & tables tab\n`source_side` transmission_loss with `mass_law_total`, the simple formula for a limp wall of the same total mass: right at 100 Hz, far off around the resonance.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `TL_down`, `TL_up` | transmission loss at 1 kHz from above / from below [dB] | not checked |\n| `reciprocity` | their difference [dB] | 0 within 1e-6 |\n| `lost_power` | largest share of the sound missing in R + T | 0 within 1e-8 |\n\n### Notes\nTransmission loss [dB] on finer meshes (elsewhere / rubber):\n\n| Mesh | 600 Hz | 1 kHz | 1.3 kHz | 2 kHz | 3 kHz |\n|---|---|---|---|---|---|\n| 4 / 1 mm (this file) | 41.49 | 55.92 | 44.50 | 35.22 | 41.52 |\n| 3 / 0.7 mm | 41.48 | 55.77 | 44.65 | 35.20 | 41.53 |\n| 2 / 0.4 mm | 41.51 | 56.23 | 44.21 | 35.28 | 41.52 |\n\nThe stress at the rubber corners is singular, so the resonance frequency settles slowly (below 1 %), which shows only close to the peak and the dip.\n\nThe plain panel against its exact solution: `panel_sound_transmission_loss`.",
+  "version": 2,
+  "parameters": [
+    {"name": "theta", "expression": 45.0, "description": "angle of incidence from the panel normal [deg]"},
+    {"name": "L_c", "expression": "30*mm", "description": "distance of two bars, the length of the periodic cell [m]"},
+    {"name": "H_f", "expression": "25*mm", "description": "air between the structure and each port [m]"},
+    {"name": "E_p", "expression": 2700000000.0, "description": "Young's modulus of the plasterboard [Pa]"},
+    {"name": "rho_p", "expression": 800.0, "description": "plasterboard density [kg/m^3]"},
+    {"name": "h_p", "expression": "12.5*mm", "description": "panel thickness [m]"},
+    {"name": "w_b", "expression": "12*mm", "description": "width of the bar and its rubber strip [m]"},
+    {"name": "h_r", "expression": "3*mm", "description": "rubber thickness [m]"},
+    {"name": "h_b", "expression": "6*mm", "description": "bar height [m]"},
+    {"name": "E_r", "expression": 2000000.0, "description": "Young's modulus of the rubber [Pa]"},
+    {"name": "rho_r", "expression": 1100.0, "description": "rubber density [kg/m^3]"},
+    {"name": "E_b", "expression": 200000000000.0, "description": "Young's modulus of the steel [Pa]"},
+    {"name": "rho_b", "expression": 7800.0, "description": "steel density [kg/m^3]"},
+    {"name": "rho_f", "expression": 1.2, "description": "air density [kg/m^3]"},
+    {"name": "c_f", "expression": 343.0, "description": "sound speed of air [m/s]"},
+    {"name": "dx_el", "expression": "4*mm", "description": "triangle size [m]"},
+    {"name": "dx_rub", "expression": "1*mm", "description": "triangle size in the rubber [m]"},
+    {"name": "x_b", "expression": "(L_c - w_b)/2", "description": "left side of the bar [m]"},
+    {"name": "y_p", "expression": "H_f + h_p", "description": "top of the panel [m]"},
+    {"name": "m_bare", "expression": "rho_p*h_p", "description": "mass of the bare panel per area [kg/m^2]"},
+    {"name": "m_bar", "expression": "rho_b*h_b*w_b/L_c", "description": "mass of the bars per area [kg/m^2]"},
+    {"name": "m_total", "expression": "m_bare + m_bar + rho_r*h_r*w_b/L_c",
+     "description": "mass of the whole structure per area [kg/m^2]"},
+    {"name": "Z_f", "expression": "rho_f*c_f/cos(theta*pi/180)",
+     "description": "impedance of the air wave normal to the panel [Pa s/m]"},
+    {"name": "f_check", "expression": 1000.0, "description": "frequency of the derived values [Hz] (a swept sample)"}
+  ],
+  "domain": {"size_x": "L_c", "size_y": "2*H_f + h_p + h_r + h_b", "size_z": null, "coordinates": "cartesian",
+    "radius_min": 0.0, "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [
+    {"name": "air", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": 0.0, "x1": "L_c", "y1": "2*H_f + h_p + h_r + h_b"}},
+    {"name": "panel", "kind": "rectangle", "params": {"x0": 0.0, "y0": "H_f", "x1": "L_c", "y1": "y_p"}},
+    {"name": "rubber", "kind": "rectangle", "params": {"x0": "x_b", "y0": "y_p", "x1": "x_b + w_b", "y1": "y_p + h_r"}},
+    {"name": "bar", "kind": "rectangle",
+     "params": {"x0": "x_b", "y0": "y_p + h_r", "x1": "x_b + w_b", "y1": "y_p + h_r + h_b"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"rho": "rho_f", "sound_speed": "c_f"}, "dispersion": null,
+     "selection": ["air"]},
+    {"name": "plasterboard", "library": null,
+     "properties": {"youngs_modulus": "E_p", "poisson_ratio": 0.3, "rho": "rho_p", "sound_speed": 0.0,
+       "mechanical_loss_factor": 0.0},
+     "dispersion": null, "selection": ["panel"]},
+    {"name": "rubber", "library": null,
+     "properties": {"youngs_modulus": "E_r", "poisson_ratio": 0.45, "rho": "rho_r", "sound_speed": 0.0,
+       "mechanical_loss_factor": 0.0},
+     "dispersion": null, "selection": ["rubber"]},
+    {"name": "steel", "library": null,
+     "properties": {"youngs_modulus": "E_b", "poisson_ratio": 0.3, "rho": "rho_b", "sound_speed": 0.0,
+       "mechanical_loss_factor": 0.0},
+     "dispersion": null, "selection": ["bar"]}
+  ],
+  "physics": [
+    {
+      "name": "sound_down",
+      "type": "pressure_acoustics",
+      "settings": {"periodic_x": true},
+      "features": [
+        {"name": "source_side", "type": "sound_port", "selection": ["y_hi"], "params": {"theta": "theta"},
+         "enabled": true},
+        {"name": "quiet_side", "type": "sound_port", "selection": ["y_lo"], "params": {"role": "receiving"},
+         "enabled": true},
+        {"name": "coupling", "type": "structure_coupling", "selection": ["panel", "rubber", "bar"],
+         "params": {"solid_physics": "solid_down"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    },
+    {"name": "solid_down", "type": "solid_mechanics", "settings": {"discretization": "quadratic", "periodic_x": true},
+     "features": [], "every": 1, "solvers": {}, "mesh": ""},
+    {
+      "name": "sound_up",
+      "type": "pressure_acoustics",
+      "settings": {"periodic_x": true},
+      "features": [
+        {"name": "quiet_side", "type": "sound_port", "selection": ["y_hi"], "params": {"role": "receiving"},
+         "enabled": true},
+        {"name": "source_side", "type": "sound_port", "selection": ["y_lo"], "params": {"theta": "-theta"},
+         "enabled": true},
+        {"name": "coupling", "type": "structure_coupling", "selection": ["panel", "rubber", "bar"],
+         "params": {"solid_physics": "solid_up"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    },
+    {"name": "solid_up", "type": "solid_mechanics", "settings": {"discretization": "quadratic", "periodic_x": true},
+     "features": [], "every": 1, "solvers": {}, "mesh": ""}
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "dx_el", "max_ratio": 1.4,
+     "wavelength_min": null, "points_per_wavelength": null,
+     "refinements": [
+       {"object": "rubber", "dx": "dx_rub", "margin": null, "dx_x": null, "dx_y": null, "dx_z": null,
+        "automatic": false, "where": "inside"}
+     ],
+     "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null, "curvature_factor": 0.3, "mesher": "builtin",
+     "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1, "pml_layers": null, "mirror_x": false,
+     "mirror_y": false, "size_points": [], "face_sizes": [], "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "frequency_response",
+    "settings": {"frequency_start": 100.0, "frequency_stop": 4000.0, "n_frequencies": 40, "log_spacing": false,
+      "snapshots": "last"},
+    "stored_fields": ["sound_down.p_re", "solid_down.u_abs"], "sweep": null, "stored_cuts": [], "adaptation": null,
+    "estimation": null, "solved_physics": [], "parameter_study": null},
+  "derived_values": [
+    {"name": "TL_down", "expression": "transmission_loss", "selection": [], "operation": "at",
+     "source": "sound_down.source_side", "at": "f_check", "reference": null, "tolerance": null, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null, "level": null, "unit": ""},
+    {"name": "TL_up", "expression": "transmission_loss", "selection": [], "operation": "at",
+     "source": "sound_up.source_side", "at": "f_check", "reference": null, "tolerance": null, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null, "level": null, "unit": ""},
+    {"name": "reciprocity", "expression": "TL_down - TL_up", "selection": [], "operation": "expression", "source": null,
+     "at": null, "reference": 0.0, "tolerance": 1e-06, "window": [], "wavelength": null, "fit": "", "degree": 1,
+     "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null, "level": null,
+     "unit": ""},
+    {"name": "lost_power", "expression": "abs(absorption)", "selection": [], "operation": "max",
+     "source": "sound_down.source_side", "at": null, "reference": 0.0, "tolerance": 1e-08, "window": [],
+     "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null,
+     "exceeded_fraction": null, "level": null, "unit": ""}
+  ],
+  "analytic_curves": [
+    {"name": "mass_law_total", "target": "sound_down.source_side", "expression": "10*log10(1 + (pi*x*m_total/Z_f)**2)",
+     "series": "transmission_loss", "line": [], "field": "", "x_column": "", "plane": null, "snapshot": null,
+     "tolerance": null, "interface": "", "sampling": "nearest", "projection": ""}
+  ],
+  "derived_curves": [],
+  "app": null
+}
