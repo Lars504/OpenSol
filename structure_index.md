@@ -5,50 +5,50 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## Contents
 
 - open_sol/: lines 53-57
-- open_sol/api/: lines 59-77
-- open_sol/app_state/: lines 79-133
-- open_sol/circuit/: lines 135-149
-- open_sol/core/: lines 151-242
-- open_sol/coupling/: lines 244-323
-- open_sol/fem/: lines 325-441
-- open_sol/io/: lines 443-452
-- open_sol/laser/: lines 454-461
-- open_sol/materials/: lines 463-532
-- open_sol/mesh_study/: lines 534-544
-- open_sol/method_compare/: lines 546-555
-- open_sol/model/: lines 557-735
-- open_sol/photonic_circuit/: lines 737-756
-- open_sol/photonic_link/: lines 758-772
-- open_sol/physics/: lines 774-778
-- open_sol/physics/acoustics/: lines 780-833
-- open_sol/physics/ale/: lines 835-841
-- open_sol/physics/em/: lines 843-1007
-- open_sol/physics/em/solvers/: lines 1009-1033
-- open_sol/physics/em3d/: lines 1035-1134
-- open_sol/physics/eme/: lines 1136-1157
-- open_sol/physics/fluid/: lines 1159-1190
-- open_sol/physics/heat/: lines 1192-1243
-- open_sol/physics/magnetic/: lines 1245-1418
-- open_sol/physics/mechanics/: lines 1420-1721
-- open_sol/physics/membrane/: lines 1723-1761
-- open_sol/physics/migration/: lines 1763-1771
-- open_sol/physics/moisture/: lines 1773-1781
-- open_sol/physics/nlfd/: lines 1783-1819
-- open_sol/physics/particles/: lines 1821-1829
-- open_sol/physics/pde/: lines 1831-1843
-- open_sol/physics/potential/: lines 1845-1944
-- open_sol/physics/semiconductor/: lines 1946-2021
-- open_sol/physics/species/: lines 2023-2032
-- open_sol/physics/superfluid/: lines 2034-2164
-- open_sol/plane_wave/: lines 2166-2172
-- open_sol/quantum/: lines 2174-2191
-- open_sol/quantum_well/: lines 2193-2200
-- open_sol/rcwa/: lines 2202-2211
-- open_sol/solvers/: lines 2213-2243
-- open_sol/thin_film/: lines 2245-2251
-- open_sol/times_report/: lines 2253-2261
-- open_sol/viz/: lines 2263-2283
-- open_sol/web/: lines 2285-2324
+- open_sol/api/: lines 59-78
+- open_sol/app_state/: lines 80-134
+- open_sol/circuit/: lines 136-150
+- open_sol/core/: lines 152-243
+- open_sol/coupling/: lines 245-324
+- open_sol/fem/: lines 326-442
+- open_sol/io/: lines 444-453
+- open_sol/laser/: lines 455-462
+- open_sol/materials/: lines 464-533
+- open_sol/mesh_study/: lines 535-545
+- open_sol/method_compare/: lines 547-556
+- open_sol/model/: lines 558-736
+- open_sol/photonic_circuit/: lines 738-757
+- open_sol/photonic_link/: lines 759-773
+- open_sol/physics/: lines 775-779
+- open_sol/physics/acoustics/: lines 781-834
+- open_sol/physics/ale/: lines 836-842
+- open_sol/physics/em/: lines 844-1008
+- open_sol/physics/em/solvers/: lines 1010-1034
+- open_sol/physics/em3d/: lines 1036-1135
+- open_sol/physics/eme/: lines 1137-1158
+- open_sol/physics/fluid/: lines 1160-1191
+- open_sol/physics/heat/: lines 1193-1244
+- open_sol/physics/magnetic/: lines 1246-1419
+- open_sol/physics/mechanics/: lines 1421-1722
+- open_sol/physics/membrane/: lines 1724-1762
+- open_sol/physics/migration/: lines 1764-1772
+- open_sol/physics/moisture/: lines 1774-1782
+- open_sol/physics/nlfd/: lines 1784-1820
+- open_sol/physics/particles/: lines 1822-1830
+- open_sol/physics/pde/: lines 1832-1844
+- open_sol/physics/potential/: lines 1846-1945
+- open_sol/physics/semiconductor/: lines 1947-2022
+- open_sol/physics/species/: lines 2024-2033
+- open_sol/physics/superfluid/: lines 2035-2165
+- open_sol/plane_wave/: lines 2167-2173
+- open_sol/quantum/: lines 2175-2192
+- open_sol/quantum_well/: lines 2194-2201
+- open_sol/rcwa/: lines 2203-2212
+- open_sol/solvers/: lines 2214-2244
+- open_sol/thin_film/: lines 2246-2252
+- open_sol/times_report/: lines 2254-2262
+- open_sol/viz/: lines 2264-2284
+- open_sol/web/: lines 2286-2325
 
 ## open_sol/
 
@@ -75,6 +75,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `run_pipeline.py`: run (build + run a spec on the calling thread -> Results + run directory) and its pipeline: event collector, progress printer, study execution, final status, post-run summary (digests, curve errors), figures and fallback report
 - `selftest_runner.py`: selftest (built-in CPU cases, then the registered SelfTestCases and their variants) and selftest_examples (examples with an analytic comparison): planning, cache reuse, run records (timing, VRAM, counts, time estimates), reports.
 - `surrogates.py`: Surrogate models from a script: fit_surrogate (numbers of any runs; Results.surrogate: those of a parameter study), save_surrogate / load_surrogate (JSON), and optimize_parameters: the best parameters of a model in few runs, proposed by a ...
+- `time_left.py`: The time a run still takes, from its own pace: the lines 'about 12 min left (measured from the first 3 of 41 frequencies)' of ProgressPrinter
 
 ## open_sol/app_state/
 
@@ -687,7 +688,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_symmetry_check.py`: Self-test of the symmetry check (symmetry 2.7): validate warns exactly for geometry drawn asymmetrically beyond a mirror plane or the (r, z) axis (2D lo / hi faces, axisymmetric heat, a 3D z mirror); and of the periodic side check ...
 - `selftests_time.py`: CPU self-tests of the run-time estimate: the quick cpu machine profile (curves, interpolation, round trip; never saved) and the recipes on a synthetic profile (pricing, count spans, study steps, sweeps, the post-run time_check, an example ...
 - `selftests_times_report.py`: CPU self-test of times_report: the times file of a self-test and the tables of the command `times`, on made-up run summaries with known times (no model runs).
-- `selftests_unset_values.py`: Self-test of the messages about unset material values (model.unset_values): validate names exactly the materials that leave a value unset which counts, and stays silent for an explicit 0 and for neutral properties
+- `selftests_unset_values.py`: Self-tests of what validate says about a model that would be computed otherwise than it reads, CPU only (specs() is empty): unset material values (model.unset_values: exactly the materials that leave a value unset which counts, silent for ...
 - `session.py`: A built model on the GPU (worker thread only): field sampling, feature results and derived-value evaluation, each on the mesh of the physics concerned (S7.2); close() releases its GPU data.
 - `shape_contact.py`: Do drawn objects touch or overlap? Tests the shapes themselves, every copy of an array on its own: `contact` for two lists of objects, `contact_of` with the window of a validation context, `array_overlap` / `varied_overlap` for the copies ...
 - `size_density.py`: Element sizes as densities on a raster: the size field of a meshing.TriangleSizing / TetrahedronSizing at the points of a uniform grid, and from it elements per area or volume
