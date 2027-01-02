@@ -278,6 +278,9 @@ class SnapThrough:
         increment(start, end)
         if trace.curvature is None:
             return None
+        if self._points.anneals(before['_rise'], self._rise):   # lost strength: a jump that is no snap
+            self._trace, self._last_curvature = None, trace.curvature
+            return None
         self._trace = None
         self._unstable_here = self._is_unstable()
         fell = 0.0 < self._last_curvature > JUMP_RATIO * trace.curvature

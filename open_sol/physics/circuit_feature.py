@@ -45,6 +45,15 @@ DEFAULT_TIME_TOLERANCE = 1e-3
 # retaken)
 SUBSTEPS_PER_BREAKPOINT = 1.0
 ADAPTIVE_STEP_FACTOR_GUESS = 2.0
+_TUNING_DESCRIPTION = (
+    ' Resonant circuits (wireless charging, resonant power transfer, induction heating): a compensation '
+    'capacitor written C2 b 0 TUNED_AT={f0} COIL=X2 tunes itself to its coil in every design of a parameter study; its '
+    'value is the scalar output C2_capacitance, the inductance used C2_inductance. Coupled coils are each tuned to '
+    'their own inductance with the other one open. TUNED_AT is a frequency of its own: in a frequency sweep the '
+    'capacitor keeps the value found there (with a reused build for all frequencies, else found again per value; a '
+    'solve at another frequency than TUNED_AT factorises the field once more). A change of material, e.g. by heat, '
+    'tunes it again. Not with saturating cores (ac_nonlinearity effective_curve), where the inductance follows the '
+    'current; a winding_capacitance is not counted in the inductance.')
 _DEFAULT_NETLIST = 'V1 in 0 AC 1\nR1 in a 1\nX1 a 0 coil'
 
 
@@ -62,6 +71,11 @@ _NETLIST_HELP = (
     "One element or card per line ('*' comment lines, ';' inline comments, a line starting with '+' continues the "
     "previous one; node 0 or gnd is ground; SPICE suffixes f p n u m k meg g t; names case-insensitive, nodes "
     'case-sensitive). Linear: R<name> n+ n- ohms, L<name> n+ n- henries [IC=i0], C<name> n+ n- farads [IC=v0], '
+    'or, in the time-harmonic magnetic types (magnetic_fields_ac on triangles, magnetic_fields_ac_3d), C<name> n+ n- '
+    'TUNED_AT=hertz COIL=<X element> [TYPE=SERIES | PARALLEL]: a capacitor whose value the solve finds from the '
+    'impedance R + j omega L of that coil at that frequency, every other coil open (eddy currents and linear cores '
+    'included): SERIES (default) C = 1 / (omega^2 L) cancels the reactance of the coil, PARALLEL (across the coil) C = '
+    'L / (R^2 + omega^2 L^2) leaves a pure resistance and the largest voltage for a voltage induced in the coil; '
     'K<name> L<a> L<b> k (M = k sqrt(La Lb), 0 < |k| <= 1, dots at n+), V<name> / I<name> n+ n- [DC v] [AC mag '
     '[phase_deg]] [SIN(vo va freq [td [theta [phase_deg]]]) | PWL(t1 v1 t2 v2 ...) | PULSE(v1 v2 td tr tf pw per '
     '[ncycles]) | PWM(vlo vhi freq duty [td [tr [tf [fmod [index [phase_deg]]]]]])] (I flows from n+ through the '
@@ -108,13 +122,13 @@ _NETLIST_HELP = (
     "operating point of the circuit closed through the field at the sources' start values (IC= refused there).")
 
 
-def _make_apply(port_form):
+def _make_apply(port_form, tunable):
     def apply(ctx, solver, feature_spec, values, selection):
         if getattr(solver, 'circuit', None) is not None:
             raise ValueError(f"external_circuit '{feature_spec.name}': the physics already has an external circuit")
         circuit = FieldCircuit(values['netlist'], f"external_circuit '{feature_spec.name}'",
                                reported_elsewhere(),   # the build's validation refused or reported the netlist
-                               port_form=port_form)
+                               port_form=port_form, tunable=tunable)
         solver.circuit = circuit
         names = frozenset(control.name for control in circuit.system.outside_controls)
         if names:
@@ -151,10 +165,11 @@ def _checked_analyses(analyses, owner) -> tuple:
     return analyses
 
 
-def _make_validate(device_feature_types, analyses):
+def _make_validate(device_feature_types, analyses, tuning_issues):
     def validate(vctx, physics_spec, feature_spec, values):
         """The netlist parses; every X element names an enabled device feature of this physics with drive
-        'circuit'; one external_circuit per physics; no D / S / M / Q / J under a harmonic analysis."""
+        'circuit'; one external_circuit per physics; no D / S / M / Q / J under a harmonic analysis; TUNED_AT
+        capacitors only where the physics tunes them (tuning_issues)."""
         path = feature_path(physics_spec, feature_spec)
         circuits = [feature for feature in physics_spec.features
                     if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE]
@@ -195,6 +210,15 @@ def _make_validate(device_feature_types, analyses):
                                                f'analysis), which needs a linear netlist; '
                                                f"{' / '.join(NONLINEAR_KINDS)} elements work only in stationary (DC "
                                                'operating point) and transient analyses'))
+        if netlist.tuned:
+            settings = _settings_values(vctx, physics_spec)
+            if tuning_issues is None:
+                issues.append(Issue('error', path, f"{', '.join(element.name for element in netlist.tuned)}: TUNED_AT "
+                                                   'works only in magnetic_fields_ac on triangles and '
+                                                   'magnetic_fields_ac_3d, which solve the inductance of the coil: '
+                                                   'give the capacitance as a number'))
+            elif settings is not None:
+                issues.extend(tuning_issues(vctx, physics_spec, feature_spec, settings, netlist))
         if netlist.lines and runs is not None and 'transient' in runs:
             issues.extend(_line_issues(vctx, path, physics_spec, netlist))
         return issues
@@ -399,12 +423,15 @@ def circuit_step_params() -> tuple:
     )
 
 
-def external_circuit_feature(device_feature_types, grids, *, analyses, port_form='impedance') -> FeatureType:
+def external_circuit_feature(device_feature_types, grids, *, analyses, port_form='impedance',
+                             tuning_issues=None) -> FeatureType:
     """The external_circuit FeatureType of a physics whose `device_feature_types` (e.g. ('coil',)) take drive
     'circuit', on `grids`. `analyses`: the core.circuit.ANALYSES the physics runs (a tuple, or a callable of the
     resolved physics settings returning one): a harmonic one refuses D / S / M / Q / J at validation (no PULSE / PWM
     resolution warning: every transient stepper lands on each corner). port_form 'admittance': a physics that closes
-    the circuit through FieldCircuit.solve_ports (nonlinear devices: the contacts and gates of drift_diffusion)."""
+    the circuit through FieldCircuit.solve_ports (nonlinear devices: the contacts and gates of drift_diffusion).
+    tuning_issues(vctx, physics_spec, feature_spec, settings, netlist) -> Issues: the physics finds the values of
+    TUNED_AT capacitors (FieldCircuit.tune before its solves) under these rules; None: refused."""
     devices = ' / '.join(device_feature_types)
     owner = f'external_circuit_feature({devices})'
     if not callable(analyses):
@@ -436,6 +463,7 @@ def external_circuit_feature(device_feature_types, grids, *, analyses, port_form
                      'element row, source_power, resistor_loss, device_loss, field_power (the coils) and '
                      'power_balance_error (no transmission line beside them there). Netlists '
                      'without field devices run in scripts through core.circuit_transient (operating_point, '
-                     'ac_sweep, simulate_transient with backward Euler / BDF2 / TR-BDF2 and adaptive steps).'),
-        apply=_make_apply(port_form), result=_circuit_result,
-        validate=_make_validate(tuple(device_feature_types), analyses), grids=tuple(grids))
+                     'ac_sweep, simulate_transient with backward Euler / BDF2 / TR-BDF2 and adaptive steps).'
+                     + ('' if tuning_issues is None else _TUNING_DESCRIPTION)),
+        apply=_make_apply(port_form, tuning_issues is not None), result=_circuit_result,
+        validate=_make_validate(tuple(device_feature_types), analyses, tuning_issues), grids=tuple(grids))

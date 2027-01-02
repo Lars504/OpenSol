@@ -21,15 +21,29 @@ TemperatureInput (the temperature rise per element: coupled values and features 
 # Anisotropic elasticity (c_ij elements, anisotropic_elasticity.PointStiffness): groups of linear_elastic only, apart
 # from the isotropic points of the same law; youngs_modulus_factor scales all of C, poisson_ratio_factor has no meaning
 # there.
+# Annealing (constant annealing_temperature T_a of a law with an inelastic strain). Decided once per increment from the
+# temperature at its end, before Newton: the response stays smooth in the displacement, and a halved increment decides
+# for its own half. Points with T >= T_a are perfectly plastic (Law.hardening = 0), so the result above T_a does not
+# depend on the number of increments. Two history arrays are added: the reference strain e_ref and the stress s_ref it
+# carries; the law sees eps - e_ref.
+#   - heated past T_a: e_ref += eps_in, every variable of the law = 0. The elastic strain eps - e_ref is unchanged, so
+#     the clearing itself moves no stress and no energy; what exceeds the fresh yield stress flows off within Newton.
+#   - end of an increment at T >= T_a: e_ref = the present strain (thermal part removed: later expansion counts from
+#     here), s_ref = the present stress, all else 0.
+#   - start of the next one: e_ref -= C(T_end)^-1 : s_ref, s_ref = 0. Hot metal thus keeps its STRESS, not its elastic
+#     strain: with the strain kept, metal that solidifies would multiply the elastic strain of the soft melt by the
+#     modulus of the solid. Without factors of E and nu both are the same.
+# inelastic_work is never cleared (the heat coupling takes its differences).
 import math
 
 import numpy as np
 
 from . import constitutive
-from .constitutive import ELASTIC_FACTORS, LAWS, LawStep, Parameters
+from .constitutive import ANNEALING, ELASTIC_FACTORS, LAWS, LawStep, Parameters
 from .viscoelastic_laws import has_transition, transition_strain
 
 ROTATION_LIMIT = 0.05   # [rad] of a small-strain body beside a hyperelastic one; spurious strain theta^2 / 2 ~ 1.3e-3
+REFERENCE_STRAIN, REFERENCE_STRESS = 'annealed_strain', 'annealed_stress'   # history of annealing (header)
 POSITIVE_FACTORS = ('yield_stress_factor', 'youngs_modulus_factor')   # > 0 at every temperature met
 ANISOTROPIC_REFUSAL = ('only linear_elastic takes an anisotropic stiffness. Give these domains a material_model '
                        'feature with linear_elastic, or a material with youngs_modulus and poisson_ratio alone')
@@ -71,14 +85,85 @@ class MaterialGroup:
                                  'youngs_modulus_factor scales the whole stiffness')
             self._moduli = {'stiffness': stiffness}
         self.parameters = Parameters(**self._moduli, **self.constants)   # without factors
+        self.annealing_temperature = self.constants.get(ANNEALING)       # [K], None: never
 
     @property
     def constant_stiffness(self) -> bool:
         """Linear elastic with moduli that do not follow the temperature."""
         return self.model == 'linear_elastic' and not self.factors
 
+    def annealed(self, temperature):
+        """(N,) bool of the points at or above the annealing temperature at `temperature` [K] ((N,) array or number),
+        None when there is none."""
+        if self.annealing_temperature is None:
+            return None
+        hot = np.broadcast_to(np.asarray(temperature) >= self.annealing_temperature, self.count)
+        return hot if hot.any() else None
+
+    def initial_history(self) -> dict:
+        """constitutive.initial_history of the points, with the two arrays of annealing (header)."""
+        history = constitutive.initial_history(self.model, self.count, self.constants)
+        if self.annealing_temperature is not None:
+            history.update({name: np.zeros((self.count, 3, 3)) for name in (REFERENCE_STRAIN, REFERENCE_STRESS)})
+        return history
+
+    def _cleared(self, history, rows) -> dict:
+        """The history with every variable of the law 0 at the points `rows`, but the inelastic work (new arrays)."""
+        cleared = dict(history)
+        for name, _ in self.law.history:
+            if name != 'inelastic_work':
+                cleared[name] = history[name].copy()
+                cleared[name][rows] = 0.0
+        return cleared
+
+    def _annealing_start(self, history, parameters, step) -> dict:
+        """The committed history as the law sees it in this increment (header), once per increment."""
+        kept = step.cache.get(REFERENCE_STRAIN)
+        if kept is not None and kept[0] is history:
+            return kept[1]
+        start = history
+        held = np.flatnonzero(history[REFERENCE_STRESS].any(axis=(1, 2)))   # annealed at the end of the last increment
+        if held.size or step.annealed is not None:
+            reference = history[REFERENCE_STRAIN].copy()
+            if held.size:
+                bulk, shear = (np.broadcast_to(value, self.count)[held]
+                               for value in constitutive.lame(parameters.youngs_modulus, parameters.poisson_ratio))
+                stress = history[REFERENCE_STRESS][held]
+                reference[held] -= (constitutive._deviator(stress) / (2.0 * shear)[:, None, None]
+                                    + (np.trace(stress, axis1=1, axis2=2) / (9.0 * bulk))[:, None, None] * np.eye(3))
+            if step.annealed is not None:
+                reference[step.annealed] += history[self.law.inelastic_strain][step.annealed]
+                start = self._cleared(history, step.annealed)
+            start = {**start, REFERENCE_STRAIN: reference, REFERENCE_STRESS: np.zeros_like(reference)}
+        step.cache[REFERENCE_STRAIN] = history, start
+        return start
+
+    def _annealing_end(self, deformation, strain, trial, start, step, cauchy) -> dict:
+        """The law's trial history with the arrays of annealing, started anew at the annealed points (header)."""
+        trial = {**trial, REFERENCE_STRAIN: start[REFERENCE_STRAIN], REFERENCE_STRESS: start[REFERENCE_STRESS]}
+        rows = step.annealed
+        if rows is None:
+            return trial
+        trial = self._cleared(trial, rows)
+        present = constitutive.small_strain(deformation[rows])
+        if strain is not None:
+            axes = np.arange(3)
+            present[:, axes, axes] -= strain[rows]
+        for name, values in ((REFERENCE_STRAIN, present), (REFERENCE_STRESS, cauchy[rows])):
+            trial[name] = trial[name].copy()
+            trial[name][rows] = values
+        return trial
+
     def parameters_at(self, temperature) -> Parameters:
-        """The constants at the points' temperature [K] ((N,) array or number); ValueError for a factor out of range."""
+        """The constants at the points' temperature [K] ((N,) array or number), without hardening at the annealed
+        points; ValueError for a factor out of range."""
+        parameters, annealed = self._factored(temperature), self.annealed(temperature)
+        if annealed is None or not self.law.hardening:
+            return parameters
+        constants = {name: np.where(annealed, 0.0, getattr(parameters, name)) for name in self.law.hardening}
+        return Parameters(**{**vars(parameters), **constants})
+
+    def _factored(self, temperature) -> Parameters:
         if not self.factors:
             return self.parameters
         values, scaled = {**self._moduli, **self.constants}, set()
@@ -124,6 +209,16 @@ class MaterialGroup:
     def respond(self, deformation, history, prepared) -> tuple:
         """(P, A, trial history, Cauchy) at the group's own deformation rows (module header); prepared: its entry of a
         MaterialStep."""
+        if self.annealing_temperature is None:
+            return self._respond(deformation, history, prepared)
+        parameters, step, strain = prepared
+        start = self._annealing_start(history, parameters, step)
+        layout = constitutive._layout(deformation)
+        first, tangent, trial, cauchy = self._respond(
+            deformation - constitutive._pairs(start[REFERENCE_STRAIN], layout), start, prepared)
+        return first, tangent, self._annealing_end(deformation, strain, trial, start, step, cauchy), cauchy
+
+    def _respond(self, deformation, history, prepared) -> tuple:
         parameters, step, strain = prepared
         if strain is None:
             return self.law.respond(deformation, parameters, history, step)
@@ -190,7 +285,8 @@ class MaterialPoints:
             if swelling is not None:
                 swollen = swelling[group.elements][:, None]
                 local = np.repeat(swollen, 3, axis=1) if local is None else local + swollen
-            entries.append((group.parameters_at(end), LawStep(time_step, start, end, relaxed), local))
+            entries.append((group.parameters_at(end), LawStep(time_step, start, end, relaxed, group.annealed(end)),
+                            local))
         return MaterialStep(entries, rise_end, expands, swelling)
 
     def free_strain_rate(self, deformation, first, tangent, step, strain_rate, heated) -> np.ndarray:
@@ -214,7 +310,16 @@ class MaterialPoints:
         return rate
 
     def initial_history(self) -> tuple:
-        return tuple(constitutive.initial_history(group.model, group.count, group.constants) for group in self.groups)
+        return tuple(group.initial_history() for group in self.groups)
+
+    def anneals(self, rise_start, rise_end) -> bool:
+        """Points pass their annealing temperature upwards between two temperature rises per mesh element (None: 0)."""
+        for group in self.groups:
+            before, after = (group.annealed(self.reference_temperature if rise is None else self.reference_temperature
+                                            + rise[group.elements]) for rise in (rise_start, rise_end))
+            if after is not None and (before is None or bool(np.any(after & ~before))):
+                return True
+        return False
 
     def evaluate(self, deformation, history, step) -> tuple:
         """(P (N, k), A (N, k, k), trial history, Cauchy (N, 3, 3)) of every point at F rows (N, k)."""

@@ -705,6 +705,10 @@ discretisations are in the module headers and are not repeated here.
   - `LawStep.cache` is keyed by the committed history object: never mutate a committed history.
   - A load applied at once is a ramp over the first time step: resolve that step where fast branches matter.
   - The contact penalty scales with the relaxed modulus: raise penalty_factor for a glassy contact.
+- Annealing (`material_points.py` header) is done by `MaterialGroup` around the law, decided once per increment from the
+  end temperature, never inside Newton. A law only lists its hardening constants (`Law.hardening`, which may then be
+  (N,) arrays) and names its strain tensor as `equivalent` without 'equivalent_'. Accumulated strains may fall there,
+  inelastic_work never. The loss of strength is a jump that is no snap (`_watched` asks `MaterialPoints.anneals`).
 - Read a law through `resolved_law` / `law_assignment`, never `values['material_model']`: 'library' is no name in LAWS.
 - A record of INELASTIC_DATA holds only published numbers, their reference and what is unknown about the fit.
 - Temperature factors apply at the END temperature of the step. T = reference_temperature + dT, so heat's T0 must equal

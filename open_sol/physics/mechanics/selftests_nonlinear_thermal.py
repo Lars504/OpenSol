@@ -140,36 +140,58 @@ def _check_expansion(results_by_name):
 # (dt 0.25 s). Uniaxial stress: sigma = E (-alpha dT - eps_p); the bar yields in compression while hot and is left with
 # a residual tension. The 1D backward-Euler return of the same samples is the law's own scheme, so the comparison is
 # exact: sigma, the plastic strain, u_r = (alpha dT - nu sigma / E - eps_p / 2) r and the inelastic work density.
+# 'annealed': two such cycles with E falling to 40 % at the peak and an annealing temperature 200 K above the start: from
+# 225 K on no hardening, each cooling starts from the stress of the hot metal and ends at the same residual stress.
 _CYCLE_HEATING = 300.0
 _CYCLE_ALPHA = 17e-6
 _CYCLE_STEP = 0.25
 _CYCLE_DURATION = 2.0
 _CYCLE_HARDENING = (1e9, 2e9)
 _CYCLE_TOLERANCE = 2e-6
+_ANNEALING_RISE = 200.0
+_SOFTENING = 2e-3   # [1/K] of the modulus, run 'annealed'
 
 
 def _heating_specs():
     settings = {'geometry': 'axisymmetric', 'material_model': 'j2_plasticity',
                 'isotropic_hardening': _CYCLE_HARDENING[0], 'kinematic_hardening': _CYCLE_HARDENING[1],
                 'time_step': _CYCLE_STEP, **_YIELD}
+    annealed = {**settings, 'annealing_temperature': _REFERENCE_TEMPERATURE + _ANNEALING_RISE,
+                'youngs_modulus_factor': f'1 - {_SOFTENING}*(T - {_REFERENCE_TEMPERATURE})'}
     features = [FeatureSpec('ends', 'roller', ['y_lo', 'y_hi']),
                 FeatureSpec('heating', 'temperature_change', ['all'],
-                            {'delta_T': _CYCLE_HEATING, 'time_factor': 'min(t, 2 - t)'}),
+                            {'delta_T': _CYCLE_HEATING, 'time_factor': '1 - abs(t % 2 - 1)'}),
                 _probe('stress', _POINT, 'stress_yy'), _probe('plastic', _POINT, 'equivalent_inelastic_strain'),
                 _probe('radial', _POINT, 'u_x'), _average('work', 'all', 'inelastic_work_density')]
     material = MaterialSpec('steel', properties={'youngs_modulus': _STEEL[0], 'poisson_ratio': _STEEL[1],
                                                  'alpha': _CYCLE_ALPHA}, selection=['all'])
-    return {'cycle': _spec('nonlinear solid, held bar through a heating cycle (J2)', _EXPANSION_BAR, settings, features,
-                           [material], StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _CYCLE_DURATION}),
-                           [_point(_POINT, _EXPANSION_POINT)])}
+    return {run: _spec(f'nonlinear solid, held bar through a heating cycle (J2, {run})', _EXPANSION_BAR, chosen, features,
+                       [material], StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}),
+                       [_point(_POINT, _EXPANSION_POINT)])
+            for run, chosen, duration in (('cycle', settings, _CYCLE_DURATION),
+                                          ('annealed', annealed, 2.0 * _CYCLE_DURATION))}
 
 
 def _uniaxial_cycle(strains, yields, youngs, isotropic, kinematic) -> np.ndarray:
     """Rows (stress, plastic strain, accumulated plastic strain, work density) of the 1D return at mechanical strain
     samples with a yield stress per sample."""
-    plastic = accumulated = work = 0.0
+    return _annealed_cycle(strains, yields, np.full(len(strains), youngs), isotropic, kinematic,
+                           np.zeros(len(strains), dtype=bool))
+
+
+def _annealed_cycle(strains, yields, moduli, *hardening) -> np.ndarray:
+    """The same with a modulus per sample; hardening: isotropic, kinematic modulus and whether a sample is annealed
+    (strains then count from its strain and stress)."""
+    plastic = accumulated = work = reference = 0.0
+    kept = None   # stress of an annealed sample
     rows = []
-    for strain, yield_stress in zip(strains, yields):
+    for total, yield_stress, youngs, annealed in zip(strains, yields, moduli, hardening[2]):
+        isotropic, kinematic = (0.0, 0.0) if annealed else hardening[:2]
+        if kept is not None:
+            reference -= kept / youngs
+        if annealed:
+            reference, plastic, accumulated = reference + plastic, 0.0, 0.0
+        strain = total - reference
         relative = youngs * (strain - plastic) - kinematic * plastic
         excess = abs(relative) - (yield_stress + isotropic * accumulated)
         step = max(excess, 0.0) / (youngs + isotropic + kinematic)
@@ -178,7 +200,10 @@ def _uniaxial_cycle(strains, yields, youngs, isotropic, kinematic) -> np.ndarray
                  + kinematic * (plastic * sign * step + 0.5 * step * step))
         plastic += sign * step
         accumulated += step
-        rows.append((youngs * (strain - plastic), plastic, accumulated, work))
+        stress, kept = youngs * (strain - plastic), None
+        if annealed:
+            reference, kept, plastic, accumulated = total, stress, 0.0, 0.0
+        rows.append((stress, plastic, accumulated, work))
     return np.array(rows)
 
 
@@ -195,11 +220,19 @@ def _check_heating(results_by_name):
     pairs = {'stress': (stress, expected[:, 0]), 'plastic strain': (_series(results, 'plastic')[1], expected[:, 2]),
              'u_r': (_series(results, 'radial')[1], radial),
              'work density': (_series(results, 'work')[1], expected[:, 3])}
+    annealed = results_by_name['annealed']
+    times_annealed, hot_stress = _series(annealed, 'stress')
+    rise = _CYCLE_HEATING * (1.0 - np.abs(times_annealed % 2.0 - 1.0))
+    rows = _annealed_cycle(-float32_value(_CYCLE_ALPHA) * rise, _YIELD['yield_stress'] * (1.0 - 5e-4 * rise),
+                           youngs * (1.0 - _SOFTENING * rise), *_CYCLE_HARDENING, rise >= _ANNEALING_RISE)
+    pairs.update({'annealed stress': (hot_stress, rows[:, 0]),
+                  'annealed plastic strain': (_series(annealed, 'plastic')[1], rows[:, 2]),
+                  'annealed work density': (_series(annealed, 'work')[1], rows[:, 3])})
     errors = {name: float(np.abs(value - reference).max() / np.abs(reference).max())
               for name, (value, reference) in pairs.items()}
     return scaled_worst_result(errors, dict.fromkeys(errors, _CYCLE_TOLERANCE), times=times.tolist(),
                                measured_stress=stress.tolist(), expected_stress=expected[:, 0].tolist(),
-                               residual_stress=float(expected[-1, 0]))
+                               residual_stress=float(expected[-1, 0]), annealed_residual_stress=float(rows[-1, 0]))
 
 
 # ---- nonlinear_solid_creep_layer: an elastic layer (0 <= x <= 1 mm) and a Norton layer (1 .. 2 mm, material_model
@@ -408,10 +441,11 @@ NONLINEAR_THERMAL_CASES = (
         specs=_expansion_specs, check=_check_expansion),
     SelfTestCase(
         name='nonlinear_solid_constrained_heating',
-        label='Nonlinear solid: held J2 bar heated and cooled (residual stress, inelastic work)',
+        label='Nonlinear solid: held J2 bar heated and cooled (residual stress, inelastic work, annealing)',
         description=('An axisymmetric P1 bar between two rollers through 0 -> 300 K -> 0 with a yield stress that '
                      'falls with temperature: axial stress, accumulated plastic strain, radial displacement and '
-                     'inelastic work density against the uniaxial return map, within '
+                     'inelastic work density against the uniaxial return map, also through two cycles above an '
+                     'annealing temperature with a modulus that falls with temperature, within '
                      f'{_CYCLE_TOLERANCE:g} of their largest value (reasoned, not calibrated). measured = error '
                      'in tolerance units, tolerance 1.'),
         specs=_heating_specs, check=_check_heating),

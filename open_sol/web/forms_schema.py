@@ -390,7 +390,8 @@ def _build_feature(form):
                  selection_field(spec, 'selection', 'Selection', feature_type.selection_kind, feature.selection,
                                  single=feature_type.max_entities == 1,
                                  allow_outer_faces=feature_type.allow_outer_faces,
-                                 allow_interior=feature_type.allow_interior, object_kinds=feature_type.object_kinds),
+                                 allow_interior=feature_type.allow_interior, object_kinds=feature_type.object_kinds,
+                                 surface_kinds=feature_type.surface_kinds),
                  form.set_key('selection'))
 
 
