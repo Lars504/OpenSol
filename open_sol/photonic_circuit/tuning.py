@@ -14,7 +14,7 @@ import numpy as np
 
 from .components import CHIP_TEMPERATURE, COMPONENT_TYPES
 from .document import CircuitSpec, as_circuit
-from .temperature import thermal_network
+from .temperature import refuse_self_heating, thermal_network
 from .validation import check_circuit
 
 _SLACK = 1e-9                            # of a turn: a power this far below 0 counts as 0
@@ -29,6 +29,7 @@ def tune_heaters(circuit, targets) -> CircuitSpec:
     for a component that cannot be tuned, CircuitError for a circuit that cannot run."""
     circuit = as_circuit(circuit)
     checked = check_circuit(circuit)
+    refuse_self_heating(checked, 'the tuning of heaters')
     checked.raise_errors()
     types = {item.name: COMPONENT_TYPES[item.type] for item in circuit.instances}
     if not targets:

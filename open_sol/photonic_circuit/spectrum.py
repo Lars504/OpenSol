@@ -6,6 +6,10 @@ receiver `out` is all light that arrives there and `in` is light it sends out, b
 reflecting face: with a reflectance above 0 the matrix may exceed 1, as light passes the port several times.
 Modulators stay at their bias.
 
+The matrix is that of weak light. Where the circuit's own lasers warm a ring (absorbed_share), it is taken beside their
+steady light: the rings have the temperature that the lasers give them at the wavelength of the analysis plus their
+offsets, the same for the whole spectrum (self_heating). A sweep of the laser itself is one run per wavelength.
+
 A laser that returning light acts on stays a port here too. Beside the matrix the light it would get back at its own
 frequency is judged: laser_dynamics.FeedbackEstimate."""
 from dataclasses import dataclass, field
@@ -18,6 +22,8 @@ from ..core.sparameters import SParameters
 from .document import SPECTRUM
 from .laser_dynamics import feedback_estimate
 from .parts import OUTSIDE
+from .self_heating import entering_power, settle
+from .temperature import self_heated
 from .validation import CircuitError, evaluated, issue_dict
 
 
@@ -79,6 +85,8 @@ def _circuit(checked, components) -> Circuit:
 def run_spectrum(checked) -> SpectrumResult:
     """Of a validation.CheckedCircuit without errors."""
     settings = checked.settings
+    if self_heated(checked) and checked.of_kind('light'):
+        settle(checked, entering_power(checked), _steady_losses)
     frequency = np.sort(C0 / np.linspace(settings['start'], settings['stop'], settings['points']))
     circuit = _circuit(checked, evaluated(checked, _at_bias(checked), frequency))
     try:
@@ -94,6 +102,31 @@ def run_spectrum(checked) -> SpectrumResult:
                         f'{estimate.critical_level:.0f} dB this laser is expected to become unstable. The data link '
                         'follows it in time')
     return SpectrumResult(sparameters, checked.issues, checked.temperature, lasers)
+
+
+def _steady_losses(checked, rings) -> tuple:
+    """({ring: power it loses [W]}, None) in the steady light of all lasers, modulators at their bias. Lasers of the
+    same frequency interfere (in phase as they leave), others add their powers."""
+    lasers = {name: (checked.frequency + light.frequency_offset, light.power)
+              for name, light in checked.of_kind('light').items()}
+    frequency = np.unique([place for place, _ in lasers.values()])
+    try:
+        waves = _circuit(checked, evaluated(checked, _at_bias(checked), frequency)).solve_waves(frequency)
+    except ValueError as error:                                              # a loop without loss
+        if not isinstance(error, CircuitError):
+            checked.add('error', ('analysis',), str(error))
+        raise CircuitError(checked.issues) from error
+    fed = np.zeros((frequency.size, len(waves.external)), dtype=np.complex128)
+    for name, (place, power) in lasers.items():
+        fed[np.searchsorted(frequency, place), waves.external.index((name, OUTSIDE))] = np.sqrt(power)
+    arriving = dict(zip(waves.connected, np.einsum('fie,fe->if', waves.incoming, fed)))
+    lost = {}
+    for name in rings:
+        component = checked.parts[name].component
+        into = np.array([arriving.get((name, port), np.zeros(frequency.size)) for port in component.ports])
+        out = np.einsum('fij,jf->if', component.s(frequency), into)
+        lost[name] = float(np.sum(np.abs(into) ** 2) - np.sum(np.abs(out) ** 2))
+    return lost, None
 
 
 def laser_estimates(checked) -> dict:
