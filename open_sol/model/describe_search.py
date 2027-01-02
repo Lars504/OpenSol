@@ -64,6 +64,18 @@ PURPOSES |= dict.fromkeys(('time until a value is reached', 'time to reach a val
                           'spec.DerivedValueSpec.level')
 PURPOSES |= dict.fromkeys(('temperature dependent heat transfer coefficient', 'heat transfer coefficient',
                            'temperature dependent convection'), 'heat.convection')
+PURPOSES |= dict.fromkeys(('tune a parameter to reach a target', 'tune to a target', 'tune a parameter', 'tuning loop',
+                           'reach a target', 'reach a target value', 'match a target value', 'goal seek',
+                           'find the parameter that gives a value', 'solve for a parameter'),
+                          'spec.EstimationSpec')   # the value wanted in place of a measured one
+PURPOSES |= dict.fromkeys(('design search', 'parameter search', 'best parameters', 'find the best parameters',
+                           'best design parameters', 'optimize parameters', 'optimize a few parameters',
+                           'optimize without gradients', 'gradient free optimization', 'bayesian optimization'),
+                          'results.python_api.optimize_parameters')
+PURPOSES |= dict.fromkeys(('transmission loss', 'sound transmission loss', 'sound transmission', 'sound insulation',
+                           'sound through a wall', 'sound through a panel', 'oblique incidence sound',
+                           'sound at oblique incidence', 'sound at an angle', 'incident sound', 'incident sound wave'),
+                          'pressure_acoustics.background_pressure_field')
 # Weight of an entry with Entry.subjects in a search that names none of them, and its highest score over the best other
 # hit: with the bonus of _search for a sentence (up to 1.5) it stays behind that one.
 _OFF_SUBJECT, _OFF_SUBJECT_TOP = 0.3, 0.6
@@ -1064,6 +1076,10 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('how long until', 'search', 'spec.DerivedValueSpec.level'),
     ('stop when temperature reached', 'search', 'spec.DerivedValueSpec.level'),
     ('temperature dependent heat transfer coefficient', 'search', 'heat.convection'),
+    ('tune a parameter to reach a target', 'search', 'spec.EstimationSpec'),
+    ('design search', 'search', 'results.python_api.optimize_parameters'),
+    ('transmission loss', 'search', 'pressure_acoustics.background_pressure_field'),
+    ('oblique incidence sound', 'search', 'pressure_acoustics.background_pressure_field'),
     ('results.python_api.parameter_study', 'entry', 'results.python_api.parameter_study'),
     ('parameters in a waveform', 'search', 'expressions.parameters_in_waveforms'),
     ('materials.lorentz', 'entry', 'materials.lorentz'), ('nk_fit', 'entry', 'materials.nk_fit'),

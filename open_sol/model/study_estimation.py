@@ -263,7 +263,8 @@ class _Estimation:
                 event = replace(event, fraction=min((index + inner) / planned, 1.0),
                                 wall_elapsed=run_clock() - self.wall_start,
                                 message=f'{label}: {event.message}' if event.message else label, stages=(_STAGE,),
-                                stage_index=0, stage_fraction=inner, stage_elapsed=event.wall_elapsed)
+                                stage_index=0, stage_fraction=inner, stage_elapsed=event.wall_elapsed,
+                                counted=())   # the evaluations end when the fit is done
             self.emit(event)
         return emit
 

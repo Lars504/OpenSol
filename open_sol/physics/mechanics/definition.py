@@ -73,7 +73,8 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHA
                                 pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, shown_state_count, solid_linear_solver, solid_outline_edges,
                                 solid_part, solid_scalar_dofs, solid_share, solid_study, static_background,
-                                stiff_material_names, stiffness_follows_state, support_holders, support_result,
+                                stiff_material_names, stiffness_follows_state, support_conflicts, support_holders,
+                                support_result,
                                 symmetry_issues,
                                 thermoelastic_damping_feature, union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
@@ -777,8 +778,8 @@ def _support_issues(vctx, physics_spec, path, axial_wavenumber=None, guided_by_s
     """Error without a held u_x or u_y anywhere (rigid translation; none for guided modes at k_z > 0, incl. the
     study-set backward k_z, at k_z = 0 also without a held u_z; axisymmetric: u_y only, the axis holds u_r; free_body
     (triangles, free_body_allowed): an info instead; held_elsewhere: none, a clamped PML ring, an azimuthal order m
-    >= 2 or a Bloch cell (bloch_issues_2d decides) leaves no rigid motion); warning per face component held by several
-    features and per boundary load on a fully held face."""
+    >= 2 or a Bloch cell (bloch_issues_2d decides) leaves no rigid motion); two supports at different values
+    (support_conflicts); warning per boundary load on a fully held face."""
     holders = support_holders(vctx, physics_spec, _held_components)
     held_directions = {component for _, component in holders}
     if axisymmetric:
@@ -813,11 +814,7 @@ def _support_issues(vctx, physics_spec, path, axial_wavenumber=None, guided_by_s
         issues.append(Issue('error', path,
                             f'no support holds u_{free}, so the solid can slide along {free}: add a Roller on a '
                             f"{free}_lo / {free}_hi face, a Fixed face or a Displacement with u_{free} set"))
-    for (face, component), names in sorted(holders.items()):
-        if face in FACES and len(names) > 1:
-            issues.append(Issue('warning', path,
-                                f"u_{component} on outer face {face} is held by features {', '.join(names)}; the last "
-                                f"one ('{names[-1]}') sets its value"))
+    issues.extend(support_conflicts(vctx, physics_spec, path))
     for feature in physics_spec.features:
         if not feature.enabled or feature.type != 'boundary_load':
             continue
@@ -2637,8 +2634,8 @@ _FEATURES = (
                 result_kind='table',
                 summary='Moves the selected edges by a given displacement, for example to stretch a sample.',
                 description='Prescribed u_x and / or u_y (and u_z = U_phi of an azimuthal_order m >= 1); an empty '
-                            'component stays free (all empty: validation error; u_z of guided modes free). A later '
-                            f'support on the same component sets its value (warning). {_OUTLINE_TEXT} '
+                            'component stays free (all empty: validation error; u_z of guided modes free). Two '
+                            f'supports holding a component at different values are refused. {_OUTLINE_TEXT} '
                             f'{LAYER_EDGE_TEXT} {_SUPPORT_RESULT_REF}',
                 apply=_apply_displacement, result=_support_result, validate=_validate_displacement,
                 grids=_BOTH_GRIDS),

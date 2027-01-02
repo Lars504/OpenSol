@@ -403,6 +403,7 @@ def _check_solids(results_by_name):
                                 _buckled(make(value))[1], _RELATION)
     # the overridden constant part of a support: a later one holds the same face at 0
     pushed = _film()
+    pushed.solver_defaults.model_check = 'warning'   # two supports at different values are refused otherwise
     pushed.physics[0].features.append(FeatureSpec('stop', 'displacement', ['x_hi'], {'u_x': 0.0, 'u_y': 0.0}))
     checks.add_relative('a later support replaces the constant one', _buckled(
         pushed, {'temperature_rise': _FILM_COUPLED})[1],

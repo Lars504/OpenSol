@@ -1,6 +1,7 @@
-"""Self-test of the messages about unset material values (model.unset_values): validate names exactly the materials
-that leave a value unset which counts, and stays silent for an explicit 0 and for neutral properties. CPU only
-(specs() is empty)."""
+"""Self-tests of what validate says about a model that would be computed otherwise than it reads, CPU only (specs() is
+empty): unset material values (model.unset_values: exactly the materials that leave a value unset which counts, silent
+for an explicit 0 and for neutral properties), and conditions that another one on the same face or object would replace
+(definition_helpers.face_conflicts, definition_common.support_conflicts)."""
 from .schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from .spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec)
 
@@ -84,7 +85,69 @@ def _check_unset_values(results_by_name):
             'details': {'failed': failed, 'cases': details}}
 
 
+_DROPPED, _NAMES = 'would be dropped there', ('first', 'second', 'third')
+
+
+def _pair_cases():
+    """(case name, physics type, its settings, [(feature type, place, params)], what the one error says is dropped; None:
+    no error)."""
+    absorber, moving = ('impedance', 'x_hi', {'impedance': 400.0}), ('vibrating_boundary', 'x_hi', {'velocity': 1e-3})
+    clamp, glide = ('fixed', 'x_hi', {}), ('roller', 'x_hi', {})
+    walls = [('dirichlet', 'x_hi', {'equation': equation, 'value': value}) for equation, value in (
+        (1, '0'), (2, '1'), (1, '2'))]
+    sound, solid, pde = 'pressure_acoustics', 'solid_mechanics', 'coefficient_form_pde'
+    return (
+        ('absorber_under_a_moving_wall', sound, {}, [absorber, moving], "'first' (impedance)"),
+        ('three_on_a_face', sound, {}, [absorber, moving, ('sound_hard', 'x_hi', {})],
+         "'first' (impedance), 'second' (vibrating_boundary)"),
+        ('both_on_an_outline_add_up', sound, {}, [(kind, 'square', params) for kind, _, params in (absorber, moving)],
+         None),
+        ('held_outline', sound, {}, [('impedance', 'square', {}), ('sound_soft', 'square', {})], "'first' (impedance)"),
+        ('a_wall_layer_adds', sound, {}, [('thermoviscous_boundary_layer', 'x_hi', {}), moving], None),
+        ('supports_at_one_value', solid, {}, [clamp, glide, ('displacement', 'x_hi', {'u_y': 0.0})], None),
+        ('supports_at_two_values', solid, {}, [glide, ('displacement', 'x_hi', {'u_x': 1e-9})], "so 'first'"),
+        ('supports_of_two_components', solid, {}, [glide, ('displacement', 'x_hi', {'u_y': 1e-9})], None),
+        ('two_equations', pde, {'n_variables': 2}, walls[:2], None),
+        ('one_equation', pde, {'n_variables': 2}, walls, "'first' (dirichlet)"))
+
+
+def _check_dropped_conditions(_results_by_name):
+    """Per case the error of validate that names what would be dropped (none expected: none), and a warning in its place
+    with model_check 'warning'; error = failed cases."""
+    from .schema import STATIONARY_STUDY, get_registry
+    from .validate import validate
+    registry = get_registry()
+    details, failed = {}, []
+    for name, kind, settings, features, dropped in _pair_cases():
+        spec = _spec({}, PhysicsSpec('part', kind, settings=settings, features=[
+            FeatureSpec(label, feature, [place], params) for label, (feature, place, params) in zip(_NAMES, features)]),
+                     STATIONARY_STUDY)
+        spec.mesh.kind = 'triangles'
+        for model_check in ('error', 'warning'):
+            spec.solver_defaults.model_check = model_check
+            found = [(issue.level, issue.message) for issue in validate(spec, registry) if _DROPPED in issue.message]
+            details[f'{name}, model_check {model_check}'] = found
+            good = not found if dropped is None else (
+                len(found) == 1 and found[0][0] == model_check and f'{dropped} {_DROPPED}' in found[0][1])
+            if not good:
+                failed.append(f'{name}, model_check {model_check}')
+    return {'measured': len(failed), 'expected': 0, 'error': float(len(failed)), 'tolerance': 0.0,
+            'details': {'failed': failed, 'cases': details}}
+
+
 UNSET_VALUES_SELFTEST_CASES = (
+    SelfTestCase(
+        name='model_dropped_conditions',
+        label='Conditions that another one would replace',
+        description='CPU validation runs of two or three boundary features on one face or object: an impedance under a '
+                    'vibrating_boundary on an outer face, an impedance on a held outline, two supports that hold one '
+                    'displacement component at different values and two dirichlet features of one equation are errors '
+                    'that name what would be dropped (a warning with solver_defaults.model_check); conditions that add '
+                    'up (on an outline, a thermoviscous_boundary_layer), supports at one value or of two components and '
+                    'two equations stay silent. error = number of failed cases, tolerance 0.',
+        specs=lambda: {},
+        check=_check_dropped_conditions,
+        max_wall_time=30.0),
     SelfTestCase(
         name='model_unset_material_values',
         label='Messages about unset material values',

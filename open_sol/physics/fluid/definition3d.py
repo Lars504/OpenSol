@@ -945,7 +945,7 @@ WALL_FEATURE_3D = FeatureType(
     summary='No-slip wall on the selected domain faces, fixed or sliding along itself. Faces without a flow condition '
             'are fixed walls.',
     description='No-slip halfway bounce-back (the wall sits on the face), moving along itself at (velocity_x, '
-                'velocity_y, velocity_z). A later boundary feature on the same face wins (validation warning).',
+                'velocity_y, velocity_z). Two boundary features on one face are refused.',
     apply=_apply_wall, validate=_validate_wall)
 SLIP_FEATURE_3D = FeatureType(
     'slip_wall', 'Slip wall (symmetry)', 'boundary_condition', 'boundary', **_FACE_ONLY,

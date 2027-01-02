@@ -179,8 +179,8 @@ _FEATURES = with_load_path((
                 params=tuple(_time_displacement(axis) for axis in _AXES),
                 summary='Moves the selected faces by a given (possibly time-dependent) displacement.',
                 description='Prescribed u_x, u_y and / or u_z (empty = free; expressions of time t evaluated at the '
-                            'end of each step, stationary: ramped over load_steps at t = 0). A later support on the '
-                            f'same component wins. {CUT_TEXT} {_SUPPORT_TEXT}',
+                            'end of each step, stationary: ramped over load_steps at t = 0). Two supports '
+                            f'holding a component at different values are refused. {CUT_TEXT} {_SUPPORT_TEXT}',
                 apply=_apply_displacement, result=_support_result, validate=_validate_displacement,
                 grids=(TETRAHEDRON_MESH,)),
     FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary',

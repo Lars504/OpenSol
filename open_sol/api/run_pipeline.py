@@ -39,6 +39,7 @@ from .common import (_apply_backend, _as_spec, _dft_intensity_stack, _dft_max_in
 from .field_pictures import beside_texts, picture_record, run_pictures, shown_cuts
 from .results import _LIVE_RESULTS, Results
 from .run_page import write_results_page
+from .time_left import TimeLeft
 
 _LIVE_RESULTS_WARNING_PATTERN = r'\d+ earlier Results still hold a GPU session'   # start of _live_results_warning
 # study summary keys copied into summary.json when the study set them (optimization, thermal_noise, mode_analysis,
@@ -394,22 +395,33 @@ class _Collector:
 
 class ProgressPrinter:
     """run() progress callback (also the CLI's): build, log and sweep events at once, Progress lines at most every
-    period s of wall time, to stream (None: sys.stdout at each print)."""
+    period s of wall time, and now and then the time left once the run knows its own pace (time_left), to stream (None:
+    sys.stdout at each print)."""
 
     def __init__(self, stream=None, period=2.0):
         self.stream = stream
         self.period = float(period)
         self._last_progress = -math.inf
+        self._time_left = TimeLeft()
 
     def __call__(self, event):
-        if isinstance(event, Progress):
-            now = time.perf_counter()
-            if now - self._last_progress < self.period:
-                return
-            self._last_progress = now
-        elif not isinstance(event, (LogEvent, Built, BuildFailed, SweepStep)):   # the run's report tells the rest
-            return
-        print(event, file=sys.stdout if self.stream is None else self.stream, flush=True)
+        time_left = self._time_left(event)
+        if self._due(event):
+            self._print(event)
+        if time_left is not None:
+            self._print(time_left)
+
+    def _due(self, event) -> bool:
+        if not isinstance(event, Progress):
+            return isinstance(event, (LogEvent, Built, BuildFailed, SweepStep))   # the run's report tells the rest
+        now = time.perf_counter()
+        if now - self._last_progress < self.period:
+            return False
+        self._last_progress = now
+        return True
+
+    def _print(self, line):
+        print(line, file=sys.stdout if self.stream is None else self.stream, flush=True)
 
 
 class _BuildRecorder:

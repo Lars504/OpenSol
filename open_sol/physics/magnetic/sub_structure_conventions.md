@@ -663,7 +663,7 @@ Derivations: headers of system_fem.py (2D), solver_fem3d.py (phi_m), edge_exteri
   loads cupy.
 - Infinite elements: a new pass over `system.elements` goes through `_blocks`, never `element_chunks_3d` alone. A
   reader of B in the layer picks the lift of its state (bias, tones; none for modes and mixing products).
-- Several magnetic_field features of one tone: the later wins here, the 2D type adds them.
+- Several magnetic_field features of one tone: refused here (the solver keeps the later), the 2D type adds them.
 - Not built: BEM exterior, periodic conditions, solid conductors, curved elements.
 
 ## Thin layers, thin gaps, impedance boundaries (thin_layers.py, transient_surfaces.py, surface_impedance_fit.py)
