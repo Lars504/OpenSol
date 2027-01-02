@@ -25,7 +25,8 @@ from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, closed_axes, enabled_periodic, periodic_mesh_axes
 from ...model.field_laws import field_laws, rebuilt_by_state
-from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, model_check_level,
+from ...model.schema import (STATIONARY_STUDY, SURFACE_KINDS, FeatureType, Issue, Param, PhysicsType, feature_path,
+                             model_check_level,
                              refusal_issue, resolve_values)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS, mesh_factor_entries)
@@ -40,7 +41,7 @@ from .definition import (MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES, field_l
 from .breakdown_time import (AC_BREAKDOWN_FEATURE, AC_BREAKDOWN_SCALARS_HELP, with_ac_breakdown_scalars,
                              with_ac_breakdown_time)
 from .forces import AC_FORCE_FEATURE
-from .definition_boundary_currents import (CURRENT_DENSITY_FEATURE, MIRROR_SOURCE_CONSEQUENCE,
+from .definition_boundary_currents import (CURRENT_DENSITY_FEATURE, MIRROR_SOURCE_CONSEQUENCE, SURFACE_TEXT,
                                            SCALARS_HELP as CURRENT_SCALARS_HELP, ac_current_source_feature,
                                            current_density_feature, current_scalar_names)
 from .definition_ferroelectric import ferroelectric_refusal
@@ -838,7 +839,8 @@ _PHYSICS_SUMMARY = ('Alternating currents in conductors and lossy dielectrics: i
 _FEATURES = (
     FeatureType('ground', 'Ground', 'boundary_condition', 'boundary', result_kind='table',
                 summary='Holds the selected boundaries at 0 V and reports the current through them.',
-                description=_GROUND_DESCRIPTION, apply=_apply_ground, result=_ground_result, grids=_GRIDS),
+                surface_kinds=SURFACE_KINDS, description=_GROUND_DESCRIPTION + SURFACE_TEXT,
+                apply=_apply_ground, result=_ground_result, grids=_GRIDS),
     FeatureType('terminal', 'Terminal', 'boundary_condition', 'boundary', result_kind='table',
                 params=(Param('drive', 'choice', 'voltage', label='Drive', choices=TERMINAL_DRIVES,
                               choice_labels=(('voltage', 'Voltage'), ('current', 'Current'),
@@ -864,7 +866,8 @@ _FEATURES = (
                               tip='Phase shift in degrees.')),
                 summary='An electrode driven by a voltage, a current or an external circuit; reports its voltage, '
                         'current, impedance and power.',
-                description=_TERMINAL_DESCRIPTION, apply=_apply_terminal, result=_terminal_result,
+                surface_kinds=SURFACE_KINDS, description=_TERMINAL_DESCRIPTION + SURFACE_TEXT,
+                apply=_apply_terminal, result=_terminal_result,
                 validate=validate_circuit_drive, grids=_GRIDS),
     current_density_feature('ac'),   # prescribed normal current density (definition_boundary_currents)
     ac_current_source_feature(),

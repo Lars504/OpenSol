@@ -136,7 +136,7 @@ def creep_increments(model, q_trial, shear, parameters, time_step) -> tuple:
 def anand_increments(q_trial, shear, resistance, parameters, temperature, time_step) -> tuple:
     """(d, dd / dq_trial, s) at the end of a step of `time_step` > 0 [s] at the absolute `temperature` [K] from the
     deformation resistance `resistance` [Pa], at (N,) points with q_trial > 0 (header). parameters: anand_s0 ...
-    anand_a (numbers)."""
+    anand_a (numbers; anand_h0 also (N,))."""
     xi, m, h0, s_hat = parameters.anand_xi, parameters.anand_m, parameters.anand_h0, parameters.anand_s_hat
     n, a = parameters.anand_n, parameters.anand_a
     stiffness = 3.0 * shear
@@ -150,6 +150,7 @@ def anand_increments(q_trial, shear, resistance, parameters, temperature, time_s
         return increment, slope, updated
     trial, stiffness, origin, start = q_trial[flowing], stiffness[flowing], origin[flowing], resistance[flowing]
     high, explicit = high[flowing], explicit[flowing]
+    h0 = np.broadcast_to(h0, q_trial.shape)[flowing]
 
     def terms(logarithm):
         """(c, dc/dy, s from the hardening equation, ds/dy, h0 d a |B|^(a-1) / s*) at y = ln d."""

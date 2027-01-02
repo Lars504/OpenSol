@@ -36,6 +36,7 @@ _BOUNDED_KINDS = ('float', 'int', 'float_list', 'points', 'table')   # kinds who
 REF_KINDS = ('material', 'geometry', 'physics', 'parameter', 'derived_value', 'derived_curve', 'feature')
 FEATURE_CATEGORIES = ('source', 'probe', 'monitor', 'boundary_condition', 'domain_condition')
 SELECTION_KINDS = ('domain', 'boundary', 'point', 'line', 'interface')
+SURFACE_KINDS = ('line', 'sheet')   # geometry kinds of FeatureType.surface_kinds: a line in 2D, a sheet in 3D models
 INTERFACE_SIDES = ('inside', 'outside')   # SelectionSpec.side of an 'interface' selection (igor 1.8)
 # per-sample variables of a derived value over an interface selection: the outward unit normal of the object and the
 # tangent (normal turned +90 deg); they shadow parameters
@@ -264,6 +265,9 @@ class FeatureType:
     max_entities: int | None = None
     allow_outer_faces: bool = True   # boundary kind
     allow_interior: bool = True      # boundary kind: object perimeters
+    # boundary kind: geometry kinds without an inside it takes too, SURFACE_KINDS or () ('line' in 2D, 'sheet' in 3D: part
+    # of an outer face or a thin film inside); element meshes only, their facets lie on them (ctx.boundary_edges / _faces)
+    surface_kinds: tuple = ()
     requires_uniform_mesh: bool = False
     acts_on_hi_face: bool = False    # line feature acting on the hi face of its line cells (GUI glyph position)
     result_kind: str | None = None   # RESULT_KINDS or None
