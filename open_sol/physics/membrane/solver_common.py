@@ -1329,6 +1329,7 @@ class MembraneBase(BiasedFilm, PhysicsSolver):
         if self.stepper is None or self.stepper.outputs is None or port.output_slice is None:
             raise ValueError(f"{self._label()}: time-domain port '{port.name}' has no record (run a time_dependent "
                              'study)')
+        self._judge_ringing(port)
         times, values = self.stepper.outputs.data()
         return times, values[:, port.output_slice]
 
@@ -1801,10 +1802,15 @@ class MembraneBase(BiasedFilm, PhysicsSolver):
         peak = shown[top] if shown.size else 0.0
         return None if peak == 0.0 else (self._free_vector(system, field / peak), top)
 
+    @staticmethod
+    def oscillates(resonance) -> bool:
+        """Re omega > 0. An eigen solve with ports can also return overdamped modes and mirror images at -conj(omega)."""
+        return float(np.real(resonance.omega)) > 1e-9 * abs(resonance.omega)
+
     def duffing_rows(self) -> list | None:
         """Per resonance of the last eigen solve [modal_mass [kg], duffing_k3 [N/m^3], amplitude_frequency_coefficient
         [1/m^2] and, with a stretching loss, amplitude_loss_coefficient [1/m^2]] of the mode at 1 m peak (as select_resonance; a complex mode: the average over one period,
-        stretching.py; about a rest shape RestShape.duffing), None without sheet_youngs_modulus and bias. Mass and k3 are those of the whole film: x 2 per mirror plane
+        stretching.py; about a rest shape RestShape.duffing, NaN unless it oscillates), None without sheet_youngs_modulus and bias. Mass and k3 are those of the whole film: x 2 per mirror plane
         the film of the mode reaches (_mirror_images), as the port powers."""
         if self.eigen_solve is None or self.system is None or self.system.pencil is None:
             return None
@@ -1831,6 +1837,9 @@ class MembraneBase(BiasedFilm, PhysicsSolver):
                 whole = 1.0 if images is None else float(images[self._displacement_dofs()][top])
                 modal_mass = whole * float(np.real(np.vdot(vector, mass @ vector)))
                 omega = float(np.real(resonance.omega))
+                if biased and not self.oscillates(resonance):
+                    rows.append([modal_mass] + [math.nan] * (3 if lossy else 2))
+                    continue
                 if biased:
                     total, steady, double = about_rest(vector, omega)
                     lost, k3 = 0.5 * total.imag, whole * 4.0 / 3.0 * total.real

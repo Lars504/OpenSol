@@ -2,6 +2,7 @@
 against independent solutions, the drives at which the strip switches, and the energy balance of a time run with the work
 of the voltage source."""
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -82,6 +83,18 @@ def _specs():
         FeatureSpec('energy', 'energy_monitor'), rayleigh_alpha=_DAMPING,
         settings={'time_integration': 'newmark', 'time_step': 1.0 / (frequency * _TIME_STEPS),
                   'initial_state': 'static_equilibrium'})
+    # lighter film in front of a matched port: its one mode radiates
+    length, width = 20e-6, 40e-6
+    specs['radiating'] = ModelSpec(
+        title='Self-test: biased film in front of a port', domain=DomainSpec(size_x=2.0 * length, size_y=width),
+        geometry=[GeometrySpec(name, 'rectangle', {'x0': start, 'y0': 0.0, 'x1': start + length, 'y1': width})
+                  for name, start in (('film', 0.0), ('guide', length))],
+        materials=[MaterialSpec(name, selection=[name], properties={'tension': 2.0, 'areal_density': density})
+                   for name, density in (('film', 1e-3), ('guide', 2.5e-4))],
+        physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, settings={'target_frequency': 4.2e5}, features=_features(
+            ['x_lo', 'y_lo'], 'film', {'bias_voltage': 3.0}, FeatureSpec('half', 'symmetry', ['y_hi']),
+            FeatureSpec('port', 'port', ['x_hi'], {'mode_count': 1}), table))],
+        meshes=[MeshSpec(kind=TRIANGLE_MESH, mode='uniform', dx=0.5 * width)], solver_defaults=cpu_defaults(), study=modes)
     return specs
 
 
@@ -109,6 +122,16 @@ def _check(results):
     source = np.asarray(gate['source_work'])
     errors['source work'] = float(np.abs(stored - stored[0] - source).max() / np.abs(source).max())
     tolerances['source work'] = _BALANCE_TOLERANCE
+    # the mirror image of a mode, -conj(omega): a row without duffing_k3, and no stop
+    solver = results['radiating'].session.physics[_PHYSICS]
+    (mass, stiffness, *_), = solver.duffing_rows()
+    mode, = solver.eigen_solve.resonances
+    solver.eigen_solve = replace(solver.eigen_solve, resonances=[
+        replace(mode, omega=-np.conj(mode.omega), field=np.conj(mode.field))])
+    (mirrored_mass, *rest), = solver.duffing_rows()
+    right = math.isfinite(stiffness) and all(math.isnan(value) for value in rest)
+    errors['mirror mode'] = abs(mirrored_mass / mass - 1.0) if right else math.inf
+    tolerances['mirror mode'] = 1e-9
     return scaled_worst_result(errors, tolerances)
 
 
@@ -121,6 +144,6 @@ MEMBRANE_ELECTRODE_CASES = (
         f'{_DRUM_COEFFICIENT_TOLERANCE:g}). nonlinear_vibration of the strip driven by an alternating voltage: the voltages that '
         'switch it on and off against the harmonic balance to 0.2 % at 6 V (stiffening) and 3 % at 8.5 V (softening). Time run of the strip from its equilibrium with an alternating voltage and '
         f'damping: int V dQ against the change of 1/2 C V^2, of the energy of the film and the loss to '
-        f'{_BALANCE_TOLERANCE:g}.',
+        f'{_BALANCE_TOLERANCE:g}. A mode of negative frequency in front of a port: a row without duffing_k3.',
         _specs, _check),
 )

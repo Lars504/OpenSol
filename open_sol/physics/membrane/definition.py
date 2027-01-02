@@ -823,6 +823,12 @@ def _resonance_table_result(session, solver, monitor, feature_spec, options):
         result['columns'] = result['columns'] + list(_DUFFING_COLUMNS)
         result['units'] = result['units'] + list(_DUFFING_UNITS)
         result['rows'] = [row + extra[:3] for row, extra in zip(result['rows'], duffing)]
+        still = [str(row[0]) for row, resonance, extra in zip(result['rows'], solver.eigen_solve.resonances, duffing)
+                 if math.isnan(extra[1]) and not solver.oscillates(resonance)]
+        if still:
+            result['notes'] = [*result.get('notes', ()), f"no duffing_k3 of resonance {', '.join(still)}: the real part of its "
+                               'frequency is not above 0 (overdamped, or the mirror image of another mode), so it does not '
+                               'vibrate at a frequency of its own']
         planes = solver.mirror_planes()
         if planes:
             result['notes'] = [*result.get('notes', ()), 'modal_mass and duffing_k3 are those of the whole film: x 2 '

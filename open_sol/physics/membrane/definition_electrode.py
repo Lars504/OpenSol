@@ -41,7 +41,8 @@ _ELECTRODE_PARAMS = (
     Param('ac_voltage', 'float', 0.0, label='Alternating voltage', unit='V',
           help='frequency_response, nonlinear_vibration: amplitude v of the voltage beside the bias; drives the film with '
                'eps0 V v / g^2 (nothing without a bias; what v does beyond that is estimated in nonlinear_vibration). '
-               'time_dependent: V(t) = bias_voltage + ac_voltage x time_function(t), of any size.',
+               'time_dependent: V(t) = bias_voltage + ac_voltage x time_function(t), of any size (its start makes the '
+               'film ring: see time_domain_port where a small wave matters).',
           tip='Size of the small alternating voltage that shakes the membrane.'),
     Param('ac_phase', 'float', 0.0, label='Phase of the alternating voltage', unit='deg',
           help='exp(+j omega t); a row of electrodes with a phase step each drives a travelling wave. Frequency domain '

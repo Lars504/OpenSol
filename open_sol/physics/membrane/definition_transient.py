@@ -265,7 +265,10 @@ TIME_PORT_FEATURE_TYPE = FeatureType(
                 'energy_out_<n> [J] (cumulative), incident_power [W], incident_energy [J]; extras carrier_frequency, '
                 'width, beta, power_factor and, of a driven port, fitted_frequency, fitted_step_ratio (inner step / time_step, '
                 'fitted_frequency setting) and numerical_q_factor (what generalized_alpha damps by itself there). The incident split is exact for a narrow-band envelope (several periods); '
-                'a short pulse disperses, so judge balances by the energies. One time-domain port per face; '
+                'a short pulse disperses, so judge balances by the energies. Over electrodes with an '
+                'alternating voltage the film rings when the voltages start, and the port reads that as wave until it has died '
+                'out (a warning when it is above 100 x amplitude): run longer, or subtract outgoing_<n> of the same run with '
+                'amplitude 0 (a ramp of the voltage with a kink rings again where it ends). One time-domain port per face; '
                 'frequency-domain ports are refused in the time domain.',
     apply=_apply_time_port, result=_time_port_result, grids=('triangles',))
 
