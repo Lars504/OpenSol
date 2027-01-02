@@ -25,15 +25,18 @@ The chip temperature varies with a parameter in its expression ('300 + dT'), ali
 thermal resistances and changes per kelvin vary as any value. Temperatures follow in every run (temperature).
 
 The spectrum of all runs is solved together (batch), run by run equal to `run` of that circuit. The link runs once per
-chip. A run whose values leave the range of a component, or that a component refuses, is counted as failed and named;
-no value is cut to its range. The report has the form of a parameter study (model.parameter_study), so
-model.surrogate_study.surrogate_from_report takes it. Its columns: '<name>', the shared value, and '<name>@<component>',
-field + local there; 'k sigma' of a corner counts the whole spread of a value and moves all components alike.
+chip. With a ring that its light warms (self_heating) the spectrum is solved run by run too, each with the temperatures
+it finds, and the report has them in 'self_heating'; random samples of such a circuit are refused. A run whose values
+leave the range of a component, or that a component refuses, is counted as failed and named; no value is cut to its
+range. The report has the form of a parameter study (model.parameter_study), so
+model.surrogate_study.surrogate_from_report takes it. Its columns: '<name>', the shared value, and
+'<name>@<component>', field + local there; 'k sigma' of a corner counts the whole spread of a value and moves all
+components alike.
 
 Paths of the issues: ('variation',), ('variation', 'parameters' | 'measures', name), ('variation', setting) and those of
 validation."""
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -53,13 +56,14 @@ from .document import LINK, SPECTRUM, as_circuit
 from .link import run_link
 from .measures import (AT_A_WAVELENGTH, LASER_FEEDBACK, LEAST_SEARCHED, MEASURES, SpectrumMeasure, link_measure)
 from .parts import BuildContext
-from .temperature import chip_place, thermal_network
+from .spectrum import run_spectrum
+from .temperature import chip_place, self_heated, thermal_network
 from .validation import OVERRIDE, CircuitError, check_circuit, issue_dict
 
 METHODS = (*SAMPLING_METHODS, CORNERS, GRID, LIST)
 CORRELATIONS = ('gaussian', 'exponential')
 _COMPLETED, _, _FAILED = RUN_STATES
-_MOST_LINK_RUNS = 1000                   # one link takes about 0.1 s to minutes
+_MOST_SINGLE_RUNS = 1000                 # solved one by one: a link takes about 0.1 s to minutes
 _MOST_NUMBERS = 20_000_000               # runs x columns of the table
 _BLOCK_BYTES = 128 * 1024 ** 2           # S matrices of the runs solved together
 _SPECTRA_BYTES = 256 * 1024 ** 2         # spectra of all runs, kept for the envelopes (fewer wavelengths beyond it)
@@ -110,6 +114,8 @@ class VariationPlan:
     numbers: dict                        # {measure: {'wavelength', 'start', 'stop': [m] or None}}
     chip_temperature: np.ndarray = None  # (runs,) [K] where it varies
     thermal: object = None               # temperature.ThermalNetwork, None where the temperature does nothing
+    one_by_one: bool = False             # light warms a ring: every run finds its own temperatures (thermal: None)
+    temperatures: dict = field(default_factory=dict)         # {run: TemperatureReport} of the runs solved one by one
 
     @property
     def runs(self) -> int:
@@ -168,6 +174,7 @@ class _Planner:
         self.varied, self.behind = {}, {}
         self.behind_chip = frozenset()                       # varied parameters the chip temperature follows
         self.sampled = self.spec.method in SAMPLING_METHODS
+        self.one_by_one = False
 
     def error(self, path, message):
         self.checked.add('error', ('variation', *path), message)
@@ -196,11 +203,14 @@ class _Planner:
         shared, own, study = self._samples(study)
         if self.checked.errors:
             return None
-        plan = VariationPlan(self.checked, study, {}, [''] * len(study.labels), {}, measures, numbers)
+        plan = VariationPlan(self.checked, study, {}, [''] * len(study.labels), {}, measures, numbers,
+                             one_by_one=self.one_by_one)
         for name, params in users.items():
             self._component(plan, name, params, shared, own)
         if self.behind_chip:
             self._chip(plan, shared)
+        if self.one_by_one:                                  # check_circuit of every run looks at its temperatures
+            return plan
         plan.thermal = thermal_network(self.checked, plan.values)
         if self.behind_chip and (plan.thermal is None or not plan.thermal.responding):
             message = 'varies, but no component has a change per kelvin'
@@ -334,8 +344,13 @@ class _Planner:
                     elif behind:
                         found[name] = behind
                         reached |= behind
-            if found and (self.checked.analysis == LINK or self.checked.parts[item.name].component is not None):
+            if found:
                 users[item.name] = found
+        warmed = self_heated(self.checked) or any('absorbed_share' in found for found in users.values())
+        self.one_by_one = bool(warmed) and not self.sampled
+        if self.checked.analysis == SPECTRUM and not self.one_by_one:            # the light of a laser counts for heat
+            users = {name: found for name, found in users.items()
+                     if self.checked.parts[name].component is not None}
         for name in self.varied:
             if name not in reached:
                 self.checked.add('warning', ('variation', 'parameters', name), 'changes no value of a component')
@@ -421,10 +436,10 @@ class _Planner:
         for text in warnings:
             self.checked.add('warning', ('variation',), text)
         runs = 0 if resolved is None else len(resolved.labels) - resolved.kinds.count('nominal')
-        if self.checked.analysis == LINK and runs > _MOST_LINK_RUNS:
+        if (self.checked.analysis == LINK or self.one_by_one) and runs > _MOST_SINGLE_RUNS:
             fewer = 'samples' if self.sampled else 'number of values' if spec.method in (GRID, LIST) else 'corners'
-            refusals = [*refusals, (f'{runs:,} runs of the link, each a calculation of its own (at most '
-                                    f'{_MOST_LINK_RUNS:,}): lower the {fewer}', 'all of them run')]
+            refusals = [*refusals, (f'{runs:,} runs of the {self.checked.analysis}, each a calculation of '
+                                    f'its own (at most {_MOST_SINGLE_RUNS:,}): lower the {fewer}', 'all of them run')]
         for text, consequence in refusals:
             try:
                 self.checked.model_check(('variation',)).refuse(text, consequence)
@@ -541,7 +556,9 @@ class _Planner:
 @dataclass(frozen=True, eq=False)
 class VariationResult:
     """report: names, nominal, distributions, statistics, yield, sensitivity, counts and table, as in a parameter study;
-    also analysis, units {measure: unit}, correlation and failures [{place, runs, message}]. spectra {(output, source):
+    also analysis, units {measure: unit}, correlation and failures [{place, runs, message}]; where light warms rings
+    'self_heating' {'states', 'stable': steady states found per run, 'temperature': {ring: [K] of the state used}}, None
+    for a run without. spectra {(output, source):
     power transmission (runs, w) float32} of the measured pairs at wavelength (w,) [m], a row per run of the table, nan
     for a failed run; empty for the link."""
     report: dict
@@ -572,6 +589,12 @@ class VariationResult:
         table = self.report['table']
         result = {f'{group}/{name}': np.asarray(column) for group in ('parameters', 'derived')
                   for name, column in table[group].items()}
+        heated = self.report.get('self_heating')
+        if heated:
+            result.update({f'self_heating/{name}': np.asarray(heated[name], dtype=np.float64)
+                           for name in ('states', 'stable')})
+            result.update({f'self_heating/temperature/{name}': np.asarray(column, dtype=np.float64)
+                           for name, column in heated['temperature'].items()})
         if self.spectra:
             result['wavelength'] = self.wavelength
         for (output, source), power in self.spectra.items():
@@ -597,7 +620,8 @@ def run_variation(circuit, analysis=None, progress=None) -> VariationResult:
     results = {item.name: np.full(plan.runs, math.nan) for item in plan.measures}
     wavelength, spectra = None, {}
     if checked.analysis == SPECTRUM:
-        wavelength, spectra = _solve_spectra(plan, results, notes, progress)
+        solve = _solve_single_spectra if plan.one_by_one else _solve_spectra
+        wavelength, spectra = solve(plan, results, notes, progress)
     else:
         _solve_links(plan, results, notes, progress)
     status = [_FAILED if message else _COMPLETED for message in plan.messages]
@@ -635,9 +659,26 @@ def _report(plan, results, status) -> dict:
               'analysis': checked.analysis, 'units': {item.name: MEASURES[item.type][1] for item in plan.measures},
               'failures': [{'place': '.'.join(part for part in place if part) or 'circuit', 'runs': count,
                             'message': message} for place, (count, message) in plan.failures.items()],
-              **study_report(study, table, False), 'table': table}
+              **study_report(study, table, False), 'table': table, **_self_heating(plan)}
     report['message'] = report_message(report)
     return report
+
+
+def _self_heating(plan) -> dict:
+    """{'self_heating': ...} of the report, {} where light warms nothing."""
+    found = {run: report.self_heating for run, report in plan.temperatures.items()
+             if report is not None and report.self_heating is not None}
+    if not found:
+        return {}
+    rings = list(dict.fromkeys(ring for heating in found.values() for state in heating.states
+                               for ring in state.temperature))
+    parts = [getattr(plan.temperatures.get(run), 'parts', {}) for run in range(plan.runs)]
+    return {'self_heating': {
+        'states': [len(found[run].states) if run in found else None for run in range(plan.runs)],
+        'stable': [sum(state.stable for state in found[run].states) if run in found else None
+                   for run in range(plan.runs)],
+        'temperature': {ring: [part[ring].temperature if ring in part else None for part in parts]
+                        for ring in rings}}}
 
 
 class _Notes:
@@ -699,13 +740,7 @@ def _solve_spectra(plan, results, notes, progress) -> tuple:
     except ValueError as error:                                                                    # a loop without loss
         checked.add('error', ('analysis',), str(error))
         raise CircuitError(checked.issues) from error
-    pairs = list(dict.fromkeys((item.output, item.source) for item in measures))
-    kept = np.searchsorted(frequency, grid)
-    thinned = max(1, math.ceil(4 * plan.runs * len(pairs) * kept.size / _SPECTRA_BYTES))
-    kept = kept[::-1][::thinned]                                                                   # rising wavelength
-    if thinned > 1:
-        checked.add('info', ('variation',), f'the envelopes keep every {thinned}th wavelength ({kept.size})')
-    spectra = {pair: np.full((plan.runs, kept.size), math.nan, dtype=np.float32) for pair in pairs}
+    kept, spectra = _empty_spectra(plan, measures, frequency, grid)
     ports = sum(len(checked.parts[name].component.ports) ** 2 for name in varied) + len(outputs) * len(sources)
     size = max(1, _BLOCK_BYTES // (16 * frequency.size * ports))
     good = np.array([run for run in range(plan.runs) if not plan.messages[run]], dtype=np.intp)
@@ -728,9 +763,39 @@ def _solve_spectra(plan, results, notes, progress) -> tuple:
         for item in measures:
             results[item.name][runs[done]] = item.read(power[:, :, outputs.index(item.output),
                                                              sources.index(item.source)])
-        for output, source in pairs:
+        for output, source in spectra:
             spectra[output, source][runs[done]] = power[:, kept, outputs.index(output), sources.index(source)]
         progress(start + runs.size, good.size)
+    return C0 / frequency[kept], spectra
+
+
+def _empty_spectra(plan, measures, frequency, grid) -> tuple:
+    """(places in `frequency` of the kept wavelengths, rising; {(output, source): (runs, kept) nan})."""
+    pairs = list(dict.fromkeys((item.output, item.source) for item in measures))
+    kept = np.searchsorted(frequency, grid)
+    thinned = max(1, math.ceil(4 * plan.runs * len(pairs) * kept.size / _SPECTRA_BYTES))
+    kept = kept[::-1][::thinned]
+    if thinned > 1:
+        plan.checked.add('info', ('variation',), f'the envelopes keep every {thinned}th wavelength ({kept.size})')
+    return kept, {pair: np.full((plan.runs, kept.size), math.nan, dtype=np.float32) for pair in pairs}
+
+
+def _solve_single_spectra(plan, results, notes, progress) -> tuple:
+    """As _solve_spectra, every run by itself."""
+    settings = plan.checked.settings
+    grid = np.sort(C0 / np.linspace(settings['start'], settings['stop'], settings['points']))
+    frequency, measures = _measured_points(plan, grid)
+    kept, spectra = _empty_spectra(plan, measures, frequency, grid)
+
+    def solve(checked, run):
+        result = run_spectrum(checked, frequency)
+        power = {pair: result.transmission(*pair) for pair in spectra}
+        for item in measures:
+            results[item.name][run] = item.read(power[item.output, item.source][None])[0]
+        for pair, values in power.items():
+            spectra[pair][run] = values[kept]
+        return result
+    _solve_one_by_one(plan, solve, notes, progress)
     return C0 / frequency[kept], spectra
 
 
@@ -773,25 +838,34 @@ def _measured_points(plan, grid) -> tuple:
     return frequency, measures
 
 
-# ---- link ----
+# ---- run by run ----
 def _solve_links(plan, results, notes, progress):
     """One link per run, without the noisy repeats (no measure counts errors)."""
+    def solve(checked, run):
+        result = run_link(checked)
+        for item in plan.measures:
+            results[item.name][run] = link_measure(result, item.type, item.output)
+        return result
+    _solve_one_by_one(plan, solve, notes, progress)
+
+
+def _solve_one_by_one(plan, solve, notes, progress):
+    """solve(CheckedCircuit, run) -> result of every run that can run; fills plan.temperatures."""
     known = {(issue.path, issue.message) for issue in plan.checked.issues}
     for run in range(plan.runs):
         if not plan.messages[run]:
             circuit = plan.circuit(run)
-            circuit.analysis.link['noise_repeats'] = 0
-            checked = check_circuit(circuit, LINK)
+            if plan.checked.analysis == LINK:
+                circuit.analysis.link['noise_repeats'] = 0
+            checked = check_circuit(circuit, plan.checked.analysis)
             try:
                 checked.raise_errors()
-                result = run_link(checked)
+                plan.temperatures[run] = solve(checked, run).temperature
             except CircuitError as error:
                 worst = next(issue for issue in error.issues if issue.level == 'error')
                 place = worst.path[1:] if worst.path[0] == 'instances' else ()
                 plan.fail(run, (*place, '', '')[:2], worst.message)
             else:
-                for item in plan.measures:
-                    results[item.name][run] = link_measure(result, item.type, item.output)
                 for issue in checked.issues:
                     if issue.level == 'warning' and (issue.path, issue.message) not in known:
                         notes.add(run, issue.path, issue.message)

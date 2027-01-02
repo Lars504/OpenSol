@@ -73,7 +73,8 @@ Read the first three sections always, then the section of your file (`grep '^#'`
   circuit of splitters and phase modulators.
 - Heats are steady numbers, and no temperature acts back on a heat (laser efficiency, heater resistance), with one
   exception: light absorbed in a ring, whose T is a fixed point that `self_heating.settle` finds per run. `tuning` and
-  the arrays of runs need the matrix form, so they refuse it (`refuse_self_heating`).
+  the arrays of runs need the matrix form, so they refuse it (`refuse_self_heating`); `variation` solves the runs of a
+  grid, list or corners one by one then (`plan.one_by_one`), each through `check_circuit`.
 - `checked.operating`, `parts` and `temperature` of a CheckedCircuit are those without absorbed light until a run has
   settled it in place (`TemperatureReport.not_lit`): a new analysis settles before it reads them.
 - `settle` tries temperatures on copies of the CheckedCircuit with issues of their own. What a run does to `checked`

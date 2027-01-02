@@ -10,7 +10,7 @@ from functools import cache
 from itertools import chain
 
 from . import describe as reference_text
-from .describe_circuits import SUBJECT_WORDS, TOPIC as CIRCUITS_TOPIC, circuit_uses
+from .describe_circuits import SUBJECT_WORDS, TOPIC as CIRCUITS_TOPIC, circuit_uses, component_names
 from .describe_goals import EXAMPLES_DIR, START_EXAMPLES, goal_lines, step_text, table_blocks
 from .describe_solvers import role_lines
 from .everyday_subjects import SUBJECTS
@@ -473,6 +473,11 @@ class _Index:
                 self.by_name.setdefault(normalized(name), []).append(entry)
             if entry.name and entry.label:
                 self.by_label.setdefault(_label_name(entry), []).append(entry)
+        of_circuits = {}                      # 'absorbed_share' names one where nothing of a model has that name
+        for entry in entries:
+            if entry.topic.startswith(f'{CIRCUITS_TOPIC}.') and '_' in entry.name and entry.name not in self.by_name:
+                of_circuits.setdefault(entry.name, []).append(entry)
+        self.by_name.update(of_circuits)
 
     def _stems(self, text, words_of=_words):
         stems = self._stems_of.get(text)
@@ -906,6 +911,8 @@ def _name_answer(index, query, named, registry, brief):
         return record, _text_of_lines(first.topic, first.lines[2:], first.lines[:1], brief)
     lines = [line for entry in named for line in _entry_lines(entry)]
     owner = first.topic.rpartition('.')[0]
+    if first.topic.startswith(f'{CIRCUITS_TOPIC}.') and owner.rpartition('.')[2] not in component_names():
+        owner = CIRCUITS_TOPIC                                # settings and measures stand in the chapter itself
     if first.kind == 'example' or not owner:
         return record, '\n'.join([f'{query} = {head}:', '', *lines]) + '\n'
     return record, '\n'.join([f'{query} = {head}:', '', *lines, '',
@@ -1183,7 +1190,8 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('heating of a ring', 'search', 'goals.nonlinear_optics.ring_heating'),
     ('ring_modulator', 'entry', 'circuits.ring_modulator'), ('ring modulator', 'search', 'circuits.ring_modulator'),
     ('bit error rate', 'search', 'circuits'), ('eye diagram', 'search', 'circuits'),
-    ('receiver', 'search', 'circuits.receiver'), ('wavelength multiplexing', 'search', 'circuits'),
+    ('receiver', 'search', 'circuits.receiver'), ('thermal_start', 'entry', 'circuits.common.thermal_start'),
+    ('wavelength multiplexing', 'search', 'circuits'),
     ('dwell time', 'search', 'charged_particle_tracing.dwell_time'),
     ('vortex dwell time', 'search', 'goals.helium_vortices.time_held'),
     ('vortex lifetime', 'search', 'goals.helium_vortices.time_held'),

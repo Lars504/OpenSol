@@ -2261,7 +2261,9 @@ _RESULTS_NOTES = (
         'reference_temperature and follow index_per_kelvin (waveguide, rings: d lambda / dT = lambda (dn/dT) / n_g), '
         'phase_per_kelvin (phase_shifter, phase_modulator), wavelength_per_kelvin and power_per_kelvin (laser), '
         'responsivity_per_kelvin (receiver); all 0 by default. .temperature: None, or .parts[name] (temperature, heat, '
-        'phase, two_pi_power, values {name: (given, used)}), .heat. A heater voltage: "heat_power": "V**2/R". '
+        'phase, two_pi_power, values {name: (given, used)}, absorbed), .heat, and .self_heating where light warms rings '
+        '(absorbed_share): .states [temperature {ring: K}, absorbed {ring: W}, stable, used], .scan_error; the setting '
+        'thermal_start: cold | hot chooses the state. A heater voltage: "heat_power": "V**2/R". '
         'save_circuit_result(result, out_dir) writes the files of the circuit command; write_circuit_page(circuit, '
         'result, path, title=None) its page, of any result of run_circuit or run_circuit_variation (or of a '
         'CircuitError: the problems); save_circuit_figures(result, folder) the eye diagrams and plots as PNG files.',
@@ -2286,9 +2288,10 @@ _RESULTS_NOTES = (
         'differences between parts, so the split matters: arms varied alike keep their phase difference. Measures of '
         'the spectrum: transmission, lowest_transmission, highest_transmission, extinction [dB], peak_wavelength, '
         'dip_wavelength, peak_width [m]; of the link (one full run per chip): log10_bit_error_rate, received_power '
-        '[W], eye_extinction [dB], eye_amplitude [W], laser_feedback [dB]. .report: names, nominal, statistics, yield '
+        '[W], eye_extinction [dB], eye_amplitude [W], laser_feedback [dB], eye_inverted (1 or 0). .report: names, nominal, statistics, yield '
         'with its 95 % interval, sensitivity, failures, table, in the form of a parameter study (columns <name> and '
-        '<name>@<component>); .envelope(output, source): percentiles of the power transmission; .circuit(run): one '
+        '<name>@<component>) and, where light warms rings, self_heating {states, stable (numbers per run), temperature '
+        '{ring: [K]}}, not with random samples; .envelope(output, source): percentiles of the power transmission; .circuit(run): one '
         'run as a CircuitSpec. A run with a value outside the range of its component is counted as failed and named, '
         'never cut. progress(done, total). check_circuit(circuit, with_variation=True) checks without a run.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '

@@ -41,7 +41,17 @@ _NOTES = {
         'Values hold at reference_temperature. Parts with a change per kelvin follow chip_temperature + '
         'thermal_resistance * heat_power + the heat of other parts (thermal_resistances, thermal_network, or the '
         'setting thermal_crosstalk).',
-        'tune_circuit_heaters (Python) finds the heater powers that bring rings and phases to their targets.'),
+        'absorbed_share of a ring: this part of the light lost in it warms it. The resonance moves and with it the loss, '
+        'so two stable temperatures can exist in the same light. A warning lists all found; the setting thermal_start '
+        '(cold | hot) chooses. Result: .temperature.self_heating.states [{temperature, absorbed, stable, used}]. '
+        'grid, list and corners solve such a circuit run by run and report self_heating (states, temperature); random '
+        'samples and tune_circuit_heaters refuse it.'),
+    'Sign of the eye': (
+        'A ring sends more light for a higher symbol on one side of its resonance, less on the other: the measure '
+        'eye_inverted is 1 then. polarity of the receiver says whether that counts as good (either), or which sign is '
+        'expected (normal | inverted): the other one gives a bad error rate. extinction and amplitude have no sign.',),
+    'Tuning': (
+        'tune_circuit_heaters (Python) finds the heater powers that bring rings and phases to their targets.',),
     'Variation': (
         'variation: {"method", "parameters": [{"name", ...}], "measures": [{"name", "type", "output", "source", '
         '"lower", "upper"}]}. A parameter is one of the file or "<component>.<value>".',
@@ -58,6 +68,10 @@ _NOTES = {
 _GUIDE_TEMPERATURE = 'At a temperature rise dT the index is effective_index + index_per_kelvin dT, n_g stays.'
 _RING_TEMPERATURE = ('At a temperature rise dT: lambda_r = resonance_wavelength / (1 - index_per_kelvin dT / n_g), so '
                      'd lambda / dT = lambda index_per_kelvin / n_g.')
+_ABSORBED_LIGHT = (
+    'Its light warms it: dT = thermal_resistance (heat_power + absorbed_share L(dT)) + the heat of other parts, L the '
+    'mean power it loses (light in minus light out). With p the warming and d the detuning in half line widths, p = a / '
+    '(1 + (d - p)^2): three solutions are possible for a > 8 / (3 sqrt(3)), the middle one unstable.')
 _ALL_PASS = ('out / in = (t - a e^(-j phi)) / (1 - t a e^(-j phi)), t = sqrt(1 - coupling), a = 10^(-loss_db_per_m '
              'length / 20), phi = 2 pi m at every resonance, d phi / d f = 2 pi n_g length / c.')
 _ADD_DROP = ('through / in = (t1 - t2 a e^(-j phi)) / (1 - t1 t2 a e^(-j phi)), drop / in = -sqrt(coupling '
@@ -68,7 +82,7 @@ _RING_LAW = ('Resonance: f_r(V) = c / resonance_wavelength + shift_per_volt V (l
 _RING_DYNAMICS = (
     'da/dt = (j 2 pi (f_r(V) - f) - kappa / 2) a + sqrt(k_e) u_in, {out}; kappa = k_i + k_e{drop}, k_e = -(v_g / '
     'length) ln(1 - coupling), k_i = v_g loss_db_per_m ln(10) / 10, v_g = c / n_g. Line width kappa / (2 pi) [Hz]. '
-    'One resonance, without heating by the light.')
+    'One resonance; its heat follows the mean light over the pattern.')
 _REFLECTS = 'The reflected wave is sqrt(reflectance) times the arriving one.'
 _LOSS_AND_PHASE = ('out / in = 10^(-loss_db / 20) exp(-j phase), the same both ways and at all frequencies; '
                    'phase + phase_per_kelvin dT at a temperature rise dT.')
@@ -99,11 +113,11 @@ EQUATIONS = {
         _RING_LAW, _RING_DYNAMICS.format(out='u_out = u_in - sqrt(k_e) a', drop=''),
         'Steady light: power out / in = 1 - k_i k_e / ((kappa / 2)^2 + (2 pi (f - f_r))^2); dark at resonance where '
         'k_i = k_e.',
-        f'Spectrum, at the bias: {_ALL_PASS}', _RING_TEMPERATURE),
+        f'Spectrum, at the bias: {_ALL_PASS}', _RING_TEMPERATURE, _ABSORBED_LIGHT),
     'ring_modulator_add_drop': (
         _RING_LAW, _RING_DYNAMICS.format(out='u_through = u_in - sqrt(k_e) a, u_drop = sqrt(k_d) a',
                                          drop=' + k_d, k_d = -(v_g / length) ln(1 - drop_coupling)'),
-        f'Spectrum, at the bias: {_ADD_DROP}', _RING_TEMPERATURE),
+        f'Spectrum, at the bias: {_ADD_DROP}', _RING_TEMPERATURE, _ABSORBED_LIGHT),
     'waveguide': (
         'out / in = 10^(-loss_db_per_m length / 20) exp(-j beta length), beta = 2 pi effective_index / lambda_0 + n_g '
         'w / c + beta2 w^2 / 2, w = 2 pi (f - c / lambda_0), lambda_0 = `wavelength`. Delay n_g length / c.',
@@ -123,8 +137,8 @@ EQUATIONS = {
     'isolator': ('out / in = 10^(-loss_db / 20), in / out = 10^(-isolation / 20); no reflection.',),
     'reflector': (
         'Reflected sqrt(reflectance (1 - loss)) from either side, transmitted -j sqrt((1 - reflectance) (1 - loss)).',),
-    'ring_filter': (_ALL_PASS, _RING_TEMPERATURE),
-    'ring_filter_add_drop': (_ADD_DROP, _RING_TEMPERATURE),
+    'ring_filter': (_ALL_PASS, _RING_TEMPERATURE, _ABSORBED_LIGHT),
+    'ring_filter_add_drop': (_ADD_DROP, _RING_TEMPERATURE, _ABSORBED_LIGHT),
     'receiver': (
         'Current i + dark_current, i = responsivity (1 - reflectance) P, behind a fourth-order Bessel-Thomson low pass '
         'of `bandwidth`, 0.75 symbol_rate without one. One-sided noise density 2 q (i + dark_current) + RIN i^2 + '

@@ -57,7 +57,8 @@ def write_circuit_page(circuit, result, path, title=None) -> str:
             write_curve_viewer(parts, plots, title=page.title)
             page.curves = len(parts.parts) - 1
         if result.analysis == 'variation':
-            add_study_values(page, result.report, result.report['units'], file='circuit_variation.json')
+            report, temperatures = _with_temperatures(result.report)
+            add_study_values(page, report, report['units'], temperatures, 'circuit_variation.json')
             page.values_name = 'Runs'
         else:
             page.values_name = 'Numbers'
@@ -102,6 +103,8 @@ def result_numbers(result) -> list:
         if report.estimate is not None:
             rows += [(name, 'log10 of the bit error rate (calculated)', report.estimate.log10_ber, ''),
                      (name, 'Quality factor, smallest eye', float(np.min(report.estimate.levels.q_factors)), '')]
+            if report.estimate.levels.inverted:
+                rows.append((name, 'Sign of the eye', 'inverted: a higher symbol gives less light', ''))
         if report.count is not None:
             rows += [(name, f'Counted errors in {report.count.bits} bits', float(report.count.errors), ''),
                      (name, 'Counted bit error rate, 95 % confidence, at most', report.count.upper, '')]
@@ -123,9 +126,35 @@ def result_numbers(result) -> list:
             for what, place in (('Highest', np.nanargmax(decibel)), ('Lowest', np.nanargmin(decibel))):
                 rows += [(label, f'{what} transmission', float(decibel[place]), 'dB'),
                          (label, f'{what} at', float(wavelength[place] * 1e9), 'nm')]
-    for name, part in (result.temperature.parts if result.temperature is not None else {}).items():
+    return rows + _temperature_rows(result.temperature)
+
+
+def _temperature_rows(report) -> list:
+    rows = []
+    for name, part in (report.parts if report is not None else {}).items():
         rows.append((name, 'Temperature', part.temperature, 'K'))
+        if part.absorbed:
+            rows.append((name, 'Heat of absorbed light', part.absorbed, 'W'))
+    heating = None if report is None else report.self_heating
+    states = [] if heating is None or len(heating.states) < 2 else heating.states
+    for number, state in enumerate(states, 1):
+        kind = 'used, ' * state.used + ('stable' if state.stable else 'unstable')
+        rows += [(ring, f'Possible temperature {number} in this light ({kind})', temperature, 'K')
+                 for ring, temperature in state.temperature.items()]
     return rows
+
+
+def _with_temperatures(report) -> tuple:
+    """(report of a variation with the temperatures of the rings that light warms and the number of their steady states as
+    further results, [names of the temperatures])."""
+    heating = report.get('self_heating')
+    if heating is None:
+        return report, []
+    temperatures = {f'temperature of {ring}': column for ring, column in heating['temperature'].items()}
+    added = {**temperatures, 'steady thermal states': heating['states']}
+    return {**report, 'units': {**report['units'], **dict.fromkeys(temperatures, 'K')},
+            'statistics': {**report['statistics'], **dict.fromkeys(added)},
+            'table': {**report['table'], 'derived': {**report['table']['derived'], **added}}}, list(temperatures)
 
 
 def _dbm(power):
@@ -235,7 +264,8 @@ def _spectrum_plots(result) -> list:
 
 
 def _variation_plots(result) -> list:
-    report, units = result.report, result.report['units']
+    report, _ = _with_temperatures(result.report)
+    units = {**dict.fromkeys(report['statistics'], ''), **report['units']}
     names, steps = list(report['statistics']), {name: len(set(values)) for name, values in
                                                 report['table']['parameters'].items()}
     plots = [CurvePlot(f'{name} vs {parameter}', xy) for name, parameter, xy in

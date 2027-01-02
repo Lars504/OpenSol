@@ -1759,6 +1759,7 @@ def _chosen_run_lines(report, most=_MAX_RUN_LINES, file='parameter_study.csv'):
     if report['method'] in SAMPLING_METHODS:
         return []
     table, limits = report['table'], (report.get('yield') or {}).get('results') or {}
+    states = (report.get('self_heating') or {}).get('states') or ()            # of a photonic circuit
 
     def value_text(name, value):
         text, record = f'{name} = {_number(value)}', limits.get(name) or {}
@@ -1772,7 +1773,8 @@ def _chosen_run_lines(report, most=_MAX_RUN_LINES, file='parameter_study.csv'):
         label = run_label(report, index) if table['kind'][index] in (GRID, LIST) else label
         texts = [value_text(name, values[index]) for name, values in table['derived'].items()]
         lines.append(f"{label}: {', '.join(texts)}" + ('' if status == 'completed' else f'; {status}')
-                     + ('; within all limits' if table['within_limits'][index] else ''))
+                     + ('; within all limits' if table['within_limits'][index] else '')
+                     + (f'; {states[index]} thermal states' if states and (states[index] or 0) > 1 else ''))
     left = len(table['label']) - most
     return lines + ([f'and {left} more runs: {file}'] if left > 0 else [])
 

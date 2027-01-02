@@ -360,7 +360,7 @@ def thermal_network(checked, varied=None, heated=()):
     kelvin. A value in varied {component: {value: ..}} counts as one, and the components `heated` have a heat. A missing
     place on the chip is an issue of `checked`, and with `varied` (arrays of runs) a ring that its own light warms."""
     if varied is not None:
-        refuse_self_heating(checked, 'a variation', [
+        refuse_self_heating(checked, "a variation with random samples (not 'grid', 'list' and 'corners')", [
             name for name, values in checked.values.items()
             if values.get('absorbed_share', 0.0) > 0.0 or 'absorbed_share' in varied.get(name, {})])
     varied, names, sources, responding = varied or {}, [], [], []
