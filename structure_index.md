@@ -8,47 +8,47 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 59-78
 - open_sol/app_state/: lines 80-134
 - open_sol/circuit/: lines 136-150
-- open_sol/core/: lines 152-243
-- open_sol/coupling/: lines 245-324
-- open_sol/fem/: lines 326-443
-- open_sol/io/: lines 445-454
-- open_sol/laser/: lines 456-463
-- open_sol/materials/: lines 465-534
-- open_sol/mesh_study/: lines 536-546
-- open_sol/method_compare/: lines 548-557
-- open_sol/model/: lines 559-740
-- open_sol/photonic_circuit/: lines 742-761
-- open_sol/photonic_link/: lines 763-777
-- open_sol/physics/: lines 779-783
-- open_sol/physics/acoustics/: lines 785-842
-- open_sol/physics/ale/: lines 844-850
-- open_sol/physics/em/: lines 852-1016
-- open_sol/physics/em/solvers/: lines 1018-1042
-- open_sol/physics/em3d/: lines 1044-1143
-- open_sol/physics/eme/: lines 1145-1166
-- open_sol/physics/fluid/: lines 1168-1200
-- open_sol/physics/heat/: lines 1202-1257
-- open_sol/physics/magnetic/: lines 1259-1433
-- open_sol/physics/mechanics/: lines 1435-1736
-- open_sol/physics/membrane/: lines 1738-1776
-- open_sol/physics/migration/: lines 1778-1786
-- open_sol/physics/moisture/: lines 1788-1796
-- open_sol/physics/nlfd/: lines 1798-1834
-- open_sol/physics/particles/: lines 1836-1844
-- open_sol/physics/pde/: lines 1846-1858
-- open_sol/physics/potential/: lines 1860-1959
-- open_sol/physics/semiconductor/: lines 1961-2036
-- open_sol/physics/species/: lines 2038-2047
-- open_sol/physics/superfluid/: lines 2049-2179
-- open_sol/plane_wave/: lines 2181-2187
-- open_sol/quantum/: lines 2189-2206
-- open_sol/quantum_well/: lines 2208-2215
-- open_sol/rcwa/: lines 2217-2226
-- open_sol/solvers/: lines 2228-2258
-- open_sol/thin_film/: lines 2260-2266
-- open_sol/times_report/: lines 2268-2276
-- open_sol/viz/: lines 2278-2298
-- open_sol/web/: lines 2300-2339
+- open_sol/core/: lines 152-244
+- open_sol/coupling/: lines 246-325
+- open_sol/fem/: lines 327-444
+- open_sol/io/: lines 446-455
+- open_sol/laser/: lines 457-464
+- open_sol/materials/: lines 466-535
+- open_sol/mesh_study/: lines 537-547
+- open_sol/method_compare/: lines 549-558
+- open_sol/model/: lines 560-743
+- open_sol/photonic_circuit/: lines 745-764
+- open_sol/photonic_link/: lines 766-780
+- open_sol/physics/: lines 782-786
+- open_sol/physics/acoustics/: lines 788-845
+- open_sol/physics/ale/: lines 847-853
+- open_sol/physics/em/: lines 855-1019
+- open_sol/physics/em/solvers/: lines 1021-1045
+- open_sol/physics/em3d/: lines 1047-1146
+- open_sol/physics/eme/: lines 1148-1169
+- open_sol/physics/fluid/: lines 1171-1203
+- open_sol/physics/heat/: lines 1205-1260
+- open_sol/physics/magnetic/: lines 1262-1436
+- open_sol/physics/mechanics/: lines 1438-1739
+- open_sol/physics/membrane/: lines 1741-1779
+- open_sol/physics/migration/: lines 1781-1789
+- open_sol/physics/moisture/: lines 1791-1799
+- open_sol/physics/nlfd/: lines 1801-1837
+- open_sol/physics/particles/: lines 1839-1847
+- open_sol/physics/pde/: lines 1849-1861
+- open_sol/physics/potential/: lines 1863-1962
+- open_sol/physics/semiconductor/: lines 1964-2039
+- open_sol/physics/species/: lines 2041-2050
+- open_sol/physics/superfluid/: lines 2052-2182
+- open_sol/plane_wave/: lines 2184-2190
+- open_sol/quantum/: lines 2192-2209
+- open_sol/quantum_well/: lines 2211-2218
+- open_sol/rcwa/: lines 2220-2229
+- open_sol/solvers/: lines 2231-2261
+- open_sol/thin_film/: lines 2263-2269
+- open_sol/times_report/: lines 2271-2279
+- open_sol/viz/: lines 2281-2301
+- open_sol/web/: lines 2303-2342
 
 ## open_sol/
 
@@ -157,6 +157,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `body_totals.py`: Force / torque totals of a body from a volume force density (Lorentz J x B, the Maxwell-stress densities of core.maxwell_stress, ...): net force F = int f dV and moment M = int r x f dV about the model origin, unfolded over the model ...
 - `box_values.py`: BoxValues: float32 build values on a full-grid index box (3D z-dependent feature expressions of BuildContext.eval_field), so no full-grid float array is needed.
 - `build_progress.py`: Progress lines of a long build: BuildProgress says in the build's log which step it is at, for how long, and how far where the step reports it (`report`), whenever a step takes long or nothing was logged for a while
+- `child_process.py`: Programs that a run starts beside itself (the cases of a comparison, of a module series, of a parameter study): each in a process group of its own, ended with everything it started, also when this program ends first
 - `circuit.py`: SPICE-like external circuits coupled to field solvers (numpy only): FieldCircuit, the coupling a field physics holds as its `circuit` attribute, on the charge / flux-form engine core.circuit_mna.CircuitSystem (its `system`)
 - `circuit_devices.py`: Nonlinear circuit device models (numpy only, no MNA knowledge): diode, voltage-controlled switch, level-1 MOSFET, Gummel-Poon-lite BJT and level-1 JFET evaluated for a charge-oriented engine F(x) + dQ(x)/dt = 0, the SPICE3 Newton limiters ...
 - `circuit_export.py`: SPICE `.subckt` export of lumped port matrices (numpy only): coil R / L matrices (also from a complex impedance matrix at one frequency) and Maxwell capacitance / conductance matrices of terminals (also from a complex admittance matrix), ...
@@ -567,6 +568,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `braced_text.py`: Texts that name parameters inside (Param.parameter_text): SPICE-like values with expressions in braces, such as PWL(0 0 {t_rev} 1 {t_rev + 2*ms} -1), circuit netlists with the same, and texts that are one expression
 - `build_masks.py`: MeshMasks: the grid-kind part of a BuildContext (domain-object masks, coordinates of field expressions, boundary and point lookups), one class per kind: Cartesian / mapped 2D windows, 3D tensor boxes / sectors, triangles, tetrahedra.
 - `builder.py`: Builds a validated ModelSpec into solvers (Domain, materials, physics, features, couplings) -> Session, on the run backend (schema.solver_backend: cupy arrays on the gpu, numpy on the cpu; `ctx.xp` / `domain.xp`).
+- `case_process.py`: The program of a helper process of model.parallel_cases: computes one case of a study after another as it is told over its standard input and sends each back over its standard output (pickled tuples), until that input ends.
 - `conservation.py`: Per-run conservation residuals for summary.json: EM power balance, S-parameter reciprocity and passivity, terminal currents summing to zero, heat balance and passive resonances with Q > 0, each against a warning and a failure threshold.
 - `curve_chords.py`: Straight chords along a smooth or kinked curve, placed so that each leaves the curve by about the same distance: many where it bends, few where it is straight, and a chord end on every corner (plain numpy; the sampled outlines of ...
 - `definition_bem_exterior.py`: Physics-neutral parts of the 'bem_exterior' feature (open space beyond selected window faces by the FEM-BEM exterior of fem.bem_coupling) of the element-mesh types: its name, grids and max_boundary_dofs Param, the window faces and ...
@@ -622,6 +624,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mode_scale.py`: What the fields of a solved mode are scaled to: a mode has a shape and no amplitude, so 'u_abs = 1 m' is a scale.
 - `narrow_features.py`: Triangles that the builtin 2D mesher adds at narrow places, for the element-count estimate: gaps between outlines (thin plates and films, slots) and outline pieces shorter than the element size, which no size rule asks for.
 - `own_permittivity.py`: Which wave physics of a model keep permittivity arrays of their own: those a coupling writes while another wave shares their mesh.
+- `parallel_cases.py`: The cases of a parameter study or a plain sweep beside each other on the cpu: whole cases in helper processes (model.case_process), as many as the cores and the free memory allow, handed back in the order of the study.
 - `parameter_study.py`: Parameter study parts that need no model run (StudySpec.parameter_study): the resolved run list of random samples, corners, grids and lists with its checks (shared by validate and model.study_sampling), and the report of the finished runs: ...
 - `peak_search.py`: Peak searches: where a number y(x) is largest or smallest inside a range, with the line's height, width and Q, in few evaluations
 - `periodic_sides.py`: Check of periodic models (validation; CPU, numpy, no mesh): what lies along one side of a periodic / Bloch pair must continue on the other. side_mismatch compares the two sides of a PeriodicCondition through its SymmetryMap (translation, ...
