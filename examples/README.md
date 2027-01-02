@@ -9,7 +9,8 @@ Each script prepends the repo root to `sys.path` (redundant after `pip install -
 `python examples/<folder>/<name>.py` (scripts exist in `em`, `mechanics`, `membrane`, `multiphysics` and `semiconductor` and as
 `headless_run.py`; the other folders hold model files only). The scripts run on the GPU (cupy), except
 `multiphysics/quantum_lumped_modes.py` (CPU, numpy and scipy only, no field solve),
-`em/shg_custom_design_loop.py` and `membrane/phononic_logic_gate_circuit.py` (CPU, print only),
+`em/shg_custom_design_loop.py`, `membrane/phononic_logic_gate_circuit.py` and `membrane/phonon_diode_modulated_drums.py`
+(CPU, print only),
 `multiphysics/silicon_pn_modulator_eye.py` and `semiconductor/quantum_well_laser.py` (CPU, need scipy) and
 `mechanics/phononic_stub_resonator_ports.py` (3D tetrahedra, host sparse direct, needs scipy), and write their PNG
 figures to `<name>_out/` next to the script (git-ignored), whatever the working directory.
@@ -247,6 +248,7 @@ films' rows above.
 | Script | What it shows |
 |---|---|
 | [membrane/phononic_logic_gate_circuit.py](membrane/phononic_logic_gate_circuit.py) | Logic gates and a majority vote from vibrating membranes, as a phononic circuit (`open_sol.circuit.CircuitNetwork`, no field solve): a bistable membrane behind a combiner as AND or OR gate with its truth table and drive margin, a phonon diode to the next stage, three gates and a voter with errors from fabrication, drive and thermal noise (one gate 4.4 %, the vote 0.9 %; at 300 K the noise does nothing), and three coupled membranes as a memory that repairs one wrong bit: the window of drive power and coupling, and its errors beside the voter's. CPU, 19 s. |
+| [membrane/phonon_diode_modulated_drums.py](membrane/phonon_diode_modulated_drums.py) | A phonon diode: three coupled drums in a membrane guide, each over an electrode, whose voltages swing 83 degrees after one another (membrane with `electrode`, eigenfrequency and time_dependent). The resonances of the film give a circuit of three resonators, which picks the voltages; the full membrane in time then passes 97 % of the power at the carrier one way and 0.1 % the other (the sidebands still bring 28 % back). Controls: with the voltages held or in step both ways are equal. Bandwidth and tolerance to voltage errors from the circuit. CPU, 22 s. |
 
 ## Mechanics
 
