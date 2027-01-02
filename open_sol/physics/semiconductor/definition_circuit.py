@@ -123,7 +123,7 @@ def generation_modulated(vctx, physics_spec) -> bool:
     values = [(physics_spec.settings or {}).get('ac_generation_factor', 0.0)
               if isinstance(physics_spec.settings, dict) else 0.0]
     values += [feature.params.get('ac_factor', 0.0) for feature in physics_spec.features
-               if feature.enabled and feature.type == 'generation' and isinstance(feature.params, dict)]
+               if feature.enabled and feature.type in ('generation', 'illumination') and isinstance(feature.params, dict)]
     return any(evaluates_to(value, vctx.parameters, lambda number: number != 0.0) for value in values)
 
 
