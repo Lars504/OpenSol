@@ -5,10 +5,10 @@ reference (describe_search): the texts speak of physics, a first-time user of a 
 # Every topic must exist (selftest api_reference_current, which also looks each name up).
 SUBJECTS = (
     (('wireless charging', 'wireless charger', 'wireless power', 'inductive charging', 'charging pad', 'qi charger'),
-     ('examples/magnetic/coaxial_solenoids_impedance_matrix_ac.json',
-      'examples/magnetic/foil_transformer_harmonic_losses_ac.json', 'magnetic_fields_ac.impedance_matrix',
+     ('examples/magnetic/tuned_coil_pair_wireless_power_ac.json',
+      'examples/magnetic/coaxial_solenoids_impedance_matrix_ac.json', 'magnetic_fields_ac.impedance_matrix',
       'magnetic_fields_ac.external_circuit', 'magnetic_fields_ac.coil'),
-     'Two coils in air, their coupling and losses are a transformer with a loose core.'),
+     'Two coupled coils, each with a capacitor that tunes itself to it (TUNED_AT in the circuit).'),
     (('induction cooker', 'induction cooktop', 'induction hob', 'induction stove', 'induction heater',
       'induction hardening', 'induction furnace'),
      ('examples/magnetic/impedance_surface_loss_heating.json', 'examples/magnetic/induction_heating_slab.json',
