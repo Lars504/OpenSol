@@ -184,6 +184,23 @@ class BiasedFilm:
         rest = self._rest
         return None if rest is None else self._spread_rest(rest, rest.point.w)
 
+    def vibration_rest(self):
+        """The rest_shape.RestShape a nonlinear_vibration study solves about: of a film that is deflected or under a bias; None
+        for one at rest flat."""
+        rest = self._rest
+        if rest is None or not (rest.deflected or (rest.film is not None and rest.film.bias.any())):
+            return None
+        return rest
+
+    def current_unit(self) -> str:
+        """Of an electrode: a 1D strip per m along y."""
+        return 'A/m' if self._dof_points().shape[1] == 1 and self._widths is None else 'A'
+
+    def motional_charges(self, vectors) -> np.ndarray:
+        """(electrodes, columns) charge [C] that the motion drives, whole film, first order in it: eta . W of free-dof columns."""
+        film, count = self._rest.film, self._rest.free.size
+        return film.images[:, None] * (self._transduction() @ vectors[:count])
+
     def _spread_rest(self, rest, w) -> np.ndarray:
         return np.real(rest.system._spread(free_vector=w)).astype(np.complex128)
 

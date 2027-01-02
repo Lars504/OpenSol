@@ -39,8 +39,9 @@ _ELECTRODE_PARAMS = (
                'electrostatic_pull_in: several electrodes keep the ratio of their bias voltages; all 0: one common voltage.',
           tip='Constant voltage that pulls the membrane and tunes its frequency.'),
     Param('ac_voltage', 'float', 0.0, label='Alternating voltage', unit='V',
-          help='frequency_response: amplitude v of the small voltage beside the bias; drives the film with eps0 V v / g^2 '
-               '(nothing without a bias). time_dependent: V(t) = bias_voltage + ac_voltage x time_function(t), of any size.',
+          help='frequency_response, nonlinear_vibration: amplitude v of the voltage beside the bias; drives the film with '
+               'eps0 V v / g^2 (nothing without a bias; what v does beyond that is estimated in nonlinear_vibration). '
+               'time_dependent: V(t) = bias_voltage + ac_voltage x time_function(t), of any size.',
           tip='Size of the small alternating voltage that shakes the membrane.'),
     Param('ac_phase', 'float', 0.0, label='Phase of the alternating voltage', unit='deg',
           help='exp(+j omega t); a row of electrodes with a phase step each drives a travelling wave. Frequency domain '
@@ -65,18 +66,22 @@ _ELECTRODE_DESCRIPTION = (
     'its deflection, with the in-plane motion that follows), softened by eps0 V^2 / g^3; the resonance_table, Q factors, '
     'duffing_k3 (quadratic terms of the deflected film and of the field included) and clamp columns are those about it. An '
     'error above pull-in names the pull-in voltage. frequency_response: linear drive by ac_voltage about the same rest shape '
-    'and the current j omega (C v + eta a). electrostatic_pull_in: voltage over deflection through pull-in. time_dependent: '
+    'and the current j omega (C v + eta a). nonlinear_vibration: steady states about the rest shape, the film and the field to '
+    'the third order in w with the shift and the motion at twice the frequency that their quadratic terms make: right to a '
+    'few % up to about 0.25 of the gap, less near pull-in (extra higher_order_share of steady_states; warning). '
+    'electrostatic_pull_in: voltage over deflection through pull-in. time_dependent: '
     'the pressure of every step is that of its own deflection and voltage; initial_state static_equilibrium starts from the '
     "rest shape. Result 'xy' by study: pull-in: voltage, charge, capacitance, force over deflection, extras "
     'pull_in_voltage, pull_in_deflection; eigenfrequency, over the mode frequency: transduction eta [N/V] (force per volt on '
     'the mode at 1 m peak, charge per metre), modal_mass, motional_capacitance eta^2 / k, motional_inductance, '
     'coupling_factor C_m / (C_0 + C_m); frequency_response: voltage, current, admittance, motional_admittance (_re, _im, '
-    '_abs, _phase); time_dependent: deflection (largest in front of the electrode, towards it), voltage, charge, '
+    '_abs, _phase); nonlinear_vibration: motional_current over the drive level or frequency; '
+    'time_dependent: deflection (largest in front of the electrode, towards it), voltage, charge, '
     'capacitance, force over t and source_work = int V dQ from the start (the work of the voltage source: that on the film, '
     'in work_done of the physics, and the change of 1/2 C V^2); the first three studies with extras voltage, deflection, capacitance at rest. Whole film (x 2 per '
     'mirror plane); 1D models per m along y, with ribbon_width of the ribbon. Drive of a resonator of open_sol.circuit: force '
-    'eta x ac_voltage on modal_mass (drive_rate_from_force). Not with periodic axes, antisymmetry, parity_sectors or '
-    'nonlinear_vibration.')
+    'eta x ac_voltage on modal_mass (drive_rate_from_force). Not with periodic axes, antisymmetry or '
+    'parity_sectors.')
 
 _STATIC_PRESSURE_PARAMS = (
     Param('pressure', 'float', 1.0, label='Static pressure', unit='Pa', field_dependent=True,
@@ -131,6 +136,16 @@ def _electrode_result(session, solver, electrode, feature_spec, options):
     if study == TIME_DEPENDENT_STUDY:
         time, table = solver.electrode_series(electrode)
         return _xy(time, 't', 's', 'Deflection', table, {name: units[name] for name in table})
+    if study == NONLINEAR_VIBRATION_STUDY:
+        if solver.steady_states is None:
+            raise ValueError(f'{label}: not solved yet')
+        table = solver.steady_states.table()
+        column = {name: [row[index] for row in table['rows']] for index, name in enumerate(table['columns'])}
+        swept, x_label = ('drive_level', 'Drive level') if len(set(column['frequency'])) == 1 else ('frequency', 'Frequency')
+        return _xy(column[swept], x_label, table['units'][table['columns'].index(swept)], 'Motional current',
+                   {'motional_current': column[f'{electrode.name}_motional_current']}, {'motional_current': f'A{per_length}'},
+                   **{key: value for key, value in solver.electrode_state(electrode).items()
+                      if key in ('voltage', 'deflection', 'capacitance')})
     state = solver.electrode_state(electrode)
     extras = {name: state[name] for name in ('voltage', 'deflection', 'capacitance') if name in state}
     if study == EIGENFREQUENCY_STUDY:
@@ -165,9 +180,6 @@ def _validate_rest_feature(vctx, physics_spec, feature_spec, values):
     issues, study = [], vctx.study_type
     settings = vctx.values(vctx.registry.physics_type(physics_spec.type).settings, physics_spec.settings) or {}
     what = f"{'an electrode' if feature_spec.type == ELECTRODE_FEATURE else 'a static_pressure'}"
-    if study == NONLINEAR_VIBRATION_STUDY:
-        issues.append(Issue('error', path, f'the {study} study solves a film that rests flat, without {what}: run a '
-                                           'time_dependent study, or an eigenfrequency study for duffing_k3 about the rest shape'))
     if any(settings.get(f'periodic_{axis}') for axis in 'xy'):
         issues.append(Issue('error', path, f'{what} needs a film without periodic axes'))
     if any(feature.enabled and feature.type == 'antisymmetry' for feature in physics_spec.features):
@@ -183,7 +195,7 @@ def _validate_rest_feature(vctx, physics_spec, feature_spec, values):
     materials = [properties for _, properties, _ in selected_material_data(vctx.spec)]
     stretches = any(evaluates_to(properties.get(SHEET_MODULUS_ARRAY), vctx.parameters, lambda value: value != 0.0)
                     for properties in materials)
-    if stretches and study in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY) and any(
+    if stretches and study in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, NONLINEAR_VIBRATION_STUDY) and any(
             evaluates_to(properties.get(BETA_ARRAY), vctx.parameters, lambda value: value != 0.0) for properties in materials):
         issues.append(Issue('warning', path, 'rayleigh_beta of a film that rests deflected and stretches is refused when it '
                                              'solves: use rayleigh_alpha, or loss_factor and stretching_loss_factor'))
@@ -203,7 +215,8 @@ def _electrode_issues(vctx, feature_spec, values, path) -> list:
     if vctx.study_type == TIME_DEPENDENT_STUDY and values['ac_phase']:
         issues.append(Issue('error', path, 'ac_phase is a phase of the frequency domain: put it into time_function, e.g. '
                                            'sin(2 * pi * f * t + phase)'))
-    if vctx.study_type == FREQUENCY_RESPONSE_STUDY and values['ac_voltage'] and not values['bias_voltage']:
+    if (vctx.study_type in (FREQUENCY_RESPONSE_STUDY, NONLINEAR_VIBRATION_STUDY) and values['ac_voltage']
+            and not values['bias_voltage']):
         issues.append(Issue('warning', path, 'ac_voltage without bias_voltage drives nothing in first order (the force then '
                                              'has twice the frequency)'))
     return issues
@@ -269,8 +282,9 @@ ELECTRODE_FEATURES = (
                         'stretched shape.',
                 description='Constant pressure along +w on the selected domains: eigenfrequency and frequency_response studies '
                             'solve small motion about the static shape (with sheet_youngs_modulus stretched by the deflection, '
-                            'as under an electrode); time_dependent: a constant load; electrostatic_pull_in: acts '
-                            'throughout. pressure_load is a drive instead. Not with periodic axes, antisymmetry or '
-                            'nonlinear_vibration.',
+                            'as under an electrode), nonlinear_vibration large motion about it; '
+                            'time_dependent: a constant load; electrostatic_pull_in: acts '
+                            'throughout. pressure_load is a drive instead. Not with periodic axes or '
+                            'antisymmetry.',
                 apply=_apply_static_pressure, validate=_validate_rest_feature),
 )

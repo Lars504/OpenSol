@@ -133,19 +133,23 @@ class CurveFollower:
         matrix, derivative, load, load_derivative = self.reduction.linear(detuning)
         a = complex_state(z)
         if not slopes:
-            return real_state(matrix @ a + self.reduction.force(a) - drive * load)
-        force, slope_x, slope_y = self.reduction.force_and_slopes(a)
+            return real_state(matrix @ a + self.reduction.force(a, detuning) - drive * load)
+        force, slope_x, slope_y = self.reduction.force_and_slopes(a, detuning)
         residual = matrix @ a + force - drive * load
         along_x, along_y = matrix + slope_x, 1j * matrix + slope_y
         jacobian = np.block([[along_x.real, along_y.real], [along_x.imag, along_y.imag]])
         by_parameter = -load if self.over_drive else derivative @ a - drive * load_derivative
+        if not self.over_drive:
+            change = self.reduction.force_by_detuning(a, detuning)
+            by_parameter = by_parameter if change is None else by_parameter + change
         return real_state(residual), jacobian, real_state(by_parameter), (slope_x, slope_y)
 
     def rates(self, z, parameter, slopes=None) -> np.ndarray:
         """Growth rates of a state, rightmost first."""
+        detuning = self.drive_and_detuning(parameter)[1]
         if slopes is None:
-            slopes = self.reduction.force_and_slopes(complex_state(z))[1:]
-        return self.reduction.growth_rates(self.drive_and_detuning(parameter)[1], *slopes)
+            slopes = self.reduction.force_and_slopes(complex_state(z), detuning)[1:]
+        return self.reduction.growth_rates(detuning, *slopes)
 
     def _bordered(self, jacobian, by_parameter, z_scale, p_scale, row_z, row_p, right):
         """Solution (dz, dp) of [J, R_p; row] = right, solved in scaled unknowns and equations."""

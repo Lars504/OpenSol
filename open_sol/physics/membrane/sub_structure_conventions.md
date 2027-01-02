@@ -85,8 +85,7 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
 - The field has no loss: an electrode lowers Q by taking stiffness only. loss_factor turns T + N0, stretching_loss_factor the
   nonlocal part.
 - `RestShape.duffing` holds the quadratic terms (static part and second harmonic). Anything that takes k3 from
-  `stretching.harmonic_terms` alone is wrong about a deflected film, by sign even. nonlinear_vibration (even part of
-  the force only) is refused for that reason.
+  `stretching.harmonic_terms` alone is wrong about a deflected film, by sign even.
 - Electrical values count the mirror images (whole film), deflection and energies as everywhere.
 - Time runs: the pull belongs to the fixed point (`MembraneStepper._film_force`), its work to work_done. source_work = int V dQ
   = change of 1/2 C V^2 + that work, to O(dt^2).
@@ -141,6 +140,13 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
 - `SteadyStateReport` keeps every column; only `table()` drops the port modes without power. Fold numbers from beyond the
   range (`SteadyStates.beyond`) are not checked on the mesh: they go into notes, never into the table or its extras.
 
+- About a rest shape (`biased_vibration.py`, `_BiasedRun`; only with a deflection or a bias, `vibration_rest`): the basis holds w
+  alone, the in-plane unknowns are eliminated in `BiasedOperator` and come back in `SteadyStates.solutions`. The motion at 0 and
+  2 w is slaved to W, on the mesh (`BiasedForce.first_harmonic`) and in the two tensors (`BiasedReduction`): a new quadratic or
+  cubic force enters both, and their agreement does not show one missing in both. Checks that do: the `duffing` of the same mode
+  at small amplitude, and a harmonic balance or time run of a strip.
+- Each pair of shapes costs three solves and two complex vectors there: keep `most_modes` small.
+
 ## beam_spot_coupling (`beam_spot.py`, triangles only)
 - Its membrane_thickness only feeds the slab reflectivity: the type has no thickness, and nothing checks it against
   areal_density.
@@ -174,7 +180,9 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   (the search over sums of known states and random mixtures stands in for it), Bloch cells, parity_sectors.
 - Plate modes in time-domain ports and periodic vents of a squeeze film in a Bloch cell. When model_check overrides the
   refusal they run as a film port and a film that ends at the cell edge.
+- nonlinear_vibration about a rest shape: terms beyond the third order and V_ac beyond V_dc V_ac (both only estimated), a mode at
+  2 w that vibrates by itself (1:2 resonance; judged by `crowding`), rayleigh_beta.
 - Electrodes: contact after the snap, charge control or a series capacitor, an electrode in Bloch cells, in
-  antisymmetry / parity_sectors and in nonlinear_vibration, a squeeze film that follows the deflected gap, a dielectric film
+  antisymmetry / parity_sectors, a squeeze film that follows the deflected gap, a dielectric film
   without metal.
 - The error indicator on plates.

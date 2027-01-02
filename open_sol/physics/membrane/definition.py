@@ -2080,11 +2080,19 @@ def _memory_estimate(settings_values, mesh, context):
         host_items.append(('check of the bending (curvatures or its form, K, M, vectors), beyond the factor before it',
                            phase_before_items(checked, host_factor) if eigen else checked))
     if study == NONLINEAR_VIBRATION_STUDY:
-        host_items.extend(steady_state_memory(context, dofs, entries))
+        host_items.extend(steady_state_memory(context, dofs, entries, _film_discretisation(settings_values, mesh, context)[0]))
     resting = bool(rest_features(getattr(context, 'physics_spec', None)))
     if resting:
         host_items.append(('rest shape: static film and the terms it adds (float64 CSR, 4 x)',
                            4 * FLOAT64_CSR_ENTRY_BYTES * entries))
+        if study == NONLINEAR_VIBRATION_STUDY:      # steady_states._BiasedRun: beside the factor at the drive frequency
+            host_items += [(solver_item(role, 'static factor of the film at rest (real)'),
+                            superlu_host_bytes(fill, dofs, entries, complex_values=False)),
+                           (solver_item(role, 'factor at twice the drive frequency (complex128)'),
+                            superlu_host_bytes(fill, dofs, entries))]
+            if _deflects_in_plane(mesh, context):
+                host_items.append((solver_item(role, 'in-plane factor of the matrices at rest (complex128)'),
+                                   2 * _in_plane_factor_bytes(settings_values, mesh, context)))
         if eigen:      # RestShape.duffing: beside the factor at twice the frequency (as the shift factor)
             host_items.append((solver_item(role, 'static factor of the film at rest (real)'),
                                superlu_host_bytes(fill, dofs, entries, complex_values=False)))
@@ -2547,9 +2555,12 @@ def _time_estimate(settings_values, mesh, context):
             eigenpairs=(2 * resonances if complex_pencil else resonances) + 4, **shift_work, **scales(cudss)))
             + (() if films is None else (films,)) + (() if ports is None else (ports,)))
     if study == NONLINEAR_VIBRATION_STUDY:
+        def film_scales(cudss):
+            return {**scales(cudss), 'factor_scale': film_factor, 'solve_scale': film_fill}
         return te.combine((build, *steady_state_work(context, unknowns, nnz, scales,
                                                      resolved_back_end(context.solvers) in CUDSS_BACK_ENDS, triangles,
-                                                     stretching_operator_bytes(dofs, triangles))))
+                                                     stretching_operator_bytes(film_unknowns, triangles), film_unknowns,
+                                                     film_scales)))
     if study == FREQUENCY_RESPONSE_STUDY:   # the factorisations are the study's harmonic_factorizations (sweep_method)
         from ...model.definition_helpers import frequency_sweep_counts, reduced_sweep_time_items
         sweep = frequency_sweep_counts(context)
@@ -3206,8 +3217,8 @@ _DESCRIPTION = (
     'frequency (study setting snapshots). nonlinear_vibration: every steady state of a film that stretches '
     '(sheet_youngs_modulus) over the drive or the frequency, table feature steady_states. An electrode (capacitive drive, '
     'gate voltage, tuning, pull-in of a conducting film) or a static_pressure deflects the film: eigenfrequency and '
-    'frequency_response are then those of small motion about the shape at rest; electrostatic_pull_in: voltage over '
-    'deflection. '
+    'frequency_response are then those of small motion about the shape at rest, nonlinear_vibration the steady states about it '
+    'to the third order in w; electrostatic_pull_in: voltage over deflection. '
     'Fields nodal on triangles, at cell centres in 1D; state() holds w_re / w_im '
     '/ w_abs per element (1D: per cell).')
 
