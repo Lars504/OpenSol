@@ -176,6 +176,7 @@ class AcousticPhysics(PhysicsSolver):
 
     name = 'acoustics'
     material_schema = ACOUSTIC_SCHEMA
+    rate_slots = (HEATING_SLOT,)
 
     def __init__(self, domain, faces=None, pml_cells=20, pml_reflection=1e-4, courant=0.9, heating_envelope=None,
                  axisymmetric=False, precision='single', park_arrays=()):

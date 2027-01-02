@@ -60,6 +60,7 @@ class ElectrostrictionStress(_MaterialWriter):
         properties = PRESTRESS_ARRAYS_3D if dims == 3 else PRESTRESS_ARRAYS
         super().__init__(name, materials, mask, properties, target,
                          {(source, axis) for axis in ('E_x', 'E_y', 'E_z')[:dims]}, every, after_source_step)
+        self.initial_transfer = True   # runner.start: a solid with inertia feels the stress from its first step on
         self.source = source
         self.coefficients = tuple(float(value) for value in coefficients)   # M11, M12, M44 [m^2/V^2]
         self.meaning = meaning

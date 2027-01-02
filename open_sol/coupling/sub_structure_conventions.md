@@ -14,12 +14,18 @@ rules".
 - Trailing solvers: a transient solver with every > 1 steps at the END of its window, after the couplings that fill it,
   so its state is at the runner time. Its after_source_step couplings and time updates follow right after. One trailing
   solver disables the hand-off.
-- Heated solvers trail at every stride (`runner._heated_names`): a time-stepping solver that lists a slot in
-  `power_slots` while a coupling without `initial_transfer` fills it from another physics. Each step then has the power
-  of its own interval, the first one too, and a source solves no more often than without. Only a mean loss that goes
-  over less often than the target steps comes one transfer late (a warning). Every coupling that reads such a solver
-  follows its step, and so does an expression of t into it, which reads the clock as the start of the next step.
-  `runner._couplings_in_tick` makes the whole order; `tick_order` and the tick loop only read it.
+- Driven solvers trail at every stride (`runner._driven_names`): a time-stepping solver that lists a slot in
+  `rate_slots` (heat, carriers) while a coupling without `initial_transfer` fills it from another physics. Each step
+  then has the rate of its own interval, the first one too, and a source solves no more often than without. Only a mean
+  loss that goes over less often than the target steps comes one transfer late (a warning). Every coupling that reads
+  such a solver follows its step, and so does an expression of t into it, which reads the clock as the start of the
+  next step. `runner._couplings_in_tick` makes the whole order; `tick_order` and the tick loop only read it.
+- Several driven solvers step one after the other, a rate first at the solver that makes the next one: light -> carriers
+  -> heat (`runner._driven_groups`), whatever their order in the model; `flush` keeps that order. States between them (a
+  temperature back to the carriers, the carriers' index and absorption back to the light) go over after these steps: the
+  light of a step is that of the carriers at its start, the carriers take that light.
+- A solver that solves for its start state leaves out what its `driven_slots` hold (set by the runner): a light that
+  comes on with the run does not start from its own steady state. The slot may still hold the last run of a sweep.
 - Runner hand-off: without couplings and with every stride 1, a solver with `advance_ticks(n_ticks, t, dt_sync,
   stop_time) -> (ticks run, t)` takes whole chunks. It must run exactly the tick loop (t += dt_sync per tick, while t <
   stop_time), else outputs and stop times land on other ticks. Time updates and dynamic materials are couplings here.
@@ -32,8 +38,9 @@ rules".
   - into a quasi-static target every coupling but a loss averaged over a transient source's steps (`LOSS_FIELDS`).
 - Without it a staggered coupling first transfers after the steps of tick 0, so a transient target's start state and
   first step miss the source. Set `initial_transfer` on every coupling whose value is known from the source's initial
-  state, if the target takes the slot before it starts. Not for a heat or loss over a step: it goes into a slot of
-  the target's `power_slots`. A CouplingGroup has no such argument: set the attribute.
+  state, if the target takes the slot before it starts: also a force on a solid, film or flow with inertia, whose first
+  step else misses it. Not for a heat, loss or generation over a step: it goes into a slot of the target's `rate_slots`.
+  A CouplingGroup has no such argument: set the attribute, or the argument of its terms where a SlotSum takes them.
 - The start solves a quasi-static physics only where a start transfer or the snapshot at t0 reads it.
 - A solver with `starts_steady` (heat, setting `initial_state` 'static_equilibrium': its `step(t, inf)` is the steady
   solve) counts as a quasi-static target there. A study solves these starters first, with every quasi-static physics

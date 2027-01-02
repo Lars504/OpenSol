@@ -47,7 +47,7 @@ def _create_lorentz(ctx, coupling_spec, values, every):
     """CouplingGroup of the two 'sum' body-force terms sharing one LorentzForceDensity."""
     force_x, force_y = make_lorentz_force_transforms()
     terms = [CouplingTerm(coupling_spec.source, 'B_abs', coupling_spec.target, slot, transform, every=1,
-                          name=f'{coupling_spec.name}.{slot}', contribution='sum')
+                          name=f'{coupling_spec.name}.{slot}', contribution='sum', initial_transfer=True)
              for slot, transform in zip(FORCE_SLOTS, (force_x, force_y))]
     return CouplingGroup(terms, every=every, name=coupling_spec.name,
                          after_source_step=after_source_step(ctx, coupling_spec, every))

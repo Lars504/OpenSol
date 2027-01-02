@@ -467,6 +467,11 @@ class DynamicSolid:
         self._publish_dynamic()
         return True
 
+    def assemble_start(self) -> None:
+        """The assembly of the first step, for a coupling that reads solid_elements before it."""
+        if self.system.operator_dirty:
+            self._assemble()
+
     def _start_dynamics(self, t0) -> None:
         """Assemble, refuse what dynamics does not take, the operators, the initial state at t0 (module header), its
         publication."""

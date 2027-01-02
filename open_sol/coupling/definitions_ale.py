@@ -82,11 +82,12 @@ def _create_deformation(ctx, coupling_spec, values, every):
 def _create_force(ctx, coupling_spec, values, every):
     variable = _PDE_VARIABLES.index(values['variable'])
     return _term(ctx, coupling_spec, every, values['variable'],
-                 MaxwellStressTraction(coupling_spec.name, values['relative_permittivity'], variable))
+                 MaxwellStressTraction(coupling_spec.name, values['relative_permittivity'], variable),
+                 initial_transfer=True)
 
 
 def _create_electrostatic_force(ctx, coupling_spec, values, every):
-    return _term(ctx, coupling_spec, every, 'V', ElectrostaticForceTraction(coupling_spec.name))
+    return _term(ctx, coupling_spec, every, 'V', ElectrostaticForceTraction(coupling_spec.name), initial_transfer=True)
 
 
 def _writes(vctx, coupling_spec):

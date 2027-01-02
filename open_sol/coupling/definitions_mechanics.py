@@ -116,7 +116,7 @@ def _create_optical_force(ctx, coupling_spec, values, every):
     """CouplingGroup of the two E13 'sum' body-force terms sharing one OpticalForceDensity."""
     force_x, force_y = make_optical_force_transforms(ctx.domain)
     terms = [CouplingTerm(coupling_spec.source, 'ez_re', coupling_spec.target, slot, transform, every=1,
-                          name=f'{coupling_spec.name}.{slot}', contribution='sum')
+                          name=f'{coupling_spec.name}.{slot}', contribution='sum', initial_transfer=True)
              for slot, transform in (('body_force_x', force_x), ('body_force_y', force_y))]
     return CouplingGroup(terms, every=every, name=coupling_spec.name,
                          after_source_step=after_source_step(ctx, coupling_spec, every))

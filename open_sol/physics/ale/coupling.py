@@ -261,9 +261,9 @@ class ElectrostaticForceTraction:
         tensor = source_solver.operator_tensor()
         if system.n_solves == 0 or tensor is None:
             raise RuntimeError(f'{label}: the electrostatics has not been solved yet')
+        if target_solver.solid_elements is None:   # before the first step of a dynamic solid
+            target_solver.assemble_start()
         solid = target_solver.solid_elements
-        if solid is None:
-            raise RuntimeError(f'{label}: the solid has not been assembled yet')
         tetrahedral = hasattr(mesh, 'tets')
         window = np.asarray(source_solver.domain.window_elements(), dtype=bool)
         solved = np.asarray(system.active, dtype=bool) if tetrahedral else system.dofs.element_position >= 0

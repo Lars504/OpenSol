@@ -192,6 +192,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
     dimensions = 2               # 3 on a Domain3D (prepare)
     long_step = SUB_STEPS        # a transient step integrates adaptively in steps of at most time_step
     variable_time_step = True
+    rate_slots = (GENERATION_SLOT,)
     mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held totals join images
 
     def __init__(self, domain, temperature=300.0, linear_solver='auto', tolerance=1e-8, max_newton_iterations=50,
@@ -282,6 +283,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.noise_terminals = []         # contact / gate names whose current noise a sweep solves (request_noise)
         # per add_doping: [flat window mask, donors, acceptors, (N_D, N_A) window arrays] (host; set_doping)
         self._doping_parts = []
+        self._starts_dark = False   # while solve_start solves without the coupled generation
         self._trap_waveforms = []   # (bulk_traps SurfaceFeature, transient.Waveform of its light)
         self._surfaces = []   # surface_states.SurfaceFeature per add_surface
         self.n_solves = 0
@@ -1152,10 +1154,9 @@ class DriftDiffusionPhysics(PhysicsSolver):
     def _prepare_transient_inputs(self) -> None:
         """Per-site generation of the set inputs (system.site_generation): the coupled slot + the constant features,
         and per waveform its rate."""
-        window = self.window
-        coupled = np.asarray(to_host(self.fields['generation'][window]), dtype=np.float64)
+        coupled = self._coupled_generation()
         constant = (self._generation_static if self._generation_static is not None
-                    else np.asarray(to_host(self.fields['generation_ext'][window]), dtype=np.float64))
+                    else np.asarray(to_host(self.fields['generation_ext'][self.window]), dtype=np.float64))
         system = self.system
         self._site_generation = (system.site_generation((coupled + constant).ravel()),
                                  [system.site_generation(values.ravel()) for values, _ in self._generation_waveforms])
@@ -1166,7 +1167,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
         return tuple(point for waveform in waveforms for point in waveform.breakpoints())
 
     def solve_start(self, t) -> None:
-        """transient: the stationary state at t, from which the integrator starts."""
+        """transient: the stationary state at t, from which the integrator starts, without the light that a coupling
+        brings during the steps (driven_slots)."""
         if not self.transient or (self.integrator is not None and self.n_solves):
             return
         system, t_start = self.system, float(t)
@@ -1182,8 +1184,12 @@ class DriftDiffusionPhysics(PhysicsSolver):
             system.circuit_drive.time = float(t_start)   # the sources' values there, as the waveforms
         self._apply_waveforms(t_start)
         self.time = t_start
-        self._solve_start()
-        self._prepare_transient_inputs()
+        self._starts_dark = GENERATION_SLOT in self.driven_slots
+        try:
+            self._solve_start()
+            self._prepare_transient_inputs()
+        finally:
+            lit, self._starts_dark = self._starts_dark and bool(self.xp.any(self.fields[GENERATION_SLOT])), False
         self.integrator = TransientIntegrator(
             system, self._transient_inputs, self.time_scheme, self.time_tolerance, self.absolute_density,
             self.initial_time_step, self.time_step, self._transient_breakpoints())
@@ -1195,6 +1201,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._temperature_time = self._heat_start = self._heat_time = t_start
         self._heat_energy = self._heat_power = None
         self.integrator.start(t_start)
+        self._dirty = lit   # the first step takes the light that arrived already, as an input change
         self._start_recorded = False
 
     def _advance_transient(self, t_start, t_end) -> None:
@@ -1731,12 +1738,17 @@ class DriftDiffusionPhysics(PhysicsSolver):
         window = self.window
         host_materials = self._host_materials()
         # float32 window copies to the host, summed there in float64 (no device float64 temporaries beside a kept factor)
-        generation = (to_host(self.fields['generation'][window]).astype(np.float64)
-                      + to_host(self.fields['generation_ext'][window]).astype(np.float64))
+        generation = self._coupled_generation() + to_host(self.fields['generation_ext'][window]).astype(np.float64)
         self._prepare_light()
         self._place_wells()
         self._set_inputs_at_temperature(host_materials, generation.ravel())
         self._set_circuit_scale()
+
+    def _coupled_generation(self):
+        """The coupled generation on the host window, float64; 0 in the start state of a transient that a coupling
+        lights during its steps (driven_slots): the light comes on with the first step."""
+        generation = to_host(self.fields[GENERATION_SLOT][self.window]).astype(np.float64)
+        return np.zeros_like(generation) if self._starts_dark else generation
 
     def _host_materials(self) -> dict:
         """{material array: flat window float64} of the arrays the system reads."""

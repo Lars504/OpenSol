@@ -128,6 +128,11 @@ class NonlinearState(PointHolds):
         solid.flags.writeable = False
         return solid
 
+    def assemble_start(self) -> None:
+        """The assembly of the first step, for a coupling that reads solid_elements before it."""
+        if self._dirty:
+            self._assemble()
+
     # ---- traction of a coupling ----
     def set_coupled_traction(self, facets, *tractions) -> None:
         """Replace the coupled surface traction [Pa per undeformed length / area] (a coupling hook, physics/ale): t_x,
