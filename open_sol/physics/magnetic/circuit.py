@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ...core.backend import array_module_of
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.host_direct import host_library_remedy
 from ...solvers.pcg import kept_factor_krylov
@@ -100,6 +101,14 @@ def stranded_resistance(turns, fill_factor, area, path, sigma) -> float:
     loop length per cell; sigma 0 cells skipped, a negative sigma kept: an overridden gain)."""
     return (turns ** 2 / (fill_factor * area ** 2)
             * float(np.sum(np.where(sigma != 0.0, path / np.where(sigma != 0.0, sigma, 1.0), 0.0))))
+
+
+def add_to_cells(out, cells, density) -> None:
+    """out[cells] += density (host (k,) W/m^3; cells: an index array, or one per axis, each cell once) on the backend of
+    out: the winding loss a heat coupling adds to its buffer."""
+    xp = array_module_of(out)
+    cells = tuple(xp.asarray(index) for index in (cells if isinstance(cells, tuple) else (cells,)))
+    out[cells] += xp.asarray(density, dtype=out.dtype)
 
 
 def triangle_size_issue(n_unknowns, order):

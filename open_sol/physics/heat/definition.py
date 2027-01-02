@@ -42,7 +42,7 @@ from ...model.expressions import is_identifier
 from ...model.geometry import expand_entities
 from ...model.schema import (OPTIMIZATION_STUDY, PERMITTIVITY_PROPERTY_NAMES, STATIONARY_STUDY, THERMAL_NOISE_STUDY,
                              TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, UnsetValue,
-                             feature_path, model_check_level, refusal_issue)
+                             feature_path, model_check_level, refusal_issue, resolve_values)
 from ...model.spec import RESERVED_ENTITY_NAMES
 from ...model.switches import model_switches
 from ...model.time_stages import step_duration
@@ -57,6 +57,10 @@ from .definition_contact_layers import (PHONON_RADIATION, STAIRCASE_LIMIT, apply
                                         contact_conductance, contact_layer_issues, follows_temperature)
 from .definition_enclosure import (S2S_FEATURE as _S2S_FEATURE, enclosure_memory_estimate, enclosure_time_items,
                                    selection_mask)
+from .definition_moving_source import (
+    DESCRIPTION as _MOVING_DESCRIPTION, MOVING_SOURCE_FEATURE, MOVING_SOURCE_PARAMS, MOVING_SOURCE_SCALARS,
+    SUMMARY as _MOVING_SUMMARY, apply_moving_source, moving_source_memory, moving_source_result, moving_source_time,
+    validate_moving_source)
 from .definition_temperature_laws import (
     CONVECTION_LAW_PARAMS, CURRENT_FEATURE, CURRENT_MATERIAL_NAMES, CURRENT_PARAMS,
     MATERIAL_PROPERTIES as _CURRENT_MATERIAL_PROPERTIES, apply_convection_law, apply_current_heating,
@@ -830,6 +834,12 @@ def _validate_convection(vctx, physics_spec, feature_spec, values):
 def _validate_current_heating(vctx, physics_spec, feature_spec, values):
     return validate_current_heating(vctx, physics_spec, feature_spec, values,
                                     vctx.values(settings_params(physics_spec), physics_spec.settings) or {})
+
+
+def _validate_moving_source(vctx, physics_spec, feature_spec, values):
+    settings = vctx.values(settings_params(physics_spec), physics_spec.settings) or {}
+    return validate_moving_source(vctx, physics_spec, feature_spec, values, settings, azimuthal_order_of(settings),
+                                  _is_steady(vctx.study_type, _time_mode(vctx, physics_spec)))
 
 
 _S2S_SHARED = ('side', 'enclosure', 'shadowing')   # one enclosure per physics: every feature agrees on these
@@ -1678,6 +1688,9 @@ def _run_time_estimate(settings_values, mesh, context):
     """_time_estimate, and what has a number of solves that is not known before the run: a steady start, threshold
     switches."""
     estimate, missing = _time_estimate(settings_values, mesh, context), ()
+    moving = _moving_source_items(mesh, context) if context.time_dependent else ()
+    if moving:
+        estimate = combine_time((estimate, TimeEstimate(moving)))
     if (context.time_dependent and settings_values['time_mode'] == 'transient'
             and settings_values['initial_state'] == STATIC_EQUILIBRIUM):
         missing += ('the steady state the run starts from (initial_state)',)
@@ -2025,6 +2038,16 @@ def _noise_spectra_teaching(particles) -> dict:
 # where heat holds T, for the Jacobi-PCG condition estimate: held temperatures, the convective losses counted as held
 _HELD_TEMPERATURE = HeldValues(feature_types=frozenset({'temperature', 'fixed_temperature_domain', 'convection',
                                                         'out_of_plane_convection'}))
+
+
+def _moving_source_items(mesh, context) -> tuple:
+    def resolve(feature):
+        try:
+            return resolve_values(MOVING_SOURCE_PARAMS, feature.params, context.parameters)
+        except (ValueError, TypeError, KeyError):   # reported by validate
+            return None
+    return moving_source_time([feature for feature in context.physics_spec.features
+                               if feature.enabled and feature.type == MOVING_SOURCE_FEATURE], resolve, mesh)
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -2699,7 +2722,8 @@ _FEATURES = (
                 params=(Param('Q', 'float', 1e12, label='Power density', unit='W/m^3', field_dependent=True,
                               time_dependent=True, follows_parameters=True,
                               help='2D: Q times the area is the power per m of depth. Must be finite on the selected '
-                                   'cells. x, y (3D: z) or t, not both; follows reuse_build.',
+                                   'cells. x, y (3D: z) or t, not both (a spot that moves: moving_heat_source); '
+                                   'follows reuse_build.',
                               tip='Heat generated per volume. In a planar 2D model, power density times area gives '
                                   'watts per metre of depth.\n\n'
                                   'A steady solve ignores it in cells that neither conduct nor lose heat.'),),
@@ -2707,6 +2731,10 @@ _FEATURES = (
                 description='Adds Q to Q_ext on the selected cells (sources add; the coupled slot Q is separate). A '
                             'steady solve ignores it on cells that neither conduct nor lose heat.',
                 apply=_apply_heat_source, grids=_FEM_GRIDS),
+    FeatureType(MOVING_SOURCE_FEATURE, 'Moving heat source (laser, welding)', 'domain_condition', 'domain',
+                params=MOVING_SOURCE_PARAMS, summary=_MOVING_SUMMARY, description=_MOVING_DESCRIPTION,
+                apply=apply_moving_source, result=moving_source_result, result_kind='timeseries',
+                validate=_validate_moving_source, grids=_FEM_GRIDS, memory_estimate=moving_source_memory),
     FeatureType(CURRENT_FEATURE, 'Current along the bar', 'domain_condition', 'domain', params=CURRENT_PARAMS,
                 summary='Heat of an electric current that flows along a bar or wire, through its drawn cross-section '
                         '(busbars, cables, traces).',
@@ -2815,7 +2843,9 @@ _FEATURES = (
                             'of the heat exchanged so far is missing, with that share. Needs rho and cp; '
                             'a steady solve ignores it (validation info). One phase_change per cell (overlaps are an '
                             'error). Triangles (planar or axisymmetric) and tetrahedra: linear elements only (an '
-                            "error for discretization 'quadratic'); the enthalpy is per mesh node on the row-sum "
+                            "error for discretization 'quadratic'; a solid that takes the temperature through "
+                            'heat_solid_thermal_strain may stay quadratic on the same mesh); the enthalpy is per mesh '
+                            'node on the row-sum '
                             'lumped capacity of the selected elements (each node: its share of rho cp and rho L), the '
                             'temperature recovered per node and every Newton solve factorises again; phase_indicator is '
                             'per element the mean of its nodes\' fractions; features of different T_pc / dT may not '
@@ -2859,9 +2889,10 @@ _FEATURES = (
 
 def _scalar_outputs(settings_values, physics_spec):
     """<feature>_heat_flow / <feature>_temperature_jump of every enabled contact_layer and <feature>_peltier_heat /
-    <feature>_heat_flow of every enabled thermoelectric_junction, the h of a convection that follows T and the totals of
-    a current_heating (scalar_suffixes), with an identifier name."""
-    suffixes = {CONTACT_LAYER_FEATURE: _CONTACT_SCALARS, THERMOELECTRIC_JUNCTION_FEATURE: _JUNCTION_SCALARS}
+    <feature>_heat_flow of every enabled thermoelectric_junction, the h of a convection that follows T, the totals of a
+    current_heating (scalar_suffixes) and of a moving_heat_source, with an identifier name."""
+    suffixes = {CONTACT_LAYER_FEATURE: _CONTACT_SCALARS, THERMOELECTRIC_JUNCTION_FEATURE: _JUNCTION_SCALARS,
+                MOVING_SOURCE_FEATURE: MOVING_SOURCE_SCALARS}
     return tuple(f'{feature.name}_{suffix}' for feature in physics_spec.features
                  if feature.enabled and is_identifier(feature.name)
                  for suffix in suffixes.get(feature.type) or scalar_suffixes(feature))
@@ -2943,7 +2974,10 @@ HEAT_PHYSICS = PhysicsType(
                          'only. Per enabled convection whose h_from is not value: <feature>_h_mean (by area), '
                          '<feature>_h_min and <feature>_h_max over its surface (W/(m^2 K)). Per enabled '
                          'current_heating, of the whole bar: <feature>_heat_per_length (W/m), '
-                         '<feature>_voltage_per_length (V/m) and <feature>_resistance_per_length (ohm/m).'),
+                         '<feature>_voltage_per_length (V/m) and <feature>_resistance_per_length (ohm/m). Per '
+                         'enabled moving_heat_source: <feature>_absorbed_power, the mean over the last step (W), '
+                         '<feature>_absorbed_energy and <feature>_missed_energy since the start (J); planar 2D per '
+                         'metre of depth, with mirror planes of the whole model.'),
 )
 
 
@@ -2960,6 +2994,7 @@ def _selftest_cases():
     from .selftests_cylindrical_3d import CYLINDRICAL_3D_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
+    from .selftests_moving_source import MOVING_SOURCE_SELFTEST_CASES
     from .selftests_multigrid import MULTIGRID_SELFTEST_CASES
     from .selftests_phase_change import PHASE_CHANGE_SELFTEST_CASES
     from .selftests_phase_change_fem import PHASE_CHANGE_FEM_SELFTEST_CASES
@@ -2976,7 +3011,7 @@ def _selftest_cases():
             + FEM_3D_SELFTEST_CASES + RADIATION_SELFTEST_CASES + SURFACE_3D_SELFTEST_CASES
             + PHASE_CHANGE_SELFTEST_CASES + PHASE_CHANGE_FEM_SELFTEST_CASES + S2S_SELFTEST_CASES
             + FLUID_SELFTEST_CASES + CONTACT_LAYER_SELFTEST_CASES + CUT_OBJECT_SELFTEST_CASES
-            + TEMPERATURE_LAW_SELFTEST_CASES)
+            + TEMPERATURE_LAW_SELFTEST_CASES + MOVING_SOURCE_SELFTEST_CASES)
 
 
 def register(registry):

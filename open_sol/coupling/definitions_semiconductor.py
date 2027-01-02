@@ -345,8 +345,8 @@ SEMICONDUCTOR_HEAT_DISSIPATION = CouplingType(
                 'transfer (their energy reaches heat whole); sum(H) = sum(I V) - the power the carriers and the field '
                 'store, with peltier_heat also the reversible -k T (3/2 - eta) dn/dt of carriers that accumulate '
                 '(without their heat capacity 3/2 k n dT/dt, ~1e-4 of the lattice at 1e25 1/m^3). An every > 1 of a '
-                'transient heat physics (its step of many carrier steps) gives it the power of the same window; every '
-                '1 the power of the step before. ' + HEAT_SOURCE_SUM_TEXT
+                'transient heat physics gives it the mean power of its step of many carrier steps. '
+                + HEAT_SOURCE_SUM_TEXT
                 + ' Self-heating = this + heat_semiconductor_temperature in a stationary study (lower relaxation when '
                 'the loop oscillates); drift_diffusion needs temperature_laws and every semiconductor material '
                 'band_gap, varshni_a, varshni_b, mobility_n_exponent, mobility_p_exponent, dos_conduction, '

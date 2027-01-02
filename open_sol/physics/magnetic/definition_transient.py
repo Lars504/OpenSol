@@ -67,6 +67,7 @@ from .definition_magnetostatics import (BH_CURVE_PARAM, MAGNETOSTATICS_MATERIAL_
                                         validate_whole_window)
 from .definition_unset import TRANSIENT_UNSET_VALUES
 from .definition_waveforms import feature_harmonics, waveform_from_values, waveform_issues, waveform_params
+from .definition_windings import winding_loss_scalar_names
 from .displacement import DISPLACEMENT_SETTING
 from .hysteresis import MAX_SUBSTEP_FRACTION
 from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_2D, has_infinite_elements
@@ -1454,7 +1455,7 @@ def _scalar_outputs(settings_values, physics_spec):
     return tuple(names + moving_scalar_names(physics_spec, is_axisymmetric(settings_values), work=True)
                  + core_loss_scalar_names(physics_spec) + superconductor_scalar_names(physics_spec)
                  + surface_scalar_names(physics_spec) + homogenization_scalar_names(physics_spec)
-                 + machine_scalar_names(physics_spec))
+                 + machine_scalar_names(physics_spec) + winding_loss_scalar_names(physics_spec, cumulative=True))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1601,6 +1602,10 @@ _SCALARS_HELP = (
     '(harmonic truncation), magnetic_energy with the laminated cores\' and litz windings\' stored energy (without the '
     'hysteretic elements\'), hysteresis_energy the hysteresis loss per period [J] (the closed loops\' area; field '
     'w_hyst its density), numerical_dissipation 0; coil / conductor values at the shown sample. '
+    'winding_loss [W] and winding_energy [J] (with coils): resistive loss of the stranded coils at the latest step and '
+    'its time sum (R_dc I^2 with a litz winding\'s skin effect; 0 for windings of sigma_dc 0; in a '
+    'periodic_steady_state study the period mean and the loss per period), which magnetic_transient_heat_loss hands to '
+    'the heat; not in the energy balance. '
     + SUPERCONDUCTOR_SCALARS_HELP + '; ' + SURFACE_SCALARS_HELP + '; ' + HOMOGENIZATION_SCALARS_HELP + '; '
     + MACHINE_SCALARS_HELP + '.')
 _BAND_DESCRIPTION = (
