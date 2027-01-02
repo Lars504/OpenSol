@@ -224,8 +224,10 @@ Conditions and assembly:
 
 Solves and state:
 - Lumped capacity is for order 1 only: P2 row sums are <= 0.
-- `nodal_capacity`, `extra_load` and `row_sum_masses` use the FULL numbering. `free_ids` / `fixed_ids` /
-  `reduced_residual` / `set_free_values` use the unreduced free numbering.
+- `extra_load` and `row_sum_masses` use the FULL numbering. `free_ids` / `fixed_ids` / `reduced_residual` /
+  `solve_change` / `set_free_values` use the unreduced free numbering.
+- An owner with its own iteration (heat with latent heat) calls `assembled_load`, `keep_load`, `reduced_residual` and
+  `solve_change`, then `set_free_values`. The next plain solve factorises again by itself.
 - Extra solves that must leave no trace are bracketed by `solve_state` / `restore_solve_state`. A new attribute that a
   solve or a constants refresh writes joins it.
 - An iterative solve starts at the last solution and keeps its rounding. After a probe of another size (1 V beside 1 nV)

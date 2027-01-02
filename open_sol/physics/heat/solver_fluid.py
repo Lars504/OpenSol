@@ -14,7 +14,7 @@ from ...core.constants import DTYPE
 from ...solvers.diffusion_direct import DiffusionDirectSolver
 from ...solvers.sparse_direct import SparseDirectSolver
 from .boundaries import HeatBoundaryConfig
-from .solver import HeatPhysics
+from .solver import HeatPhysics, _CellStep
 
 STABILIZATIONS = ('exponential_fitting', 'upwind')
 _AXES = 'xyz'
@@ -146,26 +146,48 @@ class ConvectionDirectSolver(DiffusionDirectSolver):
         self.physics = None            # the HeatFluidPhysics, set right after its HeatPhysics construction
         self.positive_definite = False
         self._pending = None           # host A_solve awaiting its convection rows
-        self.convection = None         # host CSR D_free C D_free of the current factor
-        self.correction = None         # backend flat rhs correction of the current factor
+        self.convection = None         # host CSR D_free C D_free of the bound operator (rows: built when first read)
+        self.correction = None         # backend flat rhs correction of it
+        self.solves_change = False     # a solve for a change of T: no rhs correction
         self.n_convection_builds = 0   # convection operators built (work counter)
 
     def factorize(self, operator, preconditioner=None, n_unknowns=None) -> None:
         self.symmetric_known = False   # the DiffusionSystem vouches for A_solve only
         self._pending = operator if isinstance(operator.data, np.ndarray) else operator.get()
+        self.convection = self.correction = None
+
+    def rows(self) -> tuple:
+        """(convection, correction) of the bound operator."""
+        if self.convection is None:
+            self.convection, self.correction = self.physics.eliminated_convection()
+            self.n_convection_builds += 1
+        return self.convection, self.correction
 
     def solve(self, rhs, solution, reference=None) -> None:
+        convection, correction = self.rows()
         if self._pending is not None:
-            convection, correction = self.physics.eliminated_convection()
             self._factorize_superlu((self._pending + convection).tocsr())
             self._pending = None
-            self.convection = convection
-            self.correction = correction
-            self.n_convection_builds += 1
-        super().solve(rhs + self.correction, solution, reference)
+        super().solve(rhs if self.solves_change else rhs + correction, solution, reference)
 
     def work_counters(self) -> dict:
         return dict(super().work_counters(), convection_builds=self.n_convection_builds)
+
+
+class _FlowingCellStep(_CellStep):
+    """_CellStep with the convection rows (unsymmetric, each of them of positive diagonal and sum >= 0)."""
+
+    def __init__(self, physics, cells, start_rise, time_step):
+        super().__init__(physics, cells, start_rise, time_step)
+        xp = physics.xp
+        self.convection, self.correction = physics.system.linear_solver.rows()
+        self.fixed_values = physics.system.fixed_values.reshape(-1)
+        self.row_sums = self.row_sums + 2.0 * xp.asarray(self.convection.diagonal())
+
+    def residual(self, values):
+        moving = np.asarray(to_host(values - self.fixed_values), dtype=np.float64)   # C has no fixed columns
+        return (super().residual(values) + self.physics.xp.asarray(self.convection @ moving)
+                - self.correction.astype(np.float64))
 
 
 class HeatFluidPhysics(HeatPhysics):
@@ -273,15 +295,16 @@ class HeatFluidPhysics(HeatPhysics):
         correction = free * (drive - operator @ fixed_values)
         return (scale @ operator @ scale).tocsr(), self.xp.asarray(correction, dtype=system.dtype)
 
-    def _linear_residual(self, values):
-        """HeatPhysics._linear_residual with the convection rows and rhs correction of the current factor (the
-        phase-change line search runs after a solve, so the factor is built)."""
-        residual = super()._linear_residual(values)
+    def _phase_operator(self, cells, start_rise, time_step):
+        return _FlowingCellStep(self, cells, start_rise, time_step)
+
+    def _solve_change(self, residual):
         solver = self.system.linear_solver
-        if solver.convection is None:
-            raise RuntimeError(f"heat_fluid '{self.name}': the convection rows are built at the first solve")
-        convection_product = solver.convection @ np.asarray(to_host(values), dtype=np.float64)
-        return residual + self.xp.asarray(convection_product, dtype=residual.dtype) - solver.correction
+        solver.solves_change = True
+        try:
+            return super()._solve_change(residual)
+        finally:
+            solver.solves_change = False
 
     def cell_peclet(self) -> float:
         """Largest cell Peclet number rho cp |u| w / k over the flowing cells (host float64; 0 without flow)."""

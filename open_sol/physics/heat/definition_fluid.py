@@ -252,7 +252,7 @@ def _fem_memory_estimate(mesh, context):
     estimator = fem_diffusion_estimate_3d if three_d else fem_diffusion_estimate
     options = {} if three_d else {'symmetric_known': False}
     estimate = estimator(mesh, 1, element_fields=4 + dimensions + 1, direct=True, multigrid=False, cudss=None,
-                         # a phase change refactorises per enthalpy Newton iterate (FEMHeatMixin._solve_phase_change)
+                         # a phase change factorises per linear solve (FEMHeatMixin._solve_phase_change)
                          refactorizes=_velocity_coupled(context) or heat._has_phase_change(context.physics_spec),
                          precision='float64', mixed=False, **options)
     n_local = dimensions + 1

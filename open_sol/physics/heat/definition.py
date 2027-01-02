@@ -65,8 +65,9 @@ from .definition_temperature_laws import (
 from .definition_thermal_network import NETWORK_FEATURE_TYPES, network_memory, network_time
 from .materials import THERMAL_PROPERTY_ARRAYS, THERMAL_SCHEMA
 from .nonlinear import KRYLOV_STEPS, MAX_SOLVES, STATE_TOLERANCE, STEP_TOLERANCE
+from .phase_change import PHASE_MAX_ITERATIONS, PHASE_TOLERANCE
 from .renderer import HeatRenderer
-from .solver import INITIAL_STATES, INITIAL_VALUES, PHASE_MAX_ITERATIONS, STATIC_EQUILIBRIUM, HeatPhysics
+from .solver import INITIAL_STATES, INITIAL_VALUES, STATIC_EQUILIBRIUM, HeatPhysics
 from .solver_fem import PELTIER_COUPLING, THERMOELECTRIC_SLOT, FEMHeatPhysics
 from .solver_fem3d import FEMHeatPhysics3D
 from .surface_law import SURFACE_LAW_SLOT, surface_law_coupled
@@ -100,15 +101,14 @@ _CONTACT_SCALARS = ('heat_flow', 'temperature_jump')   # <feature>_<suffix> scal
 THERMOELECTRIC_JUNCTION_FEATURE = 'thermoelectric_junction'
 _JUNCTION_SCALARS = ('peltier_heat', 'heat_flow')   # <feature>_<suffix> scalar outputs (ThermoelectricJunction)
 _IN_PLANE_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')   # mirror planes of the noise cross-section (x 2 each)
-# transient solves per step with a phase_change (time estimate): ~2 while the front crosses cells, 3 quadratic ones from
-# ~0.1 dT to below PHASE_TOLERANCE dT and the one whose step shows the convergence
-_PHASE_SOLVES_GUESS = 6.0
-# small device calls of one enthalpy Newton iterate on a tensor window beside its assembly and solve (HeatPhysics.
-# _solve_phase_change: enthalpy, capacity, two residuals, one line-search trial) and of one step of the per-cell
-# enthalpy inversion (solver.invert_phase_enthalpy), each group with its host reads; inversion steps: a guess
-_PHASE_ITERATE_CALLS, _PHASE_ITERATE_READS = 110, 3
-_PHASE_INVERSION_CALLS, _PHASE_INVERSION_READS = 33, 1
-_PHASE_INVERSION_STEPS_GUESS = 6
+# transient solves per step with a phase_change (time estimate): 2 to 4 where the front crosses a few cells per step, 5
+# to 20 where a step melts much of a body
+_PHASE_SOLVES_GUESS = 4.0
+# small device calls of one round on a tensor window beside its solve (phase_change._descend: the sweep, the latent
+# diagonal, the change) and of one trial point of its search (_search), each with its host reads; trials: a guess
+_PHASE_ROUND_CALLS, _PHASE_ROUND_READS = 120, 4
+_PHASE_TRIAL_CALLS, _PHASE_TRIAL_READS = 95, 1
+_PHASE_TRIALS_GUESS = 2.5
 # rounds of the Newton loop of nonlinear (radiation, h(T), a current, R(T), a surface law): its decades double, from a
 # cold start; and the solves per round where more than a diagonal is solved with it (_couples_solves)
 _STATE_ROUNDS_GUESS, _COUPLED_SOLVES_GUESS = 6.0, 3.0
@@ -1272,25 +1272,28 @@ def _thermorefractive_noise_memory(values, n_selected_cells, mesh):
 
 def _phase_change_memory(values, n_selected_cells, mesh):
     """Device: the per-cell phase arrays (two int64 indices, T_pc, dT, L float64) and the window bool mask kept by the
-    build; per transient step the unknown copy, the Newton iterate, direction and line-search trial / residual (window,
-    float64) and ~12 float64 work vectors per phase cell. Triangles / tetrahedra (FEMHeatMixin, linear elements, host):
-    the element mask, L per element and T_pc / dT per node; the kept lumped diagonal term (CSR + input copy); per step
-    ~10 full-numbering float64 vectors (start, iterate, trial values, latent diagonal, drive, row sums, residual) and
-    ~16 float64 per phase node (the selection's share of the nodes)."""
+    build, the latent diagonal and the float64 T kept between steps; in a transient step (phase_change.settle_phase_step
+    on solver._CellStep, all float64) 18 window vectors: the step without latent heat 5, start, guess, iterate, F,
+    change, three points of the search with their F, two temporaries; and 24 per phase cell. Triangles / tetrahedra
+    (FEMHeatMixin, linear elements, host): the element mask, L per element and T_pc / dT per node; the kept lumped
+    diagonal term (CSR + input copy); in a step 19 node vectors, 24 per phase node (the selection's share of the nodes)
+    and the matrix with the latent diagonal (a second CSR beside the kept one)."""
     if mesh.kind in FREE_MESH_KINDS:
-        nodes = int(mesh.n_nodes)   # linear elements (validation refuses quadratic ones)
+        nodes, row_entries = fem_time_system(mesh, 1)   # linear elements (validation refuses quadratic ones)
         elements = max(int(mesh.n_elements), 1)
         phase_nodes = int(math.ceil(nodes * min(max(int(n_selected_cells), 0) / elements, 1.0)))
         return MemoryEstimate.from_items(host_items=(
             ('phase change element and node arrays (host)', elements * (1 + FLOAT64_BYTES) + 2 * nodes * FLOAT64_BYTES),
             ('phase change lumped capacity diagonal (host, kept term)', nodes * (2 * FLOAT64_BYTES + 2 * 4)),
-            ('phase change Newton vectors (host, transient)',
-             10 * nodes * FLOAT64_BYTES + 16 * phase_nodes * FLOAT64_BYTES)))
+            ('phase change step vectors (host, transient)',
+             19 * nodes * FLOAT64_BYTES + 24 * phase_nodes * FLOAT64_BYTES),
+            ('matrix with the latent diagonal (host CSR, transient)',
+             int(row_entries * nodes) * (FLOAT64_BYTES + 4) + nodes * 4)))
     cells = window_cell_count(mesh)
     selected = int(n_selected_cells)
     return MemoryEstimate.from_items(
-        items=(('phase change cell arrays', 5 * selected * FLOAT64_BYTES + cells),),
-        run_items=(('phase change step work', 5 * cells * FLOAT64_BYTES + 12 * selected * FLOAT64_BYTES),))
+        items=(('phase change cell arrays', 10 * selected * FLOAT64_BYTES + cells),),
+        run_items=(('phase change step work', 18 * cells * FLOAT64_BYTES + 24 * selected * FLOAT64_BYTES),))
 
 
 def _contact_facets(n_selected_cells, mesh) -> tuple:
@@ -1573,8 +1576,8 @@ def _memory_estimate(settings_values, mesh, context):
     follows_state = _operator_follows_state(context, transient)
     # a reused sweep build repainting k re-assembles and sets the solver up per value, in the run
     swept = material_follows_sweep(context, _CONDUCTIVITY_PROPERTIES)
-    # a phase change refreshes the capacity and sets the solver up again per enthalpy Newton iterate (its latent
-    # diagonal changes): HeatPhysics._solve_phase_change (refresh_capacity), FEMHeatPhysics._solve_phase_change
+    # a phase change refreshes the capacity and sets the solver up again per round (its latent diagonal
+    # changes): HeatPhysics._set_phase_slope (refresh_capacity), the FEM system's solve_change
     phase = transient and _has_phase_change(context.physics_spec)
     refactorizes = follows_state or swept or phase
     if mesh.kind in FREE_MESH_KINDS:   # FEMHeatPhysics[3D]: T, Q, Q_ext, |q| per element + the FEM system
@@ -1685,8 +1688,8 @@ _CELL_UNKNOWNS_TEXT = 'one value per cell of the window'
 FEM_UNKNOWNS_TEXTS = {1: 'one value per mesh node', 2: 'one value per mesh node and per edge midpoint'}
 # run-time item label of the FEM host work per solve (_time_estimate)
 FEM_HOST_WORK_ITEM = 'FEM host work per solve (loads, T, transfers)'
-# ... of the enthalpy Newton beside its assembly and solve on a tensor window (_phase_newton_item)
-PHASE_NEWTON_ITEM = 'phase change: enthalpy Newton iterate (per-cell inversion, line search)'
+# ... of the phase change rounds beside their solves on a tensor window (_phase_newton_item)
+PHASE_NEWTON_ITEM = 'phase change: rounds beside the solves (cell sweeps, step search)'
 # the governing equations (SolveMethod.equation): steady conduction, or with the stored heat (transient); the boundary
 # lines are the conditions the features set
 _HEAT_BOUNDARIES = (r' \\ -k \frac{\partial T}{\partial n} &= h \left( T - T_{\infty} \right) + '
@@ -1821,10 +1824,12 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
                            f'{STEP_TOLERANCE:g} (relative) in the step, the step is solved again from its start at '
                            'the new temperature (Newton).')
         if phase:
-            changes.append('Where a material melts or freezes, each step runs Newton rounds on the heat content '
-                           '(enthalpy), shortened when a round would overshoot, until the phase-change cells settle '
-                           f'(at most {PHASE_MAX_ITERATIONS} rounds): every round refreshes their heat capacity and '
-                           'sets the solver up again (a new factorisation with a direct solver).')
+            changes.append('Where a material melts or freezes, each step repeats two parts until the heat that is '
+                           f'missing is below {PHASE_TOLERANCE:g} of the heat exchanged in the step (at most '
+                           f'{PHASE_MAX_ITERATIONS} solves): every {"node" if fem_order else "cell"} is balanced '
+                           'with its neighbours held, then a Newton solve with the latent heat on the diagonal (which '
+                           'sets the solver up again) moves all of them, shortened while that lowers the energy '
+                           'function whose minimum is the solution.')
         changed = bool(changes)
         if settings_values.get('initial_state') == STATIC_EQUILIBRIUM:
             changes.append('Before the first step the steady temperature of the start loads is solved, without the '
@@ -2032,7 +2037,7 @@ def _time_estimate(settings_values, mesh, context):
     operator_changes = material_follows_state(context, _CONDUCTIVITY_PROPERTIES)
     iterations = None
     if transient and _has_phase_change(context.physics_spec):
-        # enthalpy Newton per step: ~_PHASE_SOLVES_GUESS solves (a melting front), each on a refreshed capacity
+        # ~_PHASE_SOLVES_GUESS solves per step (a melting front), each with a new latent diagonal
         iterations = (_PHASE_SOLVES_GUESS, PHASE_MAX_ITERATIONS)
     elif _heat_follows(context.physics_spec) or surface_law_coupled(context.spec, context.physics_spec.name):
         iterations = (1.0, MAX_SOLVES)   # a step is mostly solved once
@@ -2089,11 +2094,11 @@ def _time_estimate(settings_values, mesh, context):
 
 
 def _phase_newton_item(estimate, window_cells):
-    """Run-time item of the enthalpy Newton iterates beside their solves: many small float64 calls on the phase cells
-    (at most the window) with blocking host reads, counted as the diffusion recipe's right-hand sides."""
+    """Run-time item of the phase change rounds beside their solves: many small float64 calls on the window with blocking
+    host reads, counted as the diffusion recipe's right-hand sides."""
     rhs = next(item for item in estimate.items if item.label == DIFFUSION_RHS_ITEM)
-    calls = _PHASE_ITERATE_CALLS + _PHASE_INVERSION_STEPS_GUESS * _PHASE_INVERSION_CALLS
-    reads = _PHASE_ITERATE_READS + _PHASE_INVERSION_STEPS_GUESS * _PHASE_INVERSION_READS
+    calls = round(_PHASE_ROUND_CALLS + _PHASE_TRIALS_GUESS * _PHASE_TRIAL_CALLS)
+    reads = round(_PHASE_ROUND_READS + _PHASE_TRIALS_GUESS * _PHASE_TRIAL_READS)
     ops = (elementwise(window_cells, 2 * calls, calls, FLOAT64_BYTES, launches=calls), PythonCalls(calls), Sync(reads))
     return TimeItem(PHASE_NEWTON_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit, per_step=rhs.per_step,
                     counter=rhs.counter)
@@ -2788,12 +2793,11 @@ _FEATURES = (
                                    'above T_pc + dT / 2.',
                               tip='Temperature at which the material melts or solidifies, e.g. 273.15 K for ice.'),
                         Param('dT', 'float', 1.0, label='Transition interval', unit='K', min=0.0, min_exclusive=True,
-                              help='Width of the smoothed transition; the latent heat is released over it. A few '
-                                   'times the temperature change of one time step keeps the iteration short; a pure '
-                                   'substance melting at one temperature needs dT small against the temperature '
-                                   'differences of interest.',
-                              tip='Temperature range over which the material changes phase. Smaller is sharper but '
-                                  'needs shorter time steps.'),
+                              help='Width of the smoothed transition; the latent heat is released over it. Any '
+                                   'width works with any time step; a pure substance melting at one temperature needs '
+                                   'dT small against the temperature differences of interest.',
+                              tip='Temperature range over which the material changes phase. Smaller is sharper and '
+                                  'takes a few more solves per step.'),
                         Param('L', 'float', 3.34e5, label='Latent heat', unit='J/kg', min=0.0,
                               help='Latent heat of fusion per mass (ice 3.34e5, paraffin ~2e5, aluminium 3.97e5).',
                               tip='Heat absorbed per kilogram to melt the material (released again when it '
@@ -2802,16 +2806,17 @@ _FEATURES = (
                         'absorb heat at their melting temperature without warming up.',
                 description='Enthalpy H = cp T + L alpha(T) per kg with the smoothed liquid fraction alpha = 3 s^2 - 2 '
                             's^3, s = (T - T_pc) / dT + 1/2 clipped to [0, 1] (output field phase_indicator = alpha, '
-                            '0 outside phase_change domains). Each implicit-Euler step iterates Newton on H (the '
-                            'apparent capacity rho (cp + L d alpha / dT) at the iterate, its temperature recovered '
-                            'per cell from the linearised enthalpy, the step halved until the residual decreases) '
-                            'until no cell moves by more than 1e-6 dT (at most '
-                            '40 solves, then a run warning): energy-conserving for any dT and step. Needs rho and cp; '
+                            '0 outside phase_change domains). Each implicit-Euler step balances every cell with '
+                            'its neighbours held and then takes a Newton step on all cells, in turn, until the missing '
+                            f'heat is below {PHASE_TOLERANCE:g} of the heat exchanged in the step: energy-conserving, '
+                            'for any dT and any step length (the step length only sets the time error). A step that '
+                            f'does not settle in {PHASE_MAX_ITERATIONS} solves gives a run warning once more than 1e-3 '
+                            'of the heat exchanged so far is missing, with that share. Needs rho and cp; '
                             'a steady solve ignores it (validation info). One phase_change per cell (overlaps are an '
                             'error). Triangles (planar or axisymmetric) and tetrahedra: linear elements only (an '
                             "error for discretization 'quadratic'); the enthalpy is per mesh node on the row-sum "
                             'lumped capacity of the selected elements (each node: its share of rho cp and rho L), the '
-                            'temperature recovered per node and every Newton solve refactorises; phase_indicator is '
+                            'temperature recovered per node and every Newton solve factorises again; phase_indicator is '
                             'per element the mean of its nodes\' fractions; features of different T_pc / dT may not '
                             'share a mesh node (run error).',
                 apply=_apply_phase_change, validate=_validate_phase_change, grids=_FEM_GRIDS,
