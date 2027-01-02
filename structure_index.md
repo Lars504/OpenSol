@@ -16,39 +16,39 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/materials/: lines 465-534
 - open_sol/mesh_study/: lines 536-546
 - open_sol/method_compare/: lines 548-557
-- open_sol/model/: lines 559-737
-- open_sol/photonic_circuit/: lines 739-758
-- open_sol/photonic_link/: lines 760-774
-- open_sol/physics/: lines 776-780
-- open_sol/physics/acoustics/: lines 782-839
-- open_sol/physics/ale/: lines 841-847
-- open_sol/physics/em/: lines 849-1013
-- open_sol/physics/em/solvers/: lines 1015-1039
-- open_sol/physics/em3d/: lines 1041-1140
-- open_sol/physics/eme/: lines 1142-1163
-- open_sol/physics/fluid/: lines 1165-1197
-- open_sol/physics/heat/: lines 1199-1251
-- open_sol/physics/magnetic/: lines 1253-1427
-- open_sol/physics/mechanics/: lines 1429-1730
-- open_sol/physics/membrane/: lines 1732-1770
-- open_sol/physics/migration/: lines 1772-1780
-- open_sol/physics/moisture/: lines 1782-1790
-- open_sol/physics/nlfd/: lines 1792-1828
-- open_sol/physics/particles/: lines 1830-1838
-- open_sol/physics/pde/: lines 1840-1852
-- open_sol/physics/potential/: lines 1854-1953
-- open_sol/physics/semiconductor/: lines 1955-2030
-- open_sol/physics/species/: lines 2032-2041
-- open_sol/physics/superfluid/: lines 2043-2173
-- open_sol/plane_wave/: lines 2175-2181
-- open_sol/quantum/: lines 2183-2200
-- open_sol/quantum_well/: lines 2202-2209
-- open_sol/rcwa/: lines 2211-2220
-- open_sol/solvers/: lines 2222-2252
-- open_sol/thin_film/: lines 2254-2260
-- open_sol/times_report/: lines 2262-2270
-- open_sol/viz/: lines 2272-2292
-- open_sol/web/: lines 2294-2333
+- open_sol/model/: lines 559-740
+- open_sol/photonic_circuit/: lines 742-761
+- open_sol/photonic_link/: lines 763-777
+- open_sol/physics/: lines 779-783
+- open_sol/physics/acoustics/: lines 785-842
+- open_sol/physics/ale/: lines 844-850
+- open_sol/physics/em/: lines 852-1016
+- open_sol/physics/em/solvers/: lines 1018-1042
+- open_sol/physics/em3d/: lines 1044-1143
+- open_sol/physics/eme/: lines 1145-1166
+- open_sol/physics/fluid/: lines 1168-1200
+- open_sol/physics/heat/: lines 1202-1254
+- open_sol/physics/magnetic/: lines 1256-1430
+- open_sol/physics/mechanics/: lines 1432-1733
+- open_sol/physics/membrane/: lines 1735-1773
+- open_sol/physics/migration/: lines 1775-1783
+- open_sol/physics/moisture/: lines 1785-1793
+- open_sol/physics/nlfd/: lines 1795-1831
+- open_sol/physics/particles/: lines 1833-1841
+- open_sol/physics/pde/: lines 1843-1855
+- open_sol/physics/potential/: lines 1857-1956
+- open_sol/physics/semiconductor/: lines 1958-2033
+- open_sol/physics/species/: lines 2035-2044
+- open_sol/physics/superfluid/: lines 2046-2176
+- open_sol/plane_wave/: lines 2178-2184
+- open_sol/quantum/: lines 2186-2203
+- open_sol/quantum_well/: lines 2205-2212
+- open_sol/rcwa/: lines 2214-2223
+- open_sol/solvers/: lines 2225-2255
+- open_sol/thin_film/: lines 2257-2263
+- open_sol/times_report/: lines 2265-2273
+- open_sol/viz/: lines 2275-2295
+- open_sol/web/: lines 2297-2336
 
 ## open_sol/
 
@@ -591,6 +591,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `edge_cells.py`: Cells of a 2D grid that the outline of a drawn object may cross, found from the outlines alone, and the material at the fine samples of such cells: all samples of any other cell share one material, so one of them is enough ...
 - `estimates.py`: One model's CPU estimate sequence (ModelEstimates): parameters and geometry resolved once, the used meshes, the memory estimate fitted to the budgets (plain roles), and the run-time estimates; a stage that raised keeps its message ...
 - `estimation.py`: Parameter estimation parts that need no model run (StudySpec.estimation): the resolved setup and its checks (shared by validate and model.study_estimation), the weighted residuals of targets and measured curves, and fit statistics.
+- `everyday_subjects.py`: Everyday names of devices and processes -> the examples and topics nearest to them, for the search of the API reference (describe_search): the texts speak of physics, a first-time user of a loudspeaker or a weld.
 - `exceeded_level.py`: Operation 'exceeded_level' of derived values: the smallest level L such that the samples above L measure at most the allowed part of the selection (an area, a volume or a fraction of it)
 - `expression_derivatives.py`: Exact source-to-source derivatives of checked expression trees (model.expressions.parse_expression, before its power rewrite): differentiate(tree, name) -> the derivative tree (compile it with expressions.expression_from_tree), the folding ...
 - `expressions.py`: Safe arithmetic expressions over parameters, coordinates and physics fields (numpy / cupy generic).
@@ -630,6 +631,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `process_stack.py`: Reusable process stacks: what a fabrication process makes of the layers of a chip layout (material, height, thickness, sidewall angle per layer, films without a mask, etched regions), and the 3D model of an in-memory model.fab_layout ...
 - `quantum_seam.py`: Plain-number records of solved optical and mechanical modes and the calls that turn them into quantum figures of merit through open_sol.quantum (the only module of the package that calls it).
 - `reference_check.py`: A run against the references of its model: one entry per derived value, analytic curve and derived curve (value, reference, error, tolerance, flags) and the warning that names those missing their tolerance.
+- `reference_parameters.py`: Parameters that only references read (derived value references, analytic curves, directly or through other parameters): one without a finite value (acos(1.2), 1/0) leaves its references out instead of stopping the model.
 - `repeated_warnings.py`: The warnings that the later runs of a study (sweep values, builds) repeat with other numbers, such as the wavelength of the value: kept back and told at the end as one line that names the range of each number.
 - `resonance_follow.py`: One resonance followed through the parameter sweep of an eigenfrequency study (settings follow_resonance and follow_physics): the resonance whose field has the largest share of the field followed so far
 - `resonance_window.py`: A frequency window around a resonance of the model (study settings frequency_range 'resonance' of frequency_response and quantum_noise; nonlinear_vibration: detunings from it, detuned_range): the shared Params and their checks, the range ...
@@ -733,6 +735,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `triangle_meshing.py`: Triangle meshes of 'triangles' MeshSpecs: PSLG and size field from the resolved geometry (the only reader of shape internals for the mesher), the fem mesher (built-in or gmsh), the PML layer ring, and element regions / boundary edges / ...
 - `unset_values.py`: Materials that leave a property unset which a physics reads (schema.UnsetValue): one Issue per physics and property, naming the materials, what the run computes with instead and how to set it or to say that it is meant; a material that an ...
 - `validate.py`: CPU-only model validation: every problem of a ModelSpec becomes an Issue at its GUI node path. validate() never raises for model errors; physics / feature / coupling rules come from the types' validate callbacks.
+- `varied_values.py`: The values a study gives to parameters beside those in the model (sweep, parameter study, estimation, shape optimization), for warnings that a value of 0 or two equal values make something idle: `stays_idle`, `stays_equal`.
 - `volume_limit.py`: The volume limit of an optimization study (parameter volume_limit): the fill fraction of every density design region as a constraint of the method of moving asymptotes, and the constrained ascent it shares with the minimum width / gap ...
 - `worker.py`: Backend worker: one daemon thread owns the Session and every GPU call (budget, DeviceInfo, MemoryStatus slot); the GUI talks to it through queues only, and constructing it or calling its public methods makes no GPU call.
 
