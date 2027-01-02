@@ -1,6 +1,7 @@
 """Where a nonlinear.StateTerm reads T and writes its linearised loss: cells of a tensor mesh (CellSite, FaceSite with
 the half cell between centre and face, PatchSite, SectionSite) and edges / faces / elements of an element mesh
-(EntitySite, ElementSite). write() replaces what the site wrote before; clear() takes it away."""
+(EntitySite, ElementSite; FacetSite: both sides of a contact layer). write() replaces what the site wrote before;
+clear() takes it away."""
 import numpy as np
 
 from ...core.backend import to_host
@@ -178,6 +179,28 @@ class ElementSite:
 
     def add_inflow(self, density, load) -> None:
         load.elements[self.elements] += density
+
+
+class FacetSite:
+    """The facets of a contact layer of an element mesh, for a contact_layers.ContactTerm."""
+
+    def __init__(self, heat, layer):
+        self.heat, self.layer = heat, layer
+
+    def sides(self) -> tuple:
+        return self.heat._facet_sides(self.layer)
+
+    def write(self, h) -> None:
+        self.layer['inflow'] = None
+        if not np.array_equal(h, self.layer['facet_h']):
+            self.heat._set_facet_conductance(self.layer, h)
+
+    def add_inflow(self, flux, load) -> None:
+        self.layer['inflow'] = flux
+        inner, outer, unit, _ = self.heat._layer_traces(self.layer)
+        heat, count = (unit * flux[:, None]).ravel(), load.nodal.size
+        load.nodal += np.bincount(outer.ravel(), heat, minlength=count)
+        load.nodal -= np.bincount(inner.ravel(), heat, minlength=count)
 
 
 class ElementLoad:

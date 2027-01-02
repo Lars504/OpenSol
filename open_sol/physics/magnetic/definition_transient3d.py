@@ -23,8 +23,9 @@ from ...core.mirror import mirror_faces
 from ...core.solve_method import MethodStep, SolveMethod
 from ...fem.diffusion import painted_fraction
 from ...model.definition_force import _boxes, force_scalars_help, force_time_items, with_force_scalars
-from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts, element_order,
-                                         enabled_feature_entities, evaluates_to, face_conflicts, linear_host_direct_at,
+from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts, count_value,
+                                         element_order, enabled_feature_entities, evaluates_to, face_conflicts,
+                                         linear_host_direct_at,
                                          linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
                                          reports_model_checks, selected_material_data, static_permittivity_param,
                                          superlu_sized, validate_points_inside)
@@ -1230,8 +1231,7 @@ def _memory_estimate(settings_values, mesh, context):
     analyses = _enabled(context.physics_spec, 'harmonic_analysis')
     if analyses:   # the element field's sums and windows plus the three harmonic fields and the last sample
         params = analyses[0].params if isinstance(analyses[0].params, dict) else {}
-        orders = params.get('n_harmonics', 5)
-        orders = (orders if isinstance(orders, int) else 5) + 1
+        orders = count_value(params.get('n_harmonics'), context.parameters, 5) + 1
         built_items += (('harmonic analysis of the element field (complex128 window sums, host)',
                          _HARMONIC_WINDOWS * orders * 16 * elements + 4 * FLOAT64_BYTES * elements),)
     if moving:   # the motion term's pattern data and full copy
@@ -1560,7 +1560,7 @@ def _time_estimate(settings_values, mesh, context):
     if _enabled(context.physics_spec, EXTERNAL_CIRCUIT_FEATURE):
         not_estimated += ('external circuit port responses per factorisation',)
     items += machine_time_items(context.physics_spec)
-    items += force_time_items(context.physics_spec, mesh)
+    items += force_time_items(context.physics_spec, mesh, context.parameters)
     estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=not_estimated, dt_limit=time_step), linear))
     if whole_circuit_steps(sliding):   # (the restarts after corners on step ends: one factorisation each)
         if _enabled(context.physics_spec, EXTERNAL_CIRCUIT_FEATURE) and not saturating:

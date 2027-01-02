@@ -8,7 +8,7 @@ from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, MemoryEstim
 from ...core.time_estimate import DenseFlops, HostStream, TimeEstimate, TimeItem, combine
 from ...fem.magnetostatics import PLANAR_DEGREES
 from ...fem.quadrature import triangle_rule
-from ...model.definition_helpers import element_order, is_axisymmetric, linear_solver_cudss
+from ...model.definition_helpers import count_value, element_order, is_axisymmetric, linear_solver_cudss
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from .ac_nonlinear import EFFECTIVE_CURVE
 from .circuit import CIRCUIT_DRIVE
@@ -326,9 +326,8 @@ def harmonic_time_estimate(physics_spec, mesh, context, unknowns, nnz, static_so
     features = _enabled(physics_spec, HARMONIC_LOSSES_FEATURE)
     if not features:
         return TimeEstimate()
-    params = features[0].params if isinstance(features[0].params, dict) else {}
-    maximum = params.get('max_solves')
-    orders = _solved_orders({'max_solves': maximum if isinstance(maximum, int) else None})
+    maximum = count_value((features[0].params or {}).get('max_solves'), context.parameters, SOLVES_GUESS)
+    orders = _solved_orders({'max_solves': maximum})
     paths = sum(max(len(_paths_of(feature)), 1) for feature in _enabled(physics_spec, WINDING_FEATURE)) or 1
     m = driven_windings(physics_spec)
     host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}

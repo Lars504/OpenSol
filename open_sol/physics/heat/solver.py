@@ -55,6 +55,7 @@ class SteadyStart:
     ._solve_steady_start)."""
 
     initial_state = INITIAL_VALUES
+    storage_materials = CAPACITY_MATERIALS
     _start_solved = False   # since the last reset_records
 
     def set_initial_state(self, initial_state) -> None:
@@ -201,7 +202,7 @@ class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionP
         self.shifted_solver = shifted_solver
         self._init_state_terms()        # radiation, h(T), a current's heat: nonlinear.StateTerm (StateSolveMixin)
         self._applied_load = None       # window array [W]: the exchange of those terms in the drive of the losses
-        self.runtime_warnings = []      # append-only study log (unconverged contact / phase-change loop, range left)
+        self.runtime_warnings = []      # append-only study log (unconverged phase-change loop, range left)
         # phase change (add_phase_change; transient steps only): {'cells' flat window, 'grid_cells' flat full grid,
         # 'centre' T_pc, 'width' dT, 'latent' L} per-cell device arrays (float64), the window bool 'mask'; None = none
         self._phase = None
@@ -281,12 +282,9 @@ class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionP
         self._begin_step(t, transient)
 
         system = self.system
-        # contact layers with R(T): the mean interface temperature of the step start (transient, lagged as k(T)); a
-        # steady solve iterates it together with the radiation below
-        contacts_follow = system.contacts_follow_temperature
-        if contacts_follow and transient:
-            self._current_rise()   # resync a stale rise: the layers read it
-            system.update_contacts(self.T0)
+        if transient:   # contact layers with R(T): the temperatures of the step start, as k(T)
+            for term in system.contact_terms(self):
+                term.evaluate()
         capacity_changed = transient and (self._capacity_stale or solve_time_step != self._assembled_time_step)
         # only rho / cp or the step length changed: replace C/dt (False: no transient assembly yet, or the cells it
         # pins / anchors changed)
@@ -294,8 +292,7 @@ class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionP
                 and system.refresh_capacity(self._capacity_over_dt(solve_time_step))):
             self._assembled_time_step = solve_time_step
             self._capacity_stale = False
-        self._solve_rounds(t + solve_time_step if transient else t, solve_time_step, transient,
-                           contact_loop=contacts_follow and not transient)
+        self._solve_rounds(t + solve_time_step if transient else t, solve_time_step, transient)
         _rise_to_temperature(system.unknown2d, self.T0, self._T_window)
         self._extend_into_pml()
 
@@ -346,7 +343,7 @@ class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionP
             self.xp.copyto(unknown, guess)
         system.solve()
 
-    def _solve_alone(self, time_step, transient, start, law) -> bool:
+    def _solve_alone(self, time_step, transient, start) -> bool:
         if not transient or self._phase is None:
             return False
         if start is not None:
@@ -354,13 +351,8 @@ class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionP
         self._solve_phase_change(time_step)
         return True
 
-    def _update_contacts(self, keep_settled, accelerate) -> float:
-        self._current_rise()
-        return self.system.update_contacts(self.T0, keep_settled=keep_settled, accelerate=accelerate)
-
-    @property
-    def _interface(self):
-        return self.system.interface_temperatures
+    def _steady_terms(self) -> list:
+        return self.system.contact_terms(self)
 
     def conservation_records(self):
         """ConservationSolver: heat_balance of the last solve over the free (not held) cells, from the assembled

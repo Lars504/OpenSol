@@ -129,6 +129,7 @@ class CouplingTerm:
         self.name = name
         self.after_source_step = bool(after_source_step)
         self.time_dependent = False   # True: the transform reads the runner time, so it runs at every due tick
+        self.transform_at = None      # (source field, t) -> new array: the transform of a time_dependent one at time t
         self.source_fields = frozenset({(source, source_field), *also_reads})
         # physics whose state_revisions trigger a transfer: the source first, then the other read physics
         self._read_physics = (source, *sorted({physics for physics, _ in also_reads} - {source}))
@@ -167,7 +168,18 @@ class CouplingTerm:
     def transfer_value(self, physics_by_name: dict, transform=None):
         """The value apply_now would inject (transform default: self.transform); None = nothing to inject. May be the
         source's live state array: copy before keeping it. Target-shaped also across meshes (S7.2)."""
-        transform = self.transform if transform is None else transform
+        value = self._transformed(physics_by_name, self.transform if transform is None else transform)
+        if value is None or self.value_transfer is None:
+            return value
+        self._moved = self.value_transfer.apply(value, out=self._moved)
+        return self._moved
+
+    def value_at(self, time: float, physics_by_name: dict):
+        """The transform's value at `time` [s] with the present state of the source, as a new array (time_dependent
+        couplings; on the source mesh where the value moves to another one). Nothing is transferred."""
+        return self._transformed(physics_by_name, lambda field, source, target: self.transform_at(field, time))
+
+    def _transformed(self, physics_by_name: dict, transform):
         src = _lookup(physics_by_name, self.source, self)
         tgt = _lookup(physics_by_name, self.target, self)
         if self.source_transfer is not None:   # 'field': the transform runs on the target mesh
@@ -182,11 +194,7 @@ class CouplingTerm:
             raise KeyError(f"coupling '{self.name}': physics '{self.source}' has no state field "
                            f"'{self.source_field}'; available: {list(state)}")
         field = state[self.source_field]
-        value = field if transform is None else transform(field, src, tgt)
-        if value is None or self.value_transfer is None:
-            return value
-        self._moved = self.value_transfer.apply(value, out=self._moved)
-        return self._moved
+        return field if transform is None else transform(field, src, tgt)
 
     def _view(self, solver, transfer, host):
         """Cached TransferredPhysics of solver on the mesh of `host` (a solver there)."""

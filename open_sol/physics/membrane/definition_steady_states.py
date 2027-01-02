@@ -5,6 +5,7 @@ from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES
 from ...model.definition_helpers import around_resonance, evaluates_to, selected_material_data
 from ...model.schema import EIGENFREQUENCY_STUDY, NONLINEAR_VIBRATION_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.time_estimate import study_counts
 from .materials import BENDING_LOSS_ARRAY, LOSS_ARRAY, SHEET_MODULUS_ARRAY, STRETCHING_LOSS_ARRAY
 
 STEADY_STATES = 'steady_states'
@@ -138,9 +139,13 @@ def _resonance_issues(vctx, settings_values, path, materials, enabled, with_port
     return issues
 
 
-def _n_states(context) -> float:
-    return float(context.spec.study.settings.get('n_points') or 30) if not isinstance(
-        context.spec.study.settings.get('n_points'), str) else 30.0
+def _n_states(context) -> int:
+    """States of the curve, as the time estimate counts them; the default while the settings do not resolve (validate
+    reports that)."""
+    try:
+        return study_counts(context.spec, context.parameters, context.registry).counts['steady_states']
+    except (KeyError, ValueError, TypeError):
+        return 30
 
 
 def steady_state_memory(context, dofs, entries) -> list:
@@ -148,14 +153,14 @@ def steady_state_memory(context, dofs, entries) -> list:
     extended precision that a product takes (DrivenOperator.at_reference)."""
     return [('steady states: shapes and their stretching (float64)', 8 * _SHAPES * FLOAT64_BYTES * int(dofs)),
             ('steady states: displacements and residuals of the states (complex128)',
-             int(3 * _n_states(context)) * COMPLEX128_BYTES * int(dofs)),
+             3 * _n_states(context) * COMPLEX128_BYTES * int(dofs)),
             ('steady states: stiffness values in extended precision (transient)', 2 * COMPLEX128_BYTES * int(entries))]
 
 
 def steady_state_work(context, dofs, entries, scales, cudss, triangles, stretching_bytes) -> list:
     """TimeEstimates of the study: two factors of the driven film (the second for the third harmonic) with the solves of
     the basis and the states, one in-plane factor with a solve per pair of shapes and per state, the dense curve."""
-    states = float(context.count('steady_states', 30) or 30)
+    states = float(_n_states(context))
     factors = 2.0 if (context.study.values or {}).get('third_harmonic', True) else 1.0
     pairs = 0.5 * _SHAPES * (_SHAPES + 1) + _SOLVES_PER_STATE * states
     if context.material_sets(STRETCHING_LOSS_ARRAY):   # N'' of each (none where one loss factor holds everywhere)

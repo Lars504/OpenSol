@@ -46,6 +46,8 @@ LEVEL = 25.0                       # K, half-way: reached after ln 2 time consta
 # current density J_BEFORE in the start state, where LOSS theta = RESISTIVITY J^2 (1 + ALPHA theta), J_AFTER in the step
 RESISTIVITY, ALPHA = 1e-3, 1e-3
 J_BEFORE, J_AFTER = 1e6, 2e6       # A/m^2
+# run 'transfer_start': the box at J_BEFORE, its heat through a field_transfer that multiplies it from t = 0 on
+TRANSFER_FACTOR = 4.0
 BOX_PROBE = (0.5 * BOX_CELL, 0.5 * BOX_CELL)   # m, centre of cell (0, 0)
 
 
@@ -105,6 +107,12 @@ def _time_value_runs():
     for spec in (steady, current):
         spec.physics[0].settings['initial_state'] = 'static_equilibrium'
         spec.physics[0].features.append(cooling)
+    jump = runs['transfer_start'] = current.copy()
+    jump.title = 'Self-test: start from the steady state with a transfer that has already changed'
+    jump.physics[1].features[0].params['current'] = J_BEFORE * BOX
+    jump.couplings = [CouplingSpec('joule', 'field_transfer', 'currents', PHYSICS_NAME, params={
+        'source_field': 'q_joule', 'target_slot': 'volumetric_power',
+        'expression': f'value * where(t >= 0, {TRANSFER_FACTOR!r}, 1)'})]
     return runs
 
 
@@ -121,6 +129,12 @@ def _current_start_rises():
     start = before / (LOSS - ALPHA * before)
     storage = DENSITY * CAPACITY / SOURCE_STEP
     return np.array([start, (storage * start + after * (1.0 + ALPHA * start)) / (storage + LOSS)])
+
+
+def _transfer_start_rises():
+    """(theta_0, theta_1) [K]: the steady state of the heat of J_BEFORE times TRANSFER_FACTOR, which the step keeps."""
+    heat = TRANSFER_FACTOR * RESISTIVITY * J_BEFORE ** 2
+    return np.full(2, heat / (LOSS - ALPHA * heat))
 
 
 def _source_rises():
@@ -190,8 +204,14 @@ def _check_time_values(results_by_name):
     errors['slab_final_field'] = (float(np.max(np.abs(field - REFERENCE_T - final[:, None])))
                                   / float(np.max(np.abs(final))))
     rises = _steady_start_rises()
-    for name, expected in (('steady_start', rises), ('current_start', _current_start_rises())):
+    for name, expected in (('steady_start', rises), ('current_start', _current_start_rises()),
+                           ('transfer_start', _transfer_start_rises())):
         errors[name], errors[f'{name}_times'] = _probe_error(results_by_name[name], 'centre', expected, SOURCE_STEP, 0)
+    warned = {name: [text for text in results.summary()['warnings'] if 'jumps at the start' in text]
+              for name, results in results_by_name.items()}
+    told = warned.pop('transfer_start')   # the one value of t that changes at t = 0 and not after it
+    if any(warned.values()) or len(told) != 1 or not told[0].startswith("coupling 'joule' jumps at the start"):
+        errors['start_warnings'] = math.inf
     reached = float(np.interp(LEVEL, rises, SOURCE_STEP * np.arange(rises.size)))
     derived = results_by_name['steady_start'].summary()['derived']
     errors['level_times'] = max(abs(derived[name] / reached - 1.0) for name in ('reached', 'reached_probe'))
@@ -222,7 +242,9 @@ TIME_SELFTEST_CASES = (
                      'rise Q / loss of the value before and follows the recursion toward that of the value after, '
                      f'with the time {LEVEL:g} K is reached (rises_to, from the probe and over_time); current_start, '
                      'heated by a current through a resistivity that grows with T, starts at the coupled steady '
-                     'state and takes the heat of the new current in its first step. error = '
+                     'state and takes the heat of the new current in its first step; transfer_start, the heat of a '
+                     f'constant current times where(t >= 0, {TRANSFER_FACTOR:g}, 1) in a field_transfer: starts at the '
+                     'steady state of the value after, and this run alone warns of a jump at the start. error = '
                      'max over the runs of |T - T0 - theta| / max theta and of the sample times; tolerance '
                      f'{TOLERANCE:g} (float32 T, CG to {EXACT_CG_TOLERANCE:g}). A value taken at the step end instead '
                      'misses by about 1 / n (5e-2 and more), a constant value by O(1).'),

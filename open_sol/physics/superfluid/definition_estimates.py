@@ -13,7 +13,8 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTE
                                      superlu_host_bytes, window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, active_dofs, lagrange_entries_per_dof, painted_fraction
-from ...model.definition_helpers import (eigen_factorization, eigen_search_counts, element_order, entity_part,
+from ...model.definition_helpers import (count_value, eigen_factorization, eigen_search_counts,
+                                         element_order, entity_part,
                                          frequency_sweep_counts, linear_host_direct_at, linear_solver_cudss,
                                          numpy_calls, plain_number, possible_material_names, resolved_back_end)
 from ...model.definition_quantum import LIGHT_HEATING_FEATURE
@@ -307,11 +308,15 @@ def _heated_factor_bytes(size, heated) -> int:
     return superlu_host_bytes(entries, size.unknowns + heated, stored)
 
 
+def _flow_sources(context) -> int:
+    return flow_sources(context.physics_spec, context.parameters, context.spec.source_folder)
+
+
 def _flow_solves(context) -> float:
     """Expected solves of the stream function (planar and 3D films)."""
     count = 1.0
     if enabled(context.physics_spec, *SPLITTING_FEATURES):
-        count += flow_sources(context.physics_spec, context.spec.source_folder)
+        count += _flow_sources(context)
     if enabled(context.physics_spec, COUNT_FEATURE) and _solves_modes(context):       # the map of every pair of waves
         count += 0.5 * wanted_resonances(study_values(context.spec, context.registry, context.parameters))
     moving, swing = moves_vortices(context.physics_spec), bool(enabled(context.physics_spec, SWING_FEATURE))
@@ -324,7 +329,7 @@ def _flow_solves(context) -> float:
     if moving and not _on_solid(context) and enabled(context.physics_spec, COUPLING_FEATURE):     # vortex_light_path
         lights = len(enabled(context.physics_spec, COUPLING_FEATURE))
         samples = (enabled(context.physics_spec, MOTION_FEATURE)[0].params or {}).get('samples')
-        count += 2 * lights * (samples if isinstance(samples, int) else _SAMPLES_GUESS)
+        count += 2 * lights * count_value(samples, context.parameters, _SAMPLES_GUESS)
     if swing and context.spec.study.type == TIME_DEPENDENT_STUDY:
         count += 0.5 * _SWING_WAVES * (_SWING_WAVES - 1)
     return count
@@ -348,7 +353,7 @@ def _smooth_flow(context) -> bool:
         (feature.params or {}).get(name) is not None
         for feature in enabled(context.physics_spec, MOTION_FEATURE) for name in MAKING_SPEEDS)
     return (not _on_solid(context) and context.spec.study.type != TIME_DEPENDENT_STUDY and not pinned
-            and flow_sources(context.physics_spec, context.spec.source_folder) == 1)
+            and _flow_sources(context) == 1)
 
 
 def _on_solid(context) -> bool:
@@ -359,7 +364,7 @@ def _flow_points(size, context) -> int:
     """Unknowns of the stream function: the points of the film; on a 3D solid of quadratic elements, more at vortices."""
     if not _on_solid(context):
         return size.points
-    return 2 * (size.elements + _NEAR_ELEMENTS * flow_sources(context.physics_spec, context.spec.source_folder)) + 3
+    return 2 * (size.elements + _NEAR_ELEMENTS * _flow_sources(context)) + 3
 
 
 def _driven_solid(context, mesh) -> int:
@@ -568,11 +573,11 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
     if _flowing(context):
         planar = not _ring_flow(context)
         # a solve: both triangles once, and the logarithm of every vortex and its image at every film point
-        logs = 16.0 * quadrature * max(1, flow_sources(context.physics_spec, context.spec.source_folder))
+        logs = 16.0 * quadrature * max(1, _flow_sources(context))
         solves = _flow_solves(context) if planar else 1.0
         if _on_solid(context):                  # found once, then only read
             listed = _DRIFT_BYTES if enabled(context.physics_spec, VORTEX_TABLE_FEATURE) else 0.0
-            logs += (_NEAR_BYTES + listed) * flow_sources(context.physics_spec, context.spec.source_folder) / solves
+            logs += (_NEAR_BYTES + listed) * _flow_sources(context) / solves
         factor = _factor_bytes(size, _flow_points(size, context)) if planar else 0
         items.append(te.TimeItem(FLOW_ITEM, 'solve', solves, 'guess',
                                  (te.HostStream(2.0 * factor + logs), numpy_calls(150))))

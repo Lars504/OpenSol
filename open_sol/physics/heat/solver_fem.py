@@ -14,18 +14,18 @@ from ...fem.diffusion import FEMDiffusionPhysicsBase, coefficient_tensor, elemen
 from ...fem.indicators import CarriedFlux, diffusion_indicator
 from ...fem.renderer import FEMFieldRenderer
 from ..em.index_reference import record_reference_index
-from .contact_layers import CONTACT_TOLERANCE, ContactLaw, InterfaceTemperatures, constant_conductance
+from .contact_layers import ContactLaw, ContactTerm, constant_conductance
 from .current_heating import CurrentTerm
 from .fields import heat_state
 from .materials import THERMAL_SCHEMA
-from .nonlinear import (STATE_TOLERANCE, ConvectionTerm, ExchangeTerm, RadiationLaw, StateSolveMixin, StateTerm,
+from .nonlinear import (ConvectionTerm, ExchangeTerm, RadiationLaw, StateSolveMixin, StateTerm,
                         check_radiation)
 from .renderer import FEM_FIELD_INFOS
 from .solver import (ANCHOR_TEXT, CAPACITY_MATERIALS, PHASE_MAX_ITERATIONS, PHASE_MIN_STEP_SCALE, PHASE_TOLERANCE,
                      REMEDY_TEXT, SteadyStart, check_phase_change, check_time_settings, invert_phase_enthalpy,
                      phase_fraction, phase_unconverged)
-from .state_sites import ElementLoad, ElementSite, EntitySite
-from .surface_law import SURFACE_LAW_SLOT, SurfaceLawTerm, surface_law_stream, surface_law_unconverged
+from .state_sites import ElementLoad, ElementSite, EntitySite, FacetSite
+from .surface_law import SURFACE_LAW_SLOT, SurfaceLawTerm
 
 # Thermoelectric heat flux slot (currents_heat_peltier): S J [W/(m^2 K)] on the heat mesh, one float32 array: element
 # means (d, n_elements), or from quadratic currents, whose J is linear in an element, its values at the element corners
@@ -63,7 +63,7 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         self._flux_stale = False   # heat_flux_abs is computed on read (_refresh_flux), not after every step
         self._flux_tensor = None
         self._init_state_terms()        # radiation, h(T), a current's heat: nonlinear.StateTerm (StateSolveMixin)
-        self.runtime_warnings = []      # append-only study log (an unconverged contact / phase loop, a range left)
+        self.runtime_warnings = []      # append-only study log (an unconverged phase loop, a range left)
         self.runtime_notes = []         # the largest temperature error of a step that leaves the range (_check_range)
         self._range_error = RANGE_ERROR_SHARE
         self._axis_warned = False
@@ -80,10 +80,10 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         self.phase_iterations = 0     # enthalpy Newton solves beyond the first of each step (work counter)
         # contact layers (add_contact_layer; fem.interface_layers): per layer {'facets', 'inside', 'outside' (mesh
         # elements per facet), 'h', 'version', 'handle' (system interface handle, None until finalize registers it),
-        # 'traces' (the cached traces of _layer_traces), 'law' (a contact_layers.ContactLaw h(T), else None) and
-        # 'facet_h' (its value per facet at the last evaluation, read by the 'h' callable)}
+        # 'traces' (the cached traces of _layer_traces), 'law' (a contact_layers.ContactLaw h(T), else None),
+        # 'facet_h' (its value per facet at the last evaluation, read by the 'h' callable), 'inflow' (the heat per area
+        # from the in to the out side beside h (T_in - T_out), rounds of a law; None: 0) and 'term' (its ContactTerm)}
         self._contact_layers = []
-        self._interface = InterfaceTemperatures()   # where the laws were last evaluated
         # S J of the THERMOELECTRIC_SLOT (float32, run backend), None until a currents_heat_peltier transfer: the
         # Peltier load int S T J . grad w, T of the values before the solve (lagged one solve)
         self._thermoelectric_flux = None
@@ -133,13 +133,14 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         if not time_step > 0.0:
             raise ValueError(f"heat '{self.name}': transient step needs dt > 0, got {dt}")
         self._begin_step(t, transient)
-        # contact layers with R(T): the temperatures of the step start (transient), iterated in the rounds (steady)
-        contacts_follow = any(layer['law'] is not None for layer in self._contact_layers)
-        if contacts_follow and transient:
-            self._update_contacts()
+        if transient:
+            if self._surface_law is not None or self.awaits_surface_law:
+                raise RuntimeError(f"heat '{self.name}': a coupled surface heat law holds for a steady state only, not "
+                                   'in a time-dependent run')
+            for term in self._contact_terms():   # R(T): the temperatures of the step start
+                term.evaluate()
         previous = (self.system.values.min(), self.system.values.max()) if transient else None
-        self._solve_rounds(t + time_step if transient else t, time_step, transient,
-                           contact_loop=contacts_follow and not transient)
+        self._solve_rounds(t + time_step if transient else t, time_step, transient)
         if transient:
             self._check_range(previous, t + time_step, time_step)
         self._publish()
@@ -175,15 +176,15 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         if guess is not None:
             system._solution[...] = guess
         source = self._source()
-        if load is None:
+        if load is not None:
+            source = source + load.elements
+            peltier = load.nodal if peltier is None else load.nodal + peltier
+        if self._surface_law is None:
             system.solve(source, peltier)
         else:
-            system.solve(source + load.elements, load.nodal if peltier is None else load.nodal + peltier)
+            self._surface_law.solve(source, peltier)
 
-    def _solve_alone(self, time_step, transient, start, law) -> bool:
-        if law is not None:
-            law.solve(self._source(), self._thermoelectric_load())
-            return True
+    def _solve_alone(self, time_step, transient, start) -> bool:
         if not transient or self._phase is None:
             return False
         if start is not None:
@@ -191,16 +192,13 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         self._solve_phase_change(time_step)
         return True
 
-    def _linearise_surface_law(self, law, solves, log, change, contact_change) -> float:
-        law_change = law.linearise(keep_settled=solves > 0 and change <= STATE_TOLERANCE
-                                   and contact_change <= CONTACT_TOLERANCE)
-        if log is not None and solves:
-            log.add(surface_law_stream(self.name), solves, law_change)
-        return law_change
-
-    def _surface_law_unsettled(self, law, law_change) -> None:
-        self.runtime_warnings.append(surface_law_unconverged(self.name, law_change))
-        law.law.settle(law.temperature())
+    def _steady_terms(self) -> list:
+        if self._surface_law is None:
+            if self.awaits_surface_law:
+                raise RuntimeError(f"heat '{self.name}': the coupling that takes heat from its surface is "
+                                   'not there yet')
+            return self._contact_terms()
+        return self._contact_terms() + [self._surface_law]
 
     def _check_range(self, previous, time, time_step) -> None:
         """A note on the largest distance by which a transient step left the range of the temperatures before it and of
@@ -306,18 +304,6 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         """Take the law away again: the temperature stays as solved with it, the operator is that of the solid alone."""
         self._surface_law.detach()
         self._surface_law = None
-
-    def _checked_surface_law(self, transient):
-        """The SurfaceLawTerm of this step, None without one."""
-        if self._surface_law is None:
-            if self.awaits_surface_law:
-                raise RuntimeError(f"heat '{self.name}': the coupling that takes heat from its surface is "
-                                   'not there yet')
-            return None
-        if transient:
-            raise RuntimeError(f"heat '{self.name}': a coupled surface heat law holds for a steady state only, not in "
-                               'a time-dependent run')
-        return self._surface_law
 
     def read_sources(self) -> None:
         """solver_hooks.SourceReadingSolver: the final word of a coupled surface law on the solved state."""
@@ -533,9 +519,9 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         per element and time; materials: the k tensor of that solve (replaced, never written, per assembly)."""
         state = {'values': self.system.values.copy(), 'arrays': host_copies(self._solution_arrays()),
                  'time': self.time}
-        laws = [layer['facet_h'] for layer in self._contact_layers]   # replaced, never written in place
-        if any(values is not None for values in laws):
-            state['contacts'] = (laws, self._interface.point)
+        laws = [(layer['facet_h'], layer['inflow']) for layer in self._contact_layers]   # replaced, never written
+        if any(values is not None for values, _ in laws):
+            state['contacts'] = laws
         if self._surface_law is not None:
             state['surface_law'] = self._surface_law.solution_state()
         if materials:
@@ -549,8 +535,8 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         write_host_copies(self._solution_arrays(), state['arrays'])
         self.time = state['time']
         if 'contacts' in state:
-            laws, self._interface.point = state['contacts']
-            for layer, values in zip(self._contact_layers, laws):
+            for layer, (values, inflow) in zip(self._contact_layers, state['contacts']):
+                layer['inflow'] = inflow
                 if values is not None and not np.array_equal(values, layer['facet_h']):
                     self._set_facet_conductance(layer, values)   # the operator the live solution has re-assembles
         if 'surface_law' in state:
@@ -635,7 +621,7 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
     def add_contact_layer(self, facets, h, inside=None) -> int:
         """Thin layer of conductance h [W/(m^2 K)] (a film's k_film / d, or 1 / R_c of a contact resistance; > 0: a
         number, a callable f(points (k, q, d), facets (k,)) checked at every assembly, or a contact_layers.ContactLaw
-        h(T) evaluated per facet at the temperatures of its two traces, _update_contacts) on interior mesh facets
+        h(T) evaluated per facet at the temperatures of its two traces, ContactTerm) on interior mesh facets
         (triangles: edges, tetrahedra: faces) across which T jumps: the flux h (T_in - T_out) crosses it, no heat is
         stored in it. inside: (k,) the mesh element on the 'in' side of each facet (heat flow > 0 leaves it; default
         the first of edge_elements / face_elements). Registered at finalize (system.add_interface_layer, sides grouped
@@ -653,7 +639,8 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
                              'facet')
         facets, first = np.unique(facets, return_index=True)   # each facet once (the traces sum over them)
         inside = inside[first]
-        layer = {'facets': facets, 'inside': inside, 'outside': None, 'version': 0, 'handle': None, 'traces': None}
+        layer = {'facets': facets, 'inside': inside, 'outside': None, 'version': 0, 'handle': None, 'traces': None,
+                 'inflow': None, 'term': None}
         self._set_layer_conductance(layer, h)
         self._contact_layers.append(layer)
         return len(self._contact_layers) - 1
@@ -662,8 +649,9 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         """The layer's 'h' for the assembly, 'law' and 'facet_h' of a conductance h of any accepted form."""
         law = h if isinstance(h, ContactLaw) else None
         # read on the traces of the coefficient still in place
-        temperature = self._facet_temperature(layer, law) if law is not None and layer['handle'] is not None else None
-        layer['law'], layer['facet_h'] = law, None
+        temperature = law.points(*self._facet_sides(layer)) if law is not None and layer['handle'] is not None else None
+        layer['law'], layer['facet_h'], layer['inflow'] = law, None, None
+        layer['term'] = None if law is None else ContactTerm(FacetSite(self, layer), law)
         if law is None:
             layer['h'] = _contact_coefficient(self.name, h)
             return
@@ -673,7 +661,6 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         layer['h'] = facet_conductance
         if temperature is not None:
             layer['facet_h'] = law(temperature)
-            self._interface = InterfaceTemperatures()
 
     def _set_facet_conductance(self, layer, values) -> None:
         """New per-facet values of a layer with a law; its term is re-assembled."""
@@ -681,34 +668,19 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         layer['version'] += 1
         self.system.set_interface_coefficient(layer['handle'], layer['h'])
 
-    def _facet_temperature(self, layer, law) -> np.ndarray:
-        """The temperatures [K] `law` depends on (ContactLaw.points: T_m = (T_in + T_out) / 2 per facet, or both), the
-        facet averages of the two traces; before the first assembly from the two elements' T."""
+    def _facet_sides(self, layer) -> tuple:
+        """(T_in, T_out) [K] per facet, the facet averages of the two traces; before the first assembly those of the two
+        elements."""
         if self._contact_trace_map() is None or self._assembled_time_step is None:
-            return self._facet_element_temperature(layer, law)
+            element = np.asarray(to_host(self.T), dtype=np.float64)
+            return element[layer['inside']], element[layer['outside']]
         inner, outer, unit, _ = self._layer_traces(layer)
-        values = self.system.values
-        if not law.logarithmic:
-            return self.T0 + 0.5 * np.sum(unit * (values[inner] + values[outer]), axis=1) / np.sum(unit, axis=1)
-        return law.points(*(self.T0 + np.sum(unit * values[side], axis=1) / np.sum(unit, axis=1)
-                            for side in (inner, outer)))
+        return tuple(self.T0 + np.sum(unit * self.system.values[side], axis=1) / np.sum(unit, axis=1)
+                     for side in (inner, outer))
 
-    def _facet_element_temperature(self, layer, law) -> np.ndarray:
-        """ContactLaw.points of the T [K] of the two elements beside each facet of a layer."""
-        element = np.asarray(to_host(self.T), dtype=np.float64)
-        return law.points(element[layer['inside']], element[layer['outside']])
-
-    def _update_contacts(self, keep_settled=False, accelerate=False) -> float:
-        """ContactDiffusionSystem.update_contacts on the mesh facets: every law at the interface temperatures of the
-        current solution (or their Anderson point); returns their largest relative change."""
-        layers = [layer for layer in self._contact_layers if layer['law'] is not None]
-        change, conductances = self._interface.evaluate(
-            [layer['law'] for layer in layers], [self._facet_temperature(layer, layer['law']) for layer in layers],
-            keep_settled, accelerate)
-        for layer, values in zip(layers, conductances or ()):
-            if not np.array_equal(values, layer['facet_h']):
-                self._set_facet_conductance(layer, values)
-        return change
+    def _contact_terms(self) -> list:
+        """The ContactTerm of every layer whose law follows the temperature."""
+        return [layer['term'] for layer in self._contact_layers if layer['term'] is not None]
 
     def set_contact_coefficient(self, handle, h) -> None:
         """New conductance h [W/(m^2 K)] (> 0) of an add_contact_layer handle (same facets): re-assembled at the next
@@ -737,7 +709,10 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         values = self.system.values
         jump = values[inner] - values[outer]
         scale = self.ring_angle if getattr(self, 'axisymmetric', False) else 1.0
-        return float(np.sum(weighted * jump)) * scale, float(np.sum(unit * jump)) / float(np.sum(unit))
+        flow = float(np.sum(weighted * jump))
+        if layer['inflow'] is not None:
+            flow += float(np.sum(unit * layer['inflow'][:, None]))
+        return flow * scale, float(np.sum(unit * jump)) / float(np.sum(unit))
 
     def _layer_traces(self, layer) -> tuple:
         """_contact_traces of a registered layer, cached per assembly map and coefficient version."""
@@ -775,7 +750,7 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
             layer['facets'], layer['inside'] = facets, inside
             layer['outside'] = np.where(pairs[:, 0] == inside, pairs[:, 1], pairs[:, 0])
             if layer['law'] is not None:
-                layer['facet_h'] = layer['law'](self._facet_element_temperature(layer, layer['law']))   # no copies yet
+                layer['facet_h'] = layer['law'](layer['law'].points(*self._facet_sides(layer)))   # no copies yet
             layer['handle'] = system.add_interface_layer(facets, layer['h'], elements=elements)
         split = system.interface_split
         if self._phase is not None and split is not None:   # a copy carries its original node's transition

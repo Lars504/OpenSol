@@ -15,9 +15,8 @@ import math
 
 import numpy as np
 
-from ...core.iteration_log import IterationStream
 from ...fem.diffusion import EdgeCondition, element_means
-from .nonlinear import MAX_SOLVES, STATE_TOLERANCE
+from .nonlinear import StateTerm
 
 SURFACE_LAW_SLOT = 'surface_law_state'                         # what the coupled physics hands to the law
 SURFACE_LAW_COUPLINGS = ('superfluid_heat_evaporation',)       # coupling types that attach one (coupling.definitions_*)
@@ -27,19 +26,6 @@ def surface_law_coupled(spec, physics_name) -> bool:
     """Whether an enabled coupling gives this heat physics a surface law."""
     return any(coupling.enabled and coupling.type in SURFACE_LAW_COUPLINGS and coupling.target == physics_name
                for coupling in spec.couplings)
-
-
-def surface_law_stream(name) -> IterationStream:
-    return IterationStream(f'{name}/surface_law', name, 'settling the heat a coupled surface takes',
-                           'Newton re-linearisation of the surface heat law, one heat solve each',
-                           'largest temperature change of the surface / largest temperature',
-                           tolerance=STATE_TOLERANCE, solve_label='steady solve')
-
-
-def surface_law_unconverged(name, change) -> str:
-    return (f"heat '{name}': the temperature under the coupled surface heat law still changes by {change:.2g} "
-            f'(relative) after {MAX_SOLVES} solves (wanted: {STATE_TOLERANCE:g}); the last solve '
-            'is kept')
 
 
 def entity_temperature(heat) -> np.ndarray:
@@ -60,12 +46,17 @@ def entity_temperature(heat) -> np.ndarray:
     return temperature
 
 
-class SurfaceLawTerm:
-    """The law on a FEMHeatMixin physics (steady solves)."""
+class SurfaceLawTerm(StateTerm):
+    """The law on a FEMHeatMixin physics (steady solves). Its unknowns are its own: solve() finds them beside every
+    linear solve, not the GMRES of the loop."""
+
+    radiating = False
+    subject = 'at the surface whose heat another physics takes'
+    advice = 'check that the heat can leave by this surface or another way'
 
     def __init__(self, heat, law):
-        self.heat, self.law = heat, law
-        self.linearised_at = None              # (k,) T [K] of the last linearisation
+        super().__init__(site=None, law=law)
+        self.heat = heat
         self._handle = None                    # entity condition of the heat system
         self._loss = (0.0, 0.0)                # (coefficient, drive) this term has in the losses of the system
         self._traces = None                    # (map, dof ids (k, n), weights (k, n))
@@ -108,26 +99,26 @@ class SurfaceLawTerm:
         self.heat.system.operator_dirty = True
 
     # ---- the solve ----
-    def linearise(self, keep_settled=False) -> float:
-        """The law at the present temperature; returns the relative change of T since the last call (inf at the first).
-        keep_settled: a change within the tolerance is the solution, handed to the law instead."""
-        if self.linearised_at is None:
+    def read(self) -> tuple:
+        if self.point is None:
             self._check_solids()
-        temperature = self.temperature()
-        change = (math.inf if self.linearised_at is None else
-                  float(np.abs(temperature - self.linearised_at).max()) / float(np.abs(temperature).max()))
-        if keep_settled and change <= STATE_TOLERANCE:
-            self.law.settle(temperature)
-            return change
-        heat_flux, slope = self.law.linearise(temperature)
-        external = temperature - heat_flux / slope - self.heat.T0                             # as a rise
+        solved = self.solved = self.temperature()
+        low, high = float(solved.min()), float(solved.max())
+        largest = float(np.abs(solved).max())
+        return (math.inf if self.point is None else float(np.abs(solved - self.point).max()) / largest), low, high
+
+    def linearise(self) -> None:
+        self.point = self.solved
+        heat_flux, slope = self.law.linearise(self.point)
+        external = self.point - heat_flux / slope - self.heat.T0                              # as a rise
         if self.law.plate_thickness is None:
             self._set_condition(slope, external)
         else:
             self._set_loss(slope / self.law.plate_thickness, external)
         self.heat._rhs_changed()
-        self.linearised_at = temperature
-        return change
+
+    def settle(self) -> None:
+        self.law.settle(self.solved)
 
     def _set_condition(self, slope, external) -> None:
         heat, entities = self.heat, self.law.entities
@@ -181,8 +172,8 @@ class SurfaceLawTerm:
 
     # ---- snapshots ----
     def solution_state(self) -> tuple:
-        return self.linearised_at, self.law.solution_state()
+        return self.point, self.law.solution_state()
 
     def restore_solution(self, state) -> None:
-        self.linearised_at, law = state
+        self.point, law = state
         self.law.restore_solution(law)

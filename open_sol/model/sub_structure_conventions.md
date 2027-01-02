@@ -905,6 +905,8 @@ Masks and paint order:
   operation is priced once, by the module that does it: matrix work on the host between assembly and factor
   (restriction to free dofs, complex casts) is an item of that module, since no factor curve holds it.
 - A complex operator goes to a role as value_bytes 16, never as a factor_scale of your own.
+- A count of a feature or study setting may be a parameter name or an expression: estimates read the resolved values
+  (`resolve_values`, `study_counts`) or `definition_helpers.count_value`, never `isinstance(value, int)` with a default.
 - Work without a recipe is listed as not estimated, never as 0 s. A guessed count is a named `*_GUESS` constant.
 - Shared counts come from their helpers, never derived again: in `definition_helpers` `eigen_search_counts`,
   `frequency_sweep_counts`, `reduced_sweep_time_items`, `scalar_harmonic_build_items`, `harmonic_frequency_items`,

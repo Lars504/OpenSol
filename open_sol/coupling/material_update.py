@@ -3,6 +3,7 @@ FieldLawInputs (the other fields and the time a field law solved inside its phys
 (feature values of the runner time t)."""
 import numpy as np
 
+from ..core.backend import to_host
 from .coupling_term import state_revisions
 
 
@@ -68,6 +69,12 @@ class DynamicMaterialUpdate:
         """The value apply_now would assign (None = nothing); may be a live array: copy before keeping it."""
         return self.evaluate(physics_by_name)
 
+    def value_at(self, time: float, physics_by_name: dict):
+        """The value at `time` [s] with the present state (time_dependent updates), where the mask holds; nothing is
+        assigned or checked against the allowed range."""
+        value = self.evaluate(physics_by_name, time)
+        return value if self.mask is None or not getattr(value, 'ndim', 0) else value[self.mask]
+
     def write(self, physics_by_name: dict, value):
         """Assign value to every grid property under the mask, then notify materials_changed of every solver (of the
         `notify` physics only: S7.2, those on this MaterialGrid's mesh). A value of state fields also goes to
@@ -95,7 +102,8 @@ class DynamicMaterialUpdate:
 class FieldLawInputs:
     """Hands the other state fields and the time a field law reads (physics/potential/field_law.FieldLaw: a coefficient
     of the physics' own |E|, solved inside `target`) to the law and has the target solve again: a coupling into `target`
-    from those physics. read(physics_by_name) -> float64 host rows (one per quantity, one column per law element)."""
+    from those physics. read(physics_by_name, time=None) -> float64 host rows (one per quantity, one column per law
+    element; time [s]: that t instead of the clock's, asked of time_dependent ones only)."""
 
     judged_at_convergence = True
 
@@ -132,6 +140,11 @@ class FieldLawInputs:
     def transfer_value(self, physics_by_name: dict):
         return self.read(physics_by_name)
 
+    def value_at(self, time: float, physics_by_name: dict):
+        """The law's value at `time` [s] and the present state and field of the target (time_dependent laws)."""
+        field = np.asarray(to_host(physics_by_name[self.target].state()['E_abs']), dtype=np.float64).reshape(-1)
+        return self.law.evaluate(field[self.law.elements], self.read(physics_by_name, time))
+
     def write(self, physics_by_name: dict, value):
         """Set the law's inputs (a copy); the target solves again when they changed."""
         value = np.array(value, dtype=np.float64)
@@ -159,13 +172,16 @@ class TimeDependentUpdate:
             raise ValueError(f"TimeDependentUpdate every must be >= 1, got {every}")
         self.name = name
         self.target = target              # physics whose feature this is (study code: a coupling target)
-        self.value_at = value_at          # t [s] -> float
+        self.feature_value = value_at     # t [s] -> float
         self.setter = setter              # float -> None, the feature's own update of its solver
         self.clock = clock                # its value_time [s] is the t of the values (the MultiphysicsRunner)
         self.every = int(every)
         self.after_source_step = False
         self.source_fields = frozenset()
         self._applied_time = float(clock.value_time)   # time of the last setter call
+
+    def value_at(self, time: float, physics_by_name: dict) -> float:
+        return self.feature_value(time)
 
     def apply(self, physics_by_name: dict):
         self.apply_now(physics_by_name)
@@ -175,7 +191,7 @@ class TimeDependentUpdate:
         time = float(self.clock.value_time)
         if time != self._applied_time:
             self._applied_time = time
-            self.setter(self.value_at(time))
+            self.setter(self.feature_value(time))
 
     def flush(self, physics_by_name: dict):
         """End-of-run update (runner.flush) = apply_now: the value at the final time."""

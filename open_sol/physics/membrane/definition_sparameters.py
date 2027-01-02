@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from ...core.constants import FACES, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES
-from ...model.definition_helpers import EXPORT_CLASH_NOTE, SPARAMETER_EXPORT_PARAMS
+from ...model.definition_helpers import EXPORT_CLASH_NOTE, SPARAMETER_EXPORT_PARAMS, count_value
 from ...model.geometry import expand_entities
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, feature_path, refusal_issue
 from .port_sparameters import LOAD_COLUMNS, beside_mirror_texts
@@ -48,8 +48,8 @@ def sparameter_modes(context) -> int:
     """Guessed further solves per frequency of an enabled sparameters feature: mode_count per port (0 without one)."""
     if not _enabled(context.physics_spec, SPARAMETERS):
         return 0
-    counts = [(port.params or {}).get('mode_count') for port in _enabled(context.physics_spec, 'port')]
-    return sum(int(count) if isinstance(count, (int, float)) else 3 for count in counts)
+    return sum(count_value((port.params or {}).get('mode_count'), context.parameters, 3)
+               for port in _enabled(context.physics_spec, 'port'))
 
 
 def sparameter_host_items(context, dofs) -> list:

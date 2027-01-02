@@ -50,6 +50,13 @@ def plain_number(value, parameters):
         return None
 
 
+def count_value(value, parameters, default, least=1) -> int:
+    """A count setting (int parameter) for the estimates, at least `least`: a number, parameter name or expression,
+    evaluated; the default when it is unset or gives no number (validate reports that)."""
+    number = plain_number(value, parameters)
+    return default if number is None or not math.isfinite(number) else max(int(round(number)), least)
+
+
 def indefinite_cross_term_issue(material_name, properties, parameters, prefix, unset_value):
     """Error at the material when <prefix>_xy^2 >= xx * yy with all three plain numbers and xx, yy > 0 (an indefinite
     operator: CG stalls); xx / yy fall back to the isotropic <prefix>, else unset_value. None otherwise."""

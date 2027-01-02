@@ -36,13 +36,13 @@ def own_temperature_names(physics_name) -> tuple:
 
 
 def follows_temperature(params, parameters) -> bool:
-    """Whether raw contact_layer params make the resistance follow the temperature (phonon radiation, or an expression
-    of T); estimates and the refusal of a thermal network."""
+    """Whether contact_layer params, raw or resolved, make the resistance follow the temperature (phonon radiation, or
+    an expression of T); estimates and the refusal of a thermal network."""
     params = params if isinstance(params, dict) else {}
     if params.get('specify') == PHONON_RADIATION:
         return True
     raw = params.get(law_param(params.get('specify')))
-    return isinstance(raw, str) and plain_number(raw, parameters) is None
+    return isinstance(raw, Expression) or isinstance(raw, str) and plain_number(raw, parameters) is None
 
 
 def _foreign_names(expression, parameters, physics_name) -> list:
