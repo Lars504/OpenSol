@@ -140,7 +140,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
     # an external two-way harmonic coupling that solves this solid inside its own monolithic system (acoustics
     # structure_coupling.StructureCoupling; superfluid driven_wall.DrivenWall; each bound by its physics):
     # solid_solution(omega, load, operators) -> (x, A x + the coupling rows' load) replaces _harmonic_solve in
-    # solve_frequency_response; None = solved alone
+    # solve_frequency_response; its periodic_cell True: it ties the periodic sides (a cell has no driven solve of its
+    # own here); None = solved alone
     harmonic_coupling = None
     # its time-domain twin (acoustics structure_coupling_transient): step(t, dt) calls solid_step(t, dt), which steps
     # this solid with its fluid and publishes through show_dynamic_state; None = the quasi-static step
@@ -1368,7 +1369,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if self.out_of_plane == GENERALIZED_PLANE_STRAIN:
             raise ValueError(f'{self._label()}: generalized plane strain has no frequency response (the uniform eps_zz '
                              'carries no mass)')
-        only = self._eigen_only(azimuthal=False, harmonic=True) or ('periodic axes' if any(self.periodic) else '')
+        only = '' if getattr(self.harmonic_coupling, 'periodic_cell', False) else (
+            self._eigen_only(azimuthal=False, harmonic=True) or ('periodic axes' if any(self.periodic) else ''))
         if only:
             raise ValueError(f'{self._label()}: {only} is solved by the eigenfrequency study only (no frequency '
                              'response yet)')

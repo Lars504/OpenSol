@@ -8,7 +8,7 @@ functions."""
 import numpy as np
 
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
-from ...fem.assembly3d import (assemble_face_load_3d, assemble_face_mass_3d, assemble_face_stiffness_3d,
+from ...fem.assembly3d import (_face_terms, assemble_face_load_3d, assemble_face_mass_3d, assemble_face_stiffness_3d,
                                assemble_lagrange_mass_3d, assemble_lagrange_stiffness_3d, assemble_point_load_3d,
                                face_areas_3d)
 from ...fem.dofs3d import lagrange_dofs_3d
@@ -19,7 +19,8 @@ from ...fem.pml import pml_shell
 from ...fem.quadrature3d import triangle_face_rule
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import centroid_values_3d, evaluate_lagrange_3d
-from .solver_harmonic_fem import AcousticHarmonicBase, AcousticHarmonicSystem, oriented_normals
+from .joined_solve import JoinedSystem
+from .solver_harmonic_fem import AcousticHarmonicBase, AcousticHarmonicSystem, _trace_matrix, oriented_normals
 
 
 class PressureAcousticsFEMPhysics3D(AcousticHarmonicBase):
@@ -74,6 +75,16 @@ class PressureAcousticsFEMPhysics3D(AcousticHarmonicBase):
         bary, rule_weights = triangle_face_rule(self._face_degree())
         points = np.einsum('qi,kic->kqc', bary, self.mesh.points[self.mesh.faces[faces]])
         return points, face_areas_3d(self.mesh, faces)[:, None] * rule_weights[None, :]
+
+    def _bloch_cell(self, wavenumbers):
+        from ..mechanics.bloch3d import bloch_cell_3d
+        return bloch_cell_3d(self.full, self.periodic_axes, wavenumbers)
+
+    def _entity_trace(self, entities) -> tuple:
+        faces, degree = np.asarray(entities, dtype=np.int64), 2 * self.order + 2
+        dofs, basis, weights = _face_terms(self.full, faces, 1.0, degree)
+        points = np.einsum('qi,kic->kqc', triangle_face_rule(degree)[0], self.mesh.points[self.mesh.faces[faces]])
+        return points.reshape(-1, 3), _trace_matrix(dofs, basis[None] * weights[..., None], self.full.n_dofs)
 
     def _entity_pairs(self, entities) -> np.ndarray:
         return self.mesh.face_elements[np.asarray(entities, dtype=np.int64)]
@@ -149,7 +160,7 @@ class PressureAcousticsFEMPhysics3D(AcousticHarmonicBase):
         return assemble_face_mass_3d(self.full, np.asarray(entities, dtype=np.int64), 1.0).tocsr()
 
 
-class AcousticHarmonicSystem3D(ScalarHarmonicSystem3D):
+class AcousticHarmonicSystem3D(JoinedSystem, ScalarHarmonicSystem3D):
     """fem.harmonic3d.ScalarHarmonicSystem3D whose frequency_terms are the pressure_acoustics loss terms
     (solver_harmonic_fem.AcousticHarmonicSystem's 3D twin)."""
     loss_terms = None

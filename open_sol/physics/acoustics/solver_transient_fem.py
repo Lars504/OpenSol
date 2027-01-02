@@ -48,7 +48,7 @@ from ...fem.harmonic import FACES_2D, RING_ANGLE
 from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.sampling import Location, evaluate, locator
-from .solver_harmonic_fem import ACOUSTIC_HARMONIC_SCHEMA
+from .solver_harmonic_fem import ACOUSTIC_HARMONIC_SCHEMA, touches_fluid
 
 SCHEMES = ('newmark', 'explicit')
 TRANSIENT_BOUNDARY_KINDS = ('hard', 'soft', 'pressure', 'impedance', 'motion')
@@ -438,7 +438,7 @@ class PressureAcousticsTransientPhysics(OutlineFieldsMixin, PhysicsSolver):
     def _apply_boundaries(self, position) -> tuple:
         """(held group per active dof (-1 free), held signals per group, C (full numbering) or None, loads) of the
         boundaries in feature order: outer faces on their window entities (edges / faces; the last feature per face
-        only), object entities as given."""
+        only), object entities as given; of both those that border the fluid (touches_fluid)."""
         n_active = self._n_active
         held_group = np.full(n_active, -1, dtype=np.int64)
         groups, loads = [], []
@@ -454,6 +454,12 @@ class PressureAcousticsTransientPhysics(OutlineFieldsMixin, PhysicsSolver):
                 edges = boundary.target
             if not len(edges) or boundary.kind == 'hard':
                 continue
+            edges = edges[touches_fluid(self._entity_pairs(edges), self._active)]
+            if not len(edges):
+                if isinstance(boundary.target, str):   # a face wholly behind obstacles
+                    continue
+                raise ValueError(f'{self._label()}: a {boundary.kind} boundary on an object outline borders no fluid '
+                                 'element: it would do nothing')
             if boundary.kind in ('soft', 'pressure'):
                 dofs = position[self._entity_dofs(edges)]
                 dofs = dofs[dofs >= 0]

@@ -64,6 +64,11 @@ PURPOSES |= dict.fromkeys(('time until a value is reached', 'time to reach a val
                           'spec.DerivedValueSpec.level')
 PURPOSES |= dict.fromkeys(('temperature dependent heat transfer coefficient', 'heat transfer coefficient',
                            'temperature dependent convection'), 'heat.convection')
+PURPOSES |= dict.fromkeys(('transmission loss', 'sound transmission loss', 'sound transmission', 'sound insulation',
+                           'sound reduction index', 'sound absorption', 'sound through a wall',
+                           'sound through a panel', 'oblique incidence sound', 'sound at oblique incidence',
+                           'sound at an angle', 'incident plane sound wave', 'diffuse field sound', 'soundproof wall',
+                           'acoustic metamaterial'), 'pressure_acoustics.sound_port')
 # Weight of an entry with Entry.subjects in a search that names none of them, and its highest score over the best other
 # hit: with the bonus of _search for a sentence (up to 1.5) it stays behind that one.
 _OFF_SUBJECT, _OFF_SUBJECT_TOP = 0.3, 0.6
@@ -1076,7 +1081,9 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('carrier lifetime', 'search', 'drift_diffusion.lifetime'),
     ('residence time', 'search', 'particles_electrostatics_space_charge'),
     ('vortex readout', 'search', 'goals.helium_vortices.light_spot'),
-    ('detection limit', 'search', 'noise_equivalent_input.measurement'))
+    ('detection limit', 'search', 'noise_equivalent_input.measurement'),
+    ('sound insulation', 'search', 'pressure_acoustics.sound_port'),
+    ('oblique incidence sound', 'search', 'pressure_acoustics.sound_port'))
 _CHECKED_TOOLS = (    # query, answer, tool among the first two of them
     ('KerrResonator', 'tool', 'open_sol.circuit.KerrResonator'),
     ('KerrResonator.steady_state', 'tool', 'open_sol.circuit.KerrResonator.steady_state'),

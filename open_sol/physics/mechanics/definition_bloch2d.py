@@ -33,10 +33,14 @@ def periodic_params_2d():
               'charges and loads are those of this cell, the next '
               'period carries them x exp(-j k L) (k = pi / L: alternating polarity; two fingers per cell at k = 0: the '
               'usual IDT); the admittance is that of this cell (harmonic admittance per period); k L a multiple of pi: '
-              'real ties, else a complex LU per frequency, sweep_method direct only. ' + STATIC_CELL_HELP + 'Triangles: '
+              'real ties, else a complex LU per frequency, sweep_method direct only. An elastic cell on triangles in a '
+              'structure_coupling of pressure_acoustics also solves frequency_response: the fluid needs the same '
+              'periodic axes and sets k (a sound_port angle), bloch_k here is not read then. '
+              + STATIC_CELL_HELP + 'Triangles: '
               'stress_stiffening adds that static state (phase 1, whatever bloch_k is) to the modes, the bands of a '
               'crystal under built-in stress. Not with axisymmetric, '
-              'generalized plane strain, geometric_nonlinearity or (elastic cells) frequency_response.'),
+              'generalized plane strain, geometric_nonlinearity or (elastic cells without sound) '
+              'frequency_response.'),
         tip=(f'Makes the {axis} faces periodic: the model is one cell of an infinite periodic structure, such as a '
              'phononic crystal or one period of a surface acoustic wave device.\n\nFor an eigenfrequency study; '
              'on a triangle mesh without a phase step also for a stationary study, where it needs no supports (the cell '
@@ -93,13 +97,23 @@ def driven_periodic_cell(vctx, settings_values, triangles) -> bool:
                 and vctx.study_type == FREQUENCY_RESPONSE_STUDY)
 
 
+def sound_coupled_cell(vctx, physics_spec, settings_values, triangles) -> bool:
+    """A cell on triangles whose frequency response is solved with the fluid of a pressure_acoustics physics (its
+    structure_coupling names this solid): the fluid ties both and sets the Bloch wave vector."""
+    return bool(triangles and periodic_axes_2d(settings_values) and vctx.study_type == FREQUENCY_RESPONSE_STUDY
+                and any(other.type == 'pressure_acoustics' and feature.enabled and feature.type == 'structure_coupling'
+                        and isinstance(feature.params, dict)
+                        and feature.params.get('solid_physics') == physics_spec.name
+                        for other in vctx.spec.physics for feature in other.features))
+
+
 def bloch_issues_2d(vctx, physics_spec, settings_values, path, held_components, pml_faces, triangles):
     """Periodic axes of the 2D solid: warning per bloch_k on a non-periodic axis (ignored); errors outside the
     eigenfrequency study (a plain periodic cell on triangles also solves stationary / time_dependent, a
-    piezoelectric one frequency_response), for geometry axisymmetric, generalized plane strain, geometric
-    nonlinearity, a PML on a periodic face, per support / electrode on a periodic face and for a cell free to slide
-    with every periodic bloch_k 0 at target_frequency 0 (singular K - 0 M; guided k_z > 0 has no rigid motion); an info
-    on the free directions of a static cell."""
+    piezoelectric or sound-coupled one frequency_response), for geometry axisymmetric, generalized plane strain,
+    geometric nonlinearity, a PML on a periodic face, per support / electrode on a periodic face and for a cell free to
+    slide with every periodic bloch_k 0 at target_frequency 0 (singular K - 0 M; guided k_z > 0 has no rigid motion); an
+    info on the free directions of a static cell."""
     periodic = periodic_axes_2d(settings_values)
     issues = [Issue('warning', path, f'bloch_k{axis} = {bloch_wavenumber_2d(settings_values, axis):.4g} rad/m is '
                                      f'ignored: periodic_{axis} is off')
@@ -109,10 +123,12 @@ def bloch_issues_2d(vctx, physics_spec, settings_values, path, held_components, 
         return issues
     names = ', '.join(periodic)
     if not (vctx.study_type == EIGENFREQUENCY_STUDY or static_periodic_cell(vctx, settings_values, triangles)
-            or driven_periodic_cell(vctx, settings_values, triangles)):
+            or driven_periodic_cell(vctx, settings_values, triangles)
+            or sound_coupled_cell(vctx, physics_spec, settings_values, triangles)):
         other = (' (a plain periodic cell, every bloch_k 0, on a triangle mesh also solves the stationary / '
                   'time_dependent study)' if vctx.study_type in STATIC_CELL_STUDIES else
-                  ' (a piezoelectric cell on a triangle mesh also solves the frequency_response study)'
+                  ' (a cell on a triangle mesh also solves the frequency_response study when it is piezoelectric, or '
+                  'coupled to a periodic fluid by a structure_coupling of pressure_acoustics)'
                   if vctx.study_type == FREQUENCY_RESPONSE_STUDY else '')
         issues.append(Issue('error', path, f'periodic axes ({names}) are solved by the {EIGENFREQUENCY_STUDY} study '
                                            f'(Bloch bands per k){other}; the {vctx.study_type} study of this periodic '

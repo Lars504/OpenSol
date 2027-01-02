@@ -77,11 +77,29 @@ only what spans files. Time convention exp(+j omega t) everywhere.
   sheet source drawn on one is not modelled. The mesh counts window-edge pieces of a cut object as its outline.
 - Surface results are those of the unfolded surface (`_mirror_factors`), point sources are not rescaled: the unfolded
   model holds the source and its images. Only pressure_acoustics_duct_mirror tests the factors.
+- `self.full` numbers the dofs of every element, obstacles included. An object outline at the window edge has pieces
+  that border no fluid but share an end node with it, so every boundary term and surface integral takes the entities
+  of `touches_fluid` only (transient too). Exception: the background's flux on the window faces keeps the entities
+  behind obstacles, where it cancels the boundary term of the void's volume operators. The mechanics and
+  diffusion maps hold their own elements and need no filter.
 - The device publish (`_centroid_state_kernel`) and the host route (`_centroid_values`) must give the same state.
 - Every array kept on the device between two frequencies stands beside the next factor: `_device_publish` uploads p_b
   per publish and frees it. The largest transient is the 26 complex vectors of a cudss_mixed solve.
 - K and M are complex only with a PML, C exists only with an impedance. A pencil without both gives a real factor on
   cuDSS, MUMPS and PARDISO, on host SuperLU it is complex always (`_pencil_terms`).
+
+## Sound ports and periodic faces (`joined_solve.py`, `sound_ports.py`, `definition_ports.py`)
+- Waves carry exp(-j k_t . r_t) and peak 1. The test functions carry the conjugate phase: P^H A P, never P^T A P.
+- Ports are a border of one unknown per wave, never a dense block on the face: the order puts it last. With real phases
+  the waves are turned into real ones (`real_waves`), otherwise the matrix is no longer symmetric.
+- The number of waves follows the highest frequency of the sweep (`omega_max`), and `_tied` keeps entries that cancel
+  (a scipy product drops them): the pattern stays, so orders and analyses are reused. Keep both.
+- The fluid's `CellTerms` owns the Bloch wave vector. The coupled solid takes it from there and its own `bloch_k` is not
+  read; nothing calls `set_bloch_k` in a coupled solve.
+- A held value on a periodic side must carry the phase of the tie (`check_held`); only 0 always does.
+- The feature rules stand twice, as build refusals and in `port_and_cell_issues`: change both.
+- Joined frequencies take the host route (`factorize_host`): no device pencil, no reduced sweep. `_joined_memory` and
+  `_time_estimate` mirror it.
 
 ## Thermoviscous losses of pressure_acoustics (`thermoviscous.py`)
 - A loss is a fixed matrix X_k times a complex c_k(omega), added per frequency by `frequency_terms`, never assembled
@@ -169,11 +187,13 @@ only what spans files. Time convention exp(+j omega t) everywhere.
   thermal-strain charge; moving-boundary and yz / xz terms of the acousto-optic effect.
 - elastic_waves on triangles: decided against. They would pay only for curved free surfaces, whose modes and response
   solid_mechanics has. If needed: explicit P1 on `fem/elasticity.py` with lumped mass; P2 needs a lumped P2 + bubble.
-- pressure_acoustics: eigenfrequency study, m > 0, periodic faces, thin rigid sheets inside (need doubled dofs).
+- pressure_acoustics: eigenfrequency study (also the Bloch bands of a cell), m > 0, thin rigid sheets inside (need
+  doubled dofs). Sound ports: fluid with losses or a second fluid on the port face, reduced sweeps.
 - pressure_acoustics_transient: PML or sponge (needs auxiliary fields; rho c impedance is the only absorber), explicit
   P2, symmetry features, thermoviscous losses, amplitudes that vary in space, coupling slots, stepping on the device.
-- structure_coupling: piezoelectric or mixed u-p solids, several solids, m > 0, reduced sweeps, an energy balance; in
-  time also the explicit scheme, damping, an initial state of the solid.
+- structure_coupling: piezoelectric or mixed u-p solids, several solids, m > 0, reduced sweeps, an energy balance,
+  periodic faces in 3D (small: `_ties` with the tetrahedron cell and the refusals of the 3D solid); in time also
+  the explicit scheme, damping, an initial state of the solid.
 - Boundary elements: fast multipole or H-matrix, half space, interior problems, coupling to FEM, axisymmetric (needs
   ring kernels, little gain over 3D), open screens, a far field in 2D.
 - Rays: frequency bands, source directivity, edge diffraction, transmission, room parameters (T30, C80), a grid in 2D.

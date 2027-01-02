@@ -13,7 +13,7 @@ from ...core.constants import (FACES, FACES_3D, FACE_LABELS, FREE_MESH_KINDS, TE
 from ...core.harmonic_probe import harmonic_probe_result
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate, host_counted_lu_bytes,
-                                     solver_item)
+                                     solver_item, superlu_host_bytes)
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.model_check import reported_elsewhere
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
@@ -40,12 +40,15 @@ from ...model.schema import (FREQUENCY_RESPONSE_STUDY, DomainRequirements, Featu
                              SolverRole, feature_path, refusal_issue)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.direct_estimates import (CUDSS_SOLVE_PHASE, device_pencil_bytes, mesh_factor_entries,
-                                         mesh_superlu_bytes, solve_buffer_bytes, solve_peak_bytes)
+                                         mesh_superlu_bytes, operator_copy_bytes, solve_buffer_bytes,
+                                         solve_peak_bytes)
 from ...solvers.solve_steps import frequency_sweep_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from ..mechanics.pml3d import DEFAULT_PML_CELLS, PMLPadding
 from .definition import ELASTIC_WAVES
 from .definition_coupling import STRUCTURE_COUPLING_FEATURES, coupled, coupled_size, validate_impedance
+from .definition_ports import (PERIODIC_PARAMS, SOUND_PORT_FEATURES, joined, joined_size, periodic_axes,
+                               port_and_cell_issues, solver_periodic_arguments)
 from .solver_harmonic_fem import (ACOUSTIC_HARMONIC_SCHEMA, BACKGROUND_KINDS, FIELD_INFOS, SIDES, STATE_NAMES,
                                   BackgroundPressure)
 
@@ -82,6 +85,7 @@ _MATERIAL_PROPERTIES = (_ELASTIC_PROPERTIES['rho'], _ELASTIC_PROPERTIES['sound_s
 # uncalibrated estimate constants: host complex CSR copies (K, C, M data, the union and reduced operators), complex
 # full-numbering vectors (values, loads, background, total, scattered, extra) per dof, local dofs per element
 _HOST_CSR_COPIES = 5
+_JOINED_CSR_COPIES = 3   # joined_solve.joined_matrix: A P, P^H A P and bmat's result
 _HOST_VECTORS_PER_DOF = 10
 _LOCAL_DOFS = {(2, 1): 3, (2, 2): 6, (3, 1): 4, (3, 2): 10}
 
@@ -130,7 +134,7 @@ def _pml_params():
     return faces + (cells, reflection, frequency)
 
 
-_SETTINGS = (_GEOMETRY_PARAM, DISCRETIZATION_PARAM, *_pml_params())
+_SETTINGS = (_GEOMETRY_PARAM, DISCRETIZATION_PARAM, *_pml_params(), *PERIODIC_PARAMS)
 
 # ---- feature params ----
 _PHASE_TIP = 'Phase shift of this drive in degrees.'
@@ -515,7 +519,7 @@ def _create(ctx, physics_spec, values):
         reference = None if band is None else band[0]
     options = dict(linear_solver=ctx.solvers(physics_spec.name).get('linear'),
                    pml_faces=_pml_faces(values, three_d), pml_reflection=values['pml_reflection'],
-                   pml_frequency=reference)
+                   pml_frequency=reference, **solver_periodic_arguments(values))
     if three_d:
         from .solver_harmonic_fem3d import PressureAcousticsFEMPhysics3D   # lazy: solver code at create only
         physics = PressureAcousticsFEMPhysics3D(ctx.domain, element_order(values), **options)
@@ -528,12 +532,14 @@ def _create(ctx, physics_spec, values):
 
 
 def _domain_requirements(settings_values):
-    """The PML padding (pml_cells element sizes on the pml_<face> faces: the triangle ring / tetrahedron shell)."""
-    faces = _pml_faces(settings_values)
+    """The PML padding (pml_cells element sizes on the pml_<face> faces: the triangle ring / tetrahedron shell) and the
+    periodic axes (sides meshed alike)."""
+    faces, periodic = _pml_faces(settings_values), periodic_axes(settings_values)
     if not faces:
-        return DomainRequirements()
+        return DomainRequirements(periodic_axes=periodic)
     cells = int(settings_values.get('pml_cells') or DEFAULT_PML_CELLS)
-    return DomainRequirements(boundary_config=PMLPadding({face: cells if face in faces else 0 for face in FACES_3D}))
+    return DomainRequirements(boundary_config=PMLPadding({face: cells if face in faces else 0 for face in FACES_3D}),
+                              periodic_axes=periodic)
 
 
 # ---- validation (CPU only) ----
@@ -792,6 +798,8 @@ def _validate(vctx, physics_spec, settings_values):
     band = study_frequency_band(vctx.spec, vctx.registry, vctx.parameters)
     issues.extend(_pml_issues(vctx, physics_spec, settings_values, path, band))
     issues.extend(_mirror_issues(vctx, physics_spec, settings_values, path))
+    issues.extend(port_and_cell_issues(vctx, physics_spec, settings_values, path,
+                                       _BOUNDARY_FEATURES + _MIRROR_FEATURE_TYPES))
     backgrounds = [feature for feature in physics_spec.features
                    if feature.enabled and feature.type == 'background_pressure_field']
     if len(backgrounds) > 1:
@@ -908,6 +916,8 @@ def _memory_estimate(settings_values, mesh, context):
     factors = (((solver_item('linear', 'cuDSS factor of K + j omega C - omega^2 M'), dofs, entries,
                  COMPLEX128_BYTES if complex_pencil else FLOAT64_BYTES, dimensions, mixed_factor),)
                if cudss else ())
+    if joined(settings_values, context):   # ports / periodic faces: one joined host matrix per frequency instead
+        return _joined_memory(settings_values, mesh, context, back_end or 'superlu')
     local = _LOCAL_DOFS[(dimensions, order)]
     factor = 0 if cudss else mesh_superlu_bytes(mesh, order, dofs, entries, complex_values=True)
     # a MUMPS / PARDISO back end: the symmetric LDL^T of the HostPencil values (real without PML / impedance) at the
@@ -977,6 +987,63 @@ def _memory_estimate(settings_values, mesh, context):
         methods=(_sweep_method(settings_values, mesh, context, back_end or 'superlu', labels, factors),))
 
 
+def _joined_memory(settings_values, mesh, context, back_end):
+    """_memory_estimate with sound ports or periodic faces (joined_solve): every frequency assembles P^H A P and the
+    port border on the host and factorises it as a complex matrix (factorize_host: LDL^T without a Bloch phase, else a
+    general LU); no pencil copies for the back end and no device solution kept; with a structure_coupling its own
+    items hold the factor."""
+    order, three_d, dofs, entries = _counts(settings_values, mesh)
+    size = joined_size(settings_values, mesh, context, dofs, entries)
+    rows, stored, symmetric = size['rows'], size['entries'], size['symmetric']
+    kind = 'LDL^T' if symmetric else 'LU (Bloch phase: not symmetric)'
+    dimensions, elements = 3 if three_d else 2, int(mesh.n_elements)
+    mixed = back_end == 'cudss_mixed'
+    host_direct = linear_host_direct_at(context, dofs)
+    triangle = mesh_factor_entries(mesh, order, dofs, periodic=size['periodic']) + size['border_factor']
+    factors, factor_items, solve_items, solve_transients = (), [], [], []
+    if coupled(context):
+        pass   # definition_coupling._memory_estimate: the monolithic factor is the only one
+    elif back_end in CUDSS_BACK_ENDS:
+        factors = ((solver_item('linear', f'cuDSS {kind} factor of the joined matrix'), rows, stored, COMPLEX128_BYTES,
+                    dimensions, mixed, symmetric),)
+        solve_items = [(solver_item('linear', 'cuDSS copies of the joined matrix'),
+                        operator_copy_bytes(rows, stored, COMPLEX128_BYTES, symmetric=symmetric, mixed=mixed)),
+                       (solver_item('linear', 'cuDSS rhs buffer and row scale'),
+                        solve_buffer_bytes(rows, COMPLEX128_BYTES, mixed))]
+        solve_transients = [(CUDSS_SOLVE_PHASE, solver_item('linear', 'cuDSS solve vectors (mixed: the GMRES basis)'),
+                             solve_peak_bytes(rows, COMPLEX128_BYTES, mixed))]
+    elif host_direct is not None:
+        label = factor_label(host_direct)
+        factor_items = [(solver_item('linear', f'complex {label} {kind} factor (counted fill)'),
+                         int(host_counted_lu_bytes(triangle, rows)
+                             * superlu_bytes_scale(host_direct, symmetric=symmetric, complex_values=True))),
+                        (solver_item('linear', f'{label} solver copies (equilibrated operator, row scale; mixed: GMRES '
+                                               'vectors)'),
+                         solver_host_bytes(rows, stored, complex_values=True, symmetric=symmetric, library=host_direct,
+                                           mixed=host_direct_precision(host_direct) == 'mixed'))]
+    else:
+        factor_items = [(solver_item('linear', 'complex SuperLU factor (counted fill)'),
+                         superlu_host_bytes(triangle, rows, stored))]
+    assembled = [('complex pencil copies (CSR)', _HOST_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
+                 ('joined matrix of a frequency (tie products, port border)',
+                  _JOINED_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * stored),
+                 ('full-numbering complex vectors', _HOST_VECTORS_PER_DOF * COMPLEX128_BYTES * dofs)]
+    loss_terms = _loss_term_count(context)
+    if loss_terms:
+        assembled.append(('thermoviscous loss operators (uncalibrated bound)',
+                          loss_terms * _LOSS_BYTES_PER_ENTRY * entries + COMPLEX128_BYTES * entries))
+    local = _LOCAL_DOFS[(dimensions, order)]
+    assembly = ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements)
+    labels = {'factor': [label for label, _ in factor_items], 'pencil': [], 'shown': [],
+              'assembled': [label for label, _ in assembled], 'assembly': assembly[0], 'reduced': [], 'modes': [],
+              'solve': [label for label, _ in solve_items] + [label for _, label, _ in solve_transients]}
+    return MemoryEstimate.from_items(
+        ((f'element state ({len(STATE_NAMES)} x float32)', len(STATE_NAMES) * FLOAT32_BYTES * elements),),
+        host_items=(*factor_items, *assembled, assembly), run_items=tuple(solve_items),
+        transient_items=tuple(solve_transients), **cudss_external(factors),
+        methods=(_sweep_method(settings_values, mesh, context, back_end, labels, factors, symmetric),))
+
+
 def _enabled(context, *types) -> int:
     """Enabled features of these types of the estimated physics (0 without its physics_spec)."""
     physics_spec = getattr(context, 'physics_spec', None)
@@ -1037,7 +1104,12 @@ _VELOCITY_LOSSY_SYMBOLS = _VELOCITY_SYMBOLS + (
                   "duct's cross-section"),)
 
 
-def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> SolveMethod:
+_JOINED_TEXT = (' The unknowns of two periodic faces are then joined: one side is the other times the phase step of '
+                'the sound between two cells. Each wave a sound port carries adds one unknown, its strength, so that '
+                'the port lets exactly these waves out.')
+
+
+def _sweep_method(settings_values, mesh, context, back_end, labels, factors, symmetric=True) -> SolveMethod:
     """SolveMethod of the frequency_response sweep (solve_frequency_response / plan_frequency_response on fem.harmonic)
     over _memory_estimate's labels; the run-time labels are those its time recipe books for this mesh and sweep."""
     order, three_d, dofs, entries = _counts(settings_values, mesh)
@@ -1046,7 +1118,8 @@ def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> 
     cudss = back_end in CUDSS_BACK_ENDS
     pml = bool(_pml_faces(settings_values, three_d))
     background = bool(_enabled(context, 'background_pressure_field'))
-    build, per_frequency = _host_item_labels(settings_values, mesh, method, cudss, background,
+    device = cudss and not joined(settings_values, context)
+    build, per_frequency = _host_item_labels(settings_values, mesh, method, device, background,
                                              records=bool(_enabled(context, 'frequency_probe', 'surface_pressure')),
                                              losses=bool(_loss_term_count(context)))
     frequencies = study_frequencies(study) if study else []
@@ -1069,15 +1142,16 @@ def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> 
     combine = MethodStep(
         'combine', 'Combine the matrices at each frequency',
         ('The stiffness and mass values are copied to the graphics card once; each factorisation combines them there '
-         'for its frequency.' if cudss else
+         'for its frequency.' if device else
          'Each factorisation first combines stiffness and mass into the one matrix of its frequency.')
         + (' The loss coefficients depend on the frequency in no simple way, so they are evaluated at each frequency '
            'and their loss matrices, with complex coefficients, added to that matrix.' if loss_terms else '')
         + (' The sources and the incoming wave give the right-hand side of that frequency.'
-           if method == 'direct' else ''),
+           if method == 'direct' else '')
+        + (_JOINED_TEXT if joined(settings_values, context) else ''),
         creates=tuple(labels['pencil']), work=per_frequency['combine'], equation=system, symbols=system_symbols)
     solver_steps = frequency_sweep_steps(
-        'linear', back_end, study=study, symmetric=True, centre=centre,
+        'linear', back_end, study=study, symmetric=symmetric, centre=centre,
         solution='One solve gives the complex sound pressure at every unknown for that frequency.',
         factor=tuple(labels['factor']) + tuple(label for label, *_ in factors), solve=tuple(labels['solve']),
         reduced=tuple(labels['reduced']),
@@ -1257,7 +1331,11 @@ def _time_estimate(settings_values, mesh, context):
     # SuperLU factors the complex HarmonicPencil.reduced
     pencil_route = cudss or host_direct_back_end(context.solvers) is not None
     complex_factor = _pencil_terms(settings_values, context, three_d)[1] or not pencil_route
-    unknowns, stored = float(dofs), float(entries)
+    unknowns, stored, general, cudss_pencil = float(dofs), float(entries), 1.0, cudss
+    if joined(settings_values, context):   # a complex host matrix per frequency; a general LU is twice an LDL^T
+        size = joined_size(settings_values, mesh, context, dofs, entries)
+        unknowns, stored, complex_factor, cudss_pencil = float(size['rows']), float(size['entries']), True, False
+        general = 2.0 if pencil_route and not size['symmetric'] else 1.0
     if coupled(context):   # structure_coupling: one complex monolithic factor (bounded) instead
         (unknowns, stored), complex_factor = coupled_size(mesh, order), True
     linear = context.solver_work('linear', unknowns=unknowns, nnz=stored,
@@ -1265,11 +1343,12 @@ def _time_estimate(settings_values, mesh, context):
                                  rhs=1.0 if complex_factor else 2.0, dimensions=3 if three_d else 2,
                                  solves=sweep['solves'],
                                  solves_kind=sweep['solves_kind'], factorizations=sweep['factorizations'],
-                                 factorizations_kind=sweep['factorizations_kind'], factor_scale=fill, solve_scale=fill,
-                                 **({'device_values': True} if cudss else {'backend': 'cpu'}))
+                                 factorizations_kind=sweep['factorizations_kind'], factor_scale=general * fill,
+                                 solve_scale=general * fill,
+                                 **({'device_values': cudss_pencil} if cudss else {'backend': 'cpu'}))
     missing = ('pressure_acoustics 3D background terms and post-processing',) if three_d else ()
     host = (_tetrahedron_host_items if three_d else _triangle_host_items)(settings_values, mesh, context, order, dofs,
-                                                                          entries, sweep, cudss)
+                                                                          entries, sweep, cudss_pencil)
     if sweep['eigenpairs']:
         missing += ('modal basis shift-invert (private eigen solver)',)
     return te.combine((te.TimeEstimate((*host, *reduced_sweep_time_items(sweep, dofs)), not_estimated=missing),
@@ -1444,6 +1523,7 @@ _FEATURES = (
                             'so side picks faces, not a field side; p_b enters exactly. E.g. |<p_top> - <p_bottom>| / '
                             'p_max by a derived curve of two features (side +y, -y).'),
     *STRUCTURE_COUPLING_FEATURES,
+    *SOUND_PORT_FEATURES,
 )
 
 PRESSURE_ACOUSTICS = PhysicsType(
@@ -1455,7 +1535,8 @@ PRESSURE_ACOUSTICS = PhysicsType(
     spaces_2d=('planar', AXISYMMETRIC),
     space_settings=AXISYMMETRIC_SPACE_SETTINGS,
     summary='Sound in air or water at given frequencies: the steady sound pressure around obstacles, with absorbing '
-            'boundaries, incoming waves and pressure probes. Planar, rotationally symmetric or 3D.',
+            'boundaries, incoming waves and pressure probes, or the sound let through by a wall or a silencer. Planar, '
+            'rotationally symmetric or 3D.',
     description='Frequency-domain pressure acoustics: -div(grad p / rho) - omega^2 p / (rho c^2) = j omega q (exp(+j '
                 'omega t), peak amplitudes), p the complex pressure, rho / c the material rho and sound_speed (every '
                 'fluid element needs both > 0; losses: impedance, PML and the narrow_region, '
@@ -1470,7 +1551,10 @@ PRESSURE_ACOUSTICS = PhysicsType(
                 'outlines (2D) / interfaces (3D). Probe and surface series per frequency are complex: <c>_re / _im / '
                 '_abs / _phase. v_* = j grad p / (omega rho) per element. The structure_coupling feature solves '
                 'a solid_mechanics (triangles) or solid_mechanics_3d (tetrahedra) solid with the fluid in one '
-                'monolithic system per frequency (two-way). '
+                'monolithic system per frequency (two-way). Sound insulation, silencers and gratings: sound_port on '
+                'two outer faces sends a plane wave in at any angle, absorbs exactly what leaves and reports '
+                'reflection, transmission, absorption and transmission loss; periodic_x / _y / _z make the window one '
+                'cell of a repeated structure (Bloch phase; also with a structure_coupling in 2D). '
                 'Snapshots per frequency are labelled "f = '
                 '<Hz> Hz".',
     settings=_SETTINGS,
@@ -1502,9 +1586,10 @@ def _selftest_cases():
     from .selftests_reduced_sweep import REDUCED_SWEEP_CASES
     from .selftests_coupling import COUPLING_SELFTEST_CASES
     from .selftests_coupling3d import COUPLING_3D_SELFTEST_CASES
+    from .selftests_sound_ports import SOUND_PORT_CASES
     from .selftests_thermoviscous import THERMOVISCOUS_SELFTEST_CASES
-    return (HARMONIC_SELFTEST_CASES + REDUCED_SWEEP_CASES + THERMOVISCOUS_SELFTEST_CASES + COUPLING_SELFTEST_CASES
-            + COUPLING_3D_SELFTEST_CASES)
+    return (HARMONIC_SELFTEST_CASES + SOUND_PORT_CASES + REDUCED_SWEEP_CASES + THERMOVISCOUS_SELFTEST_CASES
+            + COUPLING_SELFTEST_CASES + COUPLING_3D_SELFTEST_CASES)
 
 
 def register(registry):
