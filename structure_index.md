@@ -7,48 +7,48 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/: lines 53-57
 - open_sol/api/: lines 59-78
 - open_sol/app_state/: lines 80-134
-- open_sol/circuit/: lines 136-150
-- open_sol/core/: lines 152-244
-- open_sol/coupling/: lines 246-325
-- open_sol/fem/: lines 327-444
-- open_sol/io/: lines 446-455
-- open_sol/laser/: lines 457-464
-- open_sol/materials/: lines 466-535
-- open_sol/mesh_study/: lines 537-547
-- open_sol/method_compare/: lines 549-558
-- open_sol/model/: lines 560-743
-- open_sol/photonic_circuit/: lines 745-764
-- open_sol/photonic_link/: lines 766-780
-- open_sol/physics/: lines 782-786
-- open_sol/physics/acoustics/: lines 788-845
-- open_sol/physics/ale/: lines 847-853
-- open_sol/physics/em/: lines 855-1019
-- open_sol/physics/em/solvers/: lines 1021-1045
-- open_sol/physics/em3d/: lines 1047-1146
-- open_sol/physics/eme/: lines 1148-1169
-- open_sol/physics/fluid/: lines 1171-1203
-- open_sol/physics/heat/: lines 1205-1260
-- open_sol/physics/magnetic/: lines 1262-1436
-- open_sol/physics/mechanics/: lines 1438-1739
-- open_sol/physics/membrane/: lines 1741-1779
-- open_sol/physics/migration/: lines 1781-1789
-- open_sol/physics/moisture/: lines 1791-1799
-- open_sol/physics/nlfd/: lines 1801-1837
-- open_sol/physics/particles/: lines 1839-1847
-- open_sol/physics/pde/: lines 1849-1861
-- open_sol/physics/potential/: lines 1863-1962
-- open_sol/physics/semiconductor/: lines 1964-2039
-- open_sol/physics/species/: lines 2041-2050
-- open_sol/physics/superfluid/: lines 2052-2182
-- open_sol/plane_wave/: lines 2184-2190
-- open_sol/quantum/: lines 2192-2209
-- open_sol/quantum_well/: lines 2211-2218
-- open_sol/rcwa/: lines 2220-2229
-- open_sol/solvers/: lines 2231-2261
-- open_sol/thin_film/: lines 2263-2269
-- open_sol/times_report/: lines 2271-2279
-- open_sol/viz/: lines 2281-2301
-- open_sol/web/: lines 2303-2342
+- open_sol/circuit/: lines 136-151
+- open_sol/core/: lines 153-245
+- open_sol/coupling/: lines 247-326
+- open_sol/fem/: lines 328-445
+- open_sol/io/: lines 447-456
+- open_sol/laser/: lines 458-465
+- open_sol/materials/: lines 467-536
+- open_sol/mesh_study/: lines 538-548
+- open_sol/method_compare/: lines 550-559
+- open_sol/model/: lines 561-744
+- open_sol/photonic_circuit/: lines 746-765
+- open_sol/photonic_link/: lines 767-781
+- open_sol/physics/: lines 783-787
+- open_sol/physics/acoustics/: lines 789-846
+- open_sol/physics/ale/: lines 848-854
+- open_sol/physics/em/: lines 856-1020
+- open_sol/physics/em/solvers/: lines 1022-1046
+- open_sol/physics/em3d/: lines 1048-1147
+- open_sol/physics/eme/: lines 1149-1170
+- open_sol/physics/fluid/: lines 1172-1204
+- open_sol/physics/heat/: lines 1206-1261
+- open_sol/physics/magnetic/: lines 1263-1437
+- open_sol/physics/mechanics/: lines 1439-1740
+- open_sol/physics/membrane/: lines 1742-1780
+- open_sol/physics/migration/: lines 1782-1790
+- open_sol/physics/moisture/: lines 1792-1800
+- open_sol/physics/nlfd/: lines 1802-1838
+- open_sol/physics/particles/: lines 1840-1848
+- open_sol/physics/pde/: lines 1850-1862
+- open_sol/physics/potential/: lines 1864-1963
+- open_sol/physics/semiconductor/: lines 1965-2040
+- open_sol/physics/species/: lines 2042-2051
+- open_sol/physics/superfluid/: lines 2053-2183
+- open_sol/plane_wave/: lines 2185-2191
+- open_sol/quantum/: lines 2193-2210
+- open_sol/quantum_well/: lines 2212-2219
+- open_sol/rcwa/: lines 2221-2230
+- open_sol/solvers/: lines 2232-2262
+- open_sol/thin_film/: lines 2264-2270
+- open_sol/times_report/: lines 2272-2280
+- open_sol/viz/: lines 2282-2302
+- open_sol/web/: lines 2304-2343
 
 ## open_sol/
 
@@ -135,11 +135,12 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 ## open_sol/circuit/
 
-- `__init__.py`: Circuit package: classical coupled-mode circuit numerics on host numpy (Kerr / Duffing resonators, coupled-resonator networks with ports and delay lines, nonlinear Schrodinger envelopes along a guide, pulses with higher-order dispersion, ...
+- `__init__.py`: Circuit package: classical coupled-mode circuit numerics on host numpy (Kerr / Duffing resonators, coupled-resonator networks with ports, splitters, diodes, delay lines and thermal noise: phononic circuits; nonlinear Schrodinger envelopes ...
 - `envelope.py`: Nonlinear Schrodinger envelopes along a guide on plain numbers (host numpy): symmetric split-step Fourier propagation of a pulse envelope with group velocity dispersion, Kerr nonlinearity and loss, the soliton numbers (dispersion length, ...
 - `interaction_picture.py`: ERK4(3) steps in the interaction picture for spectra that obey dy/dz = L y + N(y) with a diagonal linear part L (host numpy): the step, its two error estimates and the step-size rule shared by the Lugiato-Lefever and the pulse solvers, and ...
 - `lugiato_lefever.py`: Lugiato-Lefever (mean-field) Kerr frequency combs of microrings on plain numbers (host numpy): the driven, damped LLE with a tabulated integrated dispersion D_int(mu), optional Raman response, self-steepening and slow thermal detuning; an ...
-- `network.py`: Networks of coupled Kerr resonators, ports and delay lines on plain numbers (host numpy): the linear S matrix at a frequency array, the nonlinear steady state (Newton) and its pseudo-arclength continuation along drive power or frequency ...
+- `network.py`: Networks of coupled Kerr resonators, ports, junctions (splitter, coupler, diode) and delay lines on plain numbers (host numpy), such as phononic circuits of vibrating membranes: the linear S matrix at a frequency array, the nonlinear ...
+- `network_dynamics.py`: Networks of Kerr resonators in time: many runs at once with drives, resonators and thermal noise of their own, the spread of fabricated resonators and the count of the states reached; behind CircuitNetwork.integrate and spread (host numpy).
 - `pulse_propagation.py`: Pulses along a guide beyond the nonlinear Schrodinger equation on plain numbers (host numpy): the generalised equation with dispersion of any order or from a table, frequency-dependent loss, delayed Raman response, self-steepening, ...
 - `resonator_dynamics.py`: One Kerr resonator in time: drives and detunings that vary (numbers, samples or functions of time), thermal noise, and the count of states lost to it; behind KerrResonator.evolve and state_loss (host numpy, runs vectorised).
 - `resonators.py`: Classical Kerr (Duffing) resonators in coupled-mode form on plain numbers (host numpy): steady states at a drive frequency and their stability, the bistability onset and hysteresis turning points in closed form, the S-parameters of the ...
