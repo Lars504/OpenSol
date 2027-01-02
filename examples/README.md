@@ -6,10 +6,10 @@ listed in `structure_conventions.md`; this file indexes them instead. Install no
 top-level `README.md`.
 
 Each script prepends the repo root to `sys.path` (redundant after `pip install -e .`) then runs from the repo root via
-`python examples/<folder>/<name>.py` (scripts exist in `em`, `mechanics`, `multiphysics` and `semiconductor` and as
+`python examples/<folder>/<name>.py` (scripts exist in `em`, `mechanics`, `membrane`, `multiphysics` and `semiconductor` and as
 `headless_run.py`; the other folders hold model files only). The scripts run on the GPU (cupy), except
 `multiphysics/quantum_lumped_modes.py` (CPU, numpy and scipy only, no field solve),
-`em/shg_custom_design_loop.py` (CPU, prints only),
+`em/shg_custom_design_loop.py` and `membrane/phononic_logic_gate_circuit.py` (CPU, print only),
 `multiphysics/silicon_pn_modulator_eye.py` and `semiconductor/quantum_well_laser.py` (CPU, need scipy) and
 `mechanics/phononic_stub_resonator_ports.py` (3D tetrahedra, host sparse direct, needs scipy), and write their PNG
 figures to `<name>_out/` next to the script (git-ignored), whatever the working directory.
@@ -242,6 +242,10 @@ films' rows above.
 | File | Description |
 |---|---|
 | [membrane/membrane_drum_bistable_switch.json](membrane/membrane_drum_bistable_switch.json) | The drum of `analytic_membrane_drum_barriers_transmission` driven hard (nonlinear_vibration, steady_states): S-curve against the incoming power, switch-on and switch-off power next to the one-mode estimate of KerrResonator |
+
+| Script | What it shows |
+|---|---|
+| [membrane/phononic_logic_gate_circuit.py](membrane/phononic_logic_gate_circuit.py) | Logic gates and a majority vote from vibrating membranes, as a phononic circuit (`open_sol.circuit.CircuitNetwork`, no field solve): a bistable membrane behind a combiner as AND or OR gate with its truth table and drive margin, a phonon diode to the next stage, three gates and a voter with errors from fabrication, drive and thermal noise (one gate 4.4 %, the vote 0.9 %; at 300 K the noise does nothing). CPU, 12 s. |
 
 ## Mechanics
 
