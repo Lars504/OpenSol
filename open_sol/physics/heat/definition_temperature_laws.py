@@ -1,6 +1,8 @@
 """Model layer of the heat features that follow the temperature in the Newton loop (nonlinear): convection with h(T) or
 natural convection in air, and the heat of a current along the bar (parameters, apply, scalar outputs, validation).
 Used by definition.py; imports no definition module of a physics."""
+import math
+
 import numpy as np
 
 from ...core.backend import array_module_of, to_host
@@ -375,10 +377,14 @@ def validate_current_heating(vctx, physics_spec, feature_spec, values, settings_
 
 
 def current_heating_memory(values, n_selected_cells, mesh) -> MemoryEstimate:
-    """Per cell of the section: indices, the positions per material, area, applied conductance and drive, heat, point,
-    solved and conductivity arrays, slope and weight [float64 booked]."""
-    items = (('current along the bar (per cell)', 11 * n_selected_cells * FLOAT64_BYTES),)
-    return MemoryEstimate.from_items(**{'host_items' if mesh.kind in FREE_MESH_KINDS else 'items': items})
+    """Per cell of the section: indices, the positions per material, area, applied conductance and drive, heat (of the
+    source, the point, the loop's start, the other cells), point, solved and conductivity arrays, slope and weight; the
+    loads and the kept first solution of a round on the whole mesh [float64 booked]."""
+    items = (('current along the bar (per cell)', 14 * n_selected_cells * FLOAT64_BYTES),)
+    unknowns = (int(mesh.n_nodes + mesh.n_edges) if mesh.kind in FREE_MESH_KINDS else math.prod(mesh.window_axis_cells))
+    loads = (('current along the bar: heat of the Newton rounds (4 vectors)', 4 * unknowns * FLOAT64_BYTES),)
+    return MemoryEstimate.from_items(**(dict(host_items=items + loads) if mesh.kind in FREE_MESH_KINDS
+                                        else dict(items=items, run_items=loads)))
 
 
 # ---- shared ----

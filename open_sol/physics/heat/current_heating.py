@@ -5,13 +5,14 @@ Newton loop (nonlinear), SectionConductivity (sigma per cell and its slope) and 
 # Newton: d(sigma E^2) = E^2 sigma' dT - 2 E^2 sigma dS / S, dS = int sigma' dT dA. Where the conductivity falls with
 # the temperature (metals) the first part is a loss -E^2 sigma' >= 0 in the matrix, the second (the current moves on,
 # and the voltage rises) one number z of the loop. Where it rises (a thermistor) the first part would take from the
-# diagonal: its mean over the section stands in for it, so that a uniform temperature is exact.
+# diagonal: its mean over the section stands in for it, so that a uniform temperature is exact; the rounds find the rest
+# (StateTerm.missed).
 import math
 
 import numpy as np
 
 from ...core.backend import array_module_of, to_host
-from .nonlinear import StateTerm, bounded_point, slope_of
+from .nonlinear import StateTerm, bounded_point, largest_share, slope_of
 
 REFERENCE_TEMPERATURE = 293.15   # K: of a temperature coefficient stated without its own (data sheets: 20 C)
 
@@ -60,7 +61,6 @@ class CurrentTerm(StateTerm):
         super().__init__(site, law=None)
         self.conductivity, self.current, self.share, self.label = conductivity, float(current), float(share), label
         self._follows = self._in_operator = False
-        self.voltage = self.conductance = 0.0   # E [V/m] and S of the drawn part [S m], of the last linearisation
 
     def read(self) -> tuple:
         solved = self.solved = self.site.temperature()
@@ -81,13 +81,15 @@ class CurrentTerm(StateTerm):
         if not conductance > 0.0:
             raise RuntimeError(f'{self.label}: no part of the section conducts (the integral of sigma_dc is 0)')
         self._follows = falling > 0.0 or rising > 0.0
-        self.conductance = conductance
-        self.voltage = self.current * self.share / conductance
-        squared = self.voltage ** 2
+        squared = (self.current * self.share / conductance) ** 2
         self._heat = squared * sigma
+        if self._started is None:
+            self._started = self._heat
+        self._inflow = 0.0
         self.unknowns = int(self._follows)   # none: a source like any other, the operator stays
         if self._follows:
-            self.site.write(point, squared * xp.maximum(-slope, 0.0), xp.zeros(point.shape))
+            self._loss_slope = squared * xp.maximum(-slope, 0.0)
+            self.site.write(point, self._loss_slope, xp.zeros(point.shape))
         elif self._in_operator:
             self.site.clear()
         self._in_operator = self._follows
@@ -100,9 +102,23 @@ class CurrentTerm(StateTerm):
         return np.array([float(xp.sum(self._weights * (self.site.temperature() - self.point)))])
 
     def add_inflow(self, z, load) -> None:
-        self.site.add_inflow(self._heat * (float(z[0]) / self._scale), load)
+        self._inflow = self._heat * (float(z[0]) / self._scale)
+        self.site.add_inflow(self._inflow, load)
+
+    def missed(self) -> float:
+        if not self._follows:
+            return 0.0
+        sigma, conductance = self._section(self.solved)
+        actual = (self.current * self.share / conductance) ** 2 * sigma
+        return largest_share(actual - (self._heat - self._loss_slope * (self.solved - self.point) + self._inflow),
+                             actual - self._started)
+
+    def _section(self, temperature) -> tuple:
+        """(sigma per cell, its integral over the drawn section S [S m]) at these temperatures."""
+        sigma = self.conductivity(temperature)
+        return sigma, float(array_module_of(sigma).sum(sigma * self.site.area))
 
     def totals(self) -> tuple:
-        """(heat [W/m], voltage [V/m], resistance [ohm/m]) per length of the whole bar at the last solve."""
-        resistance = self.share / self.conductance
-        return self.current ** 2 * resistance, self.voltage, resistance
+        """(heat [W/m], voltage [V/m], resistance [ohm/m]) per length of the whole bar at the present temperature."""
+        resistance = self.share / self._section(self.site.temperature())[1]
+        return self.current ** 2 * resistance, self.current * resistance, resistance

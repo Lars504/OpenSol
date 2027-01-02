@@ -292,8 +292,8 @@ def _transient_slabs(time_step):
 
 def _check_decay(_results):
     """The implicit-Euler ratio of the slowest mode over the last step -> its rate (ratio = 1 / (1 + rate dt) exactly);
-    long steps with R(T) lagged at the step start reach the steady closed form; phonon radiation across the layer keeps
-    the heat content."""
+    steps without end carry R(T) of their own solution, the steady closed form; phonon radiation across the layer
+    keeps the heat content."""
     from ...core.backend import to_host
     from .contact_layers import PhononRadiationLaw
     checks = SubChecks()
@@ -314,15 +314,15 @@ def _check_decay(_results):
         spans.append(float(rise[0, 0] - rise[-1, 0]))   # the uniform mode (heat content) drops out
     checks.add_relative('decay_rate', (spans[-2] / spans[-1] - 1.0) / DECAY_STEP, rate, DECAY_TOLERANCE)
 
-    heat, mask, _ = _transient_slabs(1e4)
+    heat, mask, _ = _transient_slabs(1e12)
     _hold(heat, {'x_lo': HOT, 'x_hi': COLD})
     handle = heat.add_contact_layer([mask], _following_law())
-    for step in range(15):
-        heat.step(step * 1e4, 1e4)
-    checks.add_relative('lagged_law_limit', heat.contact_layer_totals(handle)[0],
+    for step in range(2):
+        heat.step(step * 1e12, 1e12)
+    checks.add_relative('law_in_step', heat.contact_layer_totals(handle)[0],
                         _series_flux(RESISTANCE, SLOPE) * HEIGHT, MODEL_TOLERANCE)
 
-    heat, mask, _ = _transient_slabs(1.0)   # insulated, phonon radiation: h lags, the heat content does not change
+    heat, mask, _ = _transient_slabs(1.0)   # insulated, phonon radiation: the heat content does not change
     heat.add_contact_layer([mask], PhononRadiationLaw(1e-6, 'self-test law'))
     heat.set_initial_temperature(np.ones_like(mask), np.where(mask, HOT, COLD))
     content = np.where(mask, *CAPACITIES) * to_host(heat.system.cell_area)
@@ -539,8 +539,8 @@ CONTACT_LAYER_SELFTEST_CASES = (
         name='heat_contact_layer_decay', label='Heat: decay rate of two slabs across a contact layer',
         description=('Insulated two-slab strip on the cpu, implicit Euler from the slowest mode: the ratio of the last '
                      'two steps gives its rate exactly for any step, against the root of 1 / (k1 b1 tan b1 L1) + 1 / '
-                     f'(k2 b2 tan b2 L2) = R (tolerance {DECAY_TOLERANCE:g}, second order in the cell). Long steps '
-                     'with held ends and R(T) taken at the step start end at the steady closed form ('
+                     f'(k2 b2 tan b2 L2) = R (tolerance {DECAY_TOLERANCE:g}, second order in the cell). Two '
+                     'steps of 1e12 s with held ends and R(T) end at the steady closed form ('
                      f'{MODEL_TOLERANCE:g}). Phonon radiation across the insulated pair keeps the heat content ('
                      f'{MODEL_TOLERANCE:g}).'),
         specs=no_runs, check=_check_decay),

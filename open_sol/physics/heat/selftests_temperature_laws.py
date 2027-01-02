@@ -1,7 +1,8 @@
 """Self-test heat_temperature_laws: heat that follows the temperature where no example covers it (the busbar example has
 natural convection, radiation and a current on triangles): a closed enclosure of low emissivity from a cold start,
 steady and in one long step; a current through half a bar on a mirror plane of a tensor mesh; h as an expression; the
-air formulas against textbook numbers; thermal runaway. Cpu backend, registered by definition.register."""
+air formulas against textbook numbers; thermal runaway; the energy of many short steps, which adds up what each of them
+leaves out of the exchange or of the change of a resistance. Cpu backend, registered by definition.register."""
 import math
 
 import numpy as np
@@ -27,6 +28,10 @@ CURRENT, SIGMA, ALPHA = 100.0, 5e7, 4e-3   # A, S/m, 1/K at 293.15 K
 COOLING = 20.0               # W/(m^2 K) on the outline
 AIR = 293.15                 # K
 TOLERANCE = 1e-4             # of the rise: isothermal solids, float32 temperatures
+# short steps: temperatures that change by less than nonlinear.STEP_TOLERANCE in each
+SHORT_STEP, SHORT_STEPS = 10.0, 20   # s: two free plates, one heated by SHORT_POWER
+SHORT_START, SHORT_POWER = 900.0, 1e6   # K, W/m^3
+LATENT = 2e4                 # J/kg over 20 K: the bar melts in the middle of its short steps
 TEXTBOOK_TOLERANCE = 0.01    # Nusselt numbers of three digits, other air data
 # F. P. Incropera et al., Fundamentals of Heat and Mass Transfer, 6th ed., ch. 9: a glass door 0.71 m high at 232 C
 # (Nu = 147, k = 0.0338 W/(m K)) and a steam pipe of 0.1 m at 165 C (Nu = 23.3, k = 0.0313), both in air of 23 C;
@@ -60,6 +65,18 @@ def _gap_spec(kind, step=None):
         meshes=[MeshSpec(name='mesh', kind=kind, mode='uniform', dx=CELL)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'), study=study,
         derived_values=[DerivedValueSpec('temperature', f'{PHYSICS_NAME}_T', ['heated'], 'mean')])
+
+
+def _short_gap_spec():
+    """The gap with both plates hot and free: whatever they exchange, they store the heat of the source."""
+    spec = _gap_spec('tensor', step=SHORT_STEP)
+    spec.physics[0].settings['T0'] = SHORT_START
+    source, _, grey = spec.physics[0].features
+    source.params['Q'] = SHORT_POWER
+    spec.physics[0].features = [source, grey]
+    spec.study.settings['duration'] = SHORT_STEP * SHORT_STEPS
+    spec.derived_values.append(DerivedValueSpec('held_temperature', f'{PHYSICS_NAME}_T', ['held'], 'mean'))
+    return spec
 
 
 def _gap_temperature() -> float:
@@ -114,12 +131,41 @@ def _runaway_step(factor):
     heat.step(0.0, math.inf)
 
 
+def _short_steps(latent) -> tuple:
+    """(heat stored, heat of the current) [J/m] of an insulated bar over short steps: implicit Euler takes the heat of
+    a step at its end temperature."""
+    from .current_heating import ResistivityLaw, SectionConductivity
+    from .phase_change import phase_fraction
+    rho_cp, step, steps = 4e6, 1.0, 40
+    heat = _heat([np.full(4, CELL), np.full(2, CELL)], (CONDUCTIVITY, CONDUCTIVITY), time_mode='transient',
+                 time_step=step)
+    materials = heat.domain.materials
+    materials.rho[...], materials.cp[...] = 8000.0, 500.0
+    heat.materials_changed(('rho', 'cp'))
+    if latent:
+        heat.add_phase_change(np.ones(materials.rho.shape, dtype=bool), COLD + 20.0, 20.0, latent)
+    cells = np.arange(8)
+    area = 8.0 * CELL * CELL
+    resistance = _cooling()[1]
+    current = math.sqrt(1.2 * rho_cp * area / (resistance * step))   # 1.2 K in the first step
+    heat.add_current_heating(cells, SectionConductivity([(cells, ResistivityLaw(SIGMA, ALPHA, COLD))], 'bar'), current,
+                             1.0, 'bar')
+    supplied = 0.0
+    for index in range(steps):
+        heat.step(index * step, step)
+        rise = float(np.mean(heat.system.unknown2d))
+        supplied += step * current ** 2 * resistance * (1.0 + ALPHA * rise)
+    liquid = float(phase_fraction(rise, 20.0, 20.0, np)[0])
+    return area * (rho_cp * rise + 8000.0 * latent * liquid), supplied
+
+
 _SLOPE = 0.01   # 1/K, h = COOLING (1 + _SLOPE (T - T_ext)) in the expression run
 
 
 def _specs():
     return {'gap_tensor': _gap_spec('tensor'), 'gap_triangles': _gap_spec(TRIANGLE_MESH),
-            'gap_long_step': _gap_spec('tensor', step=1e9), 'bar': _bar_spec({'h': COOLING}, CURRENT),
+            'gap_long_step': _gap_spec('tensor', step=1e9), 'gap_short_steps': _short_gap_spec(),
+            'bar': _bar_spec({'h': COOLING}, CURRENT),
             'bar_expression': _bar_spec({'h_from': 'expression',
                                          'h_expression': f'{COOLING!r}*(1 + {_SLOPE!r}*(T - T_ext))'}, CURRENT)}
 
@@ -130,6 +176,11 @@ def _check(results_by_name):
     derived = {name: results.summary()['derived'] for name, results in results_by_name.items()}
     for name in ('gap_tensor', 'gap_triangles', 'gap_long_step'):
         checks.add_relative(name, derived[name]['temperature'] - COLD, _gap_temperature() - COLD, TOLERANCE)
+    short = derived['gap_short_steps']
+    checks.add_relative('gap_short_steps', short['temperature'] + short['held_temperature'] - 2.0 * SHORT_START,
+                        SHORT_POWER * SHORT_STEP * SHORT_STEPS / 4e6, TOLERANCE)
+    for name, latent in (('current_short_steps', 0.0), ('melting_short_steps', LATENT)):
+        checks.add_relative(name, *_short_steps(latent), TOLERANCE)
     resistance = _cooling()[1]
     for name, slope in (('bar', 0.0), ('bar_expression', _SLOPE)):
         rise = _bar_rise(slope)
@@ -157,6 +208,8 @@ TEMPERATURE_LAW_SELFTEST_CASES = (
                      f'by h = {COOLING:g} (1 + {_SLOPE:g} (T - T_ext)) (quadratic): temperature rise, heat, voltage '
                      'and resistance per length of the whole bar. Natural convection in air against two textbook '
                      f'examples ({TEXTBOOK_TOLERANCE:g}). A current 5 % above the one whose heat outgrows the cooling '
-                     f'must end as thermal runaway, one 10 % below must settle. Tolerance {TOLERANCE:g} of the rise.'),
+                     f'must end as thermal runaway, one 10 % below must settle. Short steps store the heat they '
+                     f'are given: {SHORT_STEPS} of two free plates at {SHORT_START:g} K, 40 of an insulated bar with a '
+                     'current, without and with melting. Tolerance {TOLERANCE:g} of the rise.'),
         specs=_specs, check=_check),
 )

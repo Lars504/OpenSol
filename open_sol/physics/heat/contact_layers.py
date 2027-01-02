@@ -10,7 +10,7 @@ the flux q = Q / A is continuous and T jumps by q R across the face: T_l* = T_l 
 R(T) is evaluated per face at the mean interface temperature T_m = (T_l* + T_u*) / 2. Steady solves are Newton rounds of
 nonlinear.StateSolveMixin (ContactTerm): with q = h(T) J, J the jump, the matrix holds the symmetric part h_k J and the
 rest J_k h'(T_k) (T - T_k) is solved with it through one number z per face, as heat that leaves one side and enters the
-other. Transient steps take R at the temperatures of the step's start (first order in the step, as k(T)).
+other. Transient steps run the same rounds.
 
 Phonon radiation q = A_K (T_l*^4 - T_u*^4) is a layer of h = A_K (T_l*^2 + T_u*^2)(T_l* + T_u*), exact at the solution
 and 4 A_K T^3 at one temperature. h needs both face temperatures."""
@@ -21,7 +21,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.fv_diffusion import DiffusionSystem
-from .nonlinear import StateTerm, slope_of
+from .nonlinear import StateTerm, largest_share, slope_of
 
 SHARE_HALVINGS = 60      # of a Newton step that leaves the range of a law
 LEAST_FALL = 0.1         # T > 0 of such a law falls at most to this share of itself in a round
@@ -115,9 +115,9 @@ class PhononRadiationLaw(ContactLaw):
 
 
 class ContactTerm(StateTerm):
-    """A contact layer with a law in the Newton rounds of a steady solve (module header). The site has sides() -> the
+    """A contact layer with a law in the Newton rounds (module header). The site has sides() -> the
     temperatures [K] on the two sides of each face, write(h) and add_inflow(flux, load): heat [W/m^2] that crosses from
-    the first to the second side beside h J. evaluate(): the law at the present temperatures (transient steps)."""
+    the first to the second side beside h J."""
 
     radiating = False
     subject = 'at a contact layer whose resistance follows it'
@@ -134,9 +134,6 @@ class ContactTerm(StateTerm):
     def restart(self) -> None:
         super().restart()
         self.lowest = math.inf
-
-    def evaluate(self) -> None:
-        self.site.write(self.law(self.law.points(*self.site.sides())))
 
     def read(self) -> tuple:
         first, second = self.site.sides()
@@ -165,6 +162,8 @@ class ContactTerm(StateTerm):
             self.point = np.maximum(point, LEAST_FALL * self.point) if self.law.positive else point
             self.jump = self._between(self.jump, self.solved_jump, share)
         self.h, self._crossing = self.law(self.point), 0.0
+        if self._started is None:
+            self._started = self.h * self.jump
         self.unknowns = self.h.size
         slope = self.law.slope(self.point)
         self.heats = bool((slope < 0.0).any())   # the resistance rises with T: its own heat may outgrow what leaves
@@ -199,6 +198,12 @@ class ContactTerm(StateTerm):
                 before = crossed & good & (value * at_low > 0.0)
                 low, high = np.where(before, middle, low), np.where(crossed & ~before, middle, high)
         return high
+
+    def missed(self) -> float:
+        values, good = self.law.usable(self.solved)
+        actual = values * self.solved_jump
+        return (largest_share(actual - self.h * (self.solved_jump + self._crossing), actual - self._started)
+                if good.all() else math.inf)
 
     def response(self) -> np.ndarray:
         """J_k h'(T_k) (T - T_k) / h_k of the last solve [K]."""

@@ -280,9 +280,6 @@ class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionP
         self._begin_step(t, transient)
 
         system = self.system
-        if transient:   # contact layers with R(T): the temperatures of the step start, as k(T)
-            for term in system.contact_terms(self):
-                term.evaluate()
         capacity_changed = transient and (self._capacity_stale or solve_time_step != self._assembled_time_step)
         # only rho / cp or the step length changed: replace C/dt (False: no transient assembly yet, or the cells it
         # pins / anchors changed)
@@ -334,6 +331,11 @@ class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionP
             system.add_loss_drive(load if self._applied_load is None else load - self._applied_load)
             self._applied_load = load
         unknown = system.unknown2d
+        if self._phase is not None and math.isfinite(self._assembled_time_step):
+            if guess is not None:
+                self.xp.copyto(unknown, guess)
+            self._solve_phase_change(self._assembled_time_step, start)
+            return
         if start is not None:
             self.xp.copyto(unknown, start)   # build_rhs reads the step start
         system.build_rhs(self._Q_window, self._applied_source_window)
@@ -341,13 +343,7 @@ class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionP
             self.xp.copyto(unknown, guess)
         system.solve()
 
-    def _solve_alone(self, time_step, transient, start) -> bool:
-        if not transient or self._phase is None:
-            return False
-        self._solve_phase_change(time_step, start)
-        return True
-
-    def _steady_terms(self) -> list:
+    def _further_terms(self, transient) -> list:
         return self.system.contact_terms(self)
 
     def conservation_records(self):

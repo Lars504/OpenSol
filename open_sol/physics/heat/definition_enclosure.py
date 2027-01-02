@@ -111,8 +111,8 @@ def radiating_patches(mesh, context, shapes=None) -> int:
 
 def enclosure_memory_estimate(values, n_selected_cells, mesh, context) -> MemoryEstimate:
     """A feature's share of the enclosure it forms with the others of its physics: the most surface_radiation.Enclosure
-    holds while it is built, per patch its geometry (2D 9, 3D 18 float64) with the point, temperatures and coefficients
-    of the Newton term and the Krylov basis, and the heat each solve of the exchange adds [float64 booked]."""
+    holds while it is built, per patch its geometry (2D 9, 3D 18 float64) with the points, temperatures, coefficients
+    and heats of the Newton term and the Krylov basis, and the heat each solve of the exchange adds [float64 booked]."""
     dimensions = 3 if context.spec.is_3d else 2
     features = _features(context.physics_spec)
     try:
@@ -120,7 +120,7 @@ def enclosure_memory_estimate(values, n_selected_cells, mesh, context) -> Memory
     except _GEOMETRY_ERRORS:
         return MemoryEstimate()
     _, most = enclosure_memory(patches, dimensions, values['shadowing'], dimensions - 1)
-    per_patch = ((9 if dimensions == 2 else 18) + 6 + min(KRYLOV_STEPS, patches) + 4) * FLOAT64_BYTES
+    per_patch = ((9 if dimensions == 2 else 18) + 11 + min(KRYLOV_STEPS, patches) + 4) * FLOAT64_BYTES
     unknowns = (int(mesh.n_nodes + mesh.n_edges) if mesh.kind in FREE_MESH_KINDS else math.prod(mesh.window_axis_cells))
     loads = (('surface-to-surface radiation: heat of the exchange (4 vectors)', 4 * unknowns * FLOAT64_BYTES),)
     host = (('surface-to-surface radiation: view factors and radiosity (host, at the build)', most),
