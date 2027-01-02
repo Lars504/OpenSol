@@ -32,6 +32,7 @@ from .renderer import (QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS, SEMICO
 from .small_signal import SmallSignalAnalysis
 from .stress_effects import STRESS_ARRAYS, STRESS_SLOT_ROWS
 from .surface_states import INTERFACE_TRAPS, SURFACE_RECOMBINATION
+from .terminal_currents import LOST_CURRENT, UNRESOLVED
 from .transient import TIME_SCHEMES, TransientIntegrator
 from .travelling_light import TravellingLight
 
@@ -931,9 +932,9 @@ class DriftDiffusionPhysics(PhysicsSolver):
         system, light = self.system, self.system.light
         values = light.report(system, system._state)
         currents = [sum(self.contact_currents(region)) for region in self.contacts]
-        gross = max((self.contact_current_gross(region) for region in self.contacts), default=0.0)
+        error = max((self.contact_current_error(region) for region in self.contacts), default=0.0)
         injected = sum(current for current in currents if current > 0.0)
-        flows = injected > _BALANCE_ROUND_OFF * gross   # else the round-off of the drift and diffusion parts
+        flows = error < UNRESOLVED * injected   # else no ratio to a current that is numerical error
         photons = ELEMENTARY_CHARGE * (values['spontaneous_rate'] + values['stimulated_rate'])
         voltages = [self.contact_voltage(region) for region in self.contacts]
         delivered = light.depth * sum(current * voltage for current, voltage in zip(currents, voltages))
@@ -1287,7 +1288,11 @@ class DriftDiffusionPhysics(PhysicsSolver):
             displacement = np.array([row[region.index] for row in record.gates], dtype=np.float64) * factor
             electron = hole = np.zeros_like(displacement)
         conduction = electron + hole
-        return times, conduction + displacement, conduction, displacement, electron, hole, record.kirchhoff()
+        residual = record.kirchhoff()
+        if residual > UNRESOLVED and not any(LOST_CURRENT in text for text in system.runtime_warnings):
+            system.runtime_warnings.append(f"drift_diffusion '{self.name}': {LOST_CURRENT}: in the worst step {residual:.2g} "
+                                           'of the largest terminal current of the run; a smaller tolerance helps')
+        return times, conduction + displacement, conduction, displacement, electron, hole, residual
 
     # --- small-signal AC (frequency_response study: solver_hooks.FrequencyResponseSolver) ---------------------------
 
@@ -1377,8 +1382,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
         terminal name, drive name, Kirchhoff residual) over small_signal_points: I the AC current into the device
         through `terminal` (empty: the driven one), x its mirror_factor. ValueError unless exactly one contact / gate
         is driven (and nothing else: no modulated generation, no external circuit), or before a frequency_response
-        solve. The residual is the largest over the frequencies
-        of |sum of all terminal currents| / max |current| (drawn half; round-off of the SG reactions, see the docs)."""
+        solve. The residual is the largest over the frequencies of max(|sum of all terminal currents|, the error of the
+        contact currents (terminal_currents)) / max |current| (drawn half)."""
         if self._site_generation_ac() is not None or self.circuit is not None:
             raise ValueError(f"drift_diffusion '{self.name}': an admittance is the current per volt of one ac_voltage; "
                              'with a modulated generation or an external_circuit use small_signal_response')
@@ -1399,12 +1404,12 @@ class DriftDiffusionPhysics(PhysicsSolver):
         frequencies = np.array([point.frequency for point in points], dtype=np.float64)
         currents = np.array([(point.contact_currents if kind == 'contact' else point.gate_currents)[region.index]
                              for point in points], dtype=np.complex128)
-        residual = 0.0   # per frequency: |sum of the terminal currents| / their largest magnitude
+        residual = 0.0
         for point in points:
             terminal_currents = np.array(point.contact_currents + point.gate_currents, dtype=np.complex128)
             largest = float(np.max(np.abs(terminal_currents)))
             if largest > 0.0:
-                residual = max(residual, abs(complex(np.sum(terminal_currents))) / largest)
+                residual = max(residual, abs(complex(np.sum(terminal_currents))) / largest, point.current_error / largest)
         return frequencies, currents * factor / drive_voltage, name, drive_name, residual
 
     def small_signal_response(self, quantity):
@@ -1514,11 +1519,18 @@ class DriftDiffusionPhysics(PhysicsSolver):
 
     def contact_current_gross(self, region: ContactRegion) -> float:
         """Gross [current_unit] of the contact's SG drift / diffusion parts (system.contact_current_gross) x
-        mirror_factor: the scale of terminal_current_sum."""
+        mirror_factor."""
         self._require_solve(region.name)
         system = self.system
         factor = self.mirror_factor(system.contact_cells & (system.contact_index == region.index))
         return system.contact_current_gross(region.index) * factor
+
+    def contact_current_error(self, region: ContactRegion) -> float:
+        """Estimated numerical error [current_unit] of the contact's current (terminal_currents) x mirror_factor."""
+        self._require_solve(region.name)
+        system = self.system
+        factor = self.mirror_factor(system.contact_cells & (system.contact_index == region.index))
+        return float(system.terminal_currents().error[region.index]) * factor
 
     def gate_charge(self, region: GateRegion) -> float:
         """Free charge [charge_unit] on the gate (its outward D flux) from the last solve; x mirror_factor of its held

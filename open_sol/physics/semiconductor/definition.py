@@ -31,7 +31,7 @@ from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE
                                          refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes, time_item_labels)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.solve_steps import direct_solve_steps
-from ...solvers.sparse_direct import expected_back_end
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, HOST_DIRECT_BACK_ENDS, expected_back_end
 from .carrier_models import (ARORA, BAND_EDGES, BAND_MODEL_CHOICES, BOLTZMANN, CAUGHEY_THOMAS, CAUGHEY_THOMAS_SILICON,
                              DEFAULT_REFERENCE_WORK_FUNCTION, DOPING_MOBILITY_MODELS, FERMI_DIRAC, INTRINSIC_DENSITY,
                              MASETTI, STATISTICS_CHOICES, CarrierModels)
@@ -385,11 +385,11 @@ def _contact_result(session, solver, region, feature_spec, options):
     current = electron + hole
     unit = solver.current_unit
     voltage = solver.contact_voltage(region)
-    # current_gross: the drift + diffusion magnitudes the net current cancels from (model.conservation's scale)
+    # current_error, current_gross (the drift + diffusion magnitudes at the contact): of model.conservation
     return {'kind': 'table', 'columns': ['feature', 'voltage', 'current', 'electron_current', 'hole_current'],
             'units': ['', 'V', unit, unit, unit], 'rows': [[region.name, voltage, current, electron, hole]],
             'voltage': voltage, 'current': current, 'electron_current': electron, 'hole_current': hole,
-            'current_gross': solver.contact_current_gross(region)}
+            'current_gross': solver.contact_current_gross(region), 'current_error': solver.contact_current_error(region)}
 
 
 def _gate_result(session, solver, region, feature_spec, options):
@@ -831,6 +831,42 @@ def _cudss_items(context, unknowns, csr_entries, poisson_unknowns, poisson_entri
             'solve': [HeldObject(solve_item[1], until='solve')]}
 
 
+def _contact_count(physics_spec) -> int:
+    return sum(feature.enabled and feature.type in _CONTACT_FEATURES for feature in physics_spec.features)
+
+
+def _weight_items(context, back_end, sizes) -> dict:
+    """{'host_items', 'transient_items', 'labels'} of the weight functions of the contact currents (terminal_currents): one
+    value per contact and site, the pattern of their matrix and, where the back end keeps the Newton factor beside it
+    (cuDSS, MUMPS, PARDISO), its own factor of one unknown per site. SuperLU: below the Newton factor, freed by then."""
+    contacts, sites, entries = (_contact_count(context.physics_spec), sizes['poisson_unknowns'],
+                                sizes['poisson_entries'])
+    if not contacts:
+        return {'host_items': [], 'transient_items': [], 'labels': []}
+    # slot map and values per COO entry; column index, row and value per CSR entry; row pointer
+    pattern = (2 * FLOAT64_BYTES * _newton_system(context.mesh, context).poisson_coo + (4 + 4 + FLOAT64_BYTES) * entries
+               + 4 * sites)
+    host = [('weight functions of the contact currents (float64) and their matrix',
+             FLOAT64_BYTES * contacts * sites + pattern)]
+    labels, transient = [host[0][0]], []
+    if back_end in CUDSS_BACK_ENDS:
+        mixed = back_end == 'cudss_mixed'
+        permanent, extra = factor_device_bytes(sites, entries, FLOAT64_BYTES, _dimensions(context), mixed,
+                                               symmetric=False)
+        copies = (operator_copy_bytes(sites, entries, FLOAT64_BYTES, symmetric=False, mixed=mixed)
+                  + solve_buffer_bytes(sites, FLOAT64_BYTES, mixed)
+                  + index_map_bytes(sites, entries, symmetry_check=False, symmetric=False))
+        transient = solver_items('linear', (('contact currents', 'cuDSS LU of the weight functions of the contact currents',
+                                             permanent + extra + copies),))
+        labels.append(HeldObject(transient[0][1], until='fields'))
+    elif back_end in HOST_DIRECT_BACK_ENDS:
+        components = sizes['unknowns'] // max(sites, 1)
+        factor = _host_factor_items(context, sizes['fill'] / components ** 2, sites, entries, sizes['unknowns'])
+        host.append(('host LU of the weight functions of the contact currents', sum(size for _, size in factor)))
+        labels.append(host[1][0])
+    return {'host_items': host, 'transient_items': transient, 'labels': labels}
+
+
 def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sites, priced, sizes) -> MemoryEstimate:
     """MemoryEstimate of a Newton solve over `items` (the device fields), the host COO arrays and per-site arrays
     (inputs_item) and the 'linear' job's factor, with its solve method (_newton_method; sites = (count, 'cells' / 'mesh
@@ -886,6 +922,10 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
                                              newton_factor_bytes)
     host_items += small_signal['host_items']
     groups['external_items'] = groups['external_items'] + small_signal['external_items']
+    weights = _weight_items(context, back_end, sizes)
+    host_items += weights['host_items']
+    groups['transient_items'] = groups['transient_items'] + weights['transient_items']
+    labels['weights'] = weights['labels']
     labels['circuit'] = [label for label, _ in circuit_items]
     labels['photons'] = [label for label, _ in light_items]
     labels['small_signal'] = {key: small_signal[key] for key in ('linearise', 'assemble', 'factor', 'noise')}
@@ -928,6 +968,8 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
                          + time_labels['factor_extras'], (_QUANTUM_EQUILIBRIUM, _QUANTUM_PROFILES)) if quantum else ())
     geiger_work = work((_JACOBIAN_ASSEMBLY, time_labels['factorisations'], time_labels['solves'])
                        + time_labels['factor_extras'], (GEIGER_PART,))
+    contact_work = (work((_JACOBIAN_ASSEMBLY, time_labels['factorisations'], time_labels['solves'])
+                         + time_labels['factor_extras'], (_CONTACT_CURRENTS,)) if labels['weights'] else ())
     tolerance = float(settings_values['tolerance'])
     again = ''
     if driven:
@@ -1018,15 +1060,21 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
                    diagram='drift_diffusion:flux=1'),
         factorise, solved,
         MethodStep('fields', 'Write the fields back to the mesh',
-                   'The potential, the carrier densities and the currents become the fields on the mesh; the '
-                   'contact currents and gate charges are summed over their contacts.',
-                   work=(_INPUTS_OUTPUTS,) if priced else (),
-                   equation=(r'\mathbf{J} = \mathbf{J}_{n} + \mathbf{J}_{p}, \quad I_{c} = \int_{\partial c} '
-                             r'\mathbf{J} \cdot \mathbf{n}_{c} \, ds'),
+                   'The potential, the carrier densities and the currents become the fields on the mesh. The current of '
+                   'a contact is summed over the whole device with a weight that is 1 at the contact, 0 at the others '
+                   'and falls where few carriers are (one more small linear system): next to the contact the current '
+                   'would be lost between huge drift and diffusion parts.',
+                   role='linear' if labels['weights'] else '', creates=tuple(labels['weights']),
+                   work=(_INPUTS_OUTPUTS,) if priced else (), also_work=contact_work,
+                   equation=(r'\mathbf{J} = \mathbf{J}_{n} + \mathbf{J}_{p}, \quad I_{c} = -\int \mathbf{J} \cdot '
+                             r'\nabla g_{c} \, \mathrm{d}V, \quad \nabla \cdot \left( \left| \mathbf{J} '
+                             r'\right|_{\text{gross}} \nabla g_{c} \right) = 0'),
                    symbols=((r'\mathbf{J}', 'total current density'),
                             (r'I_{c}', 'current of contact c, positive when it flows out of the contact into the '
                                        'device (per metre of depth in 2D)'),
-                            (r'\mathbf{n}_{c}', 'normal of the contact edge, pointing into the device'))),
+                            ('g_{c}', 'weight of contact c: 1 at the contact, 0 at every other one'),
+                            (r'\left| \mathbf{J} \right|_{\text{gross}}', 'drift and diffusion parts of both '
+                                                                          'carriers, added without their signs'))),
         *((geiger_method_step(context.physics_spec, labels['geiger'], geiger_work),) if labels['geiger'] else ()),
         *small_signal)
     set_up = (f'The potential{"," if quantum else " and"} the electron and hole densities'
@@ -1123,13 +1171,13 @@ def _tetrahedron_memory_estimate(settings_values, mesh, context):
                              'factor_entries': system.coupled_csr})
 
 
-def _host_factor_items(context, fill, unknowns, entries) -> list:
+def _host_factor_items(context, fill, unknowns, entries, chosen_at=None) -> list:
     """Host items of the coupled Newton LU of `fill` counted entries in one triangle: SuperLU's
     (core.memory_estimate.superlu_host_bytes) or that of a MUMPS / PARDISO back end (the kept factor per unknown
     count) x host_direct.superlu_bytes_scale (real LU; float32 values when mixed) + its own
     copies (host_direct.solver_host_bytes); the cold start's Poisson factor is released before the coupled
-    one is factored and stays below it."""
-    back_end = linear_host_direct_at(context, unknowns)
+    one is factored and stays below it. chosen_at: the unknowns 'auto' picks the back end by (None: these)."""
+    back_end = linear_host_direct_at(context, chosen_at or unknowns)
     if back_end is None:
         return [('SuperLU L + U factors (counted fill)',
                  superlu_host_bytes(fill, unknowns, entries, complex_values=False))]
@@ -1218,6 +1266,7 @@ _MOVING_TEMPERATURE_HOST_ARRAYS = 32
 # run-time item labels (_time_estimate's Newton parts prefix theirs '<part>: '; the solve method names them)
 _EQUILIBRIUM_NEWTON, _NEWTON, _NEWTON_RAMP, _NEWTON_RE_SOLVE = ('equilibrium Newton', 'Newton', 'Newton ramp',
                                                                 'Newton re-solve')
+_CONTACT_CURRENTS = 'contact currents'   # their weight functions: one factorisation, a solve per contact
 # cold start with the density-gradient correction: Poisson + the density profiles, and the profiles at one potential
 _QUANTUM_EQUILIBRIUM, _QUANTUM_PROFILES = 'quantum equilibrium', 'quantum profiles'
 _JACOBIAN_ASSEMBLY = 'Jacobian assembly'
@@ -1250,6 +1299,7 @@ def _planned_systems(context) -> int:
     """Systems that plan a cuDSS factor in one cold run: what the role's cudss_plans counter adds up."""
     return (2 + (context.study.type == FREQUENCY_RESPONSE_STUDY) * small_signal_factors(context)
             + 2 * bool(quantum_count(context.physics_spec))   # its equilibrium systems
+            + bool(_contact_count(context.physics_spec))      # the weights of the contact currents
             + has_geiger_mode(context.physics_spec))
 
 
@@ -1430,6 +1480,10 @@ def _time_estimate(settings_values, mesh, context):
                                extra_calls=extra_calls),
                   te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0 + re_solves,
                                                'exact' if re_solves == 0 else 'guess', io_ops),))]
+    contacts = float(_contact_count(context.physics_spec))
+    if contacts:   # once after the last solve; time steps mostly keep the weights of an earlier one (one per runner step)
+        parts.append(_newton_part(context, _CONTACT_CURRENTS, system, 1, contacts, contacts - 1.0, contacts, per_step,
+                                  ()))
     if has_geiger_mode(context.physics_spec):
         iterations, kept = geiger_iterations(context.physics_spec, ramp)
         if per_step:
@@ -1507,7 +1561,9 @@ _DESCRIPTION = (
     'interface_traps are charge per area and not in it: scalar trapped_charge_<feature> of the traps), '
     'recombination R (0 in contacts and insulators); all '
     'edge-extended into an EM PML ring. Contact '
-    'currents are exact face sums; the electron currents into all contacts sum to q times the integral of G - R. '
+    'currents are summed over the whole device (Ramo-Shockley weights), not only next to the contact, where a small '
+    'current is lost between huge drift and diffusion parts: a low bias keeps its digits, and a run warning says when '
+    'the numerical error still exceeds 1 % of the current. '
     'Optics: semiconductor_em_plasma_dispersion (carriers -> EM index contribution) and em_semiconductor_generation '
     '(absorption -> G), iterated by a stationary study; with em_fdfd_nonlinear '
     'em_semiconductor_two_photon_generation (one pair per two photons -> G) and semiconductor_em_free_carriers (N, P '
@@ -1554,8 +1610,11 @@ _DESCRIPTION = (
     'the last value heat delivered to the new one over the next coupling interval, and heat gets the mean power of '
     'the steps. frequency_response: the isothermal small signal at the temperature heat computes '
     'as the background; it refuses the dissipation coupling (it feeds nothing back into the background). '
+    'One cell across (size_y = the cell size, one cell high) is a 1D device, the fast way for a diode or a layer stack: '
+    'current per area = current / size_y. '
     "Time: time_stepping 'quasi_static' (default) re-solves the steady state in a time_dependent study when an input "
-    "changed; 'transient' integrates carrier continuity d(n - N_D+)/dt, d(p - N_A-)/dt (Poisson quasi-static, "
+    "changed, which needs another physics that steps in time: for a series of steady states (a current-voltage curve) "
+    "sweep the voltage in a stationary study; 'transient' integrates carrier continuity d(n - N_D+)/dt, d(p - N_A-)/dt (Poisson quasi-static, "
     'ionisation instantaneous) by BDF2 / BDF1 / TR-BDF2 with adaptive steps of at most time_step from the steady '
     'state at the study start; contact / gate voltages and generation follow waveforms (step, pulse, sine) or '
     'expressions of t; transient_current gives conduction + displacement terminal currents per step (Kirchhoff to '
@@ -1598,9 +1657,11 @@ _SLOT_DOCS = {GENERATION_SLOT: ('1/(m^3 s)', 'Pair generation G (field generatio
 _CONTACT_RESULT = (
     "Result 'table', one row [feature, voltage, current, electron_current, hole_current] (units '', V, A/m x 3; A "
     'when axisymmetric) and the same extras: the current out of the contact into the device (positive = '
-    'conventional current leaving the contact), summed over the face currents between its held cells and their '
-    "neighbours (triangle meshes: through the contact outline); under a mirror plane of the model the unfolded "
-    "structure's, x 2 per plane its held cells (nodes) reach.")
+    'conventional current leaving the contact), the weighted sum of the electron and hole flow over the whole device, free '
+    'of the round-off at the contact; the minority carrier from the faces of the contact, the majority carrier the '
+    'rest. Extras: current_gross (drift + diffusion parts at the contact), current_error (estimated numerical error; '
+    "above 1 % of the current a run warning). Under a mirror plane of the model the unfolded structure's, x 2 per plane "
+    'its held cells (nodes) reach.')
 
 
 _CAUGHEY_THOMAS_PARAMS = ('mu_min', 'mu_max', 'reference_doping', 'alpha')

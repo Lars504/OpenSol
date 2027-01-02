@@ -2676,7 +2676,8 @@ class _Validator:
             if ok and steps:
                 return
         self.error(path, f'the {study_type.label} study needs at least one physics that steps in time; none does '
-                         f'(use a stationary study, or switch a physics to a time-stepping mode)')
+                         f'(use a stationary study, with a sweep for a series of steady states, or switch a physics to a '
+                         f'time-stepping mode)')
 
     def _check_stored_fields(self, path, stored_fields):
         for entry in stored_fields:

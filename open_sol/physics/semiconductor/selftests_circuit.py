@@ -19,6 +19,7 @@ from .selftests_statistics import _scaled
 from .selftests_transient import _contacts, _fixed_inputs, _integrator
 
 _DEPTH = 1e-3          # device depth [m] in the circuits
+_LOW_BIAS = 0.05       # [V] where the current of the diode is far below the round-off of the parts at its contacts
 _CELLS, _DX, _DOPING = 40, 8e-9, 1e23   # the pn row: p on the left half, n on the right
 
 
@@ -80,10 +81,36 @@ def _check_conductance(results_by_name):
 
 
 # ---- operating point ----
+def _low_bias_diode(voltage):
+    """The pn row with 1 nm cells growing away from both contacts: next to a contact the drift and diffusion parts of the
+    majority carriers are ~1e16 times the current at _LOW_BIAS."""
+    end = 1e-9 * 1.3 ** np.arange(8)
+    widths = np.concatenate([end, np.full(_CELLS - 8, _DX), end[::-1]])
+    p_side = np.arange(widths.size) < widths.size // 2
+    system, materials = _system(widths, np.ones(widths.size, dtype=bool), tolerance=1e-10)
+    system.add_doping(np.where(p_side, 0.0, _DOPING), np.where(p_side, _DOPING, 0.0))
+    _contacts(system, widths.size, ('anode', 'cathode'), (voltage, 0.0))
+    system.set_inputs(materials, np.zeros(widths.size), _VT)
+    return system
+
+
+def _collected_current(system):
+    """Anode current [A/m] without a difference of large terms: the electrons that reach the p contact + the holes that
+    reach the n contact + the pairs that recombine between them (row of cells, contacts in the end cells)."""
+    electrons, holes = system._face_fluxes()
+    state = system._state
+    pairs, _, _ = system._recombination(state[:, 1], state[:, 2], terms=system._carrier_terms(state[:, 1], state[:, 2]))
+    lost = float(np.sum((system.cell_area * pairs * system.scale)[1:-1]))
+    return ELEMENTARY_CHARGE * (holes[-1] - electrons[0] + lost)
+
+
 def _check_operating_point(results_by_name):
     """1 V through 1 kohm into the forward diode, solved cold: the resistor current (Ohm's law on the solved node
     voltage) against the diode's contact current x depth, that current against a voltage-driven diode at the node
-    voltage, and the sum of both contact currents."""
+    voltage, and the sum of both contact currents. Then a diode at _LOW_BIAS with fine contact cells: both contact
+    currents and the low-frequency conductance (central difference over 2 mV: 2.5e-4) against _collected_current, and
+    the voltage of that current from a current source."""
+    from .small_signal import SmallSignalAnalysis
     resistance = 1e3
     system = _diode()
     drive = _connect(system, f'V1 in 0 1\nR1 in a {resistance}\nX1 a 0 anode')
@@ -96,8 +123,23 @@ def _check_operating_point(results_by_name):
     held = _currents(reference)[0]
     errors = {'ohm': abs(currents[0] * _DEPTH - ohm) / ohm, 'circuit_current': abs(circuit['R1'][1].real - ohm) / ohm,
               'voltage_driven': abs(currents[0] - held) / abs(held), 'kirchhoff': abs(currents.sum()) / abs(held)}
-    outcome = _scaled(errors, {'ohm': 1e-5, 'circuit_current': 1e-5, 'voltage_driven': 1e-6, 'kirchhoff': 1e-6})
-    outcome['details'].update(node_voltage=voltage, rounds=drive.rounds)
+    low, above, below, sourced = (_low_bias_diode(value)
+                                  for value in (_LOW_BIAS, _LOW_BIAS + 1e-3, _LOW_BIAS - 1e-3, 0.0))
+    for device in (low, above, below):
+        device.solve()
+    collected, currents = float(_collected_current(low)), _currents(low)
+    slope = float(_collected_current(above) - _collected_current(below)) / 2e-3
+    conductance = SmallSignalAnalysis(low, [1.0, 0.0], []).solve(1e-3).contact_currents[0].real
+    _connect(sourced, f'I1 0 a {collected * _DEPTH!r}\nX1 a 0 anode')
+    sourced.solve()
+    errors.update(low_anode=abs(currents[0] / collected - 1.0), low_cathode=abs(currents[1] / collected + 1.0),
+                  low_conductance=abs(conductance / slope - 1.0),
+                  low_voltage=abs(sourced.contact_voltages[0] - _LOW_BIAS) / _VT,
+                  low_warnings=float(len(low.runtime_warnings)))
+    outcome = _scaled(errors, {'ohm': 1e-5, 'circuit_current': 1e-5, 'voltage_driven': 1e-6, 'kirchhoff': 1e-6,
+                               'low_anode': 1e-4, 'low_cathode': 1e-4, 'low_conductance': 1e-3, 'low_voltage': 1e-3,
+                               'low_warnings': 0.5})
+    outcome['details'].update(node_voltage=voltage, rounds=drive.rounds, low_current=collected)
     return outcome
 
 
@@ -347,7 +389,11 @@ CIRCUIT_SELFTEST_CASES = (
         label='Drift-diffusion: diode behind a resistor',
         description=(f'1 V through 1 kohm into {_PN_TEXT} from a cold start: the diode current x depth against (1 '
                      'V - V_a) / R (1e-5) and the resistor current of the circuit solution (1e-5), the current against '
-                     'a voltage-driven solve at V_a (1e-6), the sum of the contact currents (1e-6); mapped onto 1e-9. '
+                     'a voltage-driven solve at V_a (1e-6), the sum of the contact currents (1e-6). '
+                     'At 0.05 V with 1 nm cells at the contacts: both contact currents against the collected minority '
+                     'carriers + recombination (1e-4), '
+                     'the small-signal conductance at 1 mHz against its difference quotient (1e-3) and the voltage '
+                     'that current takes from a current source (1e-3 V_T); mapped onto 1e-9. '
                      'Tolerances reasoned, not calibrated.'),
         specs=lambda: {}, check=_check_operating_point),
     SelfTestCase(

@@ -5,9 +5,11 @@ frequency), and the spread of the terminal voltages from random dopants with the
 # Sensitivities. The linearised system A(w) x + xi = 0 (A = J + j w M, xi the random part of the residual rows; held
 # rows x = 0) gives the short-circuit current into terminal t as I_t = w_t^T (J_un x + xi): J_un the rows of J before
 # the held ones are replaced, w_t per event on the held rows of t: -q on n rows, +q on p rows, j w q per charge on psi
-# rows (gates: those alone). So I_t = g_t^T xi with g_t = w_t on held and g_t = -A^-T J_un^T w_t on free rows. y_t =
-# A^-T J_un^T w_t also holds the transadmittances, Y_tt' = sum over the held psi rows of t' of y_t / V_T: noise needs no
-# AC drive.
+# rows (gates: those alone). So I_t = g_t^T xi with g_t = w_t on held and g_t = -y_t, y_t = A^-T J_un^T w_t, on free rows.
+# For a contact w_t runs on into the device with the weights g of terminal_currents (-q g, +q g, j w q g): then J_un^T w_t
+# holds no drift and diffusion parts at the contact, whose round-off would hide a small current, and g_t = w_t - y_t on the
+# free rows. y_t also holds the transadmittances, Y_tt' = sum over the held psi rows of t' of y_t / V_T: noise needs no AC
+# drive.
 #   G_n, G_p [C]: current of t per electron (hole) per second leaving a site; G_c [A]: per elementary charge (+) removed
 #   from it.
 # Spectra are one-sided, S = 2 x the total rate of the events of a Poisson process, independent sources add |G|^2 S:
@@ -218,8 +220,21 @@ class TerminalNoise:
             weights[row, cells, 0] = 1j * omega * charge * core.cell_area[cells]
             if terminal < self._contacts:
                 weights[row, cells, 1], weights[row, cells, 2] = -charge, charge
-        loads = np.stack([_gather(analysis.reaction_columns, analysis.reaction_values * weight[analysis.reaction_rows],
-                                  size) for weight in weights.reshape(len(self.terminals), size)], axis=1)
+        extended = np.zeros_like(weights)   # w_t on the free rows
+        loads = np.zeros((size, len(self.terminals)), dtype=np.complex128)
+        gates = core.gate_carrier_sites()
+        for row, terminal in enumerate(self.terminals):
+            reactions = weights[row]
+            if terminal < self._contacts:
+                test = charge * analysis.contact_response.weights.values[terminal]
+                extended[row, :, 0], extended[row, :, 1], extended[row, :, 2] = (1j * omega * core.cell_area * test, -test,
+                                                                                 test)
+                loads[:, row] = analysis.contact_response.gradient(terminal, omega).ravel()
+                reactions = np.zeros((core.n_cells, components), dtype=np.complex128)
+                reactions[gates, 0] = -extended[row, gates, 0]
+            if terminal >= self._contacts or gates.size:
+                loads[:, row] += _gather(analysis.reaction_columns, analysis.reaction_values
+                                         * reactions.ravel()[analysis.reaction_rows], size)
         if analysis.unknown_scale is not None:   # data: the columns of A times it
             loads = loads * analysis.unknown_scale[:, None]
         adjoint = self._transposed_solve(analysis.pattern, data, row_norm, loads, factor)
@@ -230,7 +245,7 @@ class TerminalNoise:
         admittance = np.stack([np.sum(response[:, cells, 0], axis=1) for cells in self._held_cells], axis=1) / core.vt
         pinned = np.concatenate([core.pinned, np.zeros((core.n_cells, components - core.pinned.shape[1]), dtype=bool)],
                                 axis=1)
-        gradient = np.where(pinned, weights, -response) / core.scale
+        gradient = np.where(pinned, weights, extended - response) / core.scale
         spectra = np.stack([self._spectra(omega, *row) for row in
                             zip(gradient[..., 1], gradient[..., 2], gradient[..., 0] / core.cell_area)], axis=1)
         variance = np.sum(np.abs(gradient[..., 0] / core.cell_area) ** 2 * self._dopants, axis=1)

@@ -9,9 +9,10 @@ through it."""
 # At the device state x_k, solved for the terminal voltages V_k,
 #     I(V) = I_k + Y (V - V_k),   Y_ab = dI_a / dV_b,
 # from the Newton Jacobian J: J w_b = e_b (1 / V_T on the held potentials of terminal b), one solve per driven terminal
-# on one factor, and I the held-row reactions (the terminal currents of the results): conduction q C_s (-R_n + R_p) of
-# the contact sites, in a transient stage plus the displacement current q C_s D(A R_psi), D(y) = c y + h the stage's own
-# time derivative, so Y holds c x the terminal capacitances. The circuit is solved with that line (its own Newton
+# on one factor, and I the terminal currents of the results: of a contact the weighted face sums of terminal_currents (the
+# held-row reactions lose a small current, and a current source or a large resistor then finds no voltage), in a transient
+# stage with the displacement current; of a gate q C_s D(A R_psi), D(y) = c y + h the stage's own time derivative, so Y
+# holds c x the terminal capacitances. The circuit is solved with that line (its own Newton
 # inside), the device at the new voltages from the tangent prediction x_k + sum_b w_b dV_b, and so on: Newton on the
 # coupled system with the device eliminated, quadratic near the solution. Voltage changes are clipped at max_bias_step
 # per round, which is the voltage ramp of a cold start; undriven voltages and the generation rise beside them. The loop
@@ -25,8 +26,9 @@ import numpy as np
 
 from ...core.circuit_netlist import event_switches
 from ...core.constants import ELEMENTARY_CHARGE
-from .drift_diffusion import (_CARRIER_FLOOR, _MIN_STEP_FRACTION, _PREDICTED_NEWTON_SHARE, COMPONENTS,
+from .drift_diffusion import (_CARRIER_FLOOR, _COUPLED_LAYOUT, _MIN_STEP_FRACTION, _PREDICTED_NEWTON_SHARE, COMPONENTS,
                               ContinuationFailed, _PinnedPattern)
+from .terminal_currents import LinearCurrents, steady_totals
 
 VOLTAGE_TOLERANCE = 1e-4      # [V_T] change of a driven voltage in one round below which the loop ends ...
 RELATIVE_TOLERANCE = 1e-6     # ... plus this share of the largest driven voltage
@@ -41,10 +43,10 @@ _REFRESH = 0.1                # a stage keeps its linearisation while a round ch
 @dataclass(eq=False)
 class Linearisation:
     """The device's terminals at one state: conductance (n_terminals, n_ports) = dI / dV [core current unit / V], the
-    held-row residual and per port the unknowns' change per volt (n_sites, core.components), scaled; base /
+    steady currents (n_terminals,; None for a stage) and per port the unknowns' change per volt (n_sites, core.components), scaled; base /
     base_currents: the same for the prescribed change (undriven voltages, generation), None without one."""
     conductance: np.ndarray
-    residual: np.ndarray
+    currents: np.ndarray
     responses: list
     base: np.ndarray = None
     base_currents: np.ndarray = None
@@ -74,7 +76,8 @@ class CircuitDrive:
         self.time = None
         self.rounds = 0               # linearisations (one factorisation each)
         self._closure = None          # (Y, I0) of the last operating point [S, A] (start)
-        self._selection = None        # held-row entries of the Jacobian values (_held_entries)
+        self.weights = None           # terminal_currents.ContactWeights of the last linearisation
+        self._selection = None        # held-row entries of the Jacobian values (_gate_entries)
         self._selected_for = None
 
     # --- device side ----------------------------------------------------------------------------------------------
@@ -87,40 +90,34 @@ class CircuitDrive:
         terminal[gates] = len(core.contact_names) + core.gate_index[gates]
         return terminal
 
-    def _held_entries(self):
-        """(positions in the COO values of newton_layout, unknown column, terminal, conduction weight, displacement
-        weight) of the Jacobian entries on the held rows that carry terminal current, kept while the held sites stay."""
+    def _gate_entries(self):
+        """(positions in the COO values of newton_layout, unknown column, gate site) of the Poisson rows of the gate-held
+        sites, kept while the held sites stay."""
         core = self.core
-        terminal = self.terminal_sites()
         kept = self._selected_for
-        if kept is None or kept[0] is not core.newton_layout or not np.array_equal(kept[1], terminal):
+        if kept is None or kept[0] is not core.newton_layout or not np.array_equal(kept[1], core.gate_cells):
             pattern = _PinnedPattern(core._site_graph(), core.newton_layout, core.components,
                                      np.zeros(core.components * core.n_cells, dtype=bool))
-            rows = pattern.slot_rows[pattern.slots]
-            site, component = np.divmod(rows, core.components)   # rows past n, p (quantum potentials) carry no current
-            entries = np.flatnonzero((terminal[site] >= 0) & ((component == 0) | core.contact_cells[site])
-                                     & (component < COMPONENTS))
-            site, component = site[entries], component[entries]
-            self._selection = (entries, pattern.indices[pattern.slots[entries]].astype(np.int64), terminal[site],
-                               np.array([0.0, -1.0, 1.0])[component],
-                               np.where(component == 0, core.cell_area[site], 0.0))
-            self._selected_for = (core.newton_layout, terminal)
+            site, component = np.divmod(pattern.slot_rows[pattern.slots], core.components)
+            entries = np.flatnonzero(core.gate_cells[site] & (component == 0))
+            self._selection = (entries, pattern.indices[pattern.slots[entries]].astype(np.int64), site[entries])
+            self._selected_for = (core.newton_layout, core.gate_cells.copy())
         return self._selection
 
-    def _currents_of(self, values, change, rate):
-        """dI per terminal [core current unit] of a scaled change of the unknowns (n_sites, core.components): the held
-        rows of J x change, `rate` c [1/s] of the displacement current (0: stationary)."""
-        entries, columns, terminal, conduction, displacement = self._held_entries()
-        weight = conduction if rate == 0.0 else conduction + rate * displacement
-        product = values[entries] * change.ravel()[columns] * weight
-        return ELEMENTARY_CHARGE * self.core.scale * np.bincount(terminal, product, self.driven.size)
-
-    def conduction_currents(self, residual):
-        """Conduction current per terminal [core current unit] of a residual without a time term (gates 0)."""
-        core = self.core
-        held = np.flatnonzero(core.contact_cells)
-        return ELEMENTARY_CHARGE * core.scale * np.bincount(
-            core.contact_index[held], residual[held, 2] - residual[held, 1], self.driven.size)
+    def _currents_of(self, response, values, change, rate):
+        """dI per terminal [core current unit] of a scaled change of the unknowns (n_sites, core.components) under the
+        Jacobian `values`; response: its LinearCurrents; `rate` c [1/s] of the displacement current (0: stationary)."""
+        core, contacts = self.core, len(self.core.contact_names)
+        reaction = np.zeros(core.n_cells)
+        result = np.zeros(self.driven.size)
+        if rate != 0.0 and len(core.gate_names):
+            entries, columns, site = self._gate_entries()
+            reaction = core.cell_area * np.bincount(site, values[entries] * change.ravel()[columns], core.n_cells)
+            held = core.gate_cells
+            result[contacts:] = rate * ELEMENTARY_CHARGE * core.scale * np.bincount(
+                core.gate_index[held], reaction[held], len(core.gate_names))
+        result[:contacts] = response.currents(rate, change, reaction)[0].real
+        return result
 
     def held_change(self, voltages):
         """(n_sites, core.components) scaled right-hand side of terminal voltage changes [V] on the held potentials."""
@@ -164,11 +161,14 @@ class CircuitDrive:
                          for solution in solutions]
         self.rounds += 1
         ports = solutions[:self.ports.size]
-        linear = Linearisation(np.stack([self._currents_of(values, change, rate) for change in ports], axis=1),
-                               residual, ports)
-        if voltage_change is not None:   # the volume source of the held contact sites cancels in -R_n + R_p
+        self.weights, contact_totals = steady_totals(core, state, self.weights)
+        response = LinearCurrents(core, state, values, core.newton_layout, len(_COUPLED_LAYOUT), self.weights)
+        linear = Linearisation(
+            np.stack([self._currents_of(response, values, change, rate) for change in ports], axis=1),
+            np.concatenate([contact_totals, np.zeros(len(core.gate_names))]) if rate == 0.0 else None, ports)
+        if voltage_change is not None:
             linear.base = solutions[-1]
-            linear.base_currents = self._currents_of(values, linear.base, rate)
+            linear.base_currents = self._currents_of(response, values, linear.base, rate)
         return linear
 
     def predicted_state(self, state, change, largest_step):
@@ -244,7 +244,7 @@ class CircuitDrive:
             source = end_generation - generation
             prescribed = bool(np.any(held)) or bool(np.any(source))
             linear = self.linearise(state, generation / scale, 0.0, *((held, source / scale) if prescribed else ()))
-            currents = self.conduction_currents(linear.residual)
+            currents = linear.currents
             largest = float(np.max(np.abs(held)))
             limit = trust * core.max_bias_step
             fraction = min(trust, limit / largest) if largest > 0.0 else trust

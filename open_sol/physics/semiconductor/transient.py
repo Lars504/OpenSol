@@ -2,8 +2,8 @@
 generation (Waveform), and TransientIntegrator, carrier continuity dS/dt + F = 0 (S = DriftDiffusionCore.carrier_storage,
 the small-signal M integrated; Poisson stays algebraic) by BDF1, variable-step BDF2 or TR-BDF2 with a Newton solve per
 step on the coupled Jacobian + c dS/dx, adaptive steps from a local error estimate of the carriers with step
-rejection, breakpoints of the waveforms, and the terminal currents (conduction + displacement from the held-row
-reactions, as the small-signal analysis, so Kirchhoff holds at every step)."""
+rejection, breakpoints of the waveforms, and the terminal currents (conduction + displacement: terminal_currents.
+step_currents at the contacts, the held-row reactions at the gates)."""
 # Step forms (scaled as the Newton system; every stage solves F(x) + c S(x) + h = 0, the time derivative being D(S) = c S +
 # h): BDF1 c = 1 / dt, h = -S_n / dt; BDF2 (omega = dt / dt_prev) c = (1 + 2 omega) / ((1 + omega) dt), h = (-(1 + omega)
 # S_n + omega^2 / (1 + omega) S_n-1) / dt; TR-BDF2 (gamma = 2 - sqrt 2) a trapezoidal stage to t_n + gamma dt (c = 2 /
@@ -11,7 +11,9 @@ reactions, as the small-signal analysis, so Kirchhoff holds at every step)."""
 # (-S_g / (gamma (1 - gamma)) + (1 - gamma) S_n / gamma) / dt). The displacement current of a terminal applies the same
 # D to the Poisson reaction of its held sites (the D flux out of them minus their charge), and the conduction current is
 # the carrier-row reaction of its sites: their sum over all terminals is D of minus the free charge plus D of the free
-# charge, 0 up to the Newton tolerance and round-off.
+# charge, 0 up to the Newton tolerance and round-off. The conduction reaction drowns in the round-off of the contact
+# at low currents: the recorded currents take the total (conduction + displacement) from every face instead
+# (terminal_currents header), with D(u) for the D flux of a face.
 # Lattice temperature that moves (before_stage sets the core's inputs of each stage time): the history needs no restart.
 # S is what the continuity equation conserves, so D(S) of densities taken at different temperatures is still the rate of
 # the carriers that arrived (dS/dT is in it: S has no other memory of T), and the coefficients of F are those of the
@@ -36,6 +38,7 @@ import numpy as np
 from ...core.circuit import CircuitNotConverged
 from ...core.constants import ELEMENTARY_CHARGE
 from .drift_diffusion import ContinuationFailed
+from .terminal_currents import step_currents
 
 WAVEFORMS = ('constant', 'step', 'pulse', 'sine')
 TIME_SCHEMES = ('bdf2', 'bdf1', 'tr_bdf2')
@@ -140,13 +143,21 @@ class _Point:
     reaction_rate: np.ndarray = None
     traps: np.ndarray = None          # traps: occupation per entry and its rate [1/s] (surface_states)
     trap_rate: np.ndarray = None
+    potential_rate: np.ndarray = None   # D(u) per site
+    # Poisson reactions of the gate-held sites with carriers and the bound charge per site (None: none, or constant)
+    gate_reactions: np.ndarray = None
+    gate_rate: np.ndarray = None
+    bound: np.ndarray = None
+    bound_rate: np.ndarray = None
 
 
 @dataclass(eq=False)
 class TransientRecord:
     """Terminal currents per accepted step [A/m; A in (r, z) or 3D] into the device (drawn half: the physics applies
     the mirror factor): times, per contact (electron, hole, displacement) and per gate the displacement current, and per
-    step |sum of all terminal currents| (`sums`) and the largest magnitude of those parts (`parts`)."""
+    step the larger of |sum of all terminal currents| and the largest error of the contact currents
+    (terminal_currents: their sum is 0 by construction without gates) (`sums`) and the largest magnitude of those parts
+    (`parts`)."""
     times: list = field(default_factory=list)
     contacts: list = field(default_factory=list)   # (n_contacts, 3) arrays
     gates: list = field(default_factory=list)      # (n_gates,) arrays
@@ -158,7 +169,7 @@ class TransientRecord:
             values.clear()
 
     def kirchhoff(self, first=0) -> float:
-        """Kirchhoff residual of the steps from index `first`: max |sum of the terminal currents| / the largest current
+        """Kirchhoff residual of the steps from index `first`: max of `sums` / the largest current
         part (electron, hole, displacement) of those steps; 0 when every part is 0. On the run's scale, not per step:
         a step's parts may all be near a zero crossing (a sine) or cancel per terminal (conduction against
         displacement), where the conduction currents' round-off floor (a difference of SG terms) is no residual."""
@@ -196,6 +207,7 @@ class TransientIntegrator:
         self.breakpoints = np.unique(np.asarray([value for value in breakpoints if math.isfinite(value)],
                                                 dtype=np.float64))
         self.record = TransientRecord()
+        self.weights = None   # terminal_currents.ContactWeights of the last step
         self.history = []          # _Point, latest last (at most 3)
         self.t = None
         self.dt = None             # the next step to try
@@ -218,7 +230,7 @@ class TransientIntegrator:
         if self.drive is not None:
             self.drive.start(t)
         self.restart(t)
-        self._record(self.history[-1], np.zeros(self._terminal_count()))
+        self._record(self.history[-1])
         self.dt = None
 
     def restart(self, t) -> None:
@@ -272,12 +284,16 @@ class TransientIntegrator:
         core = self.core
         terms = core._carrier_terms(state[:, 1], state[:, 2])
         stored, _ = core.carrier_storage(state[:, 1], state[:, 2], terms)
-        poisson, electron, hole = self._reactions(state, generation)
-        return _Point(t, state, stored, poisson, voltages, (electron, hole))
+        poisson, electron, hole, gate_sites = self._reactions(state, generation)
+        bound = None   # constant unless the temperature moves
+        if core.bound_charge is not None and self.before_stage is not None:
+            bound = core.bound_charge / (ELEMENTARY_CHARGE * core.scale)
+        return _Point(t, state, stored, poisson, voltages, (electron, hole), gate_reactions=gate_sites, bound=bound)
 
     def _reactions(self, state, generation):
         """(Poisson reaction per terminal (area x Poisson residual of its held sites: D flux out minus enclosed charge,
-        scaled), carrier-row reactions per contact (electron, hole), scaled), the residual taken without a time term."""
+        scaled), carrier-row reactions per contact (electron, hole), scaled, the Poisson reactions of the gate sites with
+        carriers (None: no such site)), the residual taken without a time term."""
         core = self.core
         kept, core.time_term = core.time_term, None
         try:
@@ -291,7 +307,8 @@ class TransientIntegrator:
         contacts = len(core.contact_names)
         electron = np.bincount(terminal, residual[held, 1], count)[:contacts]
         hole = np.bincount(terminal, residual[held, 2], count)[:contacts]
-        return poisson, electron, hole
+        sites = core.gate_carrier_sites()
+        return poisson, electron, hole, core.cell_area[sites] * residual[sites, 0] if sites.size else None
 
     # --- stepping -------------------------------------------------------------------------------
 
@@ -328,7 +345,9 @@ class TransientIntegrator:
             accepted, factor = self._attempt(dt, target if lands else self.t + dt)
             if accepted and lands and at_breakpoint:   # an input kink or jump: restart here (BDF1, the initial step)
                 self.history = self.history[-1:]
-                self.history[-1].rate = self.history[-1].reaction_rate = self.history[-1].trap_rate = None
+                last = self.history[-1]
+                last.rate = last.reaction_rate = last.trap_rate = last.potential_rate = last.gate_rate = None
+                last.bound_rate = None
                 self.dt = None
                 self.restarts += 1
             else:
@@ -437,11 +456,9 @@ class TransientIntegrator:
             voltages[self.drive.ports] = self._driven_guess(t, guess)
         scaled_generation = generation / core.scale
         history = sum(weight * point.stored for weight, point in weights)
-        reaction_history = sum(weight * point.reactions for weight, point in weights)
         if derivative is not None:
             weight, point = derivative
             history = history + weight * point.rate
-            reaction_history = reaction_history + weight * point.reaction_rate
         traps = None if core.surfaces is None else core.surfaces.traps
         if traps is not None:
             trap_history = sum(weight * point.traps for weight, point in weights)
@@ -463,8 +480,13 @@ class TransientIntegrator:
             if not converged:
                 converged, state = core._newton(latest.state, targets, scaled_generation)
             if converged and self.drive is not None:
-                closed = self._close_circuit(coefficients, state, voltages, scaled_generation, c, history,
-                                             reaction_history)
+                def terminal_currents(solved):
+                    reached = self._point(t, solved, scaled_generation, voltages)
+                    self._set_rates(reached, c, weights, derivative)
+                    currents, gates = self._currents(reached)
+                    return np.concatenate([currents.electron + currents.hole + currents.displacement, gates])
+
+                closed = self._close_circuit(coefficients, state, voltages, scaled_generation, terminal_currents)
                 converged = closed is not None
                 if converged:
                     state, voltages = closed
@@ -479,9 +501,23 @@ class TransientIntegrator:
             point.traps = traps.occupation(core, state[:, 0], state[:, 1], state[:, 2],
                                            core._carrier_terms(state[:, 1], state[:, 2]), (c, trap_history))
             point.trap_rate = c * point.traps + trap_history
-        point.rate = c * point.stored + history
-        point.reaction_rate = c * point.reactions + reaction_history
+        self._set_rates(point, c, weights, derivative)
         return point, voltages, generation, None
+
+    @staticmethod
+    def _set_rates(point, c, weights, derivative) -> None:
+        """The time derivatives D(y) = c y + h of a stage (_stage) of the quantities of its point."""
+        def rate_of(value, rate):
+            total = c * value(point) + sum(weight * value(earlier) for weight, earlier in weights)
+            return total if derivative is None else total + derivative[0] * rate(derivative[1])
+
+        point.rate = rate_of(lambda entry: entry.stored, lambda entry: entry.rate)
+        point.reaction_rate = rate_of(lambda entry: entry.reactions, lambda entry: entry.reaction_rate)
+        point.potential_rate = rate_of(lambda entry: entry.state[:, 0], lambda entry: entry.potential_rate)
+        if point.gate_reactions is not None:
+            point.gate_rate = rate_of(lambda entry: entry.gate_reactions, lambda entry: entry.gate_rate)
+        if point.bound is not None:
+            point.bound_rate = rate_of(lambda entry: entry.bound, lambda entry: entry.bound_rate)
 
     def _held_storage(self, rate):
         """(electron, hole) storage rates D(S) of the held cells per contact (scaled) with a local lattice temperature
@@ -493,23 +529,10 @@ class TransientIntegrator:
         return tuple(np.bincount(self._terminal[held], rate[held, k], self._terminal_count())[:contacts]
                      for k in (0, 1))
 
-    def _close_circuit(self, coefficients, state, voltages, generation, c, history, reaction_history):
-        """(state, voltages) of the stage whose device and circuit agree (CircuitDrive.solve_stage), None when they do
-        not converge; core.time_term is the stage's."""
-        core, contacts = self.core, len(self.core.contact_names)
-        charge = ELEMENTARY_CHARGE * core.scale
-        held = None
-        if core.site_temperature is not None:   # held densities depend on T only, not on the voltages
-            stored, _ = core.carrier_storage(state[:, 1], state[:, 2], core._carrier_terms(state[:, 1], state[:, 2]))
-            held = self._held_storage(c * stored + history)
-
-        def currents_of(solved):
-            poisson, electron, hole = self._reactions(solved, generation)
-            currents = charge * (c * poisson + reaction_history)
-            currents[:contacts] += charge * (hole - electron)
-            if held is not None:
-                currents[:contacts] += charge * (held[1] - held[0])
-            return currents
+    def _close_circuit(self, coefficients, state, voltages, generation, currents_of):
+        """(state, voltages) of the stage whose device and circuit agree (CircuitDrive.solve_stage; currents_of(state):
+        the terminal currents), None when they do not converge; core.time_term is the stage's."""
+        core = self.core
 
         def newton(start, applied):
             converged, solved = core._newton(start, core._targets(applied), generation)
@@ -620,14 +643,15 @@ class TransientIntegrator:
             core.trap_occupation, core.trap_rate = point.traps, point.trap_rate
         if self.drive is not None:
             self.drive.publish(point.voltages)
-        self._record(point, point.reaction_rate)
+        self._record(point)
         if self.on_step is not None:
             self.on_step(point.t)
 
-    def _record(self, point, reaction_rate) -> None:
-        """Terminal currents of an accepted point: conduction = the carrier-row reactions of the contact sites (-q C_s
-        R_n, +q C_s R_p; with a local temperature + the storage D(S) of their held cells), displacement = q C_s
-        D(Poisson reaction)."""
+    def _currents(self, point):
+        """(TerminalCurrents of the contacts, displacement currents of the gates) of a point with its rates: displacement
+        = q C_s D(Poisson reaction); conduction = the carrier-row reactions of the contact sites (-q C_s R_n, +q C_s R_p;
+        with a local temperature + the storage D(S) of their held cells), the larger of the two from the weighted total
+        (terminal_currents.step_currents)."""
         core = self.core
         charge = ELEMENTARY_CHARGE * core.scale
         electron, hole = point.carrier_reactions
@@ -635,15 +659,25 @@ class TransientIntegrator:
         if held is not None:
             electron, hole = electron + held[0], hole + held[1]
         contacts = len(core.contact_names)
-        displacement = charge * np.asarray(reaction_rate, dtype=np.float64)
-        contact_values = np.stack([-charge * electron, charge * hole, displacement[:contacts]], axis=1)
-        gate_values = displacement[contacts:].copy()
+        displacement = (np.zeros(self._terminal_count()) if point.reaction_rate is None   # the start: a steady state
+                        else charge * point.reaction_rate)
+        currents = step_currents(core, point, -charge * electron, charge * hole, displacement[:contacts], self.weights)
+        self.weights = currents.weights
+        return currents, displacement[contacts:].copy()
+
+    def _record(self, point) -> None:
+        """Terminal currents of an accepted point."""
+        core = self.core
+        currents, gate_values = self._currents(point)
+        if core._state is point.state:   # core.contact_currents reads them
+            core._terminal_currents = currents
+        contact_values = np.stack([currents.electron, currents.hole, currents.displacement], axis=1)
         totals = np.concatenate([contact_values.sum(axis=1), gate_values])
         parts = np.concatenate([contact_values.ravel(), gate_values])
         self.record.times.append(point.t)
         self.record.contacts.append(contact_values)
         self.record.gates.append(gate_values)
-        self.record.sums.append(abs(float(np.sum(totals))))
+        self.record.sums.append(max(abs(float(np.sum(totals))), float(np.max(currents.error, initial=0.0))))
         self.record.parts.append(float(np.max(np.abs(parts))) if parts.size else 0.0)
 
     def counters(self) -> dict:
