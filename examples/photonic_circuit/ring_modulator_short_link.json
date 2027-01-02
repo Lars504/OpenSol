@@ -1,0 +1,47 @@
+{
+  "format": "open_sol.photonic_circuit",
+  "version": 1,
+  "title": "Short optical link with a ring modulator over temperature",
+  "description": "A laser, a ring modulator driven by a bit pattern, a silicon guide and a receiver, 25 Gbit/s: the error rate over the chip temperature for two drive voltages.\n\nA ring is small and needs little voltage, but silicon moves its resonance by 0.066 nm per kelvin, half a linewidth. Without a heater that holds the ring the link works over about one kelvin.\n\n### Model\n- All numbers are assumed, typical for silicon photonics, not those of a product: laser 1 mW, ring 31.4 um round with a linewidth of 15 GHz (Q = 13000), depletion junction -5 GHz per volt of reverse bias (the resonance is given at the bias the drive swings around), guide 5 mm with 2 dB/cm, two fibre couplers and margin 9 dB, receiver noise 15 pA/sqrt(Hz).\n- `chip_T` is the temperature of the whole chip. The laser sits elsewhere and keeps its line.\n- `variation` runs every combination of `swing` and `chip_T` (method `grid`, 14 links) and compares each with the limits: error rate below 1e-12, extinction (bright over dark level) above 3 dB.\n\n### How to run\n- `python -m open_sol circuit FILE --html`: the link at 300 K, with the eye diagram.\n- `python -m open_sol circuit FILE --variation --html`: the sweep, 1 s.\n- `python -m open_sol circuit FILE --variation --analysis spectrum`: the resonance over the temperature.\n\n### What to see\n- With 2 V the link keeps both limits from 299.5 to 300.25 K, with 3 V up to 300.75 K.\n- A warmer ring moves its resonance away from the laser: more light arrives, but the levels move together and the eye closes.\n\n### Analytic\n- Resonance: `1.55006 um / (1 - 1.8e-4 (chip_T - 300) / 4.2)`. The measure `dip` gives it within 1e-8 (the spectrum has a point every 5 pm).\n- Light behind a ring at rest: `|1 - ke / (k/2 - j 2 pi (f_ring - f_laser))|^2` with the decay rates ke into the guide and k in all. At 300 K and 1 V to either side the levels differ by 8.71 dB. The link gives 8.71 dB at 1 Gbit/s and 8.2 dB at 25 Gbit/s, where a bit (40 ps) lasts only twice as long as the field in the ring takes to settle (21 ps).\n\n### Notes\n- To hold the ring give it a `thermal_resistance` and a `heat_power`, or let `api.tune_circuit_heaters` find the power.",
+  "parameters": [
+    {"name": "chip_T", "expression": 300.0, "description": "Chip temperature [K]; the ring is given at 300 K"},
+    {"name": "swing", "expression": 2.0, "description": "Peak-to-peak drive voltage around the reverse bias at which the ring is given [V]"},
+    {"name": "lambda_laser", "expression": 1.55e-06, "description": "Laser wavelength [m]"},
+    {"name": "offset", "expression": 6e-11, "description": "Resonance above the laser line at 300 K and no voltage [m]"}
+  ],
+  "instances": [
+    {"name": "laser_1", "type": "laser", "parameters": {"power": 0.001, "intensity_noise": -150.0}, "x": 0.0, "y": 120.0},
+    {"name": "pattern_1", "type": "pattern", "parameters": {"low": "-swing/2", "high": "swing/2"}, "x": 0.0, "y": 0.0},
+    {"name": "ring_1", "type": "ring_modulator", "parameters": {"resonance_wavelength": "lambda_laser + offset", "shift_per_volt": -5000000000.0, "bandwidth": 30000000000.0, "index_per_kelvin": 0.00018}, "x": 210.0, "y": 120.0},
+    {"name": "guide_1", "type": "waveguide", "parameters": {"length": 0.005}, "x": 420.0, "y": 120.0},
+    {"name": "couplers_1", "type": "attenuator", "parameters": {"attenuation": 9.0}, "x": 630.0, "y": 120.0},
+    {"name": "receiver_1", "type": "receiver", "parameters": {}, "x": 840.0, "y": 120.0}
+  ],
+  "connections": [
+    {"first": "laser_1.out", "second": "ring_1.in"},
+    {"first": "pattern_1.out", "second": "ring_1.drive"},
+    {"first": "ring_1.out", "second": "guide_1.in"},
+    {"first": "guide_1.out", "second": "couplers_1.in"},
+    {"first": "couplers_1.out", "second": "receiver_1.in"}
+  ],
+  "external_ports": [],
+  "analysis": {
+    "type": "link",
+    "common": {"wavelength": "lambda_laser", "chip_temperature": "chip_T"},
+    "spectrum": {"start": 1.549e-06, "stop": 1.551e-06, "points": 401},
+    "link": {}
+  },
+  "variation": {
+    "method": "grid",
+    "parameters": [
+      {"name": "swing", "values": [2.0, 3.0]},
+      {"name": "chip_T", "values": [299.5, 299.75, 300.0, 300.25, 300.5, 300.75, 301.0]}
+    ],
+    "measures": [
+      {"name": "log10_error_rate", "type": "log10_bit_error_rate", "output": "receiver_1", "upper": -12.0},
+      {"name": "extinction", "type": "eye_extinction", "output": "receiver_1", "lower": 3.0},
+      {"name": "power", "type": "received_power", "output": "receiver_1"},
+      {"name": "dip", "type": "dip_wavelength", "output": "receiver_1", "source": "laser_1"}
+    ]
+  }
+}

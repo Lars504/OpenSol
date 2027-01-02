@@ -1765,7 +1765,8 @@ ANALYTIC_SELFTEST_CASES = (
         label='Photonic circuits: all random chips at once against single runs',
         description='CPU checks of photonic_circuit.batch (no model run): a circuit that varies one component of every '
                     'type, with reflections, loose and external ports: transmissions equal those of single runs of the '
-                    'same values (1e-8 dB). error = number of failed sub-checks, tolerance 0.',
+                    'same values (1e-8 dB); a grid of two parameters likewise. error = number of '
+                    'failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_photonic_circuit_check('check_circuit_variation_runs', 'selftests_variation'),
         max_wall_time=30.0),
@@ -1910,7 +1911,8 @@ ANALYTIC_SELFTEST_CASES = (
         name='web_circuit_results',
         label='GUI: photonic circuit view, runs and results',
         description='Requests of web.circuit_api without a browser (no model run): a ring spectrum and a fibre link '
-                    'run, thinned curves keep their extremes, numbers and every plot, outdated results, saved files. '
+                    'run, thinned curves keep their extremes, numbers and every plot, outdated results, saved files, '
+                    'the page of the link. '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_web_check('check_circuit_view_results'),

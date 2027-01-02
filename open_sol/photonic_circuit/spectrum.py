@@ -82,12 +82,13 @@ def _circuit(checked, components) -> Circuit:
     return circuit
 
 
-def run_spectrum(checked) -> SpectrumResult:
-    """Of a validation.CheckedCircuit without errors."""
+def run_spectrum(checked, frequency=None) -> SpectrumResult:
+    """Of a validation.CheckedCircuit without errors; frequency: ascending ones (f,) [Hz] in place of its settings."""
     settings = checked.settings
     if self_heated(checked) and checked.of_kind('light'):
         settle(checked, entering_power(checked), _steady_losses)
-    frequency = np.sort(C0 / np.linspace(settings['start'], settings['stop'], settings['points']))
+    if frequency is None:
+        frequency = np.sort(C0 / np.linspace(settings['start'], settings['stop'], settings['points']))
     circuit = _circuit(checked, evaluated(checked, _at_bias(checked), frequency))
     try:
         sparameters = circuit.solve(frequency)

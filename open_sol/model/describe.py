@@ -21,6 +21,8 @@ from .expressions import (BUILTIN_CONSTANTS, CONSTANT_DESCRIPTIONS, COORDINATE_N
 from .analytic import (CURVE_FUNCTION_DESCRIPTIONS, CURVE_RESULT_KINDS, DERIVED_RESULT_KINDS, FIT_QUANTITIES,
                        MAX_FIT_DEGREE, PEAK_FIT_QUANTITIES)
 from .app_layout import LAYOUT_HELP
+from .describe_circuits import TOPIC as CIRCUITS_TOPIC
+from .describe_circuits import circuits_blocks, circuits_section, component_blocks, component_names
 from .describe_goals import goal_problems, goals_blocks, goals_section
 from .describe_solvers import role_solver_types
 from .geometry import GEOMETRY_KINDS
@@ -65,7 +67,7 @@ _PARAM_LEGEND = (   # spec notes 'Param lines'; every topic view with param line
 _LEGEND_LINE = ('Param lines: `name` [unit] (kind unless float; default or required; range; marks) - Label. Marks: '
                 'describe spec.param_lines.')
 _PARAM_SECTIONS = ('geometry', 'materials', 'mesh', 'solvers', 'shared_features', 'physics_types', 'coupling_types',
-                   'study_types')
+                   'study_types', CIRCUITS_TOPIC)
 _SPEC_CLASS_PLACES = {'list': 'items of {owner}.{field}', 'one': '{owner}.{field}',
                       'optional': '{owner}.{field} (or null)'}   # _NESTED_FIELDS arity -> where the class sits
 
@@ -1219,7 +1221,8 @@ _RESULTS_NOTES = (
         'repository checkout: only the module index structure_index.md, within seconds.',
         'check MODEL.json [--out DIR] [--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--max-wall-time S] [--json]: '
         'CPU-only validation, mesh, memory and run-time estimates, time step and step count -> check.json; '
-        '--max-wall-time S warns when the estimated run time exceeds S seconds.',
+        '--max-wall-time S warns when the estimated run time exceeds S seconds. A photonic circuit file is checked too, '
+        'its variation included (api.check_circuit; no estimates, no --set).',
         'profile [--backend gpu|cpu] [--quick]: measure this machine for the run-time estimates (~30 s, --quick ~5 s '
         'with coarser curves) -> time_profiles/time_profile_<backend>.json next to the package (OPEN_SOL_PROFILE_DIR '
         'overrides the folder); default every available backend (cpu, and gpu when a CUDA device answers); prints '
@@ -1313,12 +1316,17 @@ _RESULTS_NOTES = (
         'FIELD show that run, by its name or number; --times (results directory) prints the '
         'measured times of the run and writes run_times.csv / run_times.json into <out>; exit 1 when there is nothing '
         'to show.',
-        'circuit CIRCUIT.json [--analysis spectrum|link] [--out DIR] [--json]: run a photonic circuit file '
-        '(api.run_circuit; the file: api.photonic_component_catalogue) on the CPU -> circuit_result.json (issues and '
-        'numbers), circuit_result.npz (arrays) and for a spectrum circuit.sNp (Touchstone); default DIR <circuit '
-        'dir>/<circuit stem>_out; exit 1 when the circuit cannot run, with every problem in circuit_result.json. '
-        '--variation [--samples N] [--seed K]: random chips or corners by the \'variation\' of the file '
-        '(api.run_circuit_variation) -> circuit_variation.json (statistics, yield, table), circuit_variation.npz.',
+        'circuit CIRCUIT.json [--analysis spectrum|link] [--out DIR] [--html [PATH]] [--figures] [--json]: run a '
+        'photonic circuit file (api.run_circuit; the file: describe circuits) on the CPU -> circuit_result.json '
+        '(issues and numbers), circuit_result.npz (arrays) and for a spectrum circuit.sNp (Touchstone); default DIR '
+        '<circuit dir>/<circuit stem>_out; exit 1 when the circuit cannot run, with every problem in circuit_result.json. '
+        '--html writes a self-contained page (default <circuit stem>_page.html in the output folder): eye diagram of '
+        'every receiver, error rate over the sampling time, spectra, drives and received signals, numbers, warnings; '
+        'with --variation the measures over the parameters with their limits, or their distributions. --figures: the '
+        'same as PNG files in figures/. '
+        '--variation [--samples N] [--seed K]: the grid, list, corners or random chips of the \'variation\' of the '
+        'file (api.run_circuit_variation) -> circuit_variation.json (statistics, yield, table), circuit_variation.npz; '
+        'prints one line per run with its values and the limits it misses (random chips: the statistics).',
         '--set NAME=EXPR (repeatable) replaces the expression of the model parameter NAME for this command only (the '
         'file is not changed; run records it in model.json), e.g. --set P_in=2e3 --set "w=450*nm"; an unknown NAME '
         'is a model error at the parameters node. --backend (check, run, show) overrides the model\'s '
@@ -2227,7 +2235,8 @@ _RESULTS_NOTES = (
         'side, kind optical | electrical, direction, tip}], ports_from_file, params [{name, kind, default, label, '
         'unit, min, max, min_exclusive, optional, tip, choices, columns, visible_if, is_file, instance_type}]}], '
         'analyses [{name, label, summary, params}], common_settings}: every component type and analysis setting.',
-        'check_circuit(circuit, analysis=None) -> {ok, analysis, issues [{level, path, place, message}], ports '
+        'check_circuit(circuit, analysis=None, with_variation=False) -> {ok, analysis, issues [{level, path, place, '
+        'message}], ports '
         '{instance: [port]}, parameters}: every problem at once, nothing solved. path: [instances, name(, '
         'parameter)], [connections, index], [external_ports, name], [parameters, name], [analysis(, group, setting)].',
         'run_circuit(circuit, analysis=None, light=None) -> photonic_circuit.SpectrumResult or LinkResult, on the CPU. '
@@ -2252,16 +2261,22 @@ _RESULTS_NOTES = (
         'reference_temperature and follow index_per_kelvin (waveguide, rings: d lambda / dT = lambda (dn/dT) / n_g), '
         'phase_per_kelvin (phase_shifter, phase_modulator), wavelength_per_kelvin and power_per_kelvin (laser), '
         'responsivity_per_kelvin (receiver); all 0 by default. .temperature: None, or .parts[name] (temperature, heat, '
-        'phase, two_pi_power, values {name: (given, used)}), .heat. A heater voltage: "heat_power": "V**2/R". '
-        'save_circuit_result(result, out_dir) writes the files of the circuit command.',
+        'phase, two_pi_power, values {name: (given, used)}, absorbed), .heat, and .self_heating where light warms rings '
+        '(absorbed_share): .states [temperature {ring: K}, absorbed {ring: W}, stable, used], .scan_error; the setting '
+        'thermal_start: cold | hot chooses the state. A heater voltage: "heat_power": "V**2/R". '
+        'save_circuit_result(result, out_dir) writes the files of the circuit command; write_circuit_page(circuit, '
+        'result, path, title=None) its page, of any result of run_circuit or run_circuit_variation (or of a '
+        'CircuitError: the problems); save_circuit_figures(result, folder) the eye diagrams and plots as PNG files.',
         'tune_circuit_heaters(circuit, targets {component: target}) -> copy of the circuit with the heat_power of '
         'these components that reaches the targets at its chip_temperature, heat between the parts included: phase '
         '[rad] added to the given values, up to whole turns (0: restore them), for phase_shifter, waveguide and '
         'phase_modulator, resonance wavelength [m] for rings (any of its resonances). Powers >= 0, lowest in total. '
         'ValueError for a component without a change per kelvin or thermal_resistance.',
         'run_circuit_variation(circuit, analysis=None, samples=None, seed=None, progress=None) -> '
-        'photonic_circuit.VariationResult: the circuit over random chips or corners. In the file: variation {method: '
-        'monte_carlo | latin_hypercube | corners, samples, seed, parameters [{name, spread, spatial_spread, '
+        'photonic_circuit.VariationResult: the circuit over a grid or list of values, corners or random chips. In the '
+        'file: variation {method: monte_carlo | latin_hypercube | corners | grid | list, samples, seed, parameters '
+        '[{name, values [value or expression] (grid: every combination, list: row by row; no spread), spread, '
+        'spatial_spread, '
         'correlation_length [m], local_spread, relative, distribution, lower, upper}], correlation: gaussian | '
         'exponential, measures [{name, type, output, source, wavelength | start, stop [m], lower, upper (limits)}], '
         'corners [{name, values {name: value or \'k sigma\'}}], corner_sigma}. A parameter name is <component>.<value> '
@@ -2273,9 +2288,10 @@ _RESULTS_NOTES = (
         'differences between parts, so the split matters: arms varied alike keep their phase difference. Measures of '
         'the spectrum: transmission, lowest_transmission, highest_transmission, extinction [dB], peak_wavelength, '
         'dip_wavelength, peak_width [m]; of the link (one full run per chip): log10_bit_error_rate, received_power '
-        '[W], eye_extinction [dB], eye_amplitude [W], laser_feedback [dB]. .report: names, nominal, statistics, yield '
+        '[W], eye_extinction [dB], eye_amplitude [W], laser_feedback [dB], eye_inverted (1 or 0). .report: names, nominal, statistics, yield '
         'with its 95 % interval, sensitivity, failures, table, in the form of a parameter study (columns <name> and '
-        '<name>@<component>); .envelope(output, source): percentiles of the power transmission; .circuit(run): one '
+        '<name>@<component>) and, where light warms rings, self_heating {states, stable (numbers per run), temperature '
+        '{ring: [K]}}, not with random samples; .envelope(output, source): percentiles of the power transmission; .circuit(run): one '
         'run as a CircuitSpec. A run with a value outside the range of its component is counted as failed and named, '
         'never cut. progress(done, total). check_circuit(circuit, with_variation=True) checks without a run.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
@@ -2805,8 +2821,8 @@ def same_reference(written, generated) -> bool:
 
 def describe_topics(registry=None) -> list:
     """Valid topics in reference order: model sections, 'mesh.<kind>', physics types, '<physics>.<feature>', coupling
-    and study types (each sorted by name), results, selftests; a name shared with a physics type resolves
-    to the physics."""
+    and study types (each sorted by name), circuits, 'circuits.<component>', results, selftests; a name shared with
+    a physics type resolves to the physics."""
     registry = get_registry() if registry is None else registry
     return list(dict.fromkeys(topic for _, names in _topic_groups(registry) for topic in names))
 
@@ -2827,6 +2843,9 @@ def _topic_groups(registry):
         ('each coupling type name', [coupling_type.name
                                      for coupling_type in _sorted_by_name(registry.coupling_types())]),
         ('each study type name', [study_type.name for study_type in _sorted_by_name(registry.study_types())]),
+        (CIRCUITS_TOPIC, [CIRCUITS_TOPIC]),
+        ('`circuits.<component>` of each circuit component',
+         [f'{CIRCUITS_TOPIC}.{name}' for name in component_names()]),
         *[(topic, [topic]) for topic in ('results', _SELFTESTS_TOPIC)],
     ]
 
@@ -2916,6 +2935,7 @@ def _reference(registry, sections=None):
                                    for coupling_type in _sorted_by_name(registry.coupling_types())},
         'study_types': lambda: {study_type.name: _study_entry(study_type)
                                 for study_type in _sorted_by_name(registry.study_types())},
+        CIRCUITS_TOPIC: circuits_section,
         'results': lambda: _results_section(registry, physics_types, shared_features,
                                             with_selftests=sections is None or _SELFTESTS_TOPIC in sections),
     }
@@ -2930,6 +2950,8 @@ def _topic_sections(registry, topic) -> set:
         return {'results', _SELFTESTS_TOPIC}
     if topic.startswith('mesh.'):
         return {'mesh'}
+    if topic.partition('.')[0] == CIRCUITS_TOPIC:
+        return {CIRCUITS_TOPIC}
     if any(feature.name == topic for feature in registry.shared_features()):
         return {'shared_features', 'results'}
     if any(physics_type.name == topic for physics_type in registry.physics_types()):
@@ -2944,12 +2966,14 @@ def _topic_view(reference, topic):
     {'physics_types': {physics: {'features': {feature: ...}}}}, its result kind's keys inlined as 'result_keys');
     'selftests' as {'selftests': the results section's case list}. reference needs only the topic's _topic_sections;
     KeyError for a topic none of them holds."""
-    if topic in _LEADING_TOPICS or topic == 'results':
+    if topic in _LEADING_TOPICS or topic in (CIRCUITS_TOPIC, 'results'):
         return {topic: reference[topic]}
     if topic == _SELFTESTS_TOPIC:
         return {_SELFTESTS_TOPIC: reference['results']['selftests']}
     if topic.startswith('mesh.'):
         return {'mesh': reference['mesh']['kinds'][topic.removeprefix('mesh.')]}
+    if topic.startswith(f'{CIRCUITS_TOPIC}.'):
+        return {CIRCUITS_TOPIC: reference[CIRCUITS_TOPIC]['components'][topic.removeprefix(f'{CIRCUITS_TOPIC}.')]}
     if topic in reference.get('shared_features', {}):
         return {'shared_features': {topic: _with_result_keys(reference['shared_features'][topic], reference)}}
     physics_types = reference.get('physics_types', {})   # absent for a coupling / study topic (_topic_sections)
@@ -3810,6 +3834,10 @@ def _view_blocks(view, shared=None, legend=False):
         blocks += _coupling_blocks(entry, shared)
     for entry in view.get('study_types', {}).values():
         blocks += _study_blocks(entry, shared)
+    if CIRCUITS_TOPIC in view:
+        blocks += circuits_blocks(view[CIRCUITS_TOPIC])
+        for entry in view[CIRCUITS_TOPIC].get('components', {}).values() if not legend else ():
+            blocks += component_blocks(entry, level='###')
     if 'results' in view:
         blocks += _results_blocks(view['results'])
     if _SELFTESTS_TOPIC in view:

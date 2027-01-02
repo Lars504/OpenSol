@@ -39,7 +39,9 @@ Read the first three sections always, then the section of your file (`grep '^#'`
 - `InstanceSpec.x, y` are places on the drawing, `chip_position` [m] on the chip; nothing converts them.
 - web keeps `chip_position`, `thermal_resistances`, `thermal_network` and `variation` but does not show or edit them:
   report their problems at paths it knows (an instance). Renaming a parameter there does not reach their expressions.
-- No circuit files in examples/: the self-test examples_validate reads every JSON file there as a model.
+- Circuit files stand in examples/photonic_circuit/. A file is one by its key `format` (`model.spec.CIRCUIT_FORMAT`):
+  `model_io.is_circuit_file`, `app_state.examples.circuit_files`; `model_files` leaves them out.
+- A new component type needs its line in `model.describe_circuits.EQUATIONS`, or describe fails.
 - A solver stage that finds a problem adds it to `checked.issues` and raises CircuitError, never a bare ValueError.
 - Approximations a part refuses go through `checked.model_check(path)`, so that 'Doubtful settings' reaches them.
 - `check_circuit` does not look at 'variation', `variation.check_variation` does: the circuit still runs alone.
@@ -71,7 +73,8 @@ Read the first three sections always, then the section of your file (`grep '^#'`
   circuit of splitters and phase modulators.
 - Heats are steady numbers, and no temperature acts back on a heat (laser efficiency, heater resistance), with one
   exception: light absorbed in a ring, whose T is a fixed point that `self_heating.settle` finds per run. `tuning` and
-  the arrays of runs need the matrix form, so they refuse it (`refuse_self_heating`).
+  the arrays of runs need the matrix form, so they refuse it (`refuse_self_heating`); `variation` solves the runs of a
+  grid, list or corners one by one then (`plan.one_by_one`), each through `check_circuit`.
 - `checked.operating`, `parts` and `temperature` of a CheckedCircuit are those without absorbed light until a run has
   settled it in place (`TemperatureReport.not_lit`): a new analysis settles before it reads them.
 - `settle` tries temperatures on copies of the CheckedCircuit with issues of their own. What a run does to `checked`
@@ -90,7 +93,9 @@ Read the first three sections always, then the section of your file (`grep '^#'`
   100 dB down counts at a laser.
 - A new array over ports x samples belongs into the estimate of `_check_memory`.
 
-## Random chips and corners (variation, batch)
+## Sweeps, corners and random chips (variation, batch)
+- Row 0 is the nominal circuit for random chips and corners only: grid and list have none (`plan.first`), so nothing
+  may read "the nominal run" without asking. A spread is asked for only where the method uses it.
 - A varied parameter has one value per component: component values are evaluated in a scope of their own
   (`_Planner._component`), never from `checked.parameters`.
 - Settings, thermal resistances and tables cannot follow a varied parameter (refused), but the chip temperature can, by

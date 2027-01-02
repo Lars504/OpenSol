@@ -287,8 +287,11 @@ CONTRACTS = (
              'backend) only inside functions', importers=tree('photonic_circuit'), scope='module',
              never=('core.kernels',)),
     Contract('photonic_circuit_importers', 'open_sol.photonic_circuit is imported only by api and selftests modules '
-             '(front ends call api)', importers=('*',), never=tree('photonic_circuit'),
-             skip=tree('photonic_circuit', 'api') + SELFTEST_MODULES),
+             '(front ends call api), and its tables by the API reference (model.describe_circuits, inside functions)',
+             importers=('*',), never=tree('photonic_circuit'),
+             skip=tree('photonic_circuit', 'api') + SELFTEST_MODULES,
+             allowed=(('model.describe_circuits', 'photonic_circuit.components', 'function'),
+                      ('model.describe_circuits', 'photonic_circuit.measures', 'function'))),
     Contract('physics_materials_lazy', 'physics imports open_sol.materials only inside functions (materials imports '
              'physics.em)', importers=tree('physics'), scope='module', never=tree('materials')),
     Contract('physics_init_no_definition', 'physics/<name>/__init__ never imports its definition modules',

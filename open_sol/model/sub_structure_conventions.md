@@ -46,6 +46,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   `describe_search._entries`. `SYNONYMS` holds only words that no text has; `SENSES` those that mean something else
   beside a certain word ('vortex lifetime'); `PURPOSES` leads a whole phrase to the topic that does it when its words
   are names of other things ('tolerances', 'yield').
+- Photonic circuit files have the chapter 'circuits' (`describe_circuits`). One-word component names ('laser') and their
+  parameters are no names of their own in `describe_search._names_of`: they would hide the model features.
 - The everyday name of a device or process ('loudspeaker', 'battery') leads to the nearest examples and topics by
   `everyday_subjects.SUBJECTS`: a new example or feature that covers one better goes first in its row, and its sentence
   'No ... example' goes.

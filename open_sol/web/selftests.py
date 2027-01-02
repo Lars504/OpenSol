@@ -185,3 +185,8 @@ def check_circuit_view_results(checks):
         saved = app.post('/save_result', id=number, folder=folder)
         checks.add('saved into a new folder', 'circuit_result.json' in saved['files']
                    and all((Path(saved['folder']) / name).is_file() for name in saved['files']), value=saved['files'])
+        from ..api.circuit_page import write_circuit_page
+        text = Path(write_circuit_page(document.circuit, app.circuit_runs.record['result'],
+                                       Path(folder) / 'page.html')).read_text(encoding='utf-8')
+        checks.add('page with the eye diagram, curves and numbers', all(part in text for part in (
+            '<h3>receiver_1', '<svg', 'Error rate over the sampling time', 'Mean received power')))

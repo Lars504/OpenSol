@@ -10,9 +10,11 @@ from functools import cache
 from itertools import chain
 
 from . import describe as reference_text
+from .describe_circuits import SUBJECT_WORDS, TOPIC as CIRCUITS_TOPIC, circuit_uses, component_names
 from .describe_goals import EXAMPLES_DIR, START_EXAMPLES, goal_lines, step_text, table_blocks
 from .describe_solvers import role_lines
 from .everyday_subjects import SUBJECTS
+from .spec import CIRCUIT_FORMAT
 
 MAX_HITS = 10            # entries a search or a list of owners shows (the record's n_hits counts all)
 MAX_SUGGESTIONS = 5
@@ -53,6 +55,14 @@ PURPOSES = {phrase: 'spec.ParameterStudySpec' for phrase in (
     'monte carlo', 'monte carlo analysis', 'yield', 'yield analysis', 'process corners', 'corner analysis',
     'worst case', 'random samples', 'sampling', 'sweep two parameters', 'sweep several parameters',
     'parameter grid')}
+PURPOSES |= dict.fromkeys(('photonic circuit', 'optical circuit', 'photonic circuit file', 'circuit simulation',
+                           'optical link', 'data link', 'optical transmitter', 'transmitter', 'eye diagram', 'eye',
+                           'bit error rate', 'bit error', 'ber', 'link budget', 'power budget', 'optical transceiver',
+                           'transceiver', 'wavelength multiplexing', 'wavelength division multiplexing', 'wdm',
+                           'optical interconnect', 'optical communication'), CIRCUITS_TOPIC)
+PURPOSES |= dict.fromkeys(('receiver', 'optical receiver'), f'{CIRCUITS_TOPIC}.receiver')
+PURPOSES |= dict.fromkeys(('ring modulator', 'microring modulator'), f'{CIRCUITS_TOPIC}.ring_modulator')
+PURPOSES |= dict.fromkeys(('mach zehnder', 'mach zehnder modulator'), f'{CIRCUITS_TOPIC}.mach_zehnder_modulator')
 PURPOSES |= dict.fromkeys(('report page', 'result page', 'web page of results', 'html report'),
                           'results.command_line.run')   # run MODEL.json --html
 PURPOSES |= dict.fromkeys(('run cases in parallel', 'parallel cases', 'parallel sweep', 'parallel parameter study',
@@ -104,7 +114,7 @@ _KIND_WEIGHTS = {'physics type': 1.25, 'feature': 1.2, 'feature of every physics
                  'study type': 1.2, 'goal': 1.0, 'solver type': 1.0, 'geometry kind': 1.0,
                  'library material': 1.0, 'chapter': 1.1,
                  'example': 0.85, 'setting': 0.85, 'material property': 0.85, 'parameter': 0.8,
-                 'result column': 0.7, 'mesh setting': 1.0}
+                 'result column': 0.7, 'circuit component': 1.2, 'mesh setting': 1.0}
 _DEFAULT_KIND_WEIGHT = 0.8
 _NAMED_KINDS = ('physics type', 'feature', 'coupling type', 'study type', 'library material')
 _MODEL_KINDS = ('example',)
@@ -168,6 +178,7 @@ def _entries(reference):
     for section, kind in (('coupling_types', 'coupling type'), ('study_types', 'study type')):
         for item in reference[section].values():
             _add_type(found, item['name'], kind, item, '')
+    _add_circuits(found, reference[CIRCUITS_TOPIC])
     _add_result_entries(found, reference['results'])
     _add_examples(found)
     return found
@@ -299,6 +310,27 @@ def _add_notes(found, topic, section):
                 found.append(Entry(f'{topic}.{name}', 'notes', '', heading, line, topic))
 
 
+def _add_circuits(found, section):
+    """The chapter of photonic circuits with its notes, its components and their parameters, settings and measures."""
+    first = len(found)
+    found.append(Entry(CIRCUITS_TOPIC, 'chapter', CIRCUITS_TOPIC, 'Photonic circuits', section['about']))
+    for entry in section['components'].values():
+        topic = f"{CIRCUITS_TOPIC}.{entry['name']}"
+        found.append(Entry(topic, 'circuit component', entry['name'], entry['label'],
+                           f"{entry['description']} {' '.join(entry['equations'])}", 'photonic circuit component'))
+        _add_params(found, topic, entry['params'], f"photonic circuit {entry['name']} {entry['label']}")
+    for name, params in section['settings'].items():
+        _add_params(found, f'{CIRCUITS_TOPIC}.{name}', params, f'photonic circuit {name} analysis', 'setting')
+    for item in section['measures']:
+        unit = f" [{item['unit']}]" if item['unit'] else ''
+        found.append(Entry(f"{CIRCUITS_TOPIC}.measures.{item['name']}", 'measure of a circuit', item['name'], '',
+                           item['meaning'], f"photonic circuit variation {item['analysis']}",
+                           [f"- `{item['name']}`{unit} ({item['analysis']}): {item['meaning']}"], item))
+    _add_notes(found, CIRCUITS_TOPIC, section)
+    for entry in found[first:]:
+        entry.subjects = SUBJECT_WORDS
+
+
 def _add_type(found, topic, kind, item, owner):
     """A type or feature with its params."""
     found.append(Entry(topic, kind, item['name'], item['label'], item['description'], owner))
@@ -363,9 +395,15 @@ def _add_examples(found):
         model = json.loads(path.read_text(encoding='utf-8'))
         topic = '/'.join(('examples', *folders, path.name))
         title, text = (_ascii(model.get(key) or '') for key in ('title', 'description'))
-        uses = reference_text._model_uses({'study': {'type': 'time_dependent'}, **model})
+        if model.get('format') == CIRCUIT_FORMAT:
+            uses = circuit_uses(model)
+            varied = ' --variation' if model.get('variation') else ''
+            use = f'python -m open_sol circuit {topic}{varied} --html runs it.'
+        else:
+            uses = reference_text._model_uses({'study': {'type': 'time_dependent'}, **model})
+            use = f'python -m open_sol show {topic} prints its outline.'
         lines = [f'### Example `{topic}` - {title}', '', *text.split('\n'), '', f'Uses {uses}.', '',
-                 f'Copy the file and change the copy; python -m open_sol show {topic} prints its outline.']
+                 f'Copy the file and change the copy; {use}']
         found.append(Entry(topic, 'example', path.stem, title, f'{text} Uses {uses}.', ' '.join(folders), lines,
                            {'title': title, 'description': text, 'uses': uses, 'file': topic},
                            aliases=(topic.removesuffix('.json'), topic.removeprefix('examples/'), path.name)))
@@ -435,6 +473,11 @@ class _Index:
                 self.by_name.setdefault(normalized(name), []).append(entry)
             if entry.name and entry.label:
                 self.by_label.setdefault(_label_name(entry), []).append(entry)
+        of_circuits = {}                      # 'absorbed_share' names one where nothing of a model has that name
+        for entry in entries:
+            if entry.topic.startswith(f'{CIRCUITS_TOPIC}.') and '_' in entry.name and entry.name not in self.by_name:
+                of_circuits.setdefault(entry.name, []).append(entry)
+        self.by_name.update(of_circuits)
 
     def _stems(self, text, words_of=_words):
         stems = self._stems_of.get(text)
@@ -452,6 +495,9 @@ def _names_of(entry):
     if entry.kind == 'example':
         return (entry.topic, entry.name, *entry.aliases)
     parts = entry.topic.split('.')
+    if parts[0] == CIRCUITS_TOPIC:   # 'laser' and 'length' stay words to search for, 'ring_modulator' names one
+        return ([entry.topic, *(['.'.join(parts[1:])] if len(parts) > 2 else [])]
+                + ([entry.name] if entry.kind == 'circuit component' and '_' in entry.name else []))
     tails = ['.'.join(parts[start:]) for start in range(len(parts))] + list(entry.aliases)
     return tails + [f'{parts[0]}.{parts[-1]}'] if len(parts) > 2 else tails
 
@@ -533,7 +579,8 @@ def _look_up_model(query, registry, brief=False, index=None, search=False):
         index = _Index(_entries(reference_text._checked_reference(registry, _SECTIONS)))
     if len(words) == 1 and not search:
         named = _named(index, words[0])
-        if named and _purpose_entry(index, words) is None:   # 'statistics': a setting too, listed behind the purpose
+        purpose = _purpose_entry(index, words)
+        if named and (purpose is None or purpose in named):   # 'statistics': a setting too, listed behind the purpose
             return _name_answer(index, query, named, registry, brief)
     if len(words) == 2 and not search:   # 'mesh triangles' in any order and number is the topic mesh.triangles
         both = {_stem(word.lower()) for word in words}
@@ -648,8 +695,8 @@ def _tools_block(head, shown):
     return _text([head], shown, 'Read one: python -m open_sol describe <name>.')
 
 
-_SECTIONS = {'goals', 'spec', 'expressions', 'geometry', 'materials', 'mesh', 'solvers', 'shared_features',
-             'physics_types', 'coupling_types', 'study_types', 'results'}
+_SECTIONS = {CIRCUITS_TOPIC, 'goals', 'spec', 'expressions', 'geometry', 'materials', 'mesh', 'solvers',
+             'shared_features', 'physics_types', 'coupling_types', 'study_types', 'results'}
 _READ_MORE = 'Read one: python -m open_sol describe <topic>; fewer hits: add words, e.g. a physics type.'
 
 
@@ -864,6 +911,8 @@ def _name_answer(index, query, named, registry, brief):
         return record, _text_of_lines(first.topic, first.lines[2:], first.lines[:1], brief)
     lines = [line for entry in named for line in _entry_lines(entry)]
     owner = first.topic.rpartition('.')[0]
+    if first.topic.startswith(f'{CIRCUITS_TOPIC}.') and owner.rpartition('.')[2] not in component_names():
+        owner = CIRCUITS_TOPIC                                # settings and measures stand in the chapter itself
     if first.kind == 'example' or not owner:
         return record, '\n'.join([f'{query} = {head}:', '', *lines]) + '\n'
     return record, '\n'.join([f'{query} = {head}:', '', *lines, '',
@@ -1139,6 +1188,10 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('heat.convection no_such_name', 'topics', 'heat.convection'),
     ('second harmonic ring', 'search', 'goals.nonlinear_optics.shg_ring'),
     ('heating of a ring', 'search', 'goals.nonlinear_optics.ring_heating'),
+    ('ring_modulator', 'entry', 'circuits.ring_modulator'), ('ring modulator', 'search', 'circuits.ring_modulator'),
+    ('bit error rate', 'search', 'circuits'), ('eye diagram', 'search', 'circuits'),
+    ('receiver', 'search', 'circuits.receiver'), ('thermal_start', 'entry', 'circuits.common.thermal_start'),
+    ('wavelength multiplexing', 'search', 'circuits'),
     ('dwell time', 'search', 'charged_particle_tracing.dwell_time'),
     ('vortex dwell time', 'search', 'goals.helium_vortices.time_held'),
     ('vortex lifetime', 'search', 'goals.helium_vortices.time_held'),

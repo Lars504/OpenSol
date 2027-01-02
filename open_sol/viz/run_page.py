@@ -1,8 +1,8 @@
 """The page of a whole run (run_page.html), one self-contained file: title and description, errors and warnings, the
-field player with a choice of the cases, points of named runs, the curves and the table of values. The texts and tables
-are HTML written here, every text of the model escaped (only the description arrives as safe HTML); the players are the
-pages of field_viewer, mode_player, film_viewer and curve_viewer in iframes, collected in a page_common.PageParts. viz
-never imports model or api: api.run_page hands over plain data."""
+field player with a choice of the cases, pictures, points of named runs, the curves and the table of values. The texts
+and tables are HTML written here, every text of the model escaped (only the description arrives as safe HTML); the
+players are the pages of field_viewer, mode_player, film_viewer and curve_viewer in iframes, collected in a
+page_common.PageParts. viz never imports model or api: api.run_page hands over plain data."""
 import html
 import math
 from dataclasses import dataclass, field
@@ -54,13 +54,22 @@ class Dots:
 
 
 @dataclass
+class Picture:
+    """A drawing of the page: svg: an <svg> element of viz whose texts take the colour of the page (currentColor)."""
+    name: str
+    small: str
+    svg: str
+
+
+@dataclass
 class RunPage:
     """What the page shows, plain data. description: (first paragraph, the rest), safe HTML. cases [(label, part index)]
-    of the field player, case_name what they differ in; field_notes, curve_notes, table_notes, footer: texts. curves: the
-    part index of the curve page or None; dots [Dots]; columns [Column] and rows [[str | ByUnit | Number]] of the
-    values; across: (heading, columns, rows) of the values across a sweep, above them; tables: the same and notes of
-    further tables (a fit, the starts of a shape search), also above. temperature_unit:
-    'K' | 'C' the page opens with, None = the one the browser remembers (K at first)."""
+    of the field player, case_name what they differ in; field_notes, curve_notes, table_notes, footer: texts. pictures
+    [Picture] under the heading pictures_name, picture_notes: texts. curves: the part index of the curve page or None;
+    dots [Dots]; columns [Column] and rows [[str | ByUnit | Number]] of the values under the heading values_name;
+    across: (heading, columns, rows) of the values across a sweep, above them; tables: the same and notes of further
+    tables (a fit, the starts of a shape search), also above. temperature_unit: 'K' | 'C' the page opens with, None =
+    the one the browser remembers (K at first)."""
     title: str
     facts: list = field(default_factory=list)
     description: tuple = ('', '')
@@ -79,6 +88,10 @@ class RunPage:
     tables: list = field(default_factory=list)
     footer: list = field(default_factory=list)
     temperature_unit: str | None = None
+    pictures: list = field(default_factory=list)
+    pictures_name: str = ''
+    picture_notes: list = field(default_factory=list)
+    values_name: str = 'Derived values'
 
 
 def write_run_page(path, page, parts) -> str:
@@ -91,9 +104,9 @@ def write_run_page(path, page, parts) -> str:
     head, rest = rest.split(_BODY)
     middle, after = rest.split(_PARTS)
     sections = [_header(page), _messages('error', page.errors), _messages('warning', page.warnings), _player(page),
-                _dots(page.dots), _curves(page), _values(*page.across),
+                _pictures(page), _dots(page.dots), _curves(page), _values(*page.across),
                 *(_values(*table) for table in page.tables),
-                _values('Derived values', page.columns, page.rows, page.table_notes),
+                _values(page.values_name, page.columns, page.rows, page.table_notes),
                 f"<footer>{_notes(page.footer, '')}</footer>" if page.footer else '']
     scripts = [f'<script type="application/json" id="opening">{data_text({"temperature": page.temperature_unit})}'
                '</script>',
@@ -176,6 +189,15 @@ def _player(page):
     if page.cases:
         frame = f'<iframe id="view" title="Field player" allowfullscreen data-part="{page.cases[0][1]}"></iframe>'
     return f'<section><div class="bar"><h2>Field</h2>{bar}</div>{_notes(page.field_notes)}{frame}</section>'
+
+
+def _pictures(page):
+    if not page.pictures:
+        return ''
+    blocks = ''.join(f'<div class="card picture"><h3>{html.escape(item.name)} <small>{html.escape(item.small)}</small></h3>'
+                     f'{item.svg}</div>' for item in page.pictures)
+    return (f'<section><div class="bar"><h2>{html.escape(page.pictures_name)}</h2></div>{_notes(page.picture_notes)}'
+            f'<div class="plots">{blocks}</div></section>')
 
 
 def _curves(page):

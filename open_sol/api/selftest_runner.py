@@ -9,7 +9,7 @@ import warnings
 from pathlib import Path
 
 from .. import __version__
-from ..app_state.examples import model_files
+from ..app_state.examples import circuit_files, model_files
 from ..core import gpu_memory
 from ..core.run_times import checked_level
 from ..io.model_io import load_model
@@ -30,6 +30,7 @@ from ..model.validate import validate
 from ..times_report import history_store
 from ..times_report import records as times_records
 from .common import API_REFERENCE_PATH, _as_spec, _error_text, _issue_record
+from .photonic_circuits import check_circuit, load_circuit
 from .run_pipeline import _LIVE_RESULTS_WARNING_PATTERN, _final_state_only, run
 
 BUILTIN_SELFTESTS = ('examples_validate', 'api_reference_current', 'describe_topics',
@@ -459,7 +460,8 @@ def _builtin_case(name, label, description):
 
 
 @_builtin_case('examples_validate', 'Examples validate',
-               'Every model file under examples/ (GUI Examples menu) loads and validates without errors '
+               'Every model file under examples/ (GUI Examples menu) loads and validates without errors, every '
+               'photonic circuit file there passes its own check (with its variation) '
                '(CPU), and the files of its Start here group are there; an error only from an optional package / '
                'program missing on this machine (gmsh, nvmath-python, ...) is listed as not checked, not counted. '
                'error = number of failing files (1 without the examples folder), tolerance 0.')
@@ -489,8 +491,19 @@ def _examples_validate_case(registry, record):
             not_checked[relative_path] = sorted({issue.missing_package for issue in errors})
         elif errors:
             details[relative_path] = [_issue_record(issue) for issue in errors]
+    circuit_paths = circuit_files()
+    for path in circuit_paths:
+        try:
+            circuit = load_circuit(path)
+            errors = [issue for issue in check_circuit(circuit, with_variation=circuit.variation is not None)['issues']
+                      if issue['level'] == 'error']
+        except Exception as exc:
+            errors = [_issue_record(Issue('error', ('circuit',), f'loading failed: {_error_text(exc)}'))]
+        if errors:
+            details[path.relative_to(EXAMPLES_DIR).as_posix()] = errors
     set_outcome(record, len(details), 0, float(len(details)), 0.0,
-                {'n_files': len(model_paths), 'failing': details, 'not_checked': not_checked})
+                {'n_files': len(model_paths), 'n_circuit_files': len(circuit_paths), 'failing': details,
+                 'not_checked': not_checked})
     messages = []
     if details:
         messages.append(f"examples with load or validation errors: {', '.join(details)}")

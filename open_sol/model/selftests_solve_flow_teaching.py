@@ -190,8 +190,9 @@ def _signature(data) -> str:
 
 def _representatives() -> list:
     """The first example (sorted paths) of each _signature."""
+    from ..app_state.examples import model_files
     chosen = {}
-    for path in sorted(_EXAMPLES.glob('*/*.json')):
+    for path in model_files():
         signature = _signature(json.loads(path.read_text(encoding='utf-8')))
         chosen.setdefault(signature, path)
     return sorted(chosen.values())

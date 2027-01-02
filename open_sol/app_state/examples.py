@@ -12,6 +12,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..io.model_io import is_circuit_file
 from ..model.describe_goals import EXAMPLES_DIR, START_EXAMPLES
 from ..model.expressions import error_message
 from ..model.schema import instance_spaces, type_spaces
@@ -73,7 +74,17 @@ def markdown_plain_text(text):
 
 
 def model_files(directory=EXAMPLES_DIR) -> list:
-    """Sorted *.json files below `directory`, skipping CLI run directories and hidden folders."""
+    """Sorted model files (*.json) below `directory`, skipping CLI run directories and hidden folders; circuit files are
+    in circuit_files."""
+    return [path for path in _json_files(directory) if not is_circuit_file(path)]
+
+
+def circuit_files(directory=EXAMPLES_DIR) -> list:
+    """The photonic circuit files among them, which are no models: the Examples menu leaves them out."""
+    return [path for path in _json_files(directory) if is_circuit_file(path)]
+
+
+def _json_files(directory) -> list:
     directory, model_paths = Path(directory), []
     if not directory.is_dir():
         return []
@@ -151,8 +162,8 @@ class ExampleCatalog:
         self._lock = threading.Lock()
 
     def folders(self):
-        """[(folder name, menu label)] of the subfolders holding a model file (run directories left behind do not
-        count), by label, the multiphysics folder last; no file is read."""
+        """[(folder name, menu label)] of the subfolders holding a model file (run directories left behind and circuit
+        files do not count), by label, the multiphysics folder last."""
         if not self.directory.is_dir():
             return []
         names = [entry.name for entry in os.scandir(self.directory)

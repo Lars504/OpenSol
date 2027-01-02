@@ -16,9 +16,12 @@ from . import IMPORT_STARTED, __version__, api
 from .api.app import APP_RESULT_FILE
 from .api.common import apply_parameters
 from .api.layout_check import read_rules
+from .api.circuit_page import save_circuit_figures, write_circuit_page
 from .api.photonic_circuits import RESULT_FILE, VARIATION_FILE, save_circuit_failure
+from .api.run_page import RUN_PAGE_ENDING
 from .core import host_memory
 from .core.run_times import LEVELS as TIMING_LEVELS
+from .io.model_io import is_circuit_file
 from .io.results_io import json_safe, load_summary, write_json
 from .io.run_status import ENDED as RUN_ENDED
 from .io.run_status import read_run_status, run_status_lines
@@ -26,7 +29,7 @@ from .model.describe import SELFTEST_ABOUT, SHORT_VIEW_CHARS, UnknownTopicError,
 from .model.estimation import value_with_error
 from .model.expressions import error_message, evaluate_parameters, follow_on_groups, follow_on_text
 from .model.layout_rules import RULES, rule_of_text, violation_text
-from .model.parameter_study import SAMPLING_METHODS, yield_text
+from .model.parameter_study import GRID, LIST, SAMPLING_METHODS, run_label, yield_text
 from .model.process_stack import UNLISTED_CHOICES
 from .model.result_views import count_text
 from .model.schema import get_registry
@@ -39,6 +42,7 @@ NO_MEMORY_EXIT = 3
 _MAX_ISSUE_LINES = 30
 _MAX_ERROR_LINES = 10
 _MAX_RUN_LINES = 20   # of a parameter study; parameter_study.csv has all
+_MAX_CIRCUIT_RUN_LINES = 40   # of a circuit variation; circuit_variation.json has all
 _MAX_VIOLATION_LINES = 10   # per layout rule; the report file has all
 _OUTLINE_KEYS = ('title', 'description', 'parameters', 'domain', 'geometry', 'selections', 'materials', 'physics',
                  'couplings', 'meshes', 'solvers', 'solver_defaults', 'study', 'derived_values', 'analytic_curves',
@@ -97,7 +101,7 @@ def _build_parser():
     describe_parser.set_defaults(handler=_describe)
 
     check_parser = commands.add_parser('check', help='CPU-only validation, mesh and step estimate -> check.json')
-    check_parser.add_argument('model', help='model JSON file')
+    check_parser.add_argument('model', help='model JSON file, or a photonic circuit file')
     check_parser.add_argument('--out', metavar='DIR', help='report directory (default <model dir>/<model stem>_out)')
     _add_set_argument(check_parser)
     check_parser.add_argument('--max-wall-time', type=float, metavar='S',
@@ -238,10 +242,16 @@ def _build_parser():
     circuit_parser.add_argument('--out', metavar='DIR', help="default '<circuit dir>/<circuit stem>_out'")
     circuit_parser.add_argument('--json', action='store_true', help='print the numbers of the result as JSON')
     circuit_parser.add_argument('--variation', action='store_true',
-                                help="random chips or corners by the file's 'variation' -> circuit_variation.json, "
-                                     'circuit_variation.npz')
+                                help="the runs of the file's 'variation', random chips, corners, a grid or a list of "
+                                     'values -> circuit_variation.json, circuit_variation.npz')
     circuit_parser.add_argument('--samples', type=int, metavar='N', help="with --variation: instead of the file's")
     circuit_parser.add_argument('--seed', type=int, metavar='K', help="with --variation: instead of the file's")
+    circuit_parser.add_argument('--figures', action='store_true',
+                                help='write PNGs of the eye diagrams and curves into <out>/figures')
+    circuit_parser.add_argument('--html', nargs='?', const='', metavar='PATH',
+                                help='write a self-contained web page of the result: eye diagrams, error rate over the '
+                                     'sampling time, signals, spectra, numbers and warnings; with --variation the measures '
+                                     "over the parameters or their spread (default '<out>/<circuit stem>_page.html')")
     circuit_parser.set_defaults(handler=_circuit)
 
     selftest_parser = commands.add_parser(
@@ -643,6 +653,12 @@ def _check(args):
     overrides = dict(args.overrides)   # --set pairs, the last one wins
     model_path = Path(args.model)
     out_dir = _default_out(model_path, args.out)
+    if model_path.is_file() and is_circuit_file(model_path):
+        given = [name for name, value in (('--set', overrides), ('--backend', args.backend),
+                                          ('--max-wall-time', args.max_wall_time)) if value]
+        if given:
+            return _usage_error(f"{', '.join(given)}: for a model file, {model_path} is a photonic circuit file")
+        return _check_circuit(model_path, out_dir, args.json)
     report = api.check(model_path, out_dir=out_dir, parameters=overrides, host_budget=host_memory.available_bytes(),
                        backend=args.backend, max_wall_time=args.max_wall_time)
     if args.json:
@@ -655,6 +671,32 @@ def _check(args):
     if errors and all(issue.get('memory_shortage') for issue in errors):
         return NO_MEMORY_EXIT
     return 1 if errors else 0
+
+
+def _check_circuit(path, out_dir, as_json):
+    """check of a photonic circuit file, with its variation where it has one; report and exit as _check."""
+    try:
+        circuit = api.load_circuit(path)
+        report = api.check_circuit(circuit, with_variation=circuit.variation is not None)
+    except ValueError as exc:                                                  # not the structure of a circuit
+        report = {'ok': False, 'analysis': None, 'issues': [
+            {'level': 'error', 'path': ['circuit'], 'place': 'circuit', 'message': str(exc)}]}
+    report.update({f'n_{level}s': sum(issue['level'] == level for issue in report['issues'])
+                   for level in ('error', 'warning', 'info')})
+    out_dir.mkdir(parents=True, exist_ok=True)
+    write_json(out_dir / 'check.json', report)
+    if as_json:
+        _print_json(report)
+    else:
+        about = f"photonic circuit, {report['analysis']}" if report['analysis'] else 'photonic circuit'
+        if report.get('runs'):
+            about += f", {report['runs']} runs with --variation"
+        print(f"check {path}: {report['n_errors']} errors, {report['n_warnings']} warnings, {report['n_infos']} infos; "
+              f'{about}')
+        for line in _issue_lines([{**issue, 'node': issue['place']} for issue in report['issues']]):
+            print(line)
+        print(f"report: {out_dir / 'check.json'}")
+    return 0 if report['ok'] else 1
 
 
 def _profile(args):
@@ -693,6 +735,9 @@ def _run(args):
         return _run_module(args)
     overrides = dict(args.overrides)   # --set pairs, the last one wins
     model_path = Path(args.model)
+    if model_path.is_file() and is_circuit_file(model_path):
+        return _usage_error(f'{model_path} is a photonic circuit file: python -m open_sol circuit {model_path} runs it '
+                            '(--variation: its sweep, corners or random chips; --html: a page of the result)')
     out_dir = _default_out(model_path, args.out)
     stream = sys.stderr if args.json else sys.stdout
     run_started = time.perf_counter()
@@ -1141,7 +1186,7 @@ def _runs_progress(period=2.0):
 
 
 def _print_variation(report):
-    """Message, then per measure its spread, yield and largest sensitivity."""
+    """Message, then per measure its spread, yield and largest sensitivity, then a line per chosen run."""
     print(report['message'])
     for name, record in report['statistics'].items():
         unit = report['units'][name]
@@ -1159,16 +1204,20 @@ def _print_variation(report):
             strongest = max(fitted, key=lambda key: abs(fitted[key]['standardised']))
             text += f"; strongest: {strongest} ({fitted[strongest]['standardised']:+.2f})"
         print(text)
+    for line in _chosen_run_lines(report, _MAX_CIRCUIT_RUN_LINES, VARIATION_FILE):
+        print(f'  {line}')
 
 
 def _circuit(args):
-    """circuit: run a photonic circuit file; exit 1 when it cannot run, with every problem listed."""
+    """circuit: run a photonic circuit file; exit 1 when it cannot run, with every problem listed (--html: on the page
+    too)."""
     path = Path(args.circuit)
     if not path.is_file():
         return _usage_error(f'no such circuit file: {path}')
     if not args.variation and (args.samples is not None or args.seed is not None):
         return _usage_error('--samples and --seed belong to --variation')
     out_dir = _default_out(path, args.out)
+    page = None if args.html is None else Path(args.html) if args.html else out_dir / f'{path.stem}_{RUN_PAGE_ENDING}.html'
     try:
         circuit = api.load_circuit(path)
         result = (api.run_circuit_variation(circuit, args.analysis, args.samples, args.seed, _runs_progress())
@@ -1183,8 +1232,14 @@ def _circuit(args):
             _print_json(record)
         print('\n'.join(_issue_lines([{**issue, 'node': issue['place']} for issue in record['issues']])),
               file=sys.stderr)
+        if page is not None:
+            print(f'web page: {write_circuit_page(path, exc, page)}', file=sys.stderr)
         return 1
     paths = api.save_circuit_result(result, out_dir)
+    if args.figures:
+        paths += save_circuit_figures(result, out_dir / 'figures')
+    if page is not None:
+        page = write_circuit_page(path, result, page)
     if args.json:
         print(paths[0].read_text(encoding='utf-8'))
         return 0
@@ -1205,6 +1260,8 @@ def _circuit(args):
     if 'ports' in data:
         print(f"S matrix between {', '.join(data['ports'])} at {data['wavelength'].size} wavelengths")
     print('written: ' + ', '.join(str(item) for item in paths))
+    if page is not None:
+        print(f'web page: {page}')
     return 0
 
 
@@ -1696,12 +1753,13 @@ def _shape_search_lines(summary):
     return lines
 
 
-def _chosen_run_lines(report):
-    """'<label>: <derived value> = ... (over <limit>), ...; within all limits' of each run of a parameter study whose
-    runs somebody chose (corners, grid, list; random samples have their statistics)."""
+def _chosen_run_lines(report, most=_MAX_RUN_LINES, file='parameter_study.csv'):
+    """'<name or values>: <derived value> = ... (over <limit>), ...; within all limits' of the first runs of a parameter
+    study whose runs somebody chose (corners, grid, list; random samples have their statistics). file: has them all."""
     if report['method'] in SAMPLING_METHODS:
         return []
     table, limits = report['table'], (report.get('yield') or {}).get('results') or {}
+    states = (report.get('self_heating') or {}).get('states') or ()            # of a photonic circuit
 
     def value_text(name, value):
         text, record = f'{name} = {_number(value)}', limits.get(name) or {}
@@ -1711,12 +1769,14 @@ def _chosen_run_lines(report):
         return text
 
     lines = []
-    for index, (label, status) in enumerate(zip(table['label'][:_MAX_RUN_LINES], table['status'])):
+    for index, (label, status) in enumerate(zip(table['label'][:most], table['status'])):
+        label = run_label(report, index) if table['kind'][index] in (GRID, LIST) else label
         texts = [value_text(name, values[index]) for name, values in table['derived'].items()]
         lines.append(f"{label}: {', '.join(texts)}" + ('' if status == 'completed' else f'; {status}')
-                     + ('; within all limits' if table['within_limits'][index] else ''))
-    left = len(table['label']) - _MAX_RUN_LINES
-    return lines + ([f'and {left} more runs: parameter_study.csv'] if left > 0 else [])
+                     + ('; within all limits' if table['within_limits'][index] else '')
+                     + (f'; {states[index]} thermal states' if states and (states[index] or 0) > 1 else ''))
+    left = len(table['label']) - most
+    return lines + ([f'and {left} more runs: {file}'] if left > 0 else [])
 
 
 def _time_text(seconds):

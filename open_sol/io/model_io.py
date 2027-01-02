@@ -2,6 +2,7 @@
 import csv
 import json
 import os
+import re
 from io import BytesIO, StringIO
 from pathlib import Path
 
@@ -10,10 +11,11 @@ import numpy as np
 from ..core.shared_file import partial_path, retry_on_windows_sharing
 from ..model.analytic import is_iteration_series, result_curves
 from ..model.json_text import json_lines
-from ..model.spec import ModelSpec
+from ..model.spec import CIRCUIT_FORMAT, ModelSpec
 from ..viz.common import edges_from_centers
 
 _EXPORT_FORMATS = ('.npz', '.csv')
+_CIRCUIT_MARK = re.compile(rb'"format"\s*:\s*"' + re.escape(CIRCUIT_FORMAT).encode() + rb'"')
 # export_result kinds read_curve_data also plots ('line_profile': the GUI's 'Raw profile…')
 _RAW_CURVE_KINDS = ('timeseries', 'flux_spectrum', 'far_field', 'line_profile')
 # .npz archives up to this many array bytes are zipped in memory and written once: np.savez through a file object
@@ -36,6 +38,11 @@ def save_model(spec, path, atomic=True):
         _write_text_atomic(path, text)
     else:
         path.write_text(text, encoding='utf-8')
+
+
+def is_circuit_file(path) -> bool:
+    """Whether a JSON file is a photonic circuit file (its key 'format'), which load_model refuses."""
+    return _CIRCUIT_MARK.search(Path(path).read_bytes()) is not None
 
 
 def load_model(path):

@@ -15,6 +15,7 @@ from .schema import (GLOBAL_DERIVED_OPERATION, INTERFACE_VARIABLES, MESH_PARAMS,
 
 # version 2 adds DomainSpec.size_z and the geometry z params (3D); version 1 files load unchanged (read as version 2)
 SPEC_VERSION = 2
+CIRCUIT_FORMAT = 'open_sol.photonic_circuit'   # key 'format' of a circuit file (photonic_circuit.document)
 SUPPORTED_SPEC_VERSIONS = (1, 2)
 OUTER_FACES = FACES                  # the outer faces of a 2D model (z_lo / z_hi exist only in 3D: outer_faces(spec))
 OUTER_FACES_3D = FACES_3D
@@ -586,6 +587,10 @@ class ModelSpec:
         'mesh' object (files before S7.2) is read as meshes = [that mesh] (the one reading rule, D17)."""
         if not isinstance(data, dict):
             raise ValueError(f'model: expected an object, got {type(data).__name__}')
+        if data.get('format') == CIRCUIT_FORMAT:
+            raise ValueError('this is a photonic circuit file, not a model file: python -m open_sol circuit FILE runs '
+                             'it (--variation: its sweep, corners or random chips; --html: a page of the result), '
+                             'python -m open_sol check FILE checks it')
         version = data.get('version', SPEC_VERSION)
         if isinstance(version, bool) or version not in SUPPORTED_SPEC_VERSIONS:
             raise ValueError(f'unsupported model version {version!r} (supported: '

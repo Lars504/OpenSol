@@ -344,25 +344,7 @@ def _add_values(results, page, units, temperatures):
         _case_table(page, units, [Column(sweep['parameter'])], [[Number(value)] for value in sweep['values']], sweep,
                     states, {}, None, temperatures)
     elif study:
-        table, limits = study['table'], ((study.get('yield') or {}).get('results') or {})
-        limits = {name: (record['lower'], record['upper']) for name, record in limits.items()}
-        parameters = list(table['parameters'])
-        heads = [[label, *(Number(table['parameters'][name][index]) for name in parameters)]
-                 for index, label in enumerate(table['label'])]
-        states = ['' if state == 'completed' else state.replace('_', ' ') for state in table['status']]
-        _case_table(page, units, [Column('Run', text=True), *map(Column, parameters)], heads, table, states, limits,
-                    table['within_limits'] if limits else None, temperatures)
-        if limits:
-            page.table_notes.insert(0, study['message'])
-        if (len(parameters) > 1 or study['method'] == CORNERS) and 'sample' not in table['kind'] \
-                and 1 < len(heads) <= _MAX_NAMED_RUNS:
-            page.dots = [Dots(name, _small(units.get(name, ''), limits.get(name), name in temperatures, 'limit: '),
-                              *limits.get(name, (None, None)),
-                              [(run_label(study, index) if table['kind'][index] not in ('corner', 'nominal')
-                                else heads[index][0], number)
-                               for index, number in enumerate(_numbers(column, limits.get(name), states,
-                                                                      name in temperatures))])
-                         for name, column in table['derived'].items()]
+        add_study_values(page, study, units, temperatures)
     else:
         page.columns, page.rows = _value_table(
             *(summary.get(key) or {} for key in ('derived', 'derived_reference', 'derived_error', 'derived_extremes')),
@@ -397,6 +379,30 @@ def _add_search_tables(summary, page):
             heading += ', last sweep value'
         page.tables.append((heading, [Column(name, text=name in ('Start', 'Stopped')) for name in names],
                             [[cell if isinstance(cell, str) else Number(cell) for cell in row] for row in rows], []))
+
+
+def add_study_values(page, study, units, temperatures=(), file='summary.json'):
+    """The table of the runs of a parameter study report with their verdicts and, of a few chosen runs, a point each.
+    units {derived value: unit}, temperatures: the derived values that are absolute ones, file: has every run."""
+    table, limits = study['table'], ((study.get('yield') or {}).get('results') or {})
+    limits = {name: (record['lower'], record['upper']) for name, record in limits.items()}
+    parameters = list(table['parameters'])
+    heads = [[label, *(Number(table['parameters'][name][index]) for name in parameters)]
+             for index, label in enumerate(table['label'])]
+    states = ['' if state == 'completed' else state.replace('_', ' ') for state in table['status']]
+    _case_table(page, units, [Column('Run', text=True), *map(Column, parameters)], heads, table, states, limits,
+                table['within_limits'] if limits else None, temperatures, file)
+    if limits:
+        page.table_notes.insert(0, study['message'])
+    if (len(parameters) > 1 or study['method'] == CORNERS) and 'sample' not in table['kind'] \
+            and 1 < len(heads) <= _MAX_NAMED_RUNS:
+        page.dots = [Dots(name, _small(units.get(name, ''), limits.get(name), name in temperatures, 'limit: '),
+                          *limits.get(name, (None, None)),
+                          [(run_label(study, index) if table['kind'][index] not in ('corner', 'nominal')
+                            else heads[index][0], number)
+                           for index, number in enumerate(_numbers(column, limits.get(name), states,
+                                                                  name in temperatures))])
+                     for name, column in table['derived'].items()]
 
 
 def _value_table(derived, references, errors, extremes, units, temperatures) -> tuple:
@@ -440,7 +446,8 @@ def _numbers(column, limits, states, temperature=False) -> list:
     return [Number(value, _VERDICTS[int(verdict)], temperature) for value, verdict in zip(values, verdicts)]
 
 
-def _case_table(page, units, head_columns, heads, table, states, limits, within, temperatures):
+def _case_table(page, units, head_columns, heads, table, states, limits, within, temperatures,
+                file='summary.json'):
     """Columns and rows of the values of many cases: a row per case; table: its 'derived', 'reference' and 'error'."""
     columns, cells = list(head_columns), [list(head) for head in heads]
 
@@ -463,5 +470,5 @@ def _case_table(page, units, head_columns, heads, table, states, limits, within,
         return                                    # no derived value and nothing to say of a case
     page.columns, page.rows = columns, cells[:_MAX_ROWS]
     if len(cells) > _MAX_ROWS:
-        page.table_notes.append(f'The first {_MAX_ROWS} of {len(cells)} cases; summary.json has them all.')
+        page.table_notes.append(f'The first {_MAX_ROWS} of {len(cells)} cases; {file} has them all.')
 
