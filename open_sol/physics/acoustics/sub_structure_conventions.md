@@ -65,8 +65,8 @@ only what spans files. Time convention exp(+j omega t) everywhere.
   the value out.
 - acoustics_em_acousto_optic takes the `every` k of the optical physics: it transfers on ticks k-1, 2k-1, ..., so the
   optics is solved on the strain of its own tick.
-- em_acoustics_photoacoustic transfers only after an optical solve. The acoustic step of tick 0 runs before the first
-  one, so there is no heating in the first step.
+- em_acoustics_photoacoustic transfers only after an optical solve. `heating_power` is a rate slot: the acoustics steps
+  after that transfer in the tick.
 - The piezoelectric field slots act at the transfer. A stress probe of that tick was read before it and lacks this
   change; velocities do not.
 

@@ -268,8 +268,7 @@ class FEMDriftDiffusionPhysics(OutlineFieldsMixin, DriftDiffusionPhysics):
         materials = self.domain.materials
         host_materials = {name: np.asarray(to_host(getattr(materials, name)), dtype=np.float64)
                           for name in self._material_names()}
-        generation = (np.asarray(to_host(self.fields['generation']), dtype=np.float64)
-                      + np.asarray(to_host(self.fields['generation_ext']), dtype=np.float64))
+        generation = self._coupled_generation() + np.asarray(to_host(self.fields['generation_ext']), dtype=np.float64)
         self._semiconductor_elements = host_materials['n_intrinsic'] > 0.0
         self._set_inputs_at_temperature(host_materials, generation)
         self._set_circuit_scale()

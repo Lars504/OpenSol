@@ -1076,7 +1076,8 @@ discretisations are in the module headers and are not repeated here.
 - `strain_optic_index_shift` is shared with the acousto-optics. The 2D solid coupling stays isotropic and writes no
   eps_xy.
 - `set_coupled_traction` (per edge or face, replaced by each call) is a hook outside the slots, refused with an
-  azimuthal order. It and `solid_elements` (None before the first assembly) serve the electrostatic force couplings.
+  azimuthal order. It and `solid_elements` (None before the first assembly, which `assemble_start`
+  makes) serve the electrostatic force couplings.
 
 ## Memory estimates (`definition.py`, `definition3d.py`, `definition_estimates / _methods / _viscoelastic.py`)
 - Every FEM solid books its factors by the helpers of `definition_estimates.py`, never by items of its own. `definition`

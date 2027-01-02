@@ -166,7 +166,8 @@ def _structure_type(spec, coupling_spec) -> str:
 def _force_group(ctx, coupling_spec, every, source_field, transforms, also_reads=()):
     """CouplingGroup of one 'sum' term per {slot: transform}."""
     terms = [CouplingTerm(coupling_spec.source, source_field, coupling_spec.target, slot, transform, every=1,
-                          name=f'{coupling_spec.name}.{slot}', contribution='sum', also_reads=also_reads)
+                          name=f'{coupling_spec.name}.{slot}', contribution='sum', also_reads=also_reads,
+                          initial_transfer=True)
              for slot, transform in transforms.items()]
     return CouplingGroup(terms, every=every, name=coupling_spec.name,
                          after_source_step=after_source_step(ctx, coupling_spec, every))
@@ -411,10 +412,11 @@ def _validate_sheet_lorentz(vctx, coupling_spec, values):
         issues.append(Issue('warning', path, f'no magnetic field ({MAGNETIC_PARAM} empty, B_x = B_y = B_z = 0): the '
                                              'force is zero'))
     if (structure_spec.type == MEMBRANE_TYPE_NAME and vctx.study_type == TIME_DEPENDENT_STUDY
-            and structure_settings.get('initial_state') == 'static_equilibrium'):
-        issues.append(Issue('warning', path, f"'{structure_spec.name}' starts from the static equilibrium of its own "
-                                             'loads: the coupled force arrives after the first step and sets the '
-                                             'membrane ringing'))
+            and structure_settings.get('initial_state') == 'static_equilibrium'
+            and currents_spec.type == CURRENTS_TYPE_NAMES[1]):
+        issues.append(Issue('warning', path, f"'{structure_spec.name}' starts from its static equilibrium, but the "
+                                             'current of a transient currents physics arrives after the first step and '
+                                             'sets the membrane ringing'))
     load_free = _load_free_issues(vctx, path, structure_spec, structure_settings)
     issues.extend(load_free)
     if not load_free and surface in (_FLAT, _CYLINDER):
@@ -477,8 +479,8 @@ _SHELL_STATE_TEXT = (
     'eigenfrequency study of a shell feels it with prestressed_modes or large_deflection. ')
 _TIMING_TEXT = (
     'One-way: the deformation changes neither field nor force. Stationary study: the source is solved first. '
-    'time_dependent: transfers after each source step, so the load a structure step sees is one coupling interval old '
-    'and the first step has none.')
+    'time_dependent: transfers after each source step, so the load a structure step sees is one coupling interval old; '
+    'the first step has the force at the start time (none from a transient source that starts without a field).')
 
 CURRENTS_SHEET_LORENTZ_FORCE = CouplingType(
     SHEET_LORENTZ_NAME, 'Lorentz force on a film (electric currents -> shell, plate, membrane)',

@@ -208,6 +208,7 @@ class MagnetostrictionStress(_MaterialWriter):
 
         properties = PRESTRESS_ARRAYS_3D if dims == 3 else PRESTRESS_ARRAYS
         super().__init__(name, materials, mask, properties, target, {(source, 'B_abs')}, every, after_source_step)
+        self.initial_transfer = True   # runner.start: a solid with inertia feels the stress from its first step on
         self.source = source
         self.dims = int(dims)
         self.magnetostriction = float(magnetostriction)

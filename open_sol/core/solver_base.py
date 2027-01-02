@@ -99,9 +99,12 @@ class PhysicsSolver(ABC):
     # step(t, inf) solves (setting initial_state 'static_equilibrium'): MultiphysicsRunner.start, study
     # ._solve_steady_start
     starts_steady = False
-    # source slots that take a power: a time-stepping solver steps last in a tick when a coupling fills one of them with
-    # what another physics does during that tick (MultiphysicsRunner._heated_names)
-    power_slots: tuple = ()
+    # source slots that take a rate (heat or carriers per second and volume): a time-stepping solver steps last in a
+    # tick when a coupling fills one of them with what another physics does during that tick (MultiphysicsRunner
+    # ._driven_names). driven_slots: those that couplings fill so in this run, set by the runner; what they hold acts
+    # from the first step on and is no part of the state a run starts from
+    rate_slots: tuple = ()
+    driven_slots = frozenset()
     storage_materials = frozenset()   # material arrays that act on time steps only: no part in a steady start state
 
     @abstractmethod

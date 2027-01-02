@@ -175,7 +175,7 @@ def acoustics_coupling_types(optical_types, absorbing_optical_types):
                     'instantaneous: steady heating for the whole run, validation warns) and adds -gruneisen q to '
                     'd(sxx)/dt and d(syy)/dt. Additive: several (e.g. one per wavelength) sum; no field_transfer into '
                     'heating_power beside them. Transferred after each EM re-solve (normally only the first, unless '
-                    'its permittivity changes).',
+                    'its permittivity changes), before the acoustic step of the same tick.',
         create=_create_photoacoustic,
         validate=_validate_photoacoustic,
         writes=_writes_heating,

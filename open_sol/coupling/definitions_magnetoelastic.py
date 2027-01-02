@@ -32,7 +32,8 @@ def _create_maxwell(dims):
         """CouplingGroup of the 'sum' body-force terms sharing one MaxwellForceDensity."""
         transforms = make_maxwell_force_transforms(dims)
         terms = [CouplingTerm(coupling_spec.source, 'B_abs', coupling_spec.target, slot, transform, every=1,
-                              name=f'{coupling_spec.name}.{slot}', contribution='sum')
+                              name=f'{coupling_spec.name}.{slot}', contribution='sum',
+                              initial_transfer=True)
                  for slot, transform in zip(FORCE_SLOTS[:dims], transforms)]
         return CouplingGroup(terms, every=every, name=coupling_spec.name,
                              after_source_step=after_source_step(ctx, coupling_spec, every))

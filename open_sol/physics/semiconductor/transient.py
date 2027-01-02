@@ -321,7 +321,8 @@ class TransientIntegrator:
                 raise RuntimeError(f'{core.label()}: the transient step fell below {min_step:.3g} s at t = '
                                    f'{self.t:.6g} s ({self.failed_newton} Newton failures, {self.rejected_steps} '
                                    'error rejections): an input jumps too far for Newton (give the waveform a '
-                                   'rise_time), or loosen time_tolerance'
+                                   'rise_time), or light makes carriers where almost none were (raise '
+                                   'absolute_density); or loosen time_tolerance'
                                    + (f'; circuit: {self._circuit_failure}' if self._circuit_failure else ''))
             lands = dt == target - self.t
             accepted, factor = self._attempt(dt, target if lands else self.t + dt)

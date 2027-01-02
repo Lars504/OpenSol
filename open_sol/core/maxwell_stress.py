@@ -46,7 +46,7 @@ def vacuum_measure(flux, intensity, vacuum):
     xp = array_module_of(flux[0])
     deviation = sum(xp.abs(g - vacuum * f) ** 2 for g, f in zip(flux, intensity))
     magnitude = sum(xp.abs(g) ** 2 for g in flux)
-    return xp.sqrt(deviation / xp.maximum(magnitude, 1e-300))
+    return xp.sqrt(deviation / xp.maximum(magnitude, np.finfo(magnitude.dtype).tiny))
 
 
 def face_weight(xp, d_a, d_b):

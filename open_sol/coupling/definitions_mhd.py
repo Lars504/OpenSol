@@ -262,7 +262,7 @@ def _create_force(ctx, coupling_spec, values, every):
     follow = after_source_step(ctx, coupling_spec, every)
     fields, slots = (FORCE_FIELDS_3D, FLOW_FORCE_SLOTS_3D) if ctx.spec.is_3d else (FORCE_FIELDS, FLOW_FORCE_SLOTS)
     terms = [CouplingTerm(coupling_spec.source, field, coupling_spec.target, slot, None, every=every,
-                          name=coupling_spec.name, after_source_step=follow, contribution='sum')
+                          name=coupling_spec.name, after_source_step=follow, contribution='sum', initial_transfer=True)
              for field, slot in zip(fields, slots)]
     return CouplingGroup(terms, every=every, name=coupling_spec.name, after_source_step=follow)
 

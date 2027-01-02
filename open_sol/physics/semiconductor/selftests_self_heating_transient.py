@@ -1,16 +1,17 @@
 """Self-tests of the coupled lattice temperature with Schottky contacts and in transients of drift_diffusion: thermionic
 faces at a local temperature (Jacobian, the uniform array against the setting, Richardson slope, both flux directions,
 heat = I V), a temperature that moves during the carrier time steps (Kirchhoff, heat balance per step, the steady state
-it ends in), the energy of a voltage pulse, a resistor bar heating up against its lumped equation, and the validation.
-Registered by definition._selftest_cases."""
+it ends in), the energy of a voltage pulse, a resistor bar heating up against its lumped equation, the pairs that
+constant light makes in a few steps, and the validation. Registered by definition._selftest_cases."""
 import math
 
 import numpy as np
 
-from ...core.constants import ELEMENTARY_CHARGE
+from ...core.constants import C0, ELEMENTARY_CHARGE, PLANCK
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.selftest_helpers import SubChecks, no_runs
-from ...model.spec import CouplingSpec, FeatureSpec, StudySpec
+from ...model.selftest_helpers import SubChecks, cpu_defaults, no_runs
+from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
+                           MeshSpec, ModelSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import _PHYSICS
 from .selftests_self_heating import (_DISSIPATION, _HEAT, _KELVIN_VOLT, _LAWS, _MOBILITY_N, _MOBILITY_P, _T0,
                                      _derived, _jacobian_materials, _line_system, _self_heating_strip)
@@ -240,14 +241,51 @@ def _bar_spec(window):
     return spec
 
 
+# An insulated piece of silicon under constant light from t = 0 on, without recombination: each step makes its pairs, so
+# after a few steps the holes are those of the absorbed power over the whole time (exact but for float32 fields; in the
+# dark n_i^2 / N_D ~ 1e9 per m^3). The contact that drift_diffusion asks for is on another piece of silicon.
+_LIT_CELL, _LIT_STEP, _LIT_STEPS, _LIT_WAVELENGTH = 5e-8, 1e-12, 5, 1e-6
+_LIT_WINDOW = 2            # carrier steps of 2 ticks: the last one is cut off by the end of the run
+_LIT_TOLERANCE = 1e-5
+
+
+def _lit_spec(window, defaults):
+    def cells(name, first, stop):
+        return GeometrySpec(name, 'rectangle', {'x0': first * _LIT_CELL, 'y0': 0.0, 'x1': stop * _LIT_CELL,
+                                                'y1': 2.0 * _LIT_CELL})
+    silicon = {**_SILICON, 'mobility_n': _MOBILITY_N, 'mobility_p': _MOBILITY_P, 'eps_dc': 11.7, 'eps_r': 1.0,
+               'lifetime': 1.0}
+    source_x = 2.5 * _LIT_CELL
+    return ModelSpec(
+        title='Self-test: constant light on insulated silicon',
+        domain=DomainSpec(size_x=20 * _LIT_CELL, size_y=2 * _LIT_CELL),
+        geometry=[cells('lit', 5, 12), cells('dark', 15, 20), cells('pad', 18, 20),
+                  GeometrySpec('sheet', 'line', {'x0': source_x, 'y0': 0.0, 'x1': source_x, 'y1': 2.0 * _LIT_CELL})],
+        materials=[MaterialSpec('absorber', properties={**silicon, 'sigma_e': 1e3}, selection=['lit']),
+                   MaterialSpec('silicon', properties=silicon, selection=['dark'])],
+        physics=[PhysicsSpec(_PHYSICS, 'drift_diffusion', settings={
+                     'time_stepping': 'transient', 'time_step': _LIT_STEP, 'absolute_density': 1e16},
+                     features=[FeatureSpec('doping', 'doping', ['lit', 'dark'], {'donors': _DONORS}),
+                               FeatureSpec('ground', 'ohmic_contact', ['pad'], {'voltage': 0.0})], every=window),
+                 PhysicsSpec('light', 'em_fdfd_ez', settings={'wavelength': _LIT_WAVELENGTH, 'bc_y_lo': 'periodic',
+                                                              'bc_y_hi': 'periodic'},
+                             features=[FeatureSpec('sheet', 'line_source', ['sheet'], {'amplitude': 1e4})])],
+        couplings=[CouplingSpec('pairs', 'em_semiconductor_generation', 'light', _PHYSICS)],
+        mesh=MeshSpec(mode='uniform', dx=_LIT_CELL), solver_defaults=defaults,
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _LIT_STEPS * _LIT_STEP}),
+        derived_values=[DerivedValueSpec('holes', f'{_PHYSICS}_P', ['lit'], 'integral'),
+                        DerivedValueSpec('absorbed', 'light_absorbed_power', ['lit'], 'integral')])
+
+
 def _bar_specs():
-    return {'every_step': _bar_spec(1), 'window': _bar_spec(_WINDOW)}
+    return {'every_step': _bar_spec(1), 'window': _bar_spec(_WINDOW),
+            'light': _lit_spec(1, SolverDefaultsSpec()), 'light_window_cpu': _lit_spec(_LIT_WINDOW, cpu_defaults())}
 
 
 def _check_bar(results_by_name):
     """Temperature rise and current at the end against the lumped equation. First order in the coupling interval: the
     implicit Euler of heat and the lagging temperature of the carriers leave well under 1 % of the rise at 100 heat
-    steps, a few % at 20."""
+    steps, a few % at 20. And the pairs of the lit piece: one per absorbed photon since the start."""
     from scipy.integrate import solve_ivp
     length = (_BAR_CELLS - 1) * _BAR_CELL
     conductance = ELEMENTARY_CHARGE * _MOBILITY_N * _DONORS / length   # per area
@@ -265,6 +303,10 @@ def _check_bar(results_by_name):
         checks.add_relative(f'{name}_temperature_rise', values['T_max'] - _T0, rise, tolerance)
         checks.add_relative(f'{name}_current_drop', 1.0 - values['I_left'] / cold, 1.0 - ratio, tolerance + 0.01)
         checks.add_relative(f'{name}_heat_is_I_V', values['P_heat'], values['P_electric'], 1e-3)
+    for name in ('light', 'light_window_cpu'):
+        values = _derived(results_by_name[name])
+        photons = values['absorbed'] * _LIT_STEPS * _LIT_STEP * _LIT_WAVELENGTH / (PLANCK * C0)
+        checks.add_relative(f'{name}_pairs', values['holes'], photons, _LIT_TOLERANCE)
     return checks.result()
 
 
@@ -334,12 +376,16 @@ MOVING_TEMPERATURE_SELFTEST_CASES = (
         specs=no_runs, check=_check_moving_temperature),
     SelfTestCase(
         name='semiconductor_self_heating_transient',
-        label='Self-heating: silicon resistor heating up in time',
+        label='Transient carriers: a resistor heating up, pairs made by light',
         description=('heat and drift_diffusion both transient, coupled both ways: a bar of 21 x 2 cells of 50 nm (N_D '
                      '1e23, 0.1 V, mobility ~ T^-2.4) cooled by convection at one end, 100 carrier steps of 50 ns: '
                      'temperature rise and current drop against rho cp W dT/dt = V^2 sigma(T) / L - h (T - T0), heat '
                      'solved every step (2.5e-2, 3.5e-2) and every 5 steps with their mean power (0.1, 0.11): first '
-                     'order in the coupling interval. Tolerances reasoned, uncalibrated.'),
+                     'order in the coupling interval. An insulated piece of silicon without recombination, 7 x 2 cells '
+                     f'under constant light from em_fdfd_ez for {_LIT_STEPS} steps of 1 ps, carriers every step and '
+                     f'(cpu) every {_LIT_WINDOW} with a cut last window: holes = photons absorbed since the start '
+                     f'({_LIT_TOLERANCE:g}; the light of one step missing: {1.0 / _LIT_STEPS:g}). Tolerances reasoned, '
+                     'uncalibrated.'),
         specs=_bar_specs, check=_check_bar),
     SelfTestCase(
         name='semiconductor_self_heating_transient_validation',
