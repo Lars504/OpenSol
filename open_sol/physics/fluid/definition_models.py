@@ -39,8 +39,9 @@ TURBULENCE_SETTINGS_2D = (
                'velocity inlets (no inlet turbulence: drive by body forces or pressure faces). The march starts with '
                'the mixing-length closure, then k and eps from its local equilibrium. A molecular tau+ below the usual '
                'limit only warns (the eddy viscosity carries the stability; cells without enough are clamped and '
-               'counted). Any model runs the single-precision model step (no half_storage, cpu: the numpy twin, no '
-               'numba). No k-omega / SST, no low-Reynolds damping functions, no realizability limiter.'),
+               'counted). Any model runs in single precision only (stepper precision double and half_storage are '
+               'refused: the model error is far above the rounding; cpu: the numpy twin, no numba). No k-omega / SST, '
+               'no low-Reynolds damping functions, no realizability limiter.'),
     Param('smagorinsky_constant', 'float', 0.17, label='Smagorinsky constant', unit='1', min=0.0, min_exclusive=True,
           max=1.0,
           tip='Strength of the LES model; 0.1 to 0.2 is usual (0.1 for channel flows, 0.17 for decaying turbulence).',
@@ -74,8 +75,8 @@ VISCOSITY_MODEL_SETTINGS_2D = (
                '|S|)) / |S| (no rigid plug: the plug is a fluid of viscosity mu_p + tau_y m). One fluid (uniform '
                'viscosity and density; several fluid materials are an error); no turbulence closure with it; no '
                'thixotropy or viscoelasticity. Viscosities below the lattice limit (tau+ < 0.5 + 1e-3) are clamped '
-               'with a warning: a strongly thinning fluid needs a larger relaxation_time. Single-precision model '
-               'step only (no half_storage; cpu: the numpy twin).'),
+               'with a warning: a strongly thinning fluid needs a larger relaxation_time. Stepper precision '
+               'single or double (no half_storage; cpu: the numpy twin).'),
     Param('consistency_index', 'float', 0.0, label='Consistency index K', unit='Pa s^n', min=0.0,
           tip='Viscosity of the power-law fluid at a shear rate of 1 per second.',
           help='K of power_law: mu = K |S|^(n-1).' + _GNF_TEXT + 'power_law.'),
@@ -142,7 +143,7 @@ POROUS_FEATURE_2D = FeatureType(
                 'convective term is divided by the porosity and body forces act as eps G. The velocity output is the '
                 'superficial (Darcy) velocity; the pressure output in a porous cell is the Guo-Zhao lattice pressure '
                 'eps p (p = pore pressure). A later feature wins its cells; solid cells stay solid. Not with a '
-                'turbulence closure or a viscosity model; single-precision stepper only (no half_storage). Porous '
+                'turbulence closure or a viscosity model; stepper precision single or double (no half_storage). Porous '
                 'cells must stay 2 cells away from pressure faces (run-time error: the face rule rebuilds the '
                 "neighbour velocity of plain fluid; model_check 'warning' runs it with a local error there); drive a "
                 'porous channel by a body force or a velocity inlet, or leave an open gap before the pressure face. '
@@ -171,15 +172,15 @@ def model_issues(vctx, physics_spec, settings_values, path, n_fluids):
     if not uses_models(settings_values, physics_spec):
         return []
     from .definition3d import _porous_issues, _turbulence_issues   # definition3d imports definition
-    issues = list(_turbulence_issues(vctx, settings_values, path, n_fluids))
+    issues = list(_turbulence_issues(vctx, physics_spec, settings_values, path, n_fluids))
     issues.extend(_porous_issues(physics_spec, settings_values))
     if uses_phase_field(settings_values):
         issues.append(Issue('error', path, "multiphase 'phase_field' takes no turbulence_model, viscosity_model or "
                                            'porous_medium (the two-fluid step has no local relaxation or porous drag)'))
     if resolved_stepper_precision(vctx.solvers(physics_spec)) == 'half_storage':
         issues.append(Issue('error', path, 'a turbulence closure, viscosity model or porous medium runs the '
-                                           'single-precision model step: use a single-precision stepper solver (no '
-                                           'half_storage)'))
+                                           "model step without half_storage: use a stepper solver of precision "
+                                           "'single' (viscosity models and porous media also 'double')"))
     if (settings_values or {}).get('turbulence_model') == 'k_epsilon':
         for feature in physics_spec.features:
             if not feature.enabled:
@@ -197,18 +198,19 @@ def model_issues(vctx, physics_spec, settings_values, path, n_fluids):
     return issues
 
 
-def model_memory_items(settings_values, physics_spec):
-    """(label, bytes per window cell) of FluidModelPhysics' own arrays (prepare / add_porous_medium)."""
+def model_memory_items(settings_values, physics_spec, real):
+    """(label, bytes per window cell) of FluidModelPhysics' own arrays (prepare / add_porous_medium); real:
+    definition_phase.lattice_real (the closures run in float32 only)."""
     settings_values = settings_values or {}
     model = settings_values.get('turbulence_model', 'none')
     items = ()
     if model != 'none' or settings_values.get('viscosity_model', 'newtonian') != 'newtonian':
-        items += (('local relaxation rate (turbulence / viscosity model, float32)', FLOAT32_BYTES),)
+        items += ((f'local relaxation rate (turbulence / viscosity model, {real[0]})', real[1]),)
     if model in ('mixing_length', 'k_epsilon'):
         items += (('mixing length^2 (float32)', FLOAT32_BYTES),)
     if model == 'k_epsilon':
         items += (('k, eps (2 buffers each), eddy viscosity, velocity z, body and wall-function force (3 each) '
                    '(12 x float32)', 12 * FLOAT32_BYTES),)
     if any(feature.enabled and feature.type == 'porous_medium' for feature in physics_spec.features):
-        items += (('porous medium K_x, K_y, eps, c_F and lattice D_x, D_y, E, eps (8 x float32)', 8 * FLOAT32_BYTES),)
+        items += ((f'porous medium K_x, K_y, eps, c_F and lattice D_x, D_y, E, eps (8 x {real[0]})', 8 * real[1]),)
     return items

@@ -1,11 +1,13 @@
 """D2Q9 lattice-Boltzmann kernels of FluidPhysics: TRT collision (magic parameter 3/16), He-Luo incompressible
 equilibrium, Guo forcing, shifted populations g = f - w, pull streaming with the face conditions fused in; every kernel a
-core.kernels twin (numpy twin of the same call on the cpu backend; numba twin of the 'single' step)."""
+core.kernels twin (numpy twin of the same call on the cpu backend; numba twins of the 'single' and 'double' steps). The
+sources write real_t with float literals and functions (core.kernels.real_source: single compiles that text, double its
+double_literals form); published SI fields are float32 in every precision."""
 import numpy as np
 
 from ...core.backend import cp
 from ...core.half_storage import STORED_ACCESS, storage_preamble
-from ...core.kernels import raw_twin, twin
+from ...core.kernels import raw_twin, real_raw_twin, real_source, twin
 
 MAGIC_LAMBDA = 3.0 / 16.0   # TRT (tau+ - 1/2)(tau- - 1/2): halfway bounce-back exact for Poiseuille flow
 N_DIRECTIONS = 9
@@ -37,8 +39,9 @@ WEIGHTS = np.array([4 / 9] + [1 / 9] * 4 + [1 / 36] * 4)
 # (TRT second-order) term uses the previous step's velocity gradient at the link midpoint r - c_q / 2 (half a cell
 # along the face for a diagonal), read from the neighbours' post-collision populations (velocity arrays are rewritten
 # in place); without it a sheared face (Poiseuille inlet) injects spurious momentum.
-# Populations are pop_t (core.half_storage.storage_preamble: float, or fp16 x POPULATION_SCALE under half_storage),
-# read by POP_LOAD and written by POP_STORE; every other array and all arithmetic stay float32.
+# Populations are pop_t (REAL_POPULATIONS: real_t; core.half_storage.storage_preamble: fp16 x POPULATION_SCALE under
+# half_storage), read by POP_LOAD and written by POP_STORE; every other array and all arithmetic are real_t, but the
+# published fields (float).
 # BOUZIDI 1 (solver_defaults.conformal_boundaries): a solid neighbour link of a cell with wall_row >= 0 takes the
 # linear interpolated bounce-back at the wall fraction delta of that link (bouzidi.py): delta >= 1/2 mixes f*_i and
 # f*_q of the cell, delta < 1/2 f*_i of the cell and of its upstream fluid neighbour n + c_q (halfway without one).
@@ -59,19 +62,19 @@ __constant__ int LINK_Y[9] = {0, 0, 1, 0, -1, 1, 1, -1, -1};
 __constant__ int LINK_OPPOSITE[9] = {0, 3, 4, 1, 2, 7, 8, 5, 6};
 __constant__ int LINK_MIRROR_X[9] = {0, 3, 2, 1, 4, 6, 5, 8, 7};
 __constant__ int LINK_MIRROR_Y[9] = {0, 1, 4, 3, 2, 8, 7, 6, 5};
-__constant__ float LINK_WEIGHT[9] = {4.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f,
+__constant__ real_t LINK_WEIGHT[9] = {4.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f,
                                      1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f};
 
 // lattice velocity u = sum c g* - F/2 of window cell (i, j) from its post-collision populations; a cell beyond a slip
 // face (kind 1: the exact even mirror) reads its image inside, the velocity normal to that face negated; false outside
 // otherwise / solid
-__device__ bool neighbour_velocity(const pop_t* g_in, const bool* fluid, const float* force_x, const float* force_y,
+__device__ bool neighbour_velocity(const pop_t* g_in, const bool* fluid, const real_t* force_x, const real_t* force_y,
                                    const int force_stride, const int* face_kind, int i, int j, const int wx,
-                                   const int wy, const bool periodic_x, const bool periodic_y, float* u)
+                                   const int wy, const bool periodic_x, const bool periodic_y, real_t* u)
 {
     if (periodic_x) i = ((i % wx) + wx) % wx;
     if (periodic_y) j = ((j % wy) + wy) % wy;
-    float sign_x = 1.f, sign_y = 1.f;
+    real_t sign_x = 1.f, sign_y = 1.f;
     if (i < 0 && face_kind[0] == 1) { i = -1 - i; sign_x = -1.f; }
     else if (i >= wx && face_kind[1] == 1) { i = 2 * wx - 1 - i; sign_x = -1.f; }
     if (j < 0 && face_kind[2] == 1) { j = -1 - j; sign_y = -1.f; }
@@ -81,7 +84,7 @@ __device__ bool neighbour_velocity(const pop_t* g_in, const bool* fluid, const f
     if (!fluid[s]) return false;
     const int n_cells = wx * wy;
     const pop_t* p = g_in + s;
-    float g[9];
+    real_t g[9];
     for (int q = 1; q < 9; ++q) g[q] = POP_LOAD(p[q * n_cells]);
     u[0] = sign_x * (g[1] - g[3] + g[5] - g[6] - g[7] + g[8] - 0.5f * force_x[s * force_stride]);
     u[1] = sign_y * (g[2] - g[4] + g[5] + g[6] - g[7] - g[8] - 0.5f * force_y[s * force_stride]);
@@ -94,16 +97,16 @@ __device__ bool neighbour_velocity(const pop_t* g_in, const bool* fluid, const f
 // side neighbour: central at the cell (one-sided second order next to solids / window ends; a slip face end reads the
 // mirror image, so the half model's face cell next to its plane takes the whole model's differences). Normal
 // derivative of the tangential component one-sided inward, the normal one from continuity (d_n u_n = -d_t u_t).
-__device__ void face_velocity_gradient(const pop_t* g_in, const bool* fluid, const float* force_x,
-                                       const float* force_y, const int fs, const int* face_kind, const int face,
-                                       const int i, const int j, const int side, const float* u0, const int wx,
-                                       const int wy, const bool periodic_x, const bool periodic_y, float* gradient)
+__device__ void face_velocity_gradient(const pop_t* g_in, const bool* fluid, const real_t* force_x,
+                                       const real_t* force_y, const int fs, const int* face_kind, const int face,
+                                       const int i, const int j, const int side, const real_t* u0, const int wx,
+                                       const int wy, const bool periodic_x, const bool periodic_y, real_t* gradient)
 {
     const bool x_face = face < 2;
     const int ti = x_face ? 0 : 1, tj = x_face ? 1 : 0;
     const int inward = (face % 2 == 0) ? 1 : -1;
     const int ni = x_face ? inward : 0, nj = x_face ? 0 : inward;
-    float up[2], um[2], u2[2], u_side[2], u_inward[2], tangential[2] = {0.f, 0.f}, normal[2] = {0.f, 0.f};
+    real_t up[2], um[2], u2[2], u_side[2], u_inward[2], tangential[2] = {0.f, 0.f}, normal[2] = {0.f, 0.f};
     const bool has_side = side != 0 && neighbour_velocity(g_in, fluid, force_x, force_y, fs, face_kind,
                                                           i + side * ti, j + side * tj, wx, wy, periodic_x,
                                                           periodic_y, u_side);
@@ -153,12 +156,12 @@ __device__ __forceinline__ int wrap_once(const int index, const int size)
 
 // g*_q of fluid cell n = (i, j) whose source cell (si, sj) (wrapped on periodic axes) lies outside the window: the rule
 // of the face the link crosses
-__device__ __noinline__ float face_link(const pop_t* __restrict__ g_in, const float* __restrict__ velocity_x,
-                                        const float* __restrict__ velocity_y, const bool* __restrict__ fluid,
-                                        const float* __restrict__ force_x, const float* __restrict__ force_y,
+__device__ __noinline__ real_t face_link(const pop_t* __restrict__ g_in, const real_t* __restrict__ velocity_x,
+                                        const real_t* __restrict__ velocity_y, const bool* __restrict__ fluid,
+                                        const real_t* __restrict__ force_x, const real_t* __restrict__ force_y,
                                         const int force_stride,
-                                        const int* __restrict__ face_kind, const float* __restrict__ face_values,
-                                        const float wp, const int q, const int i, const int j, const int si,
+                                        const int* __restrict__ face_kind, const real_t* __restrict__ face_values,
+                                        const real_t wp, const int q, const int i, const int j, const int si,
                                         const int sj, const int n, const int wx, const int wy, const int face_length,
                                         const bool periodic_x, const bool periodic_y)
 {
@@ -177,10 +180,10 @@ __device__ __noinline__ float face_link(const pop_t* __restrict__ g_in, const fl
     }
     const int kind = face_kind[face];
     const int position = face < 2 ? j : i;
-    const float* values = face_values + face * 3 * face_length;
+    const real_t* values = face_values + face * 3 * face_length;
     const int link_x = LINK_X[q];
     const int link_y = LINK_Y[q];
-    const float weight = LINK_WEIGHT[q];
+    const real_t weight = LINK_WEIGHT[q];
     if (kind == 1) {
         // specular: the mirrored population of the ghost cell's mirror image, the upstream cell along the face
         // (cell n itself for the normal link); halfway bounce-back where that image is solid or outside the window
@@ -195,37 +198,37 @@ __device__ __noinline__ float face_link(const pop_t* __restrict__ g_in, const fl
     if (kind == 3) {
         // gradient at the link midpoint r - c_q / 2 (tangential offset -c_t / 2), du_x/dx, du_y/dx, du_x/dy, du_y/dy;
         // velocity_x / y[n] still hold the previous step (only this thread rewrites them, after the gather)
-        const float old_x = velocity_x[n];
-        const float old_y = velocity_y[n];
-        const float old_velocity[2] = {old_x, old_y};
-        float gradient[4];
+        const real_t old_x = velocity_x[n];
+        const real_t old_y = velocity_y[n];
+        const real_t old_velocity[2] = {old_x, old_y};
+        real_t gradient[4];
         face_velocity_gradient(g_in, fluid, force_x, force_y, force_stride, face_kind, face, i, j,
                                face < 2 ? -link_y : -link_x, old_velocity, wx, wy, periodic_x, periodic_y, gradient);
-        const float cu = link_x * old_x + link_y * old_y;
-        const float directional_shear = link_x * link_x * gradient[0] + link_x * link_y * (gradient[1] + gradient[2])
+        const real_t cu = link_x * old_x + link_y * old_y;
+        const real_t directional_shear = link_x * link_x * gradient[0] + link_x * link_y * (gradient[1] + gradient[2])
                                         + link_y * link_y * gradient[3];
         return -POP_LOAD(g_in[LINK_OPPOSITE[q] * n_cells + n])
                + 2.f * weight * (values[2 * face_length + position] + 4.5f * cu * cu
                                  - 1.5f * (old_x * old_x + old_y * old_y))
                - 6.f * (1.f / wp - 0.5f) * weight * directional_shear;
     }
-    const float cu = link_x * values[position] + link_y * values[face_length + position];
+    const real_t cu = link_x * values[position] + link_y * values[face_length + position];
     return POP_LOAD(g_in[LINK_OPPOSITE[q] * n_cells + n]) + 6.f * weight * cu;
 }
 
 #if BOUZIDI
 // linear interpolated bounce-back of the solid link n -> n - c_q, wall at delta of the link (bouzidi.py); halfway
 // (bounce) without a wall row, or for delta < 1/2 without an upstream fluid cell
-__device__ __noinline__ float bouzidi_link(const pop_t* __restrict__ g_in, const bool* __restrict__ fluid,
-                                           const int* __restrict__ wall_row, const float* __restrict__ wall_fraction,
+__device__ __noinline__ real_t bouzidi_link(const pop_t* __restrict__ g_in, const bool* __restrict__ fluid,
+                                           const int* __restrict__ wall_row, const real_t* __restrict__ wall_fraction,
                                            const int q, const int i, const int j, const int n, const int wx,
                                            const int wy, const bool periodic_x, const bool periodic_y,
-                                           const float bounce)
+                                           const real_t bounce)
 {
     const int row = wall_row[n];
     if (row < 0) return bounce;
     const int n_cells = wx * wy;
-    const float delta = wall_fraction[row * 8 + q - 1];
+    const real_t delta = wall_fraction[row * 8 + q - 1];
     if (delta >= 0.5f) return (0.5f / delta) * bounce + (1.f - 0.5f / delta) * POP_LOAD(g_in[q * n_cells + n]);
     int ui = i + LINK_X[q];
     int uj = j + LINK_Y[q];
@@ -239,18 +242,18 @@ __device__ __noinline__ float bouzidi_link(const pop_t* __restrict__ g_in, const
 
 extern "C" __global__
 void lbm_trt_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
-                  float* __restrict__ velocity_x, float* __restrict__ velocity_y,
-                  float* __restrict__ density_deviation, const bool* __restrict__ fluid,
-                  const float* __restrict__ omega_plus, const float* __restrict__ omega_minus,
-                  const float* __restrict__ force_x, const float* __restrict__ force_y,
-                  const int* __restrict__ face_kind, const float* __restrict__ face_values,
+                  real_t* __restrict__ velocity_x, real_t* __restrict__ velocity_y,
+                  real_t* __restrict__ density_deviation, const bool* __restrict__ fluid,
+                  const real_t* __restrict__ omega_plus, const real_t* __restrict__ omega_minus,
+                  const real_t* __restrict__ force_x, const real_t* __restrict__ force_y,
+                  const int* __restrict__ face_kind, const real_t* __restrict__ face_values,
                   const int wx, const int wy, const int face_length,
-                  const int* __restrict__ wall_row, const float* __restrict__ wall_fraction,
+                  const int* __restrict__ wall_row, const real_t* __restrict__ wall_fraction,
                   const int relaxation_stride, const int force_stride, const int store_mode,
                   float* __restrict__ published_x, float* __restrict__ published_y,
                   float* __restrict__ published_speed, float* __restrict__ published_pressure,
-                  const float* __restrict__ mass_density, const int field_ny, const int window_x0,
-                  const int window_y0, const float velocity_scale, const float pressure_scale)
+                  const real_t* __restrict__ mass_density, const int field_ny, const int window_x0,
+                  const int window_y0, const real_t velocity_scale, const real_t pressure_scale)
 {
     const int n = blockDim.x * blockIdx.x + threadIdx.x;
     const int n_cells = wx * wy;
@@ -268,13 +271,13 @@ void lbm_trt_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
     const int cx[9] = {0, 1, 0, -1, 0, 1, -1, -1, 1};
     const int cy[9] = {0, 0, 1, 0, -1, 1, 1, -1, -1};
     const int opposite[9] = {0, 3, 4, 1, 2, 7, 8, 5, 6};
-    const float w[9] = {4.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f,
+    const real_t w[9] = {4.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f,
                         1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f};
     const bool periodic_x = face_kind[0] == 4;
     const bool periodic_y = face_kind[2] == 4;
-    const float wp = omega_plus[n * relaxation_stride];
-    const float wm = omega_minus[n * relaxation_stride];
-    float g[9];
+    const real_t wp = omega_plus[n * relaxation_stride];
+    const real_t wm = omega_minus[n * relaxation_stride];
+    real_t g[9];
 #pragma unroll
     for (int q = 0; q < 9; ++q) {
         int si = i - cx[q];
@@ -286,7 +289,7 @@ void lbm_trt_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
             if (fluid[s]) {
                 g[q] = POP_LOAD(g_in[q * n_cells + s]);
             } else {
-                const float bounce = POP_LOAD(g_in[opposite[q] * n_cells + n]);
+                const real_t bounce = POP_LOAD(g_in[opposite[q] * n_cells + n]);
 #if BOUZIDI
                 g[q] = bouzidi_link(g_in, fluid, wall_row, wall_fraction, q, i, j, n, wx, wy, periodic_x, periodic_y,
                                     bounce);
@@ -299,21 +302,21 @@ void lbm_trt_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
                              face_values, wp, q, i, j, si, sj, n, wx, wy, face_length, periodic_x, periodic_y);
         }
     }
-    float deviation = 0.f, momentum_x = 0.f, momentum_y = 0.f;
+    real_t deviation = 0.f, momentum_x = 0.f, momentum_y = 0.f;
 #pragma unroll
     for (int q = 0; q < 9; ++q) {
         deviation += g[q];
         momentum_x += cx[q] * g[q];
         momentum_y += cy[q] * g[q];
     }
-    const float fx = force_x[n * force_stride];
-    const float fy = force_y[n * force_stride];
-    const float ux = momentum_x + 0.5f * fx;
-    const float uy = momentum_y + 0.5f * fy;
-    const float u_squared = ux * ux + uy * uy;
-    const float u_dot_force = ux * fx + uy * fy;
-    const float force_scale_plus = 1.f - 0.5f * wp;
-    const float force_scale_minus = 1.f - 0.5f * wm;
+    const real_t fx = force_x[n * force_stride];
+    const real_t fy = force_y[n * force_stride];
+    const real_t ux = momentum_x + 0.5f * fx;
+    const real_t uy = momentum_y + 0.5f * fy;
+    const real_t u_squared = ux * ux + uy * uy;
+    const real_t u_dot_force = ux * fx + uy * fy;
+    const real_t force_scale_plus = 1.f - 0.5f * wp;
+    const real_t force_scale_minus = 1.f - 0.5f * wm;
     g_out[n] = POP_STORE(g[0] - wp * (g[0] - w[0] * (deviation - 1.5f * u_squared))
                          + force_scale_plus * w[0] * (-3.f * u_dot_force));
     const int pair_first[4] = {1, 2, 5, 6};
@@ -321,13 +324,13 @@ void lbm_trt_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
     for (int k = 0; k < 4; ++k) {
         const int q = pair_first[k];
         const int o = opposite[q];
-        const float cu = cx[q] * ux + cy[q] * uy;
-        const float cf = cx[q] * fx + cy[q] * fy;
-        const float equilibrium_plus = w[q] * (deviation + 4.5f * cu * cu - 1.5f * u_squared);
-        const float equilibrium_minus = w[q] * 3.f * cu;
-        const float relax_plus = -wp * (0.5f * (g[q] + g[o]) - equilibrium_plus)
+        const real_t cu = cx[q] * ux + cy[q] * uy;
+        const real_t cf = cx[q] * fx + cy[q] * fy;
+        const real_t equilibrium_plus = w[q] * (deviation + 4.5f * cu * cu - 1.5f * u_squared);
+        const real_t equilibrium_minus = w[q] * 3.f * cu;
+        const real_t relax_plus = -wp * (0.5f * (g[q] + g[o]) - equilibrium_plus)
                                  + force_scale_plus * w[q] * (9.f * cu * cf - 3.f * u_dot_force);
-        const float relax_minus = -wm * (0.5f * (g[q] - g[o]) - equilibrium_minus)
+        const real_t relax_minus = -wm * (0.5f * (g[q] - g[o]) - equilibrium_minus)
                                   + force_scale_minus * w[q] * 3.f * cf;
         g_out[q * n_cells + n] = POP_STORE(g[q] + relax_plus + relax_minus);
         g_out[o * n_cells + n] = POP_STORE(g[o] + relax_plus - relax_minus);
@@ -339,8 +342,8 @@ void lbm_trt_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
     }
     if (store_mode == 2) {   // lattice_to_physical of this cell, same operation order
         const int f = (i + window_x0) * field_ny + j + window_y0;
-        const float scaled_x = ux * velocity_scale;
-        const float scaled_y = uy * velocity_scale;
+        const real_t scaled_x = ux * velocity_scale;
+        const real_t scaled_y = uy * velocity_scale;
         published_x[f] = scaled_x;
         published_y[f] = scaled_y;
         published_speed[f] = sqrtf(scaled_x * scaled_x + scaled_y * scaled_y);
@@ -356,15 +359,18 @@ _STEP_KERNELS = {}
 # half_storage: populations stored as fp16 x this power of two (|g| <~ 0.1 -> stored <~ 1e2, far below the fp16 max;
 # keeps g down to ~6e-8 normal)
 POPULATION_SCALE = 1024.0
-POPULATION_DTYPES = {'single': np.float32, 'half_storage': np.float16}
+POPULATION_DTYPES = {'single': np.float32, 'double': np.float64, 'half_storage': np.float16}
+# pop_t of the steps whose populations are real_t (single, double), before the source that reads them
+REAL_POPULATIONS = 'typedef real_t pop_t;\n#define POP_LOAD(value) (value)\n#define POP_STORE(value) (value)\n'
 
-# ---- numpy twin of lbm_trt_step (same arguments; Python ints / float32 tables keep the arithmetic float32) ----
+# ---- numpy twin of lbm_trt_step (same arguments; Python scalars and tables of the populations' dtype keep the
+# arithmetic in that dtype; float32 constants only where the value is exact) ----
 _CX = tuple(int(value) for value in DIRECTION_X)
 _CY = tuple(int(value) for value in DIRECTION_Y)
 _OPPOSITE = (0, 3, 4, 1, 2, 7, 8, 5, 6)
 _MIRROR_X = (0, 3, 2, 1, 4, 6, 5, 8, 7)
 _MIRROR_Y = (0, 1, 4, 3, 2, 8, 7, 6, 5)
-_WEIGHTS32 = tuple(np.float32(value) for value in WEIGHTS)
+_WEIGHTS_OF = {np.dtype(real): tuple(real(value) for value in WEIGHTS) for real in (np.float32, np.float64)}
 _PAIR_FIRST = (1, 2, 5, 6)
 _ZERO = np.float32(0.0)
 _ONE, _MINUS_ONE = np.float32(1.0), np.float32(-1.0)   # mirror-image velocity signs (float32: no promotion)
@@ -408,7 +414,7 @@ def _neighbour_velocity_host(lattice_velocity, fluid, kinds, i, j, wx, wy, perio
 
 def _face_velocity_gradient_host(lattice_velocity, fluid, kinds, face, i, j, side, old_x, old_y, wx, wy, periodic_x,
                                  periodic_y):
-    """(du_x/dx, du_y/dx, du_x/dy, du_y/dy) float32 element arrays of the kernel's face_velocity_gradient."""
+    """(du_x/dx, du_y/dx, du_x/dy, du_y/dy) element arrays of the kernel's face_velocity_gradient."""
     def at(di, dj):
         return _neighbour_velocity_host(lattice_velocity, fluid, kinds, i + di, j + dj, wx, wy, periodic_x,
                                         periodic_y)
@@ -445,7 +451,7 @@ def _face_link_values(q, populations, fluid, lattice_velocity, kinds, face_value
                       omega_plus, i, j, wx, wy, periodic_x, periodic_y):
     """Gathered g_q of fluid cells (i, j) whose link q leaves the window: the kernel's face rules (wall / velocity,
     slip, pressure with the TRT shear term)."""
-    cx, cy, opposite, weight = _CX[q], _CY[q], _OPPOSITE[q], _WEIGHTS32[q]
+    cx, cy, opposite, weight = _CX[q], _CY[q], _OPPOSITE[q], _WEIGHTS_OF[populations.dtype][q]
     source_i, source_j = i - cx, j - cy
     if periodic_x:
         source_i = (source_i + wx) % wx
@@ -530,7 +536,7 @@ def _step_host(precision, bouzidi):
             has_row = wall_row >= 0
             link_fractions = wall_fraction.reshape(-1, N_DIRECTIONS - 1)[np.maximum(wall_row, 0)]
         rows, columns = np.arange(wx), np.arange(wy)
-        gathered = np.empty((N_DIRECTIONS, wx, wy), dtype=np.float32)
+        gathered = np.empty((N_DIRECTIONS, wx, wy), dtype=populations.dtype)
         for q in range(N_DIRECTIONS):
             cx, cy, opposite = _CX[q], _CY[q], _OPPOSITE[q]
             bounce = populations[opposite]
@@ -569,11 +575,12 @@ def _step_host(precision, bouzidi):
                 value = (value * np.float32(scale)).astype(g_out.dtype)
             g_out[q][fluid] = value[fluid]
 
-        w0 = _WEIGHTS32[0]
+        weights = _WEIGHTS_OF[populations.dtype]
+        w0 = weights[0]
         store(0, g[0] - wp * (g[0] - w0 * (deviation - 1.5 * u_squared))
               + force_scale_plus * w0 * (-3.0 * u_dot_force))
         for q in _PAIR_FIRST:
-            o, cx, cy, weight = _OPPOSITE[q], _CX[q], _CY[q], _WEIGHTS32[q]
+            o, cx, cy, weight = _OPPOSITE[q], _CX[q], _CY[q], weights[q]
             cu = cx * ux + cy * uy
             cf = cx * force_x + cy * force_y
             equilibrium_plus = weight * (deviation + 4.5 * cu * cu - 1.5 * u_squared)
@@ -689,16 +696,17 @@ def _numba_step_helpers(numba):
         globals()['_numba_face_velocity_gradient'] = face_velocity_gradient
 
 
-def _step_numba(bouzidi):
-    """numba factory of lbm_trt_step at precision 'single': a per-cell loop transcribing the CUDA source (float32
-    constants and tables, so the arithmetic stays float32), prange over i."""
+def _step_numba(bouzidi, real):
+    """numba factory of lbm_trt_step for populations of type `real` (np.float32 / np.float64): a per-cell loop
+    transcribing the CUDA source (exact float32 constants, tables and work arrays of `real`, so the arithmetic stays in
+    it), prange over i."""
     def factory(numba):
         _numba_step_helpers(numba)
         cx_int, cy_int = np.array(_CX, dtype=np.int64), np.array(_CY, dtype=np.int64)
         cx_real, cy_real = cx_int.astype(np.float32), cy_int.astype(np.float32)
         opposite_table = np.array(_OPPOSITE, dtype=np.int64)
         mirror_x_table, mirror_y_table = np.array(_MIRROR_X, dtype=np.int64), np.array(_MIRROR_Y, dtype=np.int64)
-        weight_table = np.array(_WEIGHTS32, dtype=np.float32)
+        weight_table = np.array(WEIGHTS, dtype=real)
         pair_table = np.array(_PAIR_FIRST, dtype=np.int64)
         half, one, two = np.float32(0.5), np.float32(1.0), np.float32(2.0)
         three, six, nine = np.float32(3.0), np.float32(6.0), np.float32(9.0)
@@ -706,9 +714,10 @@ def _step_numba(bouzidi):
         bouzidi_links = bool(bouzidi)
 
         # cache=True: an uncached compile (~9 s) lands in whichever case first steps on the cpu (bouzidi True / False
-        # are separate cache entries: numba keys closures by their pickled cell values, so no dispatcher in a cell; a
-        # 'Cannot cache' NumbaWarning means a cell value stopped pickling). float32 constants and tables only: a float64
-        # literal or an int table entry in the arithmetic promotes it to float64
+        # and float32 / float64 are separate cache entries: numba keys closures by their pickled cell values, so no
+        # dispatcher in a cell; a 'Cannot cache' NumbaWarning means a cell value stopped pickling). float32 constants
+        # (exact values) and tables of `real` only: a float64 literal or an int table entry in the arithmetic promotes
+        # the float32 kernel to float64
         @numba.njit(parallel=True, cache=True)
         def kernel(g_in, g_out, velocity_x, velocity_y, density_deviation, fluid, omega_plus, omega_minus, force_x,
                    force_y, face_kind, face_values, wx, wy, wall_row, wall_fraction):
@@ -716,7 +725,7 @@ def _step_numba(bouzidi):
             periodic_y = face_kind[2] == FACE_PERIODIC
             for prange_i in numba.prange(wx):
                 i = np.int64(prange_i)   # the parfor gufunc types the prange index uint64: mixed with int64 -> float64
-                g = np.empty(N_DIRECTIONS, dtype=np.float32)
+                g = np.empty(N_DIRECTIONS, dtype=g_in.dtype)
                 for j in range(wy):
                     if not fluid[i, j]:
                         continue
@@ -827,10 +836,10 @@ def _step_numba(bouzidi):
             wx, wy = int(wx), int(wy)
             # stride 0 (FluidPhysics passes it on the gpu only): full C arrays, so the compiled signature stays one
             if not int(relaxation_stride):
-                omega_plus, omega_minus = (np.full((wx, wy), array.reshape(-1)[0], dtype=np.float32)
+                omega_plus, omega_minus = (np.full((wx, wy), array.reshape(-1)[0], dtype=array.dtype)
                                            for array in (omega_plus, omega_minus))
             if not int(force_stride):
-                force_x, force_y = (np.full((wx, wy), array.reshape(-1)[0], dtype=np.float32)
+                force_x, force_y = (np.full((wx, wy), array.reshape(-1)[0], dtype=array.dtype)
                                     for array in (force_x, force_y))
             # flat wall tables: the (wx, wy) rows / (n_rows, 8) fractions and the 1D halfway stand-ins alike
             kernel(g_in, g_out, velocity_x, velocity_y, density_deviation, fluid, omega_plus, omega_minus, force_x,
@@ -843,32 +852,39 @@ def _step_numba(bouzidi):
 
 
 def step_kernel(precision='single', bouzidi=False):
-    """lbm_trt_step twin (core.kernels raw_twin: RawKernel + numpy twin, numba twin in 'single') of a stepper precision
-    ('single' | 'half_storage'), with the interpolated wall links read (bouzidi; else wall_row / wall_fraction are
+    """lbm_trt_step twin (core.kernels raw_twin: RawKernel + numpy twin, numba twin but for half_storage) of a stepper
+    precision (POPULATION_DTYPES), with the interpolated wall links read (bouzidi; else wall_row / wall_fraction are
     ignored), built and registered on first use."""
     key = (precision, bool(bouzidi))
     if key not in _STEP_KERNELS:
-        preamble = storage_preamble(precision, 'pop_t', 'POP_LOAD', 'POP_STORE',
-                                    scale=POPULATION_SCALE if precision == 'half_storage' else 1.0)
-        gpu_kernel = cp.RawKernel(f'#define BOUZIDI {int(bool(bouzidi))}\n' + preamble + _STEP_SOURCE, 'lbm_trt_step')
-        # numba for 'single' only: half_storage stays gpu-only (explicit_kernels backend_misfit), numba has no CPU fp16
-        _STEP_KERNELS[key] = raw_twin(f"fluid.lbm_trt_step_{precision}{'_bouzidi' if bouzidi else ''}", gpu_kernel,
-                                      _step_host(precision, bouzidi),
-                                      numba=_step_numba(bouzidi) if precision == 'single' else None)
+        name = f"fluid.lbm_trt_step_{precision}{'_bouzidi' if bouzidi else ''}"
+        bouzidi_line = f'#define BOUZIDI {int(bool(bouzidi))}\n'
+        if precision == 'half_storage':   # gpu only (explicit_kernels backend_misfit): numba has no CPU fp16
+            source = bouzidi_line + storage_preamble(precision, 'pop_t', 'POP_LOAD', 'POP_STORE',
+                                                     scale=POPULATION_SCALE) + _STEP_SOURCE
+            _STEP_KERNELS[key] = raw_twin(name, cp.RawKernel(real_source(source, np.float32), 'lbm_trt_step'),
+                                          _step_host(precision, bouzidi))
+        else:   # a twin per precision: its numba factory builds one dtype
+            _STEP_KERNELS[key] = real_raw_twin(name, bouzidi_line + REAL_POPULATIONS + _STEP_SOURCE, 'lbm_trt_step',
+                                               _step_host(precision, bouzidi),
+                                               numba=_step_numba(bouzidi, POPULATION_DTYPES[precision]),
+                                               float_literals=True)
     return _STEP_KERNELS[key]
 
 
 # Lattice -> SI on the window (outputs may be strided views of the full-grid fields): u = u_lat dx/dt, pressure =
-# (rho - 1) c_s^2 rho_SI (dx/dt)^2 (pressure_scale = (dx/dt)^2 / 3), all 0 in solid cells.
+# (rho - 1) c_s^2 rho_SI (dx/dt)^2 (pressure_scale = (dx/dt)^2 / 3), all 0 in solid cells. T = the lattice's dtype
+# (the overloaded sqrt: float for float).
 _to_physical_gpu = cp.ElementwiseKernel(
-    'float32 lattice_x, float32 lattice_y, float32 deviation, bool fluid, float32 mass_density, '
-    'float32 velocity_scale, float32 pressure_scale',
+    'T lattice_x, T lattice_y, T deviation, bool fluid, T mass_density, T velocity_scale, T pressure_scale',
     'float32 velocity_x, float32 velocity_y, float32 speed, float32 pressure',
     '''
     if (fluid) {
-        velocity_x = lattice_x * velocity_scale;
-        velocity_y = lattice_y * velocity_scale;
-        speed = sqrtf(velocity_x * velocity_x + velocity_y * velocity_y);
+        const T scaled_x = lattice_x * velocity_scale;
+        const T scaled_y = lattice_y * velocity_scale;
+        velocity_x = scaled_x;
+        velocity_y = scaled_y;
+        speed = sqrt(scaled_x * scaled_x + scaled_y * scaled_y);
         pressure = deviation * pressure_scale * mass_density;
     } else {
         velocity_x = 0.0f; velocity_y = 0.0f; speed = 0.0f; pressure = 0.0f;
@@ -888,25 +904,36 @@ def _to_physical_host(lattice_x, lattice_y, deviation, fluid, mass_density, velo
 
 to_physical = twin('fluid.lattice_to_physical', _to_physical_gpu, _to_physical_host)
 
-# Steady / health check of FluidPhysics in one pass: maxima (uint32 bits of non-negative float32: their order is the
-# float order, NaN above inf, so atomicMax keeps a NaN) = (max |u_x - saved_x|, max |u_y - saved_y|, max u^2), then
-# saved = lattice velocity; maxima must be zero before the launch (grid-stride, warp shuffle, 3 atomics per warp).
-# saved may be the lattice arrays themselves (the transient health check keeps no saved velocity: change 0), so the
-# velocity pointers carry no __restrict__.
-_VELOCITY_CHECK_SOURCE = r'''
-__device__ __forceinline__ unsigned int larger_bits(const unsigned int a, const unsigned int b) { return a > b ? a : b; }
+# Steady / health check of FluidPhysics in one pass: maxima = (max |u_x - saved_x|, max |u_y - saved_y|, max u^2) as the
+# bits of non-negative real_t (their order is the float order, NaN above inf, so atomicMax keeps a NaN), then saved =
+# lattice velocity; maxima must be zero before the launch (grid-stride, warp shuffle, 3 atomics per warp). saved may be
+# the lattice arrays themselves (the transient health check keeps no saved velocity: change 0), so the velocity pointers
+# carry no __restrict__.
+MAXIMA_DTYPES = {np.dtype(np.float32): np.uint32, np.dtype(np.float64): np.uint64}   # lattice dtype -> maxima array
+# bits_t and REAL_BITS of the velocity checks (here and lattice3d)
+REAL_BITS_SOURCE = r'''
+#if REAL_IS_DOUBLE
+typedef unsigned long long bits_t;
+#define REAL_BITS(value) ((unsigned long long)__double_as_longlong(value))
+#else
+typedef unsigned int bits_t;
+#define REAL_BITS(value) __float_as_uint(value)
+#endif
+'''
+_VELOCITY_CHECK_SOURCE = REAL_BITS_SOURCE + r'''
+__device__ __forceinline__ bits_t larger_bits(const bits_t a, const bits_t b) { return a > b ? a : b; }
 
 extern "C" __global__
-void lattice_velocity_check(const float* lattice_x, const float* lattice_y, float* saved_x, float* saved_y,
-                            unsigned int* __restrict__ maxima, const int n_cells)
+void lattice_velocity_check(const real_t* lattice_x, const real_t* lattice_y, real_t* saved_x, real_t* saved_y,
+                            bits_t* __restrict__ maxima, const int n_cells)
 {
-    unsigned int change_x = 0u, change_y = 0u, speed_squared = 0u;
+    bits_t change_x = 0u, change_y = 0u, speed_squared = 0u;
     for (int cell = blockIdx.x * blockDim.x + threadIdx.x; cell < n_cells; cell += gridDim.x * blockDim.x) {
-        const float velocity_x = lattice_x[cell], velocity_y = lattice_y[cell];
-        change_x = larger_bits(change_x, __float_as_uint(fabsf(velocity_x - saved_x[cell])));
-        change_y = larger_bits(change_y, __float_as_uint(fabsf(velocity_y - saved_y[cell])));
+        const real_t velocity_x = lattice_x[cell], velocity_y = lattice_y[cell];
+        change_x = larger_bits(change_x, REAL_BITS(fabsf(velocity_x - saved_x[cell])));
+        change_y = larger_bits(change_y, REAL_BITS(fabsf(velocity_y - saved_y[cell])));
         speed_squared = larger_bits(speed_squared,
-                                    __float_as_uint(fabsf(velocity_x * velocity_x + velocity_y * velocity_y)));
+                                    REAL_BITS(fabsf(velocity_x * velocity_x + velocity_y * velocity_y)));
         saved_x[cell] = velocity_x;
         saved_y[cell] = velocity_y;
     }
@@ -926,9 +953,9 @@ VELOCITY_CHECK_BLOCKS = 64   # grid-stride blocks of BLOCK_SIZE threads (few ato
 
 
 def _velocity_check_host(lattice_x, lattice_y, saved_x, saved_y, maxima, n_cells):
-    """numpy twin of lattice_velocity_check: the three maxima as float32 into the uint32 maxima, saved = lattice (saved
-    may be lattice itself)."""
-    maxima_values = maxima.view(np.float32)
+    """numpy twin of lattice_velocity_check: the three maxima as bits into the maxima, saved = lattice (saved may be
+    lattice itself)."""
+    maxima_values = maxima.view(lattice_x.dtype)
     maxima_values[0] = np.abs(lattice_x - saved_x).max()
     maxima_values[1] = np.abs(lattice_y - saved_y).max()
     maxima_values[2] = np.abs(lattice_x * lattice_x + lattice_y * lattice_y).max()
@@ -936,13 +963,14 @@ def _velocity_check_host(lattice_x, lattice_y, saved_x, saved_y, maxima, n_cells
     saved_y[...] = lattice_y
 
 
-velocity_check = raw_twin('fluid.lattice_velocity_check',
-                          cp.RawKernel(_VELOCITY_CHECK_SOURCE, 'lattice_velocity_check'), _velocity_check_host)
+velocity_check = real_raw_twin('fluid.lattice_velocity_check', _VELOCITY_CHECK_SOURCE, 'lattice_velocity_check',
+                               _velocity_check_host, float_literals=True)
 
-# SI force density [N/m^3] -> lattice force (acceleration dt^2 / dx): scale = dt^2 / dx; 0 in solid cells.
+# SI force density [N/m^3] -> lattice force (acceleration dt^2 / dx): scale = dt^2 / dx; 0 in solid cells. The coupled
+# force is a float32 field in every precision.
 _force_to_lattice_gpu = cp.ElementwiseKernel(
-    'float32 coupled, float32 applied, bool fluid, float32 mass_density, float32 scale',
-    'float32 lattice_force',
+    'float32 coupled, T applied, bool fluid, T mass_density, T scale',
+    'T lattice_force',
     'lattice_force = fluid ? (coupled + applied) * scale / mass_density : 0.0f',
     'fluid_force_to_lattice')
 
@@ -956,7 +984,8 @@ force_to_lattice = twin('fluid.force_to_lattice', _force_to_lattice_gpu, _force_
 
 
 # Host-built populations into the stored buffer: stored = g x scale; T = float32, or the uint16 bits of the float16
-# populations under half_storage (core.half_storage.half_bits; cupy's float16 casts do not compile everywhere).
+# populations under half_storage (core.half_storage.half_bits; cupy's float16 casts do not compile everywhere). Double
+# populations are written directly (solver._store_equilibrium).
 def _store_populations_host(values, scale, stored):
     stored[...] = values * scale
 
@@ -968,7 +997,7 @@ store_populations = twin('fluid.store_populations', cp.ElementwiseKernel(
 
 def equilibrium_directions(deviation, lattice_x, lattice_y):
     """Shifted He-Luo equilibrium g_q = w_q (rho - 1 + 3 c.u + 4.5 (c.u)^2 - 1.5 u^2) one direction at a time: yields
-    (q, g_q) of the field shape on the inputs' array module (~5 float32 field temporaries beside the caller's previous
+    (q, g_q) of the field shape on the inputs' array module (~5 field temporaries beside the caller's previous
     g_q, never the (9, *field shape) stack; the caller stores each g_q before the next)."""
     u_squared = lattice_x * lattice_x + lattice_y * lattice_y
     for q in range(N_DIRECTIONS):

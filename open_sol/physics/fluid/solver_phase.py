@@ -38,9 +38,9 @@ class TwoPhaseFluidPhysics(FluidPhysics):
         if time_mode != 'transient':
             raise ValueError("multiphase 'phase_field' needs time_mode 'transient' (in a time-dependent study): the "
                              'interfaces move, a steady march has no fixed point to stop at')
-        if precision != 'single':
-            raise ValueError(f"multiphase 'phase_field' runs float32 populations only (stepper precision 'single'), got "
-                             f'{precision!r}')
+        if precision == 'half_storage':
+            raise ValueError("multiphase 'phase_field' runs no half_storage populations (stepper precision 'single' or "
+                             "'double')")
         gravity = (float(gravity_x), float(gravity_y))
         bad = [text for text, good in (
             (f'surface_tension = {surface_tension} (>= 0)', surface_tension >= 0.0),
@@ -64,10 +64,6 @@ class TwoPhaseFluidPhysics(FluidPhysics):
         self.second_viscosity = float(second_viscosity)
         self.second_density = float(second_density)
         self.gravity = gravity
-        # kernel scalars: wetting cos(theta) 4 / W of the ghost values, sharpening 4 / W, mobility
-        self._wetting = DTYPE(math.cos(math.radians(self.contact_angle)) * 4.0 / self.interface_width)
-        self._sharpen = DTYPE(4.0 / self.interface_width)
-        self._mobility = DTYPE(self.phase_mobility)
         self._initial_phase = None       # window phase of set_initial_phase until finalize applies it
         self._phase_viscosities = None   # kinematic viscosity (phase 1, phase 2) [m^2/s] (lattice refresh)
         self._density_ratio = 1.0        # rho2 / rho1 (lattice refresh)
@@ -75,6 +71,10 @@ class TwoPhaseFluidPhysics(FluidPhysics):
         self._phase = None
         super().__init__(domain, time_mode=time_mode, relaxation_time=relaxation_time, tolerance=tolerance,
                          max_steps=max_steps, precision=precision)
+        # kernel scalars: wetting cos(theta) 4 / W of the ghost values, sharpening 4 / W, mobility
+        self._wetting = self.dtype(math.cos(math.radians(self.contact_angle)) * 4.0 / self.interface_width)
+        self._sharpen = self.dtype(4.0 / self.interface_width)
+        self._mobility = self.dtype(self.phase_mobility)
 
     # --- PhysicsSolver contract ---------------------------------------------
 
@@ -87,11 +87,11 @@ class TwoPhaseFluidPhysics(FluidPhysics):
         xp = self.xp
         shape = self.window_shape
         self._omega_plus = self._omega_minus = None
-        self._phase = xp.ones(shape, dtype=DTYPE)
-        self._phase_spare = xp.zeros(shape, dtype=DTYPE)
-        self._phase_extended = xp.zeros(shape, dtype=DTYPE)
-        self._phase_derivatives = xp.zeros((N_PHASE_DERIVATIVES,) + shape, dtype=DTYPE)
-        self._model_params = xp.zeros(N_PHASE_PARAMS, dtype=DTYPE)
+        self._phase = xp.ones(shape, dtype=self.dtype)
+        self._phase_spare = xp.zeros(shape, dtype=self.dtype)
+        self._phase_extended = xp.zeros(shape, dtype=self.dtype)
+        self._phase_derivatives = xp.zeros((N_PHASE_DERIVATIVES,) + shape, dtype=self.dtype)
+        self._model_params = xp.zeros(N_PHASE_PARAMS, dtype=self.dtype)
         if self._initial_phase is not None and (self._initial_phase.shape != shape
                                                 or array_module_of(self._initial_phase) is not xp):
             self._initial_phase = None
@@ -128,8 +128,8 @@ class TwoPhaseFluidPhysics(FluidPhysics):
             raise ValueError(f'initial phase mask must be a full-grid {(self.fields.nx, self.fields.ny)} array, got '
                              f'{mask.shape}')
         if self._initial_phase is None:
-            self._initial_phase = xp.ones(self.window_shape, dtype=DTYPE)
-        values = xp.asarray(phase, dtype=DTYPE)
+            self._initial_phase = xp.ones(self.window_shape, dtype=self.dtype)
+        values = xp.asarray(phase, dtype=self.dtype)
         xp.copyto(self._initial_phase, values[self.window] if values.ndim else values, where=mask[self.window])
 
     def set_conformal_boundaries(self, locator):
@@ -143,7 +143,7 @@ class TwoPhaseFluidPhysics(FluidPhysics):
 
     def phase_window(self):
         """(wx, wy) float32 phase of the latest step (1 = the material's fluid, 0 = the second fluid, 0 on solids)."""
-        return self._phase
+        return self._phase.astype(DTYPE, copy=False)
 
     def solve_summary(self) -> str:
         return (super().solve_summary() + f', phase field (sigma {self.surface_tension:.4g} N/m, W '
@@ -160,7 +160,7 @@ class TwoPhaseFluidPhysics(FluidPhysics):
         xp = self.xp
         density = self._mass_density
         rho_min, rho_max = (float(value) for value in to_host(xp.stack([
-            xp.where(self._fluid, density, DTYPE(np.inf)).min(), density.max()])))
+            xp.where(self._fluid, density, self.dtype(np.inf)).min(), density.max()])))
         nu = self._uniform_viscosity
         if nu is None or rho_min != rho_max:
             raise ValueError(f"laminar flow '{self.name}': multiphase 'phase_field' needs one fluid material (the "
@@ -191,7 +191,7 @@ class TwoPhaseFluidPhysics(FluidPhysics):
             self.runtime_warnings.append(f'lattice relaxation time 0.5 + {smallest:.3g} in the less viscous fluid: '
                                          'close to the stability limit (raise relaxation_time)')
         sigma = self.surface_tension * dt * dt / (self._fluid_density * self.dx ** 3)
-        params = np.zeros(N_PHASE_PARAMS, dtype=DTYPE)
+        params = np.zeros(N_PHASE_PARAMS, dtype=self.dtype)
         params[0] = self._density_ratio
         params[1] = 48.0 * sigma / self.interface_width
         params[2] = 1.5 * sigma * self.interface_width
@@ -211,11 +211,11 @@ class TwoPhaseFluidPhysics(FluidPhysics):
         super()._update_face_values(dt)
 
     def _phase_density(self):
-        """(wx, wy) float32 mass density [kg/m^3] of the phase: rho1 phi + rho2 (1 - phi) (clipped phase), 0 on solids."""
+        """(wx, wy) mass density [kg/m^3] of the phase: rho1 phi + rho2 (1 - phi) (clipped phase), 0 on solids."""
         clipped = self._phase.clip(0.0, 1.0)
-        ratio = DTYPE(self._density_ratio)
-        return self.xp.where(self._fluid, DTYPE(self._fluid_density) * (clipped + (DTYPE(1.0) - clipped) * ratio),
-                             DTYPE(0.0))
+        ratio, fluid_density = self.dtype(self._density_ratio), self.dtype(self._fluid_density)
+        return self.xp.where(self._fluid, fluid_density * (clipped + (self.dtype(1.0) - clipped) * ratio),
+                             self.dtype(0.0))
 
     def _start_from_initial_phase(self):
         """The set_initial_phase values on the fluid cells (raises outside [0, 1] beyond PHASE_RANGE_SLACK)."""
@@ -223,26 +223,26 @@ class TwoPhaseFluidPhysics(FluidPhysics):
         values = self._initial_phase
         self._initial_phase = None
         fluid = self._fluid
-        low, high = (float(value) for value in to_host(xp.stack([xp.where(fluid, values, DTYPE(np.inf)).min(),
-                                                                  xp.where(fluid, values, DTYPE(-np.inf)).max()])))
+        low, high = (float(value) for value in to_host(xp.stack([xp.where(fluid, values, self.dtype(np.inf)).min(),
+                                                                  xp.where(fluid, values, self.dtype(-np.inf)).max()])))
         if not (low >= -PHASE_RANGE_SLACK and high <= 1.0 + PHASE_RANGE_SLACK):
             raise ValueError(f"laminar flow '{self.name}': the initial phase spans {low:.4g} .. {high:.4g} on the "
                              'fluid cells; it must lie in [0, 1] (1 = the material, 0 = the second fluid)')
-        xp.copyto(self._phase, xp.where(fluid, values.clip(0.0, 1.0), DTYPE(0.0)))
+        xp.copyto(self._phase, xp.where(fluid, values.clip(0.0, 1.0), self.dtype(0.0)))
 
     def _start_from_initial_flow(self):
         """FluidPhysics._start_from_initial_flow with p* = 3 p (dt / dx)^2 / rho(phi) (the phase density)."""
         xp = self.xp
         dt = self.dt_lbm
-        velocity_scale = DTYPE(dt / self.dx)
+        velocity_scale = self.dtype(dt / self.dx)
         velocity_x, velocity_y, pressure = self._initial_flow
         self._initial_flow = None
         fluid = self._fluid
         density = self._phase_density()
-        xp.copyto(self._lattice_x, xp.where(fluid, velocity_x * velocity_scale, DTYPE(0.0)))
-        xp.copyto(self._lattice_y, xp.where(fluid, velocity_y * velocity_scale, DTYPE(0.0)))
-        xp.copyto(self._deviation, xp.where(fluid, DTYPE(3.0) * pressure * velocity_scale * velocity_scale
-                                            / xp.where(fluid, density, DTYPE(1.0)), DTYPE(0.0)))
+        xp.copyto(self._lattice_x, xp.where(fluid, velocity_x * velocity_scale, self.dtype(0.0)))
+        xp.copyto(self._lattice_y, xp.where(fluid, velocity_y * velocity_scale, self.dtype(0.0)))
+        xp.copyto(self._deviation, xp.where(fluid, self.dtype(3.0) * pressure * velocity_scale * velocity_scale
+                                            / xp.where(fluid, density, self.dtype(1.0)), self.dtype(0.0)))
         del velocity_x, velocity_y, pressure, density
         self._store_equilibrium()
         self._lattice_dt = dt
@@ -252,7 +252,7 @@ class TwoPhaseFluidPhysics(FluidPhysics):
         """SI velocity, its magnitude and pressure p* c_s^2 rho(phi) on the window, edge-extended into the PML ring."""
         velocity_scale = self.dx / self._lattice_dt
         to_physical(self._lattice_x, self._lattice_y, self._deviation, self._fluid, self._phase_density(),
-                    DTYPE(velocity_scale), DTYPE(velocity_scale ** 2 / 3.0), *self._field_windows)
+                    self.dtype(velocity_scale), self.dtype(velocity_scale ** 2 / 3.0), *self._field_windows)
         self._extend_into_ring()
 
     def _step_launches(self, source, target, phase, spare, store_mode):
@@ -263,10 +263,10 @@ class TwoPhaseFluidPhysics(FluidPhysics):
         fluid, face_kind = self._fluid, self._face_kind
         uniform_force = not self._force_stride
         if store_mode == STORE_BOUNDARY:
-            scales = (DTYPE(0.0), DTYPE(0.0))
+            scales = (self.dtype(0.0), self.dtype(0.0))
         else:
             velocity_scale = self.dx / self._lattice_dt
-            scales = (DTYPE(velocity_scale), DTYPE(velocity_scale ** 2 / 3.0))
+            scales = (self.dtype(velocity_scale), self.dtype(velocity_scale ** 2 / 3.0))
         fields = self.fields
         step = (source, target, self._lattice_x, self._lattice_y, self._deviation, fluid,
                 self._uniform_force_x if uniform_force else self._force_lattice_x,

@@ -1,7 +1,7 @@
 """Model-layer pieces of the laminar_flow two-fluid phase field (multiphase 'phase_field', solver_phase): its settings,
 the initial_phase feature, validation issues, solver arguments and the estimate items; definition.py wires them into
 LAMINAR_FLOW (this module never imports definition: it imports this one)."""
-from ...core.memory_estimate import FLOAT32_BYTES, MemoryEstimate, window_cell_count
+from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, window_cell_count
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import plain_number, resolved_stepper_precision
 from ...model.schema import FeatureType, Issue, Param, feature_path
@@ -32,7 +32,7 @@ PHASE_FIELD_SETTINGS = (
                '/ W phi (1 - phi) (theta = contact_angle through the material fluid; inlet / slip faces: zero '
                'gradient; solids are stair-stepped). Transient only (time_mode transient in a time-dependent study); '
                'one fluid material; no pressure faces (close the domain with wall / slip faces; velocity inlets carry '
-               'the edge phase), no conformal_boundaries (interpolated walls), single-precision populations only '
+               'the edge phase), no conformal_boundaries (interpolated walls), stepper precision single or double '
                '(no half_storage); the cpu backend runs the numpy twins (small models).'),
     Param('surface_tension', 'float', 0.0, label='Surface tension', unit='N/m', min=0.0,
           tip='Surface tension between the two fluids (water / air 0.072 N/m, water / oil ~0.03 N/m).',
@@ -73,6 +73,14 @@ PHASE_FIELD_SETTINGS = (
 )
 
 
+def lattice_real(solvers) -> tuple:
+    """(dtype name, bytes) of a value on the lattice of the resolved 'stepper' solver (MemoryContext.solvers;
+    laminar_flow and fluid_flow_3d): float64 with precision 'double', else float32 (half_storage packs the populations
+    only)."""
+    double = resolved_stepper_precision(solvers) == 'double'
+    return ('float64', FLOAT64_BYTES) if double else ('float32', FLOAT32_BYTES)
+
+
 def uses_phase_field(settings_values) -> bool:
     """Whether the laminar_flow settings values select the two-fluid phase field."""
     return (settings_values or {}).get('multiphase', 'none') == 'phase_field'
@@ -87,9 +95,9 @@ def _apply_initial_phase(ctx, solver, feature_spec, values, selection):
     return None
 
 
-def _initial_phase_memory(values, n_selected_cells, mesh):
+def _initial_phase_memory(values, n_selected_cells, mesh, context):
     """Build peak: the window input phase (kept until finalize applies it) and its clipped copy."""
-    return MemoryEstimate.from_items((), build_extra=2 * FLOAT32_BYTES * window_cell_count(mesh))
+    return MemoryEstimate.from_items((), build_extra=2 * lattice_real(context.solvers)[1] * window_cell_count(mesh))
 
 
 INITIAL_PHASE_FEATURE = FeatureType(
@@ -104,7 +112,7 @@ INITIAL_PHASE_FEATURE = FeatureType(
     summary='Places the two fluids (multiphase phase field) at the start: the phase of the selected domains.',
     description="Needs the setting multiphase 'phase_field'. Cells outside every initial_phase start with the fluid "
                 'material (phase 1); a later feature wins its cells; solid cells hold no phase.',
-    apply=_apply_initial_phase, memory_estimate=_initial_phase_memory)
+    apply=_apply_initial_phase, memory_estimate=_initial_phase_memory, memory_estimate_context=True)
 
 
 def mirrored_gravity_issues(vctx, path, names):
@@ -150,8 +158,8 @@ def phase_field_issues(vctx, physics_spec, settings_values, path, n_fluids, time
                                            '(interpolated walls have no contact-angle rule): turn it off; solids stay '
                                            'halfway bounce-back walls with the wetting condition'))
     if resolved_stepper_precision(vctx.solvers(physics_spec)) == 'half_storage':
-        issues.append(Issue('error', path, "multiphase 'phase_field' runs single-precision populations only: use a "
-                                           'single-precision stepper solver (no half_storage)'))
+        issues.append(Issue('error', path, "multiphase 'phase_field' runs no half_storage populations: use a stepper "
+                                           "solver of precision 'single' or 'double'"))
     issues.extend(mirrored_gravity_issues(vctx, path, [name for name, value in gravity.items()
                                                        if value not in (0.0, None)]))
     if not phase_features:
@@ -179,13 +187,14 @@ def phase_kinematic(settings_values, context, kinematic, fluids):
     return list(kinematic) + [settings_values['second_viscosity'] / density]
 
 
-def phase_memory_items(settings_values, window_cells):
-    """(label, bytes) of the phase field's window arrays (the step kernel computes the per-cell rates)."""
+def phase_memory_items(settings_values, window_cells, real):
+    """(label, bytes) of the phase field's window arrays (the step kernel computes the per-cell rates); real:
+    lattice_real."""
     if not uses_phase_field(settings_values):
         return ()
     floats = 3 + N_PHASE_DERIVATIVES
-    return ((f'phase (2 buffers), wetting-extended phase, phase derivatives ({floats} x float32)',
-             floats * FLOAT32_BYTES * window_cells),)
+    return ((f'phase (2 buffers), wetting-extended phase, phase derivatives ({floats} x {real[0]})',
+             floats * real[1] * window_cells),)
 
 
 def phase_method_text(settings_values) -> str:

@@ -1,6 +1,6 @@
-"""Conservative Allen-Cahn phase field of the 2D two-fluid FluidPhysics (laminar_flow multiphase, solver_phase), lattice
-units (dx = dt = 1), as three fused kernels per lattice step on the (wx, wy) window (core.kernels raw twins: RawKernel
-+ numpy twin; the D2Q9 counterparts of phase_field3d, same rules):
+"""Conservative Allen-Cahn phase field of the 2D two-fluid FluidPhysics (laminar_flow multiphase, solver_phase),
+lattice units (dx = dt = 1), as three fused kernels per lattice step on the (wx, wy) window (core.kernels real raw
+twins: a RawKernel per real type + numpy twin; the D2Q9 counterparts of phase_field3d, same rules):
 
     d phi / dt + div(phi u) = div(M (grad phi - (4 / W) phi (1 - phi) n)),   n = grad phi / |grad phi|,
 
@@ -24,8 +24,7 @@ The surface tension, density, viscosity and the pressure / viscous force correct
 the lattice step (lattice_phase)."""
 import numpy as np
 
-from ...core.backend import cp
-from ...core.kernels import raw_twin
+from ...core.kernels import real_raw_twin
 from ...core.model_check import ERROR, model_check_of
 from .lattice import DIRECTION_X, DIRECTION_Y, FACE_PERIODIC, FACE_SLIP, FACE_WALL, N_DIRECTIONS, WEIGHTS
 
@@ -53,9 +52,9 @@ def check_interface_width(domain, width) -> None:
 
 
 _PHASE_SOURCE = r'''
-__device__ __forceinline__ float wetting_value(const float phi, const float wetting)
+__device__ __forceinline__ real_t wetting_value(const real_t phi, const real_t wetting)
 {
-    const float c = fminf(fmaxf(phi, 0.f), 1.f);
+    const real_t c = fminf(fmaxf(phi, 0.f), 1.f);
     return phi + wetting * c * (1.f - c);
 }
 
@@ -67,13 +66,13 @@ __device__ __forceinline__ int wrap_axis(const int index, const int size)
 #define PHASE_TABLES_2D \
     const int cx[9] = {0, 1, 0, -1, 0, 1, -1, -1, 1}; \
     const int cy[9] = {0, 0, 1, 0, -1, 1, 1, -1, -1}; \
-    const float w[9] = {4.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f, \
+    const real_t w[9] = {4.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f, \
                         1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f};
 
 extern "C" __global__
-void phase_extend_2d(const float* __restrict__ phase, const bool* __restrict__ fluid,
-                     const int* __restrict__ face_kind, const float wetting, const int wx, const int wy,
-                     float* __restrict__ extended)
+void phase_extend_2d(const real_t* __restrict__ phase, const bool* __restrict__ fluid,
+                     const int* __restrict__ face_kind, const real_t wetting, const int wx, const int wy,
+                     real_t* __restrict__ extended)
 {
     const int n = blockDim.x * blockIdx.x + threadIdx.x;
     if (n >= wx * wy) return;
@@ -81,7 +80,7 @@ void phase_extend_2d(const float* __restrict__ phase, const bool* __restrict__ f
     PHASE_TABLES_2D
     const int i = n / wy, j = n - (n / wy) * wy;
     const bool periodic_x = face_kind[0] == 4, periodic_y = face_kind[2] == 4;
-    float total = 0.f, weight = 0.f;
+    real_t total = 0.f, weight = 0.f;
 #pragma unroll
     for (int q = 1; q < 9; ++q) {
         int ti = i + cx[q], tj = j + cy[q];
@@ -102,9 +101,9 @@ void phase_extend_2d(const float* __restrict__ phase, const bool* __restrict__ f
 }
 
 extern "C" __global__
-void phase_derivatives_2d(const float* __restrict__ extended, const bool* __restrict__ fluid,
-                          const int* __restrict__ face_kind, const float wetting, const int wx, const int wy,
-                          float* __restrict__ derivatives)
+void phase_derivatives_2d(const real_t* __restrict__ extended, const bool* __restrict__ fluid,
+                          const int* __restrict__ face_kind, const real_t wetting, const int wx, const int wy,
+                          real_t* __restrict__ derivatives)
 {
     const int n = blockDim.x * blockIdx.x + threadIdx.x;
     const int n_cells = wx * wy;
@@ -116,8 +115,8 @@ void phase_derivatives_2d(const float* __restrict__ extended, const bool* __rest
     PHASE_TABLES_2D
     const int i = n / wy, j = n - (n / wy) * wy;
     const bool periodic_x = face_kind[0] == 4, periodic_y = face_kind[2] == 4;
-    const float centre = extended[n];
-    float gx = 0.f, gy = 0.f, lap = 0.f;
+    const real_t centre = extended[n];
+    real_t gx = 0.f, gy = 0.f, lap = 0.f;
 #pragma unroll
     for (int q = 1; q < 9; ++q) {
         int ti = i + cx[q], tj = j + cy[q];
@@ -138,7 +137,7 @@ void phase_derivatives_2d(const float* __restrict__ extended, const bool* __rest
                 tj = tj < 0 ? 0 : wy - 1;
             }
         }
-        float value = extended[ti * wy + tj];
+        real_t value = extended[ti * wy + tj];
         if (wall) value = wetting_value(value, wetting);
         gx += 3.f * w[q] * cx[q] * value;
         gy += 3.f * w[q] * cy[q] * value;
@@ -149,33 +148,33 @@ void phase_derivatives_2d(const float* __restrict__ extended, const bool* __rest
     derivatives[2 * n_cells + n] = lap;
 }
 
-__device__ __forceinline__ float sharpened_2d(const float* __restrict__ phase, const float* __restrict__ derivatives,
-                                              const int c, const int axis, const int n_cells, const float sharpen)
+__device__ __forceinline__ real_t sharpened_2d(const real_t* __restrict__ phase, const real_t* __restrict__ derivatives,
+                                              const int c, const int axis, const int n_cells, const real_t sharpen)
 {
-    const float gx = derivatives[c], gy = derivatives[n_cells + c];
-    float norm = sqrtf(gx * gx + gy * gy);
+    const real_t gx = derivatives[c], gy = derivatives[n_cells + c];
+    real_t norm = sqrtf(gx * gx + gy * gy);
     norm = norm > 1e-12f ? norm : 1.f;
-    const float p = fminf(fmaxf(phase[c], 0.f), 1.f);
+    const real_t p = fminf(fmaxf(phase[c], 0.f), 1.f);
     return p * (1.f - p) * sharpen / norm * derivatives[axis * n_cells + c];
 }
 
-__device__ __forceinline__ float face_flux_2d(const float* __restrict__ phase, const float* __restrict__ velocity,
-                                              const float* __restrict__ derivatives, const int lo, const int hi,
-                                              const int axis, const int n_cells, const float mobility,
-                                              const float sharpen)
+__device__ __forceinline__ real_t face_flux_2d(const real_t* __restrict__ phase, const real_t* __restrict__ velocity,
+                                              const real_t* __restrict__ derivatives, const int lo, const int hi,
+                                              const int axis, const int n_cells, const real_t mobility,
+                                              const real_t sharpen)
 {
-    const float phi_lo = phase[lo], phi_hi = phase[hi];
-    const float u = 0.5f * (velocity[lo] + velocity[hi]);
-    const float psi = 0.5f * (sharpened_2d(phase, derivatives, lo, axis, n_cells, sharpen)
+    const real_t phi_lo = phase[lo], phi_hi = phase[hi];
+    const real_t u = 0.5f * (velocity[lo] + velocity[hi]);
+    const real_t psi = 0.5f * (sharpened_2d(phase, derivatives, lo, axis, n_cells, sharpen)
                               + sharpened_2d(phase, derivatives, hi, axis, n_cells, sharpen));
     return 0.5f * (phi_lo + phi_hi) * u + mobility * (psi - (phi_hi - phi_lo));
 }
 
 extern "C" __global__
-void phase_advance_2d(const float* __restrict__ phase, const float* __restrict__ velocity_x,
-                      const float* __restrict__ velocity_y, const float* __restrict__ derivatives,
-                      const bool* __restrict__ fluid, const int* __restrict__ face_kind, const float mobility,
-                      const float sharpen, const int wx, const int wy, float* __restrict__ phase_out)
+void phase_advance_2d(const real_t* __restrict__ phase, const real_t* __restrict__ velocity_x,
+                      const real_t* __restrict__ velocity_y, const real_t* __restrict__ derivatives,
+                      const bool* __restrict__ fluid, const int* __restrict__ face_kind, const real_t mobility,
+                      const real_t sharpen, const int wx, const int wy, real_t* __restrict__ phase_out)
 {
     const int n = blockDim.x * blockIdx.x + threadIdx.x;
     const int n_cells = wx * wy;
@@ -185,15 +184,15 @@ void phase_advance_2d(const float* __restrict__ phase, const float* __restrict__
     const int index[2] = {i, j};
     const int size[2] = {wx, wy};
     const int stride[2] = {wy, 1};
-    float outflow = 0.f;
+    real_t outflow = 0.f;
 #pragma unroll
     for (int a = 0; a < 2; ++a) {
-        const float* velocity = a ? velocity_y : velocity_x;
+        const real_t* velocity = a ? velocity_y : velocity_x;
 #pragma unroll
         for (int side = 0; side < 2; ++side) {
             const int step = side ? 1 : -1;
             int t = index[a] + step;
-            float flux;   // along +axis through the face on this side
+            real_t flux;   // along +axis through the face on this side
             if (t < 0 || t >= size[a]) {
                 if (face_kind[2 * a] == 4) {
                     t = t < 0 ? t + size[a] : t - size[a];
@@ -216,10 +215,10 @@ void phase_advance_2d(const float* __restrict__ phase, const float* __restrict__
 '''
 
 
-# ---- numpy twins (the kernels' arithmetic, vectorised) ----
+# ---- numpy twins (the kernels' arithmetic in the dtype of the phase; np.float32 only where it is exact) ----
 def _wetting_host(phi, wetting):
     clipped = np.clip(phi, np.float32(0.0), np.float32(1.0))
-    return phi + np.float32(wetting) * clipped * (np.float32(1.0) - clipped)
+    return phi + phi.dtype.type(wetting) * clipped * (np.float32(1.0) - clipped)
 
 
 _NEIGHBOURS = {}   # (shape, kinds, offset) -> _neighbour_host result (the twins' index maps, built once)
@@ -252,14 +251,15 @@ def _phase_extend_host(phase, fluid, face_kind, wetting, wx, wy, extended):
     shape = (int(wx), int(wy))
     kinds = [int(value) for value in face_kind]
     flat_phase, flat_fluid = phase.reshape(-1), fluid.reshape(-1)
-    total = np.zeros(shape, dtype=np.float32)
-    weight = np.zeros(shape, dtype=np.float32)
+    real = phase.dtype.type
+    total = np.zeros(shape, dtype=real)
+    weight = np.zeros(shape, dtype=real)
     for offset, link_weight in _LINKS:
         target, inside, _ = _neighbour_host(shape, kinds, offset)
         counted = inside & flat_fluid[target]
-        total += np.where(counted, np.float32(link_weight) * _wetting_host(flat_phase[target], wetting),
+        total += np.where(counted, real(link_weight) * _wetting_host(flat_phase[target], wetting),
                           np.float32(0.0))
-        weight += np.where(counted, np.float32(link_weight), np.float32(0.0))
+        weight += np.where(counted, real(link_weight), np.float32(0.0))
     solid = np.where(weight > 0.0, total / np.where(weight > 0.0, weight, np.float32(1.0)), np.float32(0.0))
     extended.reshape(shape)[...] = np.where(fluid.reshape(shape), phase.reshape(shape), solid)
 
@@ -269,16 +269,17 @@ def _phase_derivatives_host(extended, fluid, face_kind, wetting, wx, wy, derivat
     kinds = [int(value) for value in face_kind]
     flat = extended.reshape(-1)
     centre = extended.reshape(shape)
-    gradient = [np.zeros(shape, dtype=np.float32) for _ in range(2)]
-    laplacian = np.zeros(shape, dtype=np.float32)
+    real = extended.dtype.type
+    gradient = [np.zeros(shape, dtype=real) for _ in range(2)]
+    laplacian = np.zeros(shape, dtype=real)
     for offset, link_weight in _LINKS:
         target, _, wall = _neighbour_host(shape, kinds, offset)
         value = flat[target]
         value = np.where(wall, _wetting_host(value, wetting), value)
         for a in range(2):
             if offset[a]:
-                gradient[a] += np.float32(3.0 * link_weight * offset[a]) * value
-        laplacian += np.float32(6.0 * link_weight) * (value - centre)
+                gradient[a] += real(3.0 * link_weight * offset[a]) * value
+        laplacian += real(6.0 * link_weight) * (value - centre)
     out = derivatives.reshape((N_PHASE_DERIVATIVES,) + shape)
     fluid_cells = fluid.reshape(shape)
     for index, values in enumerate((*gradient, laplacian)):
@@ -288,9 +289,9 @@ def _phase_derivatives_host(extended, fluid, face_kind, wetting, wx, wy, derivat
 def _sharpened_host(phase, derivatives, axis, sharpen):
     gx, gy = derivatives[0], derivatives[1]
     norm = np.sqrt(gx * gx + gy * gy)
-    norm = np.where(norm > np.float32(_NORM_FLOOR), norm, np.float32(1.0))
+    norm = np.where(norm > norm.dtype.type(_NORM_FLOOR), norm, np.float32(1.0))
     clipped = np.clip(phase, np.float32(0.0), np.float32(1.0))
-    return clipped * (np.float32(1.0) - clipped) * np.float32(sharpen) / norm * derivatives[axis]
+    return clipped * (np.float32(1.0) - clipped) * phase.dtype.type(sharpen) / norm * derivatives[axis]
 
 
 def _phase_advance_host(phase, velocity_x, velocity_y, derivatives, fluid, face_kind, mobility, sharpen, wx, wy,
@@ -300,8 +301,8 @@ def _phase_advance_host(phase, velocity_x, velocity_y, derivatives, fluid, face_
     phi = phase.reshape(shape)
     der = derivatives.reshape((N_PHASE_DERIVATIVES,) + shape)
     fluid_cells = fluid.reshape(shape)
-    mobility, half = np.float32(mobility), np.float32(0.5)
-    outflow = np.zeros(shape, dtype=np.float32)
+    mobility, half = phase.dtype.type(mobility), np.float32(0.5)
+    outflow = np.zeros(shape, dtype=phase.dtype)
     for a, velocity in enumerate((velocity_x.reshape(shape), velocity_y.reshape(shape))):
         psi = _sharpened_host(phi, der, a, sharpen)
         for side in (0, 1):
@@ -323,9 +324,9 @@ def _phase_advance_host(phase, velocity_x, velocity_y, derivatives, fluid, face_
     phase_out.reshape(shape)[...] = np.where(fluid_cells, phi - outflow, np.float32(0.0))
 
 
-phase_extend_2d = raw_twin('fluid.phase_extend_2d', cp.RawKernel(_PHASE_SOURCE, 'phase_extend_2d'),
-                           _phase_extend_host)
-phase_derivatives_2d = raw_twin('fluid.phase_derivatives_2d', cp.RawKernel(_PHASE_SOURCE, 'phase_derivatives_2d'),
-                                _phase_derivatives_host)
-phase_advance_2d = raw_twin('fluid.phase_advance_2d', cp.RawKernel(_PHASE_SOURCE, 'phase_advance_2d'),
-                            _phase_advance_host)
+phase_extend_2d = real_raw_twin('fluid.phase_extend_2d', _PHASE_SOURCE, 'phase_extend_2d', _phase_extend_host,
+                                float_literals=True)
+phase_derivatives_2d = real_raw_twin('fluid.phase_derivatives_2d', _PHASE_SOURCE, 'phase_derivatives_2d',
+                                     _phase_derivatives_host, float_literals=True)
+phase_advance_2d = real_raw_twin('fluid.phase_advance_2d', _PHASE_SOURCE, 'phase_advance_2d', _phase_advance_host,
+                                 float_literals=True)
