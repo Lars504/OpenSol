@@ -19,13 +19,23 @@ The script
 3. gives the same inputs to three gates and lets a fourth membrane, the voter, go loud when two or more of them are. All
    membranes, guides and drives get random errors; the share of wrong results of one gate stands beside those of two
    gates at once and of the voter;
-4. raises the temperature until thermal noise alone makes errors.
+4. couples three membranes to each other as a memory: each holds the same bit, and two right ones pull a wrong one back.
+   Maps of drive power and coupling show where that works for all 8 starts; random errors show how often it fails,
+   beside the voter that gets the same three bits;
+5. raises the temperature until thermal noise alone makes errors.
 
-Why three votes into one membrane and not three membranes that hold each other: there strength and phase of every
-coupling must be set so that two loud membranes lift the third, while a single loud one falls back. The voter only needs
-waves in step, one vote brings a sixth of the power of two, and a single membrane is left to be tuned well.
+Three membranes that hold each other, or three votes into one membrane? Both correct one wrong bit. The voter is the one
+to build for logic: it runs on the 6 nW that the three gates send anyway (the coupled membranes need 17 or 52 nW of
+drive), needs no couplings of a set strength, and once its resonance is tuned to 0.1 linewidths it makes no error in
+4000 runs, where the coupled membranes still make 0.9 %. But it only reads the three bits, it does not repair them. To
+hold a bit and repair it in place, take the three coupled membranes, driven 3 linewidths above resonance and not 2.
 
-What to expect (run of this script, about 12 s)
+The sign of the coupling g decides (H_ij = g: three membranes in step vibrate at the resonance + 2 g). A loud membrane
+lags behind the drive such that its push on a neighbour helps the drive there if g < 0 and works against it if g > 0. So
+two loud membranes lift a quiet one only with g < 0, where the motion in step is the slow one. With g > 0 no setting
+works (16 powers from 0.3 to 4 switching powers, 16 couplings from 0.02 to 3 linewidths).
+
+What to expect (run of this script, about 19 s)
 -----------------------------------------------
 - AND works from 2.6 to 9.8 nW per input, OR from 10.4 nW on. The formula says 2.9 to 11.7 nW for a drive that rises
   slowly; a wave that starts at once makes the membrane overshoot and switches it at 10 to 16 % less.
@@ -34,6 +44,16 @@ What to expect (run of this script, about 12 s)
 - With resonances that miss their frequency by 0.3 linewidths one gate is wrong in 4.4 +- 0.3 % of the runs, two gates
   of three at once in 0.9 +- 0.3 %. A voter made as badly gives 2.4 +- 0.4 %: it then decides the result. One that was
   tuned to 0.1 linewidths gives 0.9 +- 0.3 %, all that the vote can gain.
+- The memory repairs every single wrong bit at the switching power of one membrane for g from -0.3 to -0.65 linewidths
+  (driven 2 linewidths above resonance) or -0.6 to -1.6 (3 linewidths, 3 times the power). With weaker coupling a single
+  loud bit is not put right, with stronger coupling two loud ones fall with the quiet one.
+- Wrong ends of the memory, 1 / 8 of the runs from each start, with 4000 runs per number (the script takes 400, its
+  errors are 3 times larger); resonances off by 0.3, 0.1 and 0.03 linewidths, all other errors as in section 3:
+      detuning 2, g = -0.5:  12.0 +- 0.5 %   0.9 +- 0.2 %   0.4 +- 0.1 %
+      detuning 3, g = -1.1:   2.9 +- 0.3 %   0.9 +- 0.2 %   0.8 +- 0.1 %
+      voter, same bits:       2.2 +- 0.2 %   none           none
+  What is left in the tuned memory starts with one loud bit and comes from the phases of the three drives: without
+  their errors it is 0.1 % or less.
 - Thermal noise at 300 K flips nothing in 0.13 s: a loud membrane holds 3e9 k_B T. Errors begin near 2e10 K. It matters
   only within a tiny distance of the switching point, or for membranes that switch at a billionth of this energy.
 
@@ -69,6 +89,12 @@ FREQUENCY_ERROR, FILM_ERROR, DRIVE_ERROR, PHASE_ERROR = 0.3, 0.03, 0.05, 0.1
 TRIMMED = 0.1                            # frequency error of a voter that was tuned after fabrication, in linewidths
 DURATION, SETTLE = 50.0, 20.0            # of a run, in 1 / linewidth
 INPUTS = np.array([[0, 0], [0, 1], [1, 0], [1, 1]])
+BITS = np.array([[first, second, third] for first in (0, 1) for second in (0, 1) for third in (0, 1)])
+MAJORITY = BITS.sum(axis=1) >= 2
+# Three coupled membranes as a memory: detuning and coupling g in linewidths, drive power / switching power
+MEMORIES = ((2.0, -0.50, 1.0), (3.0, -1.10, 0.95))
+MEMORY_ERRORS = (FREQUENCY_ERROR, TRIMMED, 0.03)   # of their frequencies, in linewidths
+MEMORY_DURATION = 50.0                   # in 1 / linewidth
 STATES = ('quiet', 'loud')
 
 
@@ -178,10 +204,7 @@ def majority(gate, voter, votes, level, runs, seed):
     width = resonator.kappa
     network = CircuitNetwork([resonator.omega0] * 3 + [carrier(gate) - voter[1] * width], resonator.kappa_i,
                              [resonator.kerr] * 4)
-    third = 1.0 / math.sqrt(3.0)
-    combiner = np.zeros((4, 4))
-    combiner[0, 1:] = combiner[1:, 0] = third       # three waves in step add up, the rest is absorbed
-    network.add_junction(('votes', 'vote1', 'vote2', 'vote3'), combiner)
+    network.add_junction(('votes', 'vote1', 'vote2', 'vote3'), three_way_combiner())
     for mode, name in enumerate('123'):
         add_gate(network, mode, gate, name)
         network.add_junction((f'from{name}', f'to{name}'), isolator())
@@ -235,11 +258,103 @@ def majority(gate, voter, votes, level, runs, seed):
         line(f'voter {name}', failed[:, 3])
 
 
+def memory(design):
+    """Three equal membranes in a ring, each coupled to both others; ports drive0..2 and out0..2."""
+    resonator, _ = design
+    network = CircuitNetwork([resonator.omega0] * 3, resonator.kappa_i, [resonator.kerr] * 3)
+    for name, rate in (('drive', resonator.kappa_e), ('out', resonator.kappa_out)):
+        for mode in range(3):
+            network.add_port(mode, rate, f'{name}{mode}')
+    return network
+
+
+def repaired(design, powers, couplings, variation=None):
+    """Whether runs from the 8 states of three bits end in 000 or 111 as the majority asks: (runs,), the starts in turn.
+    powers [W], couplings [linewidths]: one per run. The bits start as a single membrane would hold them."""
+    resonator, detuning = design
+    copies = powers.size // 8
+    held = np.minimum(powers, 0.97 * switching_power(design))         # two states exist up to the switching power
+    found = resonator.steady_state(detuning * resonator.kappa, held)['amplitude']
+    start = np.where(np.tile(BITS, (copies, 1)) == 1, found[:, [2]], found[:, [0]])
+    links = (couplings * resonator.kappa)[:, None, None] * (1.0 - np.eye(3))
+    variation = dict(variation or {})
+    variation['coupling'] = links * variation.get('coupling', 1.0)
+    waves = {f'drive{mode}': np.sqrt(powers)[None] for mode in range(3)}
+    final = memory(design).integrate(waves, carrier(design), MEMORY_DURATION / resonator.kappa, initial=start,
+                                     variation=variation, record_every=200)['final']
+    middle = 0.5 * np.sum(np.abs(found[:, [0, 2]]), axis=1)
+    return np.all((np.abs(final) > middle[:, None]) == np.tile(MAJORITY, copies)[:, None], axis=1)
+
+
+def memories(gate, voter, votes, runs, seed):
+    """Three coupled membranes that repair a wrong bit: where it works, and how often with random errors."""
+    print('\n4. Three coupled membranes as a memory that repairs one wrong bit\n')
+    for detuning, _, _ in MEMORIES:
+        design = membrane(detuning)
+        fold = switching_power(design)
+        levels = np.array([0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2])
+        links = detuning ** 1.9 * np.array([0.06, -0.06, -0.08, -0.10, -0.13, -0.16, -0.20])
+        powers, couplings = (np.repeat(grid.ravel(), 8) for grid in np.meshgrid(levels, links))
+        good = repaired(design, fold * powers, couplings).reshape(links.size, levels.size, 8).sum(axis=2)
+        print(f'driven {detuning:g} linewidths above resonance, switching power of one membrane {fold * 1e9:.2f} nW: '
+              'starts of 8 that end right')
+        print(f'{"power / switching power":>34}: ' + ' '.join(f'{level:4.1f}' for level in levels))
+        for link, row in zip(links, good):
+            print(f'{f"coupling {link:+.2f} linewidths":>34}: ' + ' '.join(f'{count:4d}' for count in row))
+
+    print(f'\nwrong ends with the random errors of section 3, {runs} runs, 1 / 8 from each start; resonances off by')
+    print(f'{"":>34}  ' + ' '.join(f'{error:>13g}' for error in MEMORY_ERRORS) + ' linewidths')
+
+    def table(name, network, width, right):
+        """One row: `right` tells from the values of the runs which of them end as the majority asks."""
+        cells = []
+        for error in MEMORY_ERRORS:              # the same draws for each
+            good = right(network.spread(runs, seed, error * width / OMEGA0, FILM_ERROR, FILM_ERROR, FILM_ERROR,
+                                        FILM_ERROR, DRIVE_ERROR, PHASE_ERROR))
+            share = 1.0 - float(np.mean(good))
+            deviation = max(math.sqrt(share * (1.0 - share) / runs), 1.0 / runs)
+            cells.append(f'{100.0 * share:5.1f} +- {100.0 * deviation:.1f}'.rjust(13))
+        print(f'{name:>34}: ' + ' '.join(cells) + ' %')
+
+    for detuning, link, level in MEMORIES:
+        design = membrane(detuning)
+        network = memory(design)
+        network.coupling = np.ones((3, 3), dtype=np.complex128) - np.eye(3)     # its errors are factors on this
+        powers = np.full(runs, level * switching_power(design))
+        table(f'memory, detuning {detuning:g}, g {link:g}', network, design[0].kappa,
+              lambda variation: repaired(design, powers, np.full(runs, link), variation))
+
+    resonator, _ = voter
+    network = CircuitNetwork([resonator.omega0], resonator.kappa_i, [resonator.kerr])
+    network.add_port(0, resonator.kappa_e, 'front')
+    network.add_port(0, resonator.kappa_out, 'result')
+    network.add_junction(('votes', 'vote0', 'vote1', 'vote2'), three_way_combiner())
+    network.add_line('votes', 'front')
+    level = switching_power(gate)
+    sent = np.where(np.tile(BITS, (runs // 8, 1)) == 1, state(gate, 2.0 * level), quiet_state(gate, 0.5 * level))
+    waves = {f'vote{mode}': math.sqrt(resonator.kappa_out) * sent[None, :, mode] for mode in range(3)}
+    middle = 0.5 * (abs(quiet_state(voter, max(votes[:2]))) + abs(state(voter, votes[2])))
+
+    def voted(variation):
+        final = network.integrate(waves, carrier(voter), MEMORY_DURATION / resonator.kappa, variation=variation,
+                                  record_every=200)['final'][:, 0]
+        return (np.abs(final) > middle) == np.tile(MAJORITY, runs // 8)
+
+    table('the voter of section 3, same bits', network, resonator.kappa, voted)
+
+
+def three_way_combiner():
+    """S matrix: three waves in step add up at the first channel, the rest is absorbed."""
+    matrix = np.zeros((4, 4))
+    matrix[0, 1:] = matrix[1:, 0] = 1.0 / math.sqrt(3.0)
+    return matrix
+
+
 def noise(gate, level, seed):
     """Temperature at which thermal noise alone makes errors in one gate."""
     resonator, _ = gate
     loud = abs(state(gate, 2.0 * level)) ** 2
-    print('\n4. Thermal noise alone\n')
+    print('\n5. Thermal noise alone\n')
     print(f'a loud membrane stores {loud:.2g} J = {loud / (K_B * TEMPERATURE):.2g} k_B T at {TEMPERATURE:g} K; it '
           f'swings {modal_amplitude(loud, MODAL_MASS, OMEGA0) * 1e9:.0f} nm,\nthe noise moves it by '
           f'{modal_amplitude(K_B * TEMPERATURE, MODAL_MASS, OMEGA0) * 1e12:.1f} pm')
@@ -263,12 +378,14 @@ def main(runs, seed):
     truth_tables(gate)
     next_stage(gate, voter)
     majority(gate, voter, votes, level, runs, seed)
+    memories(gate, voter, votes, 8 * max(1, runs // 24), seed)
     noise(gate, level, seed)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Logic gates and a majority vote from vibrating membranes')
-    parser.add_argument('--runs', type=int, default=1200, help='runs with random errors (default 1200)')
+    parser.add_argument('--runs', type=int, default=1200,
+                        help='runs with random errors (default 1200), a third of them for the memory')
     parser.add_argument('--seed', type=int, default=1, help='of the random numbers (default 1)')
     arguments = parser.parse_args()
     main(arguments.runs, arguments.seed)
