@@ -24,6 +24,12 @@ count).
 of the whole run: description, warnings, a picture to turn, colour and animate (the vibration modes of an eigenfrequency
 model such as `mechanics/truss_bridge_modes.json`, else the first stored field), curves and derived values.
 
+`photonic_circuit/` holds photonic circuit files, which are no models: `python -m open_sol circuit FILE --variation --html`
+runs one (all about them: `python -m open_sol describe circuits`), `python -m open_sol check FILE` checks it. The Examples
+menu leaves them out; the circuit view opens them. `photonic_circuit/ring_modulator_short_link.json` is a short 25 Gbit/s
+link with a ring modulator: error rate, extinction and received power over the chip temperature for two drive voltages,
+with limits; the resonance shift and the levels of the eye have closed forms, given in its description.
+
 Open a model file with `python -m open_sol.web examples/em/<name>.json` or File → Open.
 
 `em/tfln_ring_resonator.json` is a TFLN bus waveguide beside a ring in the time domain: one run with the library

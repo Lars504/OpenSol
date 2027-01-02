@@ -7,7 +7,8 @@ from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.mirror import MIRROR_SIGNS
 from ...core.model_check import reported_elsewhere
-from ...model.definition_helpers import eigen_factorization, eigen_role, selected_material_sets, superlu_size_issues
+from ...model.definition_helpers import (eigen_factorization, eigen_role, is_gas_or_vacuum, selected_material_data,
+                                         selected_material_sets, superlu_size_issues)
 from ...model.schema import (MODE_ANALYSIS_STUDY, THERMAL_NOISE_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path, refusal_issue, resolve_values)
 from ...model.varied_values import stays_idle
@@ -1206,8 +1207,34 @@ def _validate_physics(vctx, physics_spec, settings_values):
     issues.extend(_triangle_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_gyration_issues(vctx, settings_values, path))
     issues.extend(_follow_issues(vctx, settings_values, path))
+    issues.extend(_group_index_issues(vctx, settings_values, path))
     issues.extend(solved_once_issues(vctx, physics_spec, path))
     return issues
+
+
+def _group_index_issues(vctx, settings_values, path):
+    """Info: the selected materials (but air and vacuum) without poles, whose index is the same at every omega the
+    group index is differenced over, and what would give each its dispersion."""
+    if not (settings_values['group_index'] or settings_values['dispersion']):
+        return []
+    from ...materials import REGISTRY, dispersive_entry
+    remedies = {}
+    for material, properties, poles in selected_material_data(vctx.spec):
+        if poles or is_gas_or_vacuum(vctx, properties):
+            continue
+        entry = REGISTRY.get(material.library) if isinstance(material.library, str) else None
+        better = dispersive_entry(entry.name) if entry is not None else ''
+        remedy = (f"library '{better}' without an eps_r of its own" if better
+                  else 'dispersion [{"model": "nk_fit", ...}] from the n, k table of the library'
+                  if entry is not None and entry.nk_table is not None
+                  else 'lorentz poles of its Sellmeier formula, or a library material with dispersion')
+        remedies.setdefault(remedy, []).append(f"'{material.name}'")
+    if not remedies:
+        return []
+    return [Issue('info', path, 'the group index leaves out how the index of a material changes with the wavelength '
+                                'where the material has no dispersion (silicon at 1.55 um: a few per cent). To include '
+                                'it: ' + '; '.join(f"{', '.join(dict.fromkeys(names))}: {remedy}"
+                                                   for remedy, names in remedies.items()))]
 
 
 def _follow_issues(vctx, settings_values, path):

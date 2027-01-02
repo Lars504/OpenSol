@@ -40,8 +40,9 @@ receivers with their connections, run by `api.run_circuit` or `python -m open_so
 over wavelength) or as a data link (waveforms, eye diagrams, bit errors) with light in both directions and every reflection
 between the parts. One mode and one polarisation per port. Light that comes back to a laser is reported or, on request,
 acts on it by rate equations with feedback (shift, power, instability).
-`api.run_circuit_variation` (`circuit FILE --variation`) runs random chips and corners: process parameters
-vary alike on a chip, correlated over distance and from part to part; it reports spread, yield, sensitivities and
+`circuit FILE --html` writes a page with eye diagrams, error rate over the sampling time, spectra and signals.
+`api.run_circuit_variation` (`circuit FILE --variation`) runs grids and lists of values, corners and random chips:
+process parameters vary alike on a chip, correlated over distance and from part to part; it reports spread, yield, sensitivities and
 spectra between percentiles. Parts follow the chip temperature and heaters, with heat between them from given thermal
 resistances or through the substrate; `api.tune_circuit_heaters` finds the heater powers for wanted phases and
 resonances.
@@ -170,7 +171,7 @@ running study alive, and its URL opens the page again.
 | The same from Python, results as arrays | `open_sol.api`: `load` / `save`, `check`, `run` -> `Results` (parameter sweeps: `examples/multiphysics/tfln_ring_thermo_optic.py`) |
 | Design rules of a layout file (width, gap, separation, enclosure, area, corner angle) | `open_sol.api`: `check_layout`; CLI `check-layout` |
 | S-parameters of a KLayout / gdsfactory cell | `open_sol.api`: `simulate_cell` (`layout_cell_model`: its model) |
-| Photonic circuits: spectrum, or data link with reflections | `open_sol.api`: `run_circuit`, `run_circuit_variation` (Monte Carlo, corners, yield), `tune_circuit_heaters`, `check_circuit`, `photonic_component_catalogue`; CLI `circuit` |
+| Photonic circuits: spectrum, or data link with reflections | `open_sol.api`: `run_circuit`, `run_circuit_variation` (grids, corners, Monte Carlo, yield), `tune_circuit_heaters`, `check_circuit`, `photonic_component_catalogue`; CLI `circuit` |
 | Fast approximate model of a parameter study: yield, sensitivity, optimum | `open_sol.api`: `Results.surrogate`, `fit_surrogate`, `save_surrogate` / `load_surrogate` |
 | Best parameters of a model in few runs (Bayesian optimisation) | `open_sol.api`: `optimize_parameters` |
 | The same for a Python function, which may combine several models | `open_sol.api`: `optimize_function`, `SurrogateSearch` |

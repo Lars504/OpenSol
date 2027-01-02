@@ -1,7 +1,7 @@
 """Photonic circuits from a script or a front end (open_sol.photonic_circuit): load_circuit / save_circuit,
-check_circuit, run_circuit, run_circuit_variation (random chips and corners), tune_circuit_heaters, save_circuit_result,
-photonic_component_catalogue. A circuit is a CircuitSpec, a dict of the file format or a file path. The dataclasses of a
-circuit are importable from here for an editor (web.circuit_document)."""
+check_circuit, run_circuit, run_circuit_variation (random chips, corners, grids and lists), tune_circuit_heaters,
+save_circuit_result, photonic_component_catalogue. A circuit is a CircuitSpec, a dict of the file format or a file path.
+The dataclasses of a circuit are importable from here for an editor (web.circuit_document)."""
 from pathlib import Path
 
 from ..io.results_io import write_json
@@ -31,15 +31,19 @@ def check_circuit(circuit, analysis=None, with_variation=False) -> dict:
     'analysis', 'issues': [{'level' (error | warning | info), 'path', 'place', 'message'}], 'ports': {instance:
     [port]}, 'parameters': {name: number}, 'temperature': of the components that follow it (TemperatureReport.to_dict)
     or None}. path names what to mark: photonic_circuit.validation; ports as in the catalogue, those of a component with
-    an unknown port list missing. with_variation: judge also what run_circuit_variation needs."""
+    an unknown port list missing. with_variation: judge also what run_circuit_variation needs; 'runs' then counts its
+    runs, the nominal one included (None with an error)."""
+    plan = None
     if with_variation:
-        checked, _ = variation.check_variation(circuit, analysis)
+        checked, plan = variation.check_variation(circuit, analysis)
+        if plan is not None:
+            plan.report_failures()                             # values out of range, known before the run
     else:
         checked = validation.check_circuit(document.as_circuit(circuit), analysis)
     return {'ok': not checked.errors, 'analysis': checked.analysis,
             'issues': [issue_dict(issue) for issue in checked.issues],
             'ports': {name: [port_dict(port) for port in ports.values()] for name, ports in checked.ports.items()},
-            'parameters': checked.parameters,
+            'parameters': checked.parameters, **({'runs': plan and plan.runs} if with_variation else {}),
             'temperature': None if checked.temperature is None else checked.temperature.to_dict()}
 
 
@@ -54,12 +58,13 @@ def run_circuit(circuit, analysis=None, light=None):
 
 
 def run_circuit_variation(circuit, analysis=None, samples=None, seed=None, progress=None):
-    """Run a circuit over random chips or corners as its 'variation' says, blocking, on the CPU: the random spread of
-    parameters, alike on a chip, correlated over distance and independent from part to part, to the spread and yield of
-    the numbers measured. photonic_circuit.VariationResult: .report (statistics, yield, sensitivity, table; the form of
-    a parameter study, model.surrogate_study.surrogate_from_report takes it), .envelope(output, source) (percentiles of
-    a spectrum), .circuit(run) (the CircuitSpec of one run), .issues, .arrays(), .to_dict(). samples, seed: instead of
-    the file's; progress(done, total) is called now and then. CircuitError when it cannot run."""
+    """Run a circuit as its 'variation' says, blocking, on the CPU: every combination of listed values (method 'grid'),
+    one run per row of them ('list'), 'corners', or random chips: the spread of parameters, alike on a chip, correlated
+    over distance and independent from part to part, to the spread and yield of the numbers measured.
+    photonic_circuit.VariationResult: .report (statistics, yield, sensitivity, table; the form of a parameter study,
+    model.surrogate_study.surrogate_from_report takes it), .envelope(output, source) (percentiles of a spectrum),
+    .circuit(run) (the CircuitSpec of one run), .issues, .arrays(), .to_dict(). samples, seed: instead of the file's;
+    progress(done, total) is called now and then. CircuitError when it cannot run."""
     circuit = document.as_circuit(circuit)
     if circuit.variation is not None:
         circuit.variation.samples = circuit.variation.samples if samples is None else samples

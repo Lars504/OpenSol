@@ -193,6 +193,8 @@ rules: web sub file (Plots: Export plot), app_state sub file (sharing of PlotSty
 ## Page of a run (run_page)
 - It puts the other pages together: their `write_*` functions take a `page_common.PageParts` as path, and the page shows
   each in an iframe (srcdoc), one template per kind. A page must end in `write_data_page`, never in `write_page`.
+- Still pictures are `Picture`s with an inline SVG in `currentColor`, so that both themes show them
+  (`eye_figure.eye_svg`).
 - In it a page has the class `embedded` on <html> (no title, no Theme button). On narrow screens, and always for the
   curve page, the iframe is as high as `.app`: an `.app` or a child sized by vh there grows without end.
 - The address of a srcdoc page is `about:srcdoc`: remember things per file under `pagePath()`, never

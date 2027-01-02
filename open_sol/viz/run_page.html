@@ -76,6 +76,8 @@ table.values { border-collapse: separate; border-spacing: 0; font-size: 13px; }
 .mark.missed { color: var(--ink); font-weight: 600; } .mark.missed::before { background: var(--bad); border-radius: 1px; }
 .mark.unknown::before { background: none; border: 1.5px solid var(--ink-3); }
 .plots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 16px; }
+.picture { padding: 12px 14px; } .picture h3 { font-size: 14px; margin: 0 0 6px; } .picture h3 small { color: var(--ink-3); font-weight: 400; }
+.picture svg { display: block; width: 100%; max-width: 720px; height: auto; margin: 0 auto; color: var(--ink-2); }
 .dots { padding: 12px 14px; } .dots h3 { font-size: 14px; margin: 0 0 6px; } .dots h3 small { color: var(--ink-3); font-weight: 400; }
 .dots .rows { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr) auto; gap: 0 12px; font-size: 13px; }
 .dots .row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }

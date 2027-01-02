@@ -6,12 +6,13 @@ selections setting one of its properties, its feature selections) refined to its
 2 dx). drift_diffusion needs its depletion widths resolved: its rows are a lower bound. GridTransfers not counted."""
 import csv
 
+from ..app_state.examples import model_files
 from ..model.expressions import evaluate_parameters
 from ..model.geometry import domain_size, resolve_geometry
 from ..model.meshing import physics_objects, smallest_side
 from ..model.schema import get_registry
 from ..model.spec import MeshSpec, RefinementSpec
-from .common import EXAMPLES_DIR, api
+from .common import api
 
 N_BASE, N_OBJECT, N_FLUID = 50.0, 4.0, 16.0   # the S7.2 auto rule took these (meshing PHYSICS_* divisors)
 TABLE_FILE = 'per_physics.csv'
@@ -19,7 +20,7 @@ TABLE_FILE = 'per_physics.csv'
 
 def multiphysics_models():
     """(name, spec) of every example file with two or more physics."""
-    for path in sorted(EXAMPLES_DIR.glob('*/*.json')):   # none outside a repository checkout
+    for path in model_files():   # none outside a repository checkout
         try:
             spec = api.load(path)
         except Exception as exc:   # a broken example is reported, not fatal

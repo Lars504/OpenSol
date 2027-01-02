@@ -1,6 +1,6 @@
-"""Self-test checks of the random chips and corners of photonic circuits (CPU, no model run): the correlated variation
-of an interferometer against its closed form, vectorised spectra against single runs, a ring resonance, yield, corners,
-failed runs, refusals and the file. The SelfTestCases that run them live in model.selftests_analytic."""
+"""Self-test checks of the random chips, corners and grids of photonic circuits (CPU, no model run): the correlated
+variation of an interferometer against its closed form, vectorised spectra against single runs, a ring resonance, yield,
+corners, failed runs, refusals and the file. The SelfTestCases that run them live in model.selftests_analytic."""
 import copy
 import math
 
@@ -86,6 +86,7 @@ def check_circuit_variation_runs(checks):
     """Every component type of a spectrum varied at once: measures of single runs of result.circuit(i) to round-off, in
     a circuit with loose, joined and external ports of varied parts."""
     from . import run, run_variation
+    from .variation import check_variation
     table = [[-2.0, -1e-4, 100.0], [0.0, 0.0, 200.0], [2.0, 2e-4, 400.0]]
 
     def off(value):
@@ -137,6 +138,19 @@ def check_circuit_variation_runs(checks):
     for (output, source), error in errors.items():
         checks.add_error(f'{output}_from_{source}', error, _ROUND_OFF)
     checks.add_error('spectra', curves, 1e-6)                                                   # float32
+
+    # a grid: no spread, no nominal run, the last parameter fastest
+    grid = _vary(_interferometer(1e-4, 2e-4), {'dn': {'values': [0.0, 1e-3]},
+                                               'split.loss': {'values': [0.0, 0.1, 0.2]}},
+                 {'power': ('transmission', 'right', 'left', {'lower': -4.0})}, method='grid')
+    result = run_variation(grid)
+    table = result.report['table']
+    alone = [run(result.circuit(index)).transmission('right', 'left')[1] for index in range(6)]
+    checks.add('grid_rows', table['parameters'] == {'dn': [0.0] * 3 + [1e-3] * 3, 'split.loss': [0.0, 0.1, 0.2] * 2}
+               and table['kind'] == ['grid'] * 6 and result.report['planned_runs'] == 6, value=table['parameters'])
+    checks.add_error('grid', np.max(np.abs(np.array(table['derived']['power']) - 10.0 * np.log10(alone))), _ROUND_OFF)
+    grid.variation.method = 'list'
+    checks.add('list_needs_equal_lengths', bool(check_variation(grid)[0].errors))
 
 
 # ---- resonance, yield, corners ----

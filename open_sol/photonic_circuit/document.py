@@ -1,5 +1,5 @@
 """Saved photonic circuit: the CircuitSpec dataclasses (instances with parameters and canvas positions, connections,
-external ports, analysis settings, thermal resistances, random variation) and their versioned JSON file.
+external ports, analysis settings, thermal resistances, variation) and their versioned JSON file.
 
 Reading refuses a file whose structure is wrong (ValueError with the place). A file that is well formed but does not
 describe a working circuit (an unknown component type, a loose port, a value out of range) loads, so that an editor can
@@ -13,9 +13,9 @@ import os
 from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
 
+from ..model.spec import CIRCUIT_FORMAT as FORMAT
 from ..model.spec import CornerSpec, ParameterSpec
 
-FORMAT = 'open_sol.photonic_circuit'
 VERSION = 1
 SPECTRUM, LINK = 'spectrum', 'link'
 ANALYSES = (SPECTRUM, LINK)
@@ -93,7 +93,7 @@ class AnalysisSpec:
 
 @dataclass
 class VariedValueSpec:
-    """A value that differs from chip to chip: a parameter of the circuit, or '<component>.<value>', one value of one
+    """A value that differs from run to run: a parameter of the circuit, or '<component>.<value>', one value of one
     component. Its nominal value is the one in the circuit; the spreads are standard deviations in its unit, or, with
     relative, fractions of the nominal value.
 
@@ -108,7 +108,9 @@ class VariedValueSpec:
 
     distribution, lower, upper: of the shared part, as in a parameter study of a model (model.sampling); one other than
     'normal' stands alone. One value of one component takes `spread` only, and so does a parameter in the expression of
-    the chip temperature."""
+    the chip temperature.
+
+    values: numbers or expressions, for the methods 'grid' and 'list', which use no spread."""
     name: str
     spread: float | int | str = 0.0
     spatial_spread: float | int | str = 0.0
@@ -118,6 +120,7 @@ class VariedValueSpec:
     distribution: str = 'normal'                   # model.sampling.DISTRIBUTIONS
     lower: float | int | str | None = None         # truncated_normal: cut, a value or 'k sigma'
     upper: float | int | str | None = None
+    values: list | None = None                     # methods 'grid' and 'list'
 
 
 @dataclass
@@ -138,10 +141,11 @@ class MeasureSpec:
 
 @dataclass
 class VariationSpec:
-    """Runs of the analysis over random chips ('monte_carlo', 'latin_hypercube') or 'corners' (photonic_circuit.
-    variation). A corner sets the shared part of parameters, values or 'k sigma' of their whole spread; the others stay
-    nominal. correlation: of the fields at distance d, 'gaussian' exp(-d^2 / (2 l^2)) or 'exponential' exp(-d / l).
-    Entries another method or analysis uses are kept, unused."""
+    """Runs of the analysis over random chips ('monte_carlo', 'latin_hypercube'), 'corners', every combination of listed
+    values ('grid') or one run per row of them ('list') (photonic_circuit.variation). A corner sets the shared part of
+    parameters, values or 'k sigma' of their whole spread; the others stay nominal. correlation: of the fields at
+    distance d, 'gaussian' exp(-d^2 / (2 l^2)) or 'exponential' exp(-d / l). Entries another method or analysis uses are
+    kept, unused."""
     method: str = 'monte_carlo'
     samples: int = 1000
     seed: int = 0

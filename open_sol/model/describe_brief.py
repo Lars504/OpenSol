@@ -3,6 +3,8 @@ per part of a topic, params by name with unit and default, and without a topic e
 from collections import Counter
 
 from . import describe as reference_text
+from .describe_circuits import TOPIC as CIRCUITS_TOPIC
+from .describe_circuits import circuits_blocks
 from .describe_search import chapter_notes, first_sentence, note_name, scalar_outputs
 
 _MAX_LINE_CHARS, _MAX_OVERVIEW_CHARS = 200, 115   # of a line in a topic's short view / in the list of all topics
@@ -64,6 +66,7 @@ WISHES = (
     ('the best values of a few parameters', 'Python: optimize_parameters', 'results.python_api.optimize_parameters'),
     ('parameters fitted to measured values, or tuned until a result has the value wanted',
      'study.estimation, that value as the target', 'spec.EstimationSpec'),
+    ('an optical data link or a circuit of guides, rings and couplers', 'a circuit file', 'circuits'),
     ('an interactive page with menus and sliders', 'app, then python -m open_sol app MODEL.json --html',
      'spec.AppSpec'))
 
@@ -76,6 +79,7 @@ def _overview_blocks(registry):
                 'geometry': 'object kinds', 'materials': 'library materials and property names',
                 'mesh': 'mesh settings; of one kind: mesh.tensor, mesh.triangles, mesh.tetrahedra',
                 'solvers': 'solver types and roles', 'examples': 'model files to start from',
+                'circuits': 'photonic circuit files: lasers, modulators, rings, receivers; eye diagrams, error rates',
                 'results': 'command line, reports, Python API, result columns', 'selftests': 'every self-test case'}
     blocks = [['# open_sol topics'],
               ['One line per topic; describe <topic> gives its text (a long one: its parts, --full: all), describe '
@@ -226,4 +230,5 @@ def _selftests_blocks(cases):
 _CHAPTERS = {'goals': _goals_blocks, 'spec': _spec_blocks, 'expressions': _expressions_blocks,
              'geometry': _geometry_blocks,
              'materials': _materials_blocks, 'mesh': _mesh_blocks, 'solvers': _solvers_blocks,
+             CIRCUITS_TOPIC: lambda content: circuits_blocks(content, short=True),
              'results': _results_blocks, 'selftests': _selftests_blocks}

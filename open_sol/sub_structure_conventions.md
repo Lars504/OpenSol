@@ -7,7 +7,8 @@ Read the first section always, then those of the files you touch (`grep '^#'`). 
   `api.run` and `api.check` stay the functions.
 - Dependencies run one way: common <- check_report; common <- pages <- results <- run_pipeline <- app / layout_cells /
   selftest_runner / surrogates. `design_loop` imports only common and the builder; it knows the solvers by their
-  methods (no physics import). `photonic_circuits` imports only io.results_io and photonic_circuit.
+  methods (no physics import). `photonic_circuits` imports only io.results_io and photonic_circuit, `circuit_page` also
+  run_page and viz.
 - A helper that code outside the package needs is public in its submodule and imported from there
   (`common.apply_parameters`, `selftest_runner.variant_specs`), never added to the facade.
 - Code that patches an internal patches the submodule whose globals look it up; patching the facade changes nothing.
