@@ -27,28 +27,28 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/em3d/: lines 1040-1139
 - open_sol/physics/eme/: lines 1141-1162
 - open_sol/physics/fluid/: lines 1164-1195
-- open_sol/physics/heat/: lines 1197-1248
-- open_sol/physics/magnetic/: lines 1250-1423
-- open_sol/physics/mechanics/: lines 1425-1726
-- open_sol/physics/membrane/: lines 1728-1766
-- open_sol/physics/migration/: lines 1768-1776
-- open_sol/physics/moisture/: lines 1778-1786
-- open_sol/physics/nlfd/: lines 1788-1824
-- open_sol/physics/particles/: lines 1826-1834
-- open_sol/physics/pde/: lines 1836-1848
-- open_sol/physics/potential/: lines 1850-1949
-- open_sol/physics/semiconductor/: lines 1951-2026
-- open_sol/physics/species/: lines 2028-2037
-- open_sol/physics/superfluid/: lines 2039-2169
-- open_sol/plane_wave/: lines 2171-2177
-- open_sol/quantum/: lines 2179-2196
-- open_sol/quantum_well/: lines 2198-2205
-- open_sol/rcwa/: lines 2207-2216
-- open_sol/solvers/: lines 2218-2248
-- open_sol/thin_film/: lines 2250-2256
-- open_sol/times_report/: lines 2258-2266
-- open_sol/viz/: lines 2268-2288
-- open_sol/web/: lines 2290-2329
+- open_sol/physics/heat/: lines 1197-1249
+- open_sol/physics/magnetic/: lines 1251-1424
+- open_sol/physics/mechanics/: lines 1426-1727
+- open_sol/physics/membrane/: lines 1729-1767
+- open_sol/physics/migration/: lines 1769-1777
+- open_sol/physics/moisture/: lines 1779-1787
+- open_sol/physics/nlfd/: lines 1789-1825
+- open_sol/physics/particles/: lines 1827-1835
+- open_sol/physics/pde/: lines 1837-1849
+- open_sol/physics/potential/: lines 1851-1950
+- open_sol/physics/semiconductor/: lines 1952-2027
+- open_sol/physics/species/: lines 2029-2038
+- open_sol/physics/superfluid/: lines 2040-2170
+- open_sol/plane_wave/: lines 2172-2178
+- open_sol/quantum/: lines 2180-2197
+- open_sol/quantum_well/: lines 2199-2206
+- open_sol/rcwa/: lines 2208-2217
+- open_sol/solvers/: lines 2219-2249
+- open_sol/thin_film/: lines 2251-2257
+- open_sol/times_report/: lines 2259-2267
+- open_sol/viz/: lines 2269-2289
+- open_sol/web/: lines 2291-2330
 
 ## open_sol/
 
@@ -1212,6 +1212,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `harmonic_heat.py`: Heat in a solid that oscillates at one frequency: (K + j omega C) theta = load on the operator of a heat physics on triangles in (r, z) or on tetrahedra (HarmonicHeat), the same for a solid of one temperature (LumpedSolid), the map between ...
 - `materials.py`: Thermal material vocabulary: THERMAL_SCHEMA (MaterialGrid arrays and defaults), THERMAL_PROPERTY_ARRAYS and attach_thermal_properties.
 - `nonlinear.py`: The heat solve where a surface loss or a heat source follows the temperature itself: one Newton loop for every mesh (StateSolveMixin), steady and transient, over StateTerm objects: radiation to the ambient (RadiationLaw) and between ...
+- `phase_change.py`: Latent heat of a transient heat step: the smoothed melting curve and the solver of its implicit-Euler step on every mesh, for any step length and any width of the melting interval (settle_phase_step).
 - `renderer.py`: HeatRenderer: window-shaped temperature, temperature rise, heat source and heat-flux fields of a HeatPhysics.
 - `selftests.py`: Analytic heat validation cases (the heated slab by mixed-precision CG, a uniform k_xy box on a graded mesh, the graded k_xy convergence order and flux / dissipation post-processing (CPU), Robin strips along x and y, a 1D fin), the point ...
 - `selftests_3d.py`: Analytic validation of 3D heat (B3, 7-point stencil): a Robin slab along z on a graded z axis (exact discrete identity), z-dependent k_zz and Q, the exact product-of-sines eigenvector read through cuts / segments / the volume; registered ...
