@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from ..app_state.examples import EXAMPLES_DIR, model_files
+from ..core.child_process import output_environment, start_process, stop_process
 from ..core.time_estimate import format_seconds
 from ..io.model_io import load_model
 from ..io.results_io import SUMMARY_FILE, write_json
@@ -27,7 +28,7 @@ from ..times_report import history, history_store
 from . import report
 from .catalog import box_choices, gpu_missing, solver_boxes
 from .runner import (DEFAULT_TIMEOUT, LONG_CASES, LONG_SECONDS, PACKAGE_PARENT, Comparison, estimate_record, file_name,
-                     log_tail, matches, output_environment, own_group, stop_process)
+                     log_tail, matches)
 
 ALL = 'all'
 SERIES_FILE, CSV_FILE, PAGE_FILE = 'series.json', 'series.csv', 'series.html'
@@ -240,9 +241,9 @@ class RunSeries(Series):
         started = time.perf_counter()
         ended_by_us = False
         with open(entry.folder / 'program.txt', 'wb') as output:
-            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env={
+            process = start_process(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env={
                 **os.environ, **output_environment(),
-                'PYTHONPATH': os.pathsep.join(filter(None, (str(PACKAGE_PARENT), os.environ.get('PYTHONPATH'))))}, **own_group())
+                'PYTHONPATH': os.pathsep.join(filter(None, (str(PACKAGE_PARENT), os.environ.get('PYTHONPATH'))))})
             try:
                 process.wait(self.limit + KILL_SECONDS)
             except subprocess.TimeoutExpired:

@@ -129,10 +129,10 @@ class WorkerJobs:
         self._worker.build(spec)
         self._submit(Job('build', spec.copy(), self.generation))
 
-    def run(self, spec, timing='basic', source=None):
+    def run(self, spec, timing='basic', source=None, jobs=None):
         """Queue a study run of spec (copied here; it rebuilds first); timing: core.run_times.LEVELS; source:
-        document.run_origin() of the model, for the run history."""
-        self._worker.run(spec, timing)
+        document.run_origin() of the model, for the run history; jobs: study.RunControl."""
+        self._worker.run(spec, timing, jobs=jobs)
         self._submit(Job('run', spec.copy(), self.generation, source))
         if source is not None:
             from ..times_report import history_store

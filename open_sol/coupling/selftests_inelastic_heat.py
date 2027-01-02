@@ -21,10 +21,10 @@ _RHO, _CP, _K = 1000.0, 1000.0, 50.0          # rho cp = 1e6 J/(m^3 K)
 # 'pulled': axisymmetric J2 bar, sides free, pulled to 4 % at a varying speed and held for the last steps. It expands
 # (alpha) and its yield stress falls with the temperature it gives itself, beside a constant heat_source of heat, so
 # the source of the coupling adds up with it. Everything is uniform and P1 exact; the staggered scheme per step k:
-# the solid sees the rise after heat step k - 1, heat step k the work of solid step k - 1:
-# rise_k = rise_(k-1) + (Q dt + beta (w_(k-1) - w_(k-2))) / (rho cp).
+# the solid sees the rise after heat step k - 1, heat step k the work of solid step k:
+# rise_k = rise_(k-1) + (Q dt + beta (w_k - w_(k-1))) / (rho cp).
 # 'creeping': Norton bar of tetrahedra under a load that grows with t, beta = 1, heat steps of two solid steps
-# (every 2): the heat of its own window, so rise = w / (rho cp) at the end of every heat step, without the lag.
+# (every 2): rise = w / (rho cp) at the end of every heat step.
 _BAR = (1e-3, 2e-3)
 _STEEL = (200e9, 0.3)
 _ALPHA = 17e-6
@@ -83,15 +83,15 @@ def _pulled(times) -> tuple:
     """(work density, temperature rise) after every step of the staggered scheme with the uniaxial return map."""
     youngs, alpha = float32_value(_STEEL[0]), float32_value(_ALPHA)
     capacity = float32_value(_RHO) * float32_value(_CP)
-    plastic = work = previous = rise = 0.0
+    plastic = work = rise = 0.0
     works, rises = [], []
     for time in times:
         strain = _STRAIN * min(time, _PULL_TIME) ** 2 - alpha * rise
         yield_stress = _YIELD * (1.0 - _SOFTENING * rise) + _HARDENING * plastic
         step = max(youngs * (strain - plastic) - yield_stress, 0.0) / (youngs + _HARDENING)
-        rise += (_SOURCE * _STEP + _FRACTION * (work - previous)) / capacity
-        previous = work
-        work += (yield_stress + 0.5 * _HARDENING * step) * step
+        gain = (yield_stress + 0.5 * _HARDENING * step) * step
+        work += gain
+        rise += (_SOURCE * _STEP + _FRACTION * gain) / capacity
         plastic += step
         works.append(work)
         rises.append(rise)

@@ -240,6 +240,32 @@ def _check_sets(_results):
     return checks.result()
 
 
+def _check_beside(_results):
+    """Two parameter sets, the first computed in a helper process: table and kept fields to the last digit, and the log
+    in its order, as one after another."""
+    from .study import LogEvent, RunControl, StudyFinished, release_session, run_study
+    checks, found = SubChecks(), {}
+    for jobs in (1, 2):
+        spec, events = _slab_spec(ParameterStudySpec([VariedParameterSpec('k_fit', values=[1.0, 3.0])], 'list',
+                                                     nominal_run=False)), []
+        release_session(None, run_study(spec, events.append, RunControl(live_results=False, keep_solutions=False,
+                                                                        jobs=jobs)))
+        summary = events[-1].summary if isinstance(events[-1], StudyFinished) else {}
+        study = summary.get('parameter_study') or {}
+        found[jobs] = {
+            'rises': study.get('table', {}).get('derived', {}).get('rise_max'),
+            'fields': [[field.values.tobytes() for snapshot in run for field in snapshot.fields.values()]
+                       for run in summary.get('run_snapshots') or ()],
+            'runs in the log': [event.message for event in events
+                                if isinstance(event, LogEvent) and event.message.startswith('parameter study, run')]}
+        found[jobs, 'parallel'] = (summary.get('run_times') or {}).get('parallel')
+    checks.add('a helper computed one case', (found[2, 'parallel'] or {}).get('cases') == 1
+               and found[1, 'parallel'] is None, value=found[2, 'parallel'])
+    for name, serial in found[1].items():
+        checks.add(f'same {name}', len(serial or ()) == 2 and found[2][name] == serial)
+    return checks.result()
+
+
 SAMPLING_SELFTEST_CASES = (
     SelfTestCase('parameter_study_samples', 'Parameter study samples',
                  'Seeded Monte Carlo and Latin hypercube samples: moments, correlation (4 standard errors) and strata; '
@@ -254,4 +280,7 @@ SAMPLING_SELFTEST_CASES = (
     SelfTestCase('parameter_study_slab', 'Parameter study of a heat slab',
                  f'1D heat slab of {_CELLS} cells, rise Q L^2 / (2 k): {_SAMPLES} correlated samples and a corner '
                  'against the closed form at the same parameters, spread and yield (cpu)', _run_specs, _check_runs),
+    SelfTestCase('parameter_study_beside', 'Cases of a study in two processes',
+                 'A heat slab at two conductivities with jobs = 2, one of them in a helper process: results, kept fields '
+                 'and log equal to one after another (cpu)', dict, _check_beside),
 )

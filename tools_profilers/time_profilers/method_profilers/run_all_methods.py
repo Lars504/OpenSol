@@ -37,7 +37,7 @@ def report_folders(stdout) -> list:
 def run_command(command, timeout, on_line):
     """(return code, None when killed after `timeout` s; stdout; stderr) of `command` run from the repository;
     on_line sees each stdout line as it arrives."""
-    from open_sol.method_compare.runner import own_group, stop_process   # on Windows a kill misses a venv's interpreter
+    from open_sol.core.child_process import own_group, stop_process   # on Windows a kill misses a venv's interpreter
     process = subprocess.Popen(command, cwd=REPOSITORY, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                errors='replace', **own_group())
     stderr_lines = []

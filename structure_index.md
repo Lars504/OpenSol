@@ -8,47 +8,47 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 59-78
 - open_sol/app_state/: lines 80-134
 - open_sol/circuit/: lines 136-150
-- open_sol/core/: lines 152-243
-- open_sol/coupling/: lines 245-324
-- open_sol/fem/: lines 326-443
-- open_sol/io/: lines 445-454
-- open_sol/laser/: lines 456-463
-- open_sol/materials/: lines 465-534
-- open_sol/mesh_study/: lines 536-546
-- open_sol/method_compare/: lines 548-557
-- open_sol/model/: lines 559-740
-- open_sol/photonic_circuit/: lines 742-761
-- open_sol/photonic_link/: lines 763-777
-- open_sol/physics/: lines 779-783
-- open_sol/physics/acoustics/: lines 785-842
-- open_sol/physics/ale/: lines 844-850
-- open_sol/physics/em/: lines 852-1016
-- open_sol/physics/em/solvers/: lines 1018-1042
-- open_sol/physics/em3d/: lines 1044-1143
-- open_sol/physics/eme/: lines 1145-1166
-- open_sol/physics/fluid/: lines 1168-1200
-- open_sol/physics/heat/: lines 1202-1254
-- open_sol/physics/magnetic/: lines 1256-1430
-- open_sol/physics/mechanics/: lines 1432-1733
-- open_sol/physics/membrane/: lines 1735-1773
-- open_sol/physics/migration/: lines 1775-1783
-- open_sol/physics/moisture/: lines 1785-1793
-- open_sol/physics/nlfd/: lines 1795-1831
-- open_sol/physics/particles/: lines 1833-1841
-- open_sol/physics/pde/: lines 1843-1855
-- open_sol/physics/potential/: lines 1857-1956
-- open_sol/physics/semiconductor/: lines 1958-2033
-- open_sol/physics/species/: lines 2035-2044
-- open_sol/physics/superfluid/: lines 2046-2176
-- open_sol/plane_wave/: lines 2178-2184
-- open_sol/quantum/: lines 2186-2203
-- open_sol/quantum_well/: lines 2205-2212
-- open_sol/rcwa/: lines 2214-2223
-- open_sol/solvers/: lines 2225-2255
-- open_sol/thin_film/: lines 2257-2263
-- open_sol/times_report/: lines 2265-2273
-- open_sol/viz/: lines 2275-2295
-- open_sol/web/: lines 2297-2336
+- open_sol/core/: lines 152-244
+- open_sol/coupling/: lines 246-325
+- open_sol/fem/: lines 327-444
+- open_sol/io/: lines 446-455
+- open_sol/laser/: lines 457-464
+- open_sol/materials/: lines 466-535
+- open_sol/mesh_study/: lines 537-547
+- open_sol/method_compare/: lines 549-558
+- open_sol/model/: lines 560-743
+- open_sol/photonic_circuit/: lines 745-764
+- open_sol/photonic_link/: lines 766-780
+- open_sol/physics/: lines 782-786
+- open_sol/physics/acoustics/: lines 788-845
+- open_sol/physics/ale/: lines 847-853
+- open_sol/physics/em/: lines 855-1019
+- open_sol/physics/em/solvers/: lines 1021-1045
+- open_sol/physics/em3d/: lines 1047-1146
+- open_sol/physics/eme/: lines 1148-1169
+- open_sol/physics/fluid/: lines 1171-1203
+- open_sol/physics/heat/: lines 1205-1260
+- open_sol/physics/magnetic/: lines 1262-1436
+- open_sol/physics/mechanics/: lines 1438-1739
+- open_sol/physics/membrane/: lines 1741-1779
+- open_sol/physics/migration/: lines 1781-1789
+- open_sol/physics/moisture/: lines 1791-1799
+- open_sol/physics/nlfd/: lines 1801-1837
+- open_sol/physics/particles/: lines 1839-1847
+- open_sol/physics/pde/: lines 1849-1861
+- open_sol/physics/potential/: lines 1863-1962
+- open_sol/physics/semiconductor/: lines 1964-2039
+- open_sol/physics/species/: lines 2041-2050
+- open_sol/physics/superfluid/: lines 2052-2182
+- open_sol/plane_wave/: lines 2184-2190
+- open_sol/quantum/: lines 2192-2209
+- open_sol/quantum_well/: lines 2211-2218
+- open_sol/rcwa/: lines 2220-2229
+- open_sol/solvers/: lines 2231-2261
+- open_sol/thin_film/: lines 2263-2269
+- open_sol/times_report/: lines 2271-2279
+- open_sol/viz/: lines 2281-2301
+- open_sol/web/: lines 2303-2342
 
 ## open_sol/
 
@@ -157,6 +157,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `body_totals.py`: Force / torque totals of a body from a volume force density (Lorentz J x B, the Maxwell-stress densities of core.maxwell_stress, ...): net force F = int f dV and moment M = int r x f dV about the model origin, unfolded over the model ...
 - `box_values.py`: BoxValues: float32 build values on a full-grid index box (3D z-dependent feature expressions of BuildContext.eval_field), so no full-grid float array is needed.
 - `build_progress.py`: Progress lines of a long build: BuildProgress says in the build's log which step it is at, for how long, and how far where the step reports it (`report`), whenever a step takes long or nothing was logged for a while
+- `child_process.py`: Programs that a run starts beside itself (the cases of a comparison, of a module series, of a parameter study): each in a process group of its own, ended with everything it started, also when this program ends first
 - `circuit.py`: SPICE-like external circuits coupled to field solvers (numpy only): FieldCircuit, the coupling a field physics holds as its `circuit` attribute, on the charge / flux-form engine core.circuit_mna.CircuitSystem (its `system`)
 - `circuit_devices.py`: Nonlinear circuit device models (numpy only, no MNA knowledge): diode, voltage-controlled switch, level-1 MOSFET, Gummel-Poon-lite BJT and level-1 JFET evaluated for a charge-oriented engine F(x) + dQ(x)/dt = 0, the SPICE3 Newton limiters ...
 - `circuit_export.py`: SPICE `.subckt` export of lumped port matrices (numpy only): coil R / L matrices (also from a complex impedance matrix at one frequency) and Maxwell capacitance / conductance matrices of terminals (also from a complex admittance matrix), ...
@@ -258,7 +259,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definitions_hall.py`: Coupling type magnetic_currents_hall (magnetostatics -> electric_currents on one element mesh): the flux density of the magnetic physics' last solve becomes the B of the hall_effect features (law: physics/potential/hall.py); discovered and ...
 - `definitions_heat_fluid.py`: Coupling type laminar_flow / fluid_flow_3d -> heat_fluid: fluid_heat_fluid_velocity, the flow's cell velocity (u_x, u_y; 3D also u_z) and fluid cells copied into heat_fluid's 'velocity' slot (the flow is only read, never changed), across ...
 - `definitions_inelastic_heat.py`: Coupling type solid_heat_inelastic_work: the heat of plastic work, creep and relaxation of the nonlinear solids, an E13 'sum' contributor into heat volumetric_power; discovered and registered by definitions.register.
-- `definitions_magnetic.py`: Magnetic coupling types: magnetic_heat_induction (magnetic_fields_ac -> heat, E13 'sum' into volumetric_power, with the thin-layer / impedance-boundary loss) and magnetic_solid_lorentz_force (magnetostatics / magnetic_fields_ac -> ...
+- `definitions_magnetic.py`: Magnetic coupling types: magnetic_heat_induction (magnetic_fields_ac -> heat, E13 'sum' into volumetric_power, with the thin-layer / impedance-boundary loss and the coils' winding loss; the include_winding_loss param and its checks, shared ...
 - `definitions_magnetic3d.py`: 3D magnetic coupling types: magnetic_solid_lorentz_force_3d (magnetostatics_3d / magnetic_fields_ac_3d / magnetic_fields_transient_3d -> solid_mechanics_3d, 'sum' into body_force_x / _y / _z; transforms physics/magnetic/couplings3d.py ...
 - `definitions_magnetic_structures.py`: Magnetic force couplings into the thin structures drawn in plan (plate, shell, membrane; 2D models): currents_sheet_lorentz_force (the in-plane current of a conducting film times a magnetic flux density) and magnetic_shell_maxwell_force ...
 - `definitions_magnetoelastic.py`: Magneto-elastic coupling types (transforms physics/magnetic/magnetoelastic.py): magnetic_solid_maxwell_force / _3d (the total magnetic force density, divergence of the Maxwell stress, 'sum' into the solid's body_force_*), ...
@@ -567,6 +568,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `braced_text.py`: Texts that name parameters inside (Param.parameter_text): SPICE-like values with expressions in braces, such as PWL(0 0 {t_rev} 1 {t_rev + 2*ms} -1), circuit netlists with the same, and texts that are one expression
 - `build_masks.py`: MeshMasks: the grid-kind part of a BuildContext (domain-object masks, coordinates of field expressions, boundary and point lookups), one class per kind: Cartesian / mapped 2D windows, 3D tensor boxes / sectors, triangles, tetrahedra.
 - `builder.py`: Builds a validated ModelSpec into solvers (Domain, materials, physics, features, couplings) -> Session, on the run backend (schema.solver_backend: cupy arrays on the gpu, numpy on the cpu; `ctx.xp` / `domain.xp`).
+- `case_process.py`: The program of a helper process of model.parallel_cases: computes one case of a study after another as it is told over its standard input and sends each back over its standard output (pickled tuples), until that input ends.
 - `conservation.py`: Per-run conservation residuals for summary.json: EM power balance, S-parameter reciprocity and passivity, terminal currents summing to zero, heat balance and passive resonances with Q > 0, each against a warning and a failure threshold.
 - `curve_chords.py`: Straight chords along a smooth or kinked curve, placed so that each leaves the curve by about the same distance: many where it bends, few where it is straight, and a chord end on every corner (plain numpy; the sampled outlines of ...
 - `definition_bem_exterior.py`: Physics-neutral parts of the 'bem_exterior' feature (open space beyond selected window faces by the FEM-BEM exterior of fem.bem_coupling) of the element-mesh types: its name, grids and max_boundary_dofs Param, the window faces and ...
@@ -622,6 +624,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mode_scale.py`: What the fields of a solved mode are scaled to: a mode has a shape and no amplitude, so 'u_abs = 1 m' is a scale.
 - `narrow_features.py`: Triangles that the builtin 2D mesher adds at narrow places, for the element-count estimate: gaps between outlines (thin plates and films, slots) and outline pieces shorter than the element size, which no size rule asks for.
 - `own_permittivity.py`: Which wave physics of a model keep permittivity arrays of their own: those a coupling writes while another wave shares their mesh.
+- `parallel_cases.py`: The cases of a parameter study or a plain sweep beside each other on the cpu: whole cases in helper processes (model.case_process), as many as the cores and the free memory allow, handed back in the order of the study.
 - `parameter_study.py`: Parameter study parts that need no model run (StudySpec.parameter_study): the resolved run list of random samples, corners, grids and lists with its checks (shared by validate and model.study_sampling), and the report of the finished runs: ...
 - `peak_search.py`: Peak searches: where a number y(x) is largest or smallest inside a range, with the line's height, width and Q, in few evaluations
 - `periodic_sides.py`: Check of periodic models (validation; CPU, numpy, no mesh): what lies along one side of a periodic / Bloch pair must continue on the other. side_mismatch compares the two sides of a PeriodicCondition through its SymmetryMap (translation, ...
@@ -1211,11 +1214,13 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_contact_layers.py`: Model layer of the heat contact_layer feature beyond the element meshes: its conductance (a number or a law of the interface temperature, every mesh), the layer on the cell faces of a tensor mesh with the check of a stepped outline, and ...
 - `definition_enclosure.py`: Memory and time of surface-to-surface radiation before a build: the patches of the enclosure counted on the cells of the mesh (or from its element sizes), then the arrays of surface_radiation.Enclosure.
 - `definition_fluid.py`: Physics type heat_fluid (Heat Transfer in Fluids): heat's features, validators and renderer on HeatFluidPhysics (solver_fluid.py, tensor meshes) and FEMHeatFluidPhysics[3D] (solver_fluid_fem.py, triangles / tetrahedra), plus the velocity ...
+- `definition_moving_source.py`: Model layer of the heat feature moving_heat_source (moving_source.py): parameters, apply, result, scalar outputs, validation and estimates
 - `definition_temperature_laws.py`: Model layer of the heat features that follow the temperature in the Newton loop (nonlinear): convection with h(T) or natural convection in air, and the heat of a current along the bar (parameters, apply, scalar outputs, validation)
 - `definition_thermal_network.py`: Model layer of the heat features that read the model as a thermal network between its heat sources (thermal_network.py): the FeatureTypes, their validation, results with the SPICE subcircuit, and their estimates
 - `fields.py`: TemperatureField2D / TemperatureField3D: full-grid temperature T [K], coupled heat source Q and applied heat source Q_ext [W/m^3] of HeatPhysics; heat_state, the state() vocabulary of every heat solver.
 - `harmonic_heat.py`: Heat in a solid that oscillates at one frequency: (K + j omega C) theta = load on the operator of a heat physics on triangles in (r, z) or on tetrahedra (HarmonicHeat), the same for a solid of one temperature (LumpedSolid), the map between ...
 - `materials.py`: Thermal material vocabulary: THERMAL_SCHEMA (MaterialGrid arrays and defaults), THERMAL_PROPERTY_ARRAYS and attach_thermal_properties.
+- `moving_source.py`: A beam that moves over a body and heats it (feature moving_heat_source): its path in time (BeamPath), its spot averaged over a straight piece of the path in closed form (spot_density), where it lands on a tensor mesh (CellBody) or an ...
 - `nonlinear.py`: The heat solve where a surface loss or a heat source follows the temperature itself: one Newton loop for every mesh (StateSolveMixin), steady and transient, over StateTerm objects: radiation to the ambient (RadiationLaw) and between ...
 - `phase_change.py`: Latent heat of a transient heat step: the smoothed melting curve and the solver of its implicit-Euler step on every mesh, for any step length and any width of the melting interval (settle_phase_step).
 - `renderer.py`: HeatRenderer: window-shaped temperature, temperature rise, heat source and heat-flux fields of a HeatPhysics.
@@ -1231,6 +1236,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_fem3d.py`: Heat on tetrahedron meshes (FEMHeatPhysics3D, builtin Kuhn 'tetrahedra' meshes, no gmsh): a heated slab between held faces (quadratic and linear) and with a convective face (quadratic) against the closed forms, a temperature held on an ...
 - `selftests_fluid.py`: Self-tests of heat_fluid (definition_fluid.py): heat_fluid_advection_diffusion (velocity feature, 1D channels along +x and -y against the exact exponential profile and the exact discrete upwind solution) and heat_fluid_plug_flow ...
 - `selftests_fluid_fem.py`: Self-tests of heat_fluid on triangles and tetrahedra (solver_fluid_fem.py, P1 with edge-based exponential fitting): the 1D advection-diffusion channel at Peclet 1, 10 and 50 against the exact exponential profile at probe nodes, and plug ...
+- `selftests_moving_source.py`: Self-test heat_moving_source: the heat of a beam at the surface and over a depth, over an edge, on a mirror plane and along a table of places, on the three mesh kinds (the example laser_welding_sheet has the temperatures, a beam through a ...
 - `selftests_multigrid.py`: Model-run self-test of the pcg 'multigrid' preconditioner (solvers.multigrid): a heated dot on an outer-graded mesh solved by multigrid-PCG against a cpu SuperLU field, and far fewer CG iterations than Jacobi-PCG; specs fresh
 - `selftests_phase_change.py`: Self-test heat_phase_change: the latent heat feature phase_change in transient heat
 - `selftests_phase_change_fem.py`: Self-tests of phase_change on element meshes (linear triangles, planar and axisymmetric, and builtin tetrahedra): the per-node lumped enthalpy of FEMHeatPhysics / FEMHeatPhysics3D. heat_phase_change_fem_box: an insulated box heated ...
@@ -1265,7 +1271,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `coils3d.py`: Coil drive of magnetostatics_3d: T per ampere along the coil axis from the winding mask, per slice normal to the axis 1 in the enclosed hole, a distance ramp across the winding and 0 outside, over the winding's axial length; on voxel ...
 - `coils_general3d.py`: Coils of any shape on tetrahedra (path 'computed' of the 3D coil features): the winding's current direction from a current-flow problem between terminals inside the model, then T per ampere (Nedelec-1 edge dofs, curl T = turns e / A ...
 - `core_loss.py`: Iron (core) loss post-processing of the magnetic types: Steinmetz, iGSE and Bertotti loss densities from the local flux density, for the time-harmonic types (magnetic_fields_ac, magnetic_fields_ac_3d: the polarisation ellipse of the B ...
-- `couplings.py`: Transforms of the magnetic couplings (coupling/definitions_magnetic.py): induction heating q_eddy + q_magnetic into heat volumetric_power, and the Lorentz force J x B (planar) into solid_mechanics body_force_x / _y; full grid float32 on ...
+- `couplings.py`: Transforms of the magnetic couplings (coupling/definitions_magnetic.py): induction heating q_eddy + q_magnetic + the coils' winding loss into heat volumetric_power, and the Lorentz force J x B (planar) into solid_mechanics body_force_x / ...
 - `couplings3d.py`: Transforms of the 3D Lorentz coupling (coupling/definitions_magnetic3d.py): J x B of a 3D magnetic solver into solid_mechanics_3d body_force_x / _y / _z ('sum' contributors)
 - `curie.py`: Temperature-dependent magnetic materials up to the Curie temperature (coupling heat_magnetic_curie, coupling/definitions_curie.py): the scaling law of the magnetisation and of permanent-magnet remanence / coercivity (host numpy) and the ...
 - `definition.py`: Registry entry of physics/magnetic: magnetostatics, magnetic_fields_ac (it shares the mu_dc Params, so the magnetostatics ones stay the first per name), magnetostatics_3d, magnetic_fields_ac_3d, magnetic_fields_transient, then ...
@@ -1364,7 +1370,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_body_force.py`: Self-tests of the magnetic force_calculation (model.definition_force over body_force.py): the pull of an iron plate across a uniform air gap, F = B^2 A / (2 mu0), on triangles (magnetostatics; magnetic_fields_ac: the time average, half the ...
 - `selftests_coils3d.py`: Self-tests of the computed coil path (coils_general3d) and the 3D coil matrices on builtin Kuhn tetrahedra (cpu backend, no gmsh): a CPU check of the current-flow drive (cut and window-face terminals), and two square rings around x with ...
 - `selftests_core_loss.py`: Self-tests of the core_loss feature: the loss formulas on their own (the time-domain window of a sampled sine in 2D and 3D directions against Steinmetz / iGSE / Bertotti, circular and elliptic fields against the phasor formulas), and ...
-- `selftests_coupled.py`: Self-tests of the magnetic couplings (induction heating of the skin-depth slab and of a thin sheet plus an impedance boundary on triangles; Lorentz force on a current sheet); registered by coupling/definitions_magnetic
+- `selftests_coupled.py`: Self-tests of the magnetic couplings (induction heating of the skin-depth slab and of a thin sheet plus an impedance boundary on triangles; the winding loss of stranded coils as heat, 2D / 3D, time-harmonic and transient; Lorentz force on ...
 - `selftests_curie.py`: Self-tests of the Curie law (curie.py, coupling heat_magnetic_curie of coupling/definitions_curie.py): the law and the scaled B-H table evaluations without a run (against tables rebuilt with the scaled magnetisation), a winding pair around ...
 - `selftests_fem.py`: Self-tests of magnetostatics on triangle meshes (MagneticFEMPhysics): the finite-difference check of residual and tangent with a scripted Newton run, the planar current sheet, the axisymmetric uniform field, the coil pair, the remanent ...
 - `selftests_fem3d.py`: Self-tests of magnetostatics_3d on tetrahedron meshes (MagneticFEMPhysics3D; builtin Kuhn meshes on the cpu backend, no gmsh unless noted): the coil edge drive (CPU check), layered and saturating slabs against the continuous 1D solutions ...

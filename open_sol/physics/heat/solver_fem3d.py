@@ -102,11 +102,12 @@ class FEMHeatPhysics3D(FEMHeatMixin, FEMDiffusionPhysicsBase3D):
     def _set_entity_condition(self, handle, condition) -> None:
         self.system.set_surface_condition(handle, condition)
 
-    def _entity_weights(self, faces) -> tuple:
-        """(dof ids (k, n), weights (k, n) int phi dS) of the traces on mesh faces, as _entity_rise takes them."""
+    def _entity_weights(self, faces, density=None) -> tuple:
+        """(dof ids (k, n), weights (k, n) int q phi dS) of the traces on mesh faces, as _entity_rise takes them; q =
+        density(points (k, q, 3), faces), None: 1."""
         from ...fem.interface_layers import facet_trace_weights
         full = self.system.full
-        return full.face_local_dofs(faces), facet_trace_weights(full, faces)
+        return full.face_local_dofs(faces), facet_trace_weights(full, faces, density)
 
     def _entity_rise(self, faces) -> np.ndarray:
         """Rise at the face centroids (P2: -1/9 of each corner + 4/9 of each edge dof; P1: the corner mean), beside a

@@ -568,17 +568,17 @@ function wireToolbar() {
   $('btnUndo').onclick = () => flushed('undo');
   $('btnRedo').onclick = () => flushed('redo');
   $('btnBuild').onclick = () => flushed('build');
-  $('btnCompute').onclick = compute;
+  $('btnCompute').onclick = () => compute();
   $('btnPause').onclick = togglePause;
   $('btnStop').onclick = () => run('stop');
 }
 
 /* validation errors refuse it (the Validation tab in front, the status text; no log line) */
 const VALIDATION_REFUSAL = /^\d+ validation errors?: /;   // server._cmd_compute's text
-async function compute() {
+async function compute(options) {
   await flushEdits();
   const sent = stateRequests;
-  const reply = await commandReply('compute');
+  const reply = await commandReply('compute', options);
   if (!reply) return;
   if (reply.ok) { refreshAfter(sent); return; }
   if (!VALIDATION_REFUSAL.test(reply.error)) { refused('compute', reply.error); return; }
@@ -1247,6 +1247,9 @@ function studyMenu() {
     item('Build', () => flushed('build'), { enabled: !r.running, key: 'F7',
       tip: 'Set up the model on the graphics card without running the study, and report any setup errors' }),
     item('Compute', compute, { enabled: !r.running, key: 'F8', tip: 'Validate, build and run the study' }),
+    item('Compute, cases side by side', () => compute({ jobs: 'auto' }), { enabled: !r.running,
+      tip: 'Run the cases of a parameter study or sweep at the same time, as many as the processor cores and the free '
+        + 'memory allow. The results are the same as one after another. On the processor only, not on the graphics card.' }),
     item(r.paused ? 'Resume' : 'Pause', togglePause, { enabled: controllable, tip: 'Pause or resume the running study' }),
     item('Stop', () => run('stop'), { enabled: controllable, tip: 'Stop the running study' }),
     SEP,

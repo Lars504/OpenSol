@@ -30,9 +30,9 @@ from ..model.expressions import error_message
 from ..model.meshing import backend_memory
 from ..model.reference_check import curve_errors, missed_tolerance_warning
 from ..model.schema import Issue, get_registry, node_label, solver_backend, with_gui_run_features
-from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
-                           RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, cells_text,
-                           checked_timing_runs, distinct_errors, field_meshes, not_solved_text, release_session,
+from ..model.study import (BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
+                           RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, cells_text, checked_jobs,
+                           checked_timing_runs, distinct_errors, field_meshes, no_live_output, not_solved_text, release_session,
                            run_convergence, run_study, tell_result_warnings)
 from .common import (_apply_backend, _as_spec, _dft_intensity_stack, _dft_max_intensity, _error_text,
                      _host_field_record, _issue_record, _log_line, _model_file, apply_parameters)
@@ -96,7 +96,7 @@ def _warnings_text(messages) -> str:
 # ---- run ----
 def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True,
         parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None, timing='basic',
-        timing_runs=1, history=True) -> 'Results':
+        timing_runs=1, history=True, jobs=None) -> 'Results':
     """Build + run a spec on this thread, blocking (never next to a GUI BackendWorker in one process) -> Results; spec:
     a ModelSpec, a dict in the form of the model file, or the path of one; progress: False or None is silent, True
     prints short lines, those of the running study at most every 2 s (ProgressPrinter to stdout), or callable(event),
@@ -110,7 +110,10 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     summary 'run_times' (where the time went): 'basic', 'split' (waits for the graphics card at every timed part:
     slower, exact) or 'functions' (tables of Python functions per step: slower); the results are the same. timing_runs
     > 1 runs the model that often in a row for its times ('repeats': the first run includes imports and compiling);
-    the results are those of the last run, max_wall_time holds for all together. history: a run of a model file (spec a
+    the results are those of the last run, max_wall_time holds for all together. jobs: how many cases of a parameter
+    study or plain sweep run beside each other on the cpu, each in a process of its own (model.parallel_cases): a number,
+    'auto' (as many as the cores and the free memory allow) or None (one after another; the log says when 'auto' would
+    save much time); results, log and files are the same. history: a run of a model file (spec a
     path, or history the path of the file a ModelSpec came from) is added to the run history of this machine
     (times_report.history: first, previous, current run); False: not this one.
 
@@ -134,7 +137,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
         progress = None
     elif progress is not None and not callable(progress):
         raise TypeError(f'progress must be True, False, None or a function called with each event, got {progress!r}')
-    timing, timing_runs = checked_level(timing), checked_timing_runs(timing_runs)
+    timing, timing_runs, jobs = checked_level(timing), checked_timing_runs(timing_runs), checked_jobs(jobs)
     max_wall_time = None if max_wall_time is None else float(max_wall_time)
     if max_wall_time is not None and not max_wall_time > 0.0:
         raise ValueError(f'max_wall_time must be > 0 s (or None), got {max_wall_time!r}')
@@ -188,7 +191,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
         session = None
         if setup_failure is None:
             session, timed_out = _execute_study(input_spec, collector, recorder, tracker, max_wall_time, wall_start,
-                                                snapshots, timing, timing_runs)
+                                                snapshots, timing, timing_runs, jobs)
             status, message, traceback_text = _final_status(collector, timed_out, max_wall_time)
         else:
             status, message, traceback_text = 'failed', setup_failure, ''
@@ -331,6 +334,9 @@ class _Collector:
 
     def _progress_stage(self, event):
         """The stage a Progress event names, for the status file."""
+        if event.at_once:   # of the whole study, whatever value the log tells of
+            self.new_stage(event.message, 100.0 * event.fraction)
+            return
         named = 0 <= event.stage_index < len(event.stages)
         stage = 'build' if event.building else event.stages[event.stage_index] if named else 'study'
         fraction = event.fraction if event.stage_fraction is None else event.stage_fraction
@@ -428,6 +434,8 @@ class _BuildRecorder:
     """build callback of run_study: model.builder.build that keeps the last failure's exception with its frames
     cleared (no GPU arrays) for run() to re-raise, then re-raises it."""
 
+    builds_as_usual = True   # other processes may build the cases of a study without it (model.parallel_cases)
+
     def __init__(self, collector):
         self.exception = None
         self.collector = collector
@@ -440,10 +448,13 @@ class _BuildRecorder:
             self.collector.status_file.memory_estimate(held.host, held.device_peak if on_gpu else None,
                                                        estimates.memory_budget if on_gpu else None)
 
-    def __call__(self, spec, registry=None, log=None, **options):
+    def __call__(self, spec, registry=None, log=None, on_estimates=None, **options):
+        def note(estimates):
+            self._note_memory(spec, estimates)
+            if on_estimates is not None:
+                on_estimates(estimates)
         try:   # options: build keywords such as live_parameters (a reused sweep build)
-            return build_model(spec, registry=registry, log=log,
-                               on_estimates=lambda estimates: self._note_memory(spec, estimates), **options)
+            return build_model(spec, registry=registry, log=log, on_estimates=note, **options)
         except Exception as exc:
             gpu_memory.drop_exception_frames(exc)
             self.exception = exc
@@ -461,16 +472,17 @@ class _SessionTracker:
 
 
 def _execute_study(input_spec, collector, recorder, tracker, max_wall_time, wall_start, snapshots=True,
-                   timing='basic', timing_runs=1):
+                   timing='basic', timing_runs=1, jobs=None):
     """run_study on a copy with live output off (snapshots False: final state only) -> (session or None, timed_out);
     its service cancels the study once max_wall_time has passed (checked at every study checkpoint, so not during a
     build)."""
     run_spec = input_spec.copy()
-    _disable_live_output(run_spec)
+    no_live_output(run_spec)
     if not snapshots:
         _final_state_only(run_spec)
     # emit drops LiveResults headless: never build them; snapshot solutions are for the GUI's field browsing only
-    control = RunControl(live_results=False, keep_solutions=False, timing=timing, timing_runs=timing_runs)
+    control = RunControl(live_results=False, keep_solutions=False, timing=timing, timing_runs=timing_runs,
+                         jobs=jobs)
     timed_out = False
 
     def stop_after_max_wall_time():
@@ -484,17 +496,6 @@ def _execute_study(input_spec, collector, recorder, tracker, max_wall_time, wall
     if timed_out:
         collector.warn(_timeout_text(max_wall_time))
     return session, timed_out
-
-
-def _disable_live_output(run_spec):
-    """study.LIVE_UPDATE_PARAM = 0 when the study type has that param (nobody watches live frames headless)."""
-    try:
-        study_type = get_registry().study_type(run_spec.study.type)
-    except KeyError:   # run_study reports the unknown study type
-        return
-    if (isinstance(run_spec.study.settings, dict)
-            and any(param.name == LIVE_UPDATE_PARAM.name for param in study_type.params)):
-        run_spec.study.settings[LIVE_UPDATE_PARAM.name] = 0.0
 
 
 def _final_state_only(run_spec, unset_only=False):

@@ -55,6 +55,10 @@ PURPOSES = {phrase: 'spec.ParameterStudySpec' for phrase in (
     'parameter grid')}
 PURPOSES |= dict.fromkeys(('report page', 'result page', 'web page of results', 'html report'),
                           'results.command_line.run')   # run MODEL.json --html
+PURPOSES |= dict.fromkeys(('run cases in parallel', 'parallel cases', 'parallel sweep', 'parallel parameter study',
+                           'run sweep in parallel', 'faster parameter study', 'faster sweep', 'speed up a sweep',
+                           'speed up a parameter study', 'use all cores', 'several cores', 'multiprocessing', 'jobs',
+                           'cases side by side', 'cases at the same time'), 'results.command_line.run')   # --jobs
 PURPOSES |= dict.fromkeys(('start from steady state', 'start from a stationary result', 'start from a stationary state',
                            'start from stationary study', 'start from steady solution', 'steady initial state',
                            'start transient from steady state', 'start time dependent from stationary'),
@@ -1112,6 +1116,7 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('pass or fail limit', 'search', 'spec.ParameterStudySpec.limits'),
     ('steps of different length', 'search', 'time_dependent.stages'),
     ('report page', 'search', 'results.command_line.run'),
+    ('use all cores', 'search', 'results.command_line.run'),
     ('start from a stationary result', 'search', 'heat.initial_state'),
     ('start transient from steady state', 'search', 'heat.initial_state'),
     ('time until a value is reached', 'search', 'spec.DerivedValueSpec.level'),

@@ -131,7 +131,7 @@ from ...fem.renderer import FEMFieldRenderer
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, runtime_superlu_sized
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, RECYCLE_RTOL, SparseDirectSolver
 from .band_travel import PositionBracket
-from .circuit import RecycledFactor, newton_reuse_tolerance, stranded_resistance
+from .circuit import RecycledFactor, add_to_cells, newton_reuse_tolerance, stranded_resistance
 from .core_loss import CoreLossRegion, CoreLossSet, TimeDomainCoreLoss
 from .displacement import (absolute_permittivity, acceleration, displacement_load, electric_energy,
                            out_of_plane_permittivity, permittivity_columns, rate_history)
@@ -194,6 +194,7 @@ _SIDE_NORMALS = {'x_lo': (-1.0, 0.0), 'x_hi': (1.0, 0.0), 'y_lo': (0.0, -1.0), '
 ENERGY_NAMES = ('hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
                 'numerical_dissipation', 'surface_loss_energy',   # thin layers and impedance boundaries
                 'homogenized_loss_energy',   # laminated cores (sheet eddy currents) and litz proximity loss
+                'winding_loss', 'winding_energy',   # stranded coils (R_dc I^2, litz skin effect; not in the balance)
                 'mechanical_power', 'mechanical_energy',   # moving conductors: int v . (J x B) dV, its dt sum
                 'electric_energy')   # displacement_current: (1/2) int eps |dA/dt|^2 dV (stored, a term of the balance)
 
@@ -245,7 +246,9 @@ class TransientCoil:
     waveform (waveforms.Waveform) x amplitude of the current (drive 'current') or an external circuit (drive 'circuit':
     circuit_current), its load per ampere (direction turns / S int phi dV per depth, (n_dofs,)), cross-section S
     [m^2] (the r-z area axisymmetric), R_dc [Ohm]; current / voltage / flux_linkage of the latest step, of the DRAWN
-    winding; mirror_factor 2 per model mirror plane it reaches (its images in series: terminal_* unfold)."""
+    winding; mirror_factor 2 per model mirror plane it reaches (its images in series: terminal_* unfold). heat: its
+    resistive loss [J] in the heat port's window; loss_density (k,) float32 [1/m^3]: 1 W of it per winding element
+    (flatnonzero order, as 1 / sigma_dc)."""
     name: str
     winding: np.ndarray
     turns: int
@@ -277,6 +280,8 @@ class TransientCoil:
     proximity: object = None
     proximity_error: float = math.nan
     skin: object = None
+    heat: float = 0.0
+    loss_density: np.ndarray = None
 
     def prescribed(self, time) -> float:
         return waveform_value(self.waveform, self.amplitude, 0.0, 0.0, time)
@@ -292,6 +297,11 @@ class TransientCoil:
     @property
     def terminal_resistance(self) -> float:
         return self.mirror_factor * self.resistance
+
+    @property
+    def loss(self) -> float:
+        """Resistive loss rate [W] of the drawn winding at the latest step (a litz winding: its strand ladder's)."""
+        return self.resistance * self.current ** 2 if self.skin is None else self.skin.loss
 
 
 @dataclass(eq=False)
@@ -722,7 +732,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         for name in TRANSIENT_FIELD_NAMES:
             self._state[name][...] = 0.0
         for coil in self.coils:
-            coil.current = coil.voltage = coil.flux_linkage = 0.0
+            coil.current = coil.voltage = coil.flux_linkage = coil.heat = 0.0
             coil.circuit_current = 0j
             if coil.skin is not None:
                 coil.skin.reset()
@@ -826,7 +836,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
     def inject_source(self, name: str, array) -> None:
         raise ValueError(f"{self.type_label} '{self.name}' has no source slots; got '{name}'")
 
-    def take_loss_power(self, out) -> bool:
+    def take_loss_power(self, out, windings=False) -> bool:
         """Heat-coupling port (magnetic_transient_heat_loss): write the mean loss density [W/m^3] per element since
         the last call into out ((n_elements,) on the backend), then restart the window; False (out untouched) when no
         step ran since. Loss = sigma (g v - dA/dt)^2 of every active element plus the step work int H . dB of the
@@ -835,11 +845,16 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         boundaries in the elements beside their edges (transient_surfaces: an interior sheet edge half into each side,
         an outer-face edge into the element beside it, an impedance outline into the conductor's own excluded
         element); plus the laminated cores' sheet eddy-current loss and the litz windings' proximity loss in their
-        elements (the auxiliary-state dissipation, also in q_eddy; a coil's R_dc / litz skin loss is not heat here, as
-        for every stranded coil). Each call restarts the window: one reader per physics."""
+        elements (the auxiliary-state dissipation, also in q_eddy); with windings the resistive loss of the stranded
+        coils (R_dc I^2 with a litz winding's skin effect), spread over their elements as 1 / sigma_dc. Each call
+        restarts the window: one reader per physics."""
         if not self._loss_time > 0.0:
             return False
         out[...] = self.xp.asarray(self._loss_energy / self._loss_time, dtype=DTYPE)
+        for coil in self.coils:
+            if windings and coil.heat != 0.0:
+                add_to_cells(out, np.flatnonzero(coil.winding), coil.heat / self._loss_time * coil.loss_density)
+            coil.heat = 0.0
         self._loss_energy[...] = 0.0
         self._loss_time = 0.0
         return True
@@ -927,6 +942,9 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             values.pop('surface_loss_energy')
         if not self._dispersive:
             values.pop('homogenized_loss_energy')
+        if not self.coils:
+            values.pop('winding_loss')
+            values.pop('winding_energy')
         if not self.moving:
             values.pop('mechanical_power', None)
             values.pop('mechanical_energy', None)
@@ -1778,7 +1796,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                  'magnet_caps': None if self._magnet is None else self._magnet.cap.copy(),
                  'superconductors': [(region.loss, region.energy, list(region.times), list(region.energies))
                                      for region in self.superconductors],
-                 'coils': [(coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current)
+                 'coils': [(coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current, coil.heat)
                            for coil in self.coils],
                  'band': None if self.band is None else self.band.state(),
                  'band_energy': self._band_energy,
@@ -1835,7 +1853,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                                                            state.get('superconductors', [])):
             region.loss, region.energy, region.times, region.energies = loss, energy, list(times), list(energies)
         for coil, values in zip(self.coils, state['coils']):
-            coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current = values
+            coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current, coil.heat = values
         for conductor, values in zip(self.conductors, state['conductors']):
             conductor.current, conductor.voltage, conductor.drive_value = values
         self._element_drive = state['element_drive'].copy()
@@ -2668,6 +2686,10 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             fill = coil.litz_fill if coil.winding_model == 'litz' else coil.fill_factor
             coil.resistance = stranded_resistance(coil.turns, fill, area, self.depth * self._measure[positions],
                                                   sigma[positions])
+            own = sigma[positions]
+            resistivity = np.where(own != 0.0, 1.0 / np.where(own != 0.0, own, 1.0), 0.0)
+            integral = self.depth * float(resistivity @ self._measure[positions])
+            coil.loss_density = (resistivity / (integral if integral != 0.0 else 1.0)).astype(DTYPE)
             if coil.skin is not None:
                 coil.skin.resistance = coil.resistance
         self._bind_harmonics()
@@ -4296,7 +4318,11 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
                 coil.skin.accept(current)
             coil.voltage = resistive + depth * float(coil.load @ rate)
             coil.current, coil.flux_linkage = current, depth * float(coil.load @ values)
+            coil.heat += dt * coil.loss
             supplied += current * float(coil.load @ change)
+        losses = sum(coil.loss for coil in self.coils)   # drawn windings [W]
+        self._energies['winding_loss'] = losses
+        self._energies['winding_energy'] += dt * losses
         self._energies['input_energy'] += depth * supplied
         fields = self._element_values
         count = self.window.size

@@ -1880,7 +1880,8 @@ class PeriodicSteadyState:
         [W] (period mean) and with them surface_loss_energy [J] (per period); per laminated core <feature>_loss and per
         litz coil <coil>_proximity_loss [W] (period means, exact per harmonic) with homogenized_loss_energy [J] (their
         loss per period), per litz coil <coil>_ohmic_loss [W] (period mean of Re(R_dc z(j omega_k)) |I_k|^2 / 2: R_dc
-        and the exact strand skin effect); coil / conductor values of the shown sample; core-loss region totals; a
+        and the exact strand skin effect); with coils winding_loss [W] (the period mean of their resistive loss) and
+        winding_energy [J] (per period); coil / conductor values of the shown sample; core-loss region totals; a
         planar BEM exterior's exterior_current [A] of the shown sample; a moving band's _torque (the period mean
         [N m], whole machine), _angle [deg] at the shown sample, _speed [rpm],
         _mechanical_work [J] per period and _mechanical_power [W] (mean torque x omega_m); the harmonic_analysis
@@ -1908,6 +1909,9 @@ class PeriodicSteadyState:
                     values[f'{coil.name}_proximity_loss'] = scale * self.region_losses[coil.name]
                     values[f'{coil.name}_ohmic_loss'] = factor * self.coil_ohmic[id(coil)]
         values.update({f'{region.name}_loss': region.loss for region in solver._core_losses.regions})
+        if solver.coils:
+            values['winding_loss'] = factor * sum(self.coil_ohmic.values())
+            values['winding_energy'] = values['winding_loss'] * self.period
         for coil in solver.coils:
             values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.terminal_voltage,
                            f'{coil.name}_flux_linkage': coil.terminal_flux_linkage})

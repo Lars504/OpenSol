@@ -6,7 +6,7 @@ import warnings
 
 from ..core import run_times
 from ..core.solver_base import ONE_LONG_STEP, SUB_STEPS
-from .loop_delays import loop_delays
+from .loop_delays import loop_delays, written_physics
 from .material_update import TimeDependentUpdate
 from .slot_sum import LOSS_FIELDS, SlotSum, slot_contributions, written_slots
 
@@ -96,10 +96,11 @@ class MultiphysicsRunner:
         self._dt_sync = math.inf
         self._schedule = ()
         self._coupling_schedule = ()
-        # strided transient solvers (stride > 1, finite dt_limit) step at the end of their window, after the couplings
-        # that fill it: (name, solver, stride); _after_trailing = the couplings that follow those steps
+        # trailing transient solvers (prepare) step at the end of their window, after the couplings that fill
+        # it: (name, solver, stride); _closing = those steps and the couplings that read them in the order of the tick:
+        # (name or '', solver or coupling, every, phase)
         self._trailing_schedule = ()
-        self._after_trailing = ()
+        self._closing = ()
         self._covered_tick = {}   # trailing solver name -> tick its last step reached
         self._hand_off = None   # the uncoupled stride-1 solvers of advance_uncoupled, None = tick loop
         self._start_couplings = ()   # _start_transfer entries: transferred once before tick 0 of a run (start)
@@ -191,21 +192,16 @@ class MultiphysicsRunner:
                                  + self._resolve_couplings())
         self._enable_loss_accounting()
         self._dt_sync = dt_sync
-        trailing = {name for name, limit in limits.items() if self.strides[name] > 1 and math.isfinite(limit)}
+        heated = self._heated_names(limits)
+        trailing = heated | {name for name, limit in limits.items()
+                             if self.strides[name] > 1 and math.isfinite(limit)}
         self._schedule = tuple((solver, self.strides[name], self.strides[name] * dt_sync)
                                for name, solver in self.physics.items() if name not in trailing)
         self._trailing_schedule = tuple((name, solver, self.strides[name])
                                         for name, solver in self.physics.items() if name in trailing)
         for name in trailing:   # a solver attached mid-run covers from its first tick on
             self._covered_tick.setdefault(name, self.tick)
-        # (coupling, every, phase): apply on ticks with (tick + 1 - phase) % every == 0, phase 1 = after_source_step;
-        # the ones following a trailing step apply on its ticks (phase 0), right after it.
-        follows = [self._follows_trailing(coupling, trailing) for coupling in self.couplings]
-        self._coupling_schedule = tuple(
-            (coupling, int(coupling.every), int(bool(getattr(coupling, 'after_source_step', False))))
-            for coupling, after in zip(self.couplings, follows) if not after)
-        self._after_trailing = tuple((coupling, int(coupling.every))
-                                     for coupling, after in zip(self.couplings, follows) if after)
+        self._coupling_schedule, self._closing = self._couplings_in_tick(trailing, heated)
         self._start_couplings = tuple(filter(None, map(self._start_transfer, self.couplings)))
         # solvers all at stride 1, no coupling and no trailing solver (time updates and dynamic materials are couplings
         # too): no per-tick work besides their steps, so advance_uncoupled lets each solver with advance_ticks take
@@ -243,6 +239,55 @@ class MultiphysicsRunner:
                     f"{span:.4e} s per step; use every=1 for it (sync dt = {dt_sync:.4e} s)")
         return messages
 
+    def _heated_names(self, limits) -> frozenset:
+        """The time-stepping physics that a coupling heats with what another physics does during the same step: terms
+        into one of their power_slots without an initial transfer. They step after it in the tick, so that no step
+        misses its loss: the first one of a run has it, and none is left over at the end. Not for a loss averaged over
+        a longer interval than their step: it is known too late for these steps in any order."""
+        heated = set()
+        for coupling in self.couplings:
+            for term in getattr(coupling, 'contributors', getattr(coupling, 'terms', (coupling,))):
+                target = getattr(term, 'target', None)
+                if (target is None or term.source_fields <= {(target, name) for _, name in term.source_fields}
+                        or getattr(term, 'initial_transfer', False) or not math.isfinite(limits[target])
+                        or getattr(term, 'target_input', None) not in getattr(self.physics[target], 'power_slots', ())):
+                    continue
+                interval = max(int(coupling.every), *(self.strides[name] for name, _ in term.source_fields))
+                if interval <= self.strides[target] or not any(math.isfinite(limits[name])
+                                                               for name, _ in term.source_fields if name != target):
+                    heated.add(target)
+        return frozenset(heated)
+
+    def _couplings_in_tick(self, trailing, heated) -> tuple:
+        """(_coupling_schedule, _closing): the order of the couplings and the trailing solvers after the steps of the
+        other ones. A heated solver steps after the trailing ones and the couplings that heat it, before the couplings
+        that read it and the trailing solvers of longer windows these feed. Entries (coupling, every, phase): apply on
+        ticks with (tick + 1 - phase) % every == 0 (_phase)."""
+        late, parts = set(), {name: [] for name in ('before', 'heating', 'handing', 'after')}
+        for coupling in self.couplings:
+            late.update(name for name in written_physics(coupling, self.physics) & (trailing - heated)
+                        if any(source in heated and self.strides[source] < self.strides[name]
+                               for source, _ in coupling.source_fields))
+        for coupling in self.couplings:
+            sources = frozenset(name for name, _ in coupling.source_fields)
+            heats = heated & {term.target for term in getattr(coupling, 'terms', (coupling,))
+                              if hasattr(term, 'target')} if sources else frozenset()
+            if heats and not getattr(coupling, 'time_dependent', False):
+                place = 'heating' if (sources - heats) & trailing else 'before'
+            elif heats:   # an expression of t: the clock reads the start of the next step there
+                place = 'after'
+            elif sources & heated:
+                place = 'handing' if written_physics(coupling, self.physics) & late else 'after'
+            else:
+                place = 'after' if self._follows_trailing(coupling, trailing) else 'before'
+            parts[place].append((coupling, int(coupling.every), self._phase(coupling, trailing, heats)))
+        steps = [(name, solver, stride, 0) for name, solver, stride in self._trailing_schedule]
+        between = {place: [('', *entry) for entry in entries] for place, entries in parts.items()}
+        return tuple(parts['before']), (
+            *(step for step in steps if step[0] not in heated | late), *between['heating'],
+            *(step for step in steps if step[0] in heated), *between['handing'],
+            *(step for step in steps if step[0] in late), *between['after'])
+
     def _follows_trailing(self, coupling, trailing) -> bool:
         """True for a coupling that runs right after a trailing solver steps: after_source_step reading one whose
         stride is its every, or a time update of one (TimeDependentUpdate: its value at the next window's start)."""
@@ -251,6 +296,17 @@ class MultiphysicsRunner:
             return any(name in trailing and self.strides[name] == every for name, _ in coupling.source_fields)
         target = getattr(coupling, 'target', None)
         return not coupling.source_fields and target in trailing and self.strides[target] == every
+
+    def _phase(self, coupling, trailing, heats) -> int:
+        """1 for a coupling that transfers on the first tick of its interval, right after its source stepped there
+        (after_source_step, unless that source trails: it steps on the last one); also the heat of quasi-static physics
+        into `heats`, heated solvers that step more often than it transfers: they would go without at the start."""
+        every = int(coupling.every)
+        sources = {name for name, _ in coupling.source_fields}
+        if getattr(coupling, 'after_source_step', False):
+            return int(not any(name in trailing and self.strides[name] == every for name in sources))
+        return int(any(self.strides[name] < every for name in heats)
+                   and not any(math.isfinite(self.physics[name].dt_limit()) for name in sources - heats))
 
     def _stride_cost_warnings(self, limits: dict, dt_sync: float) -> list:
         """Messages for strides that waste solves: a span below 1e-3 of the solver's finite dt_limit, or a solver
@@ -390,7 +446,8 @@ class MultiphysicsRunner:
             return self.advance_uncoupled(self._hand_off, n_ticks, dt_sync, stop_time)
         self._realign_covered()
         times = LoopTimes([entry[:2] for entry in self._schedule] + [entry[1:] for entry in self._trailing_schedule],
-                           [entry[:2] for entry in self._coupling_schedule + self._after_trailing])
+                           [entry[:2] for entry in self._coupling_schedule]
+                          + [entry[1:3] for entry in self._closing if not entry[0]])
         with times:
             n_done = (self._run_ticks if self.switching is None else self.switching.run_ticks)(
                 n_ticks, dt_sync, stop_time, times, until)
@@ -409,12 +466,9 @@ class MultiphysicsRunner:
         for coupling, every, phase in self._coupling_schedule:
             if (tick + 1 - phase) % every == 0:
                 yield False, coupling
-        for name, _, stride in self._trailing_schedule:
-            if (tick + 1) % stride == 0:
-                yield True, name
-        for coupling, every in self._after_trailing:
-            if (tick + 1) % every == 0:
-                yield False, coupling
+        for name, item, every, phase in self._closing:
+            if (tick + 1 - phase) % every == 0:
+                yield bool(name), name or item
 
     def loop_delays(self) -> list:
         """loop_delays.LoopDelay of every coupling loop of this (prepared) time-stepped model; [] when nothing steps
@@ -427,8 +481,7 @@ class MultiphysicsRunner:
         """The tick loop of advance; `times`: its LoopTimes. Returns the ticks run."""
         schedule = [(solver, stride, span, times.of(solver)) for solver, stride, span in self._schedule]
         coupling_schedule = [(*entry, times.of(entry[0])) for entry in self._coupling_schedule]
-        trailing_schedule = [(*entry, times.of(entry[1])) for entry in self._trailing_schedule]
-        after_trailing = [(*entry, times.of(entry[0])) for entry in self._after_trailing]
+        closing = [(*entry, times.of(entry[1])) for entry in self._closing]
         physics = self.physics
         n_done = 0
         while n_done < n_ticks and self.t < stop_time:
@@ -445,15 +498,13 @@ class MultiphysicsRunner:
                 if (tick + 1 - phase) % every == 0:
                     with timed:
                         coupling.apply(physics)
-            if trailing_schedule:   # window ends: step over the window just filled, then hand its state on
-                for name, solver, stride, timed in trailing_schedule:
-                    if (tick + 1) % stride == 0:
-                        with timed:
-                            self._step_trailing(name, solver)
-                for coupling, every, timed in after_trailing:
-                    if (tick + 1) % every == 0:
-                        with timed:
-                            coupling.apply(physics)
+            for name, item, every, phase, timed in closing:   # window ends: step over it, then hand that state on
+                if (tick + 1 - phase) % every == 0:
+                    with timed:
+                        if name:
+                            self._step_trailing(name, item, t)
+                        else:
+                            item.apply(physics)
             n_done += 1
             if until is not None and until():
                 break
@@ -493,8 +544,8 @@ class MultiphysicsRunner:
         reads it or `show` asks for every state (a snapshot at the start) or it starts from its steady state
         (starts_steady); then the start transfers that now have all
         they read (_start_transfer: a staggered coupling otherwise transfers only after tick 0's steps). Nothing else
-        flows back before tick 0 (Joule or Peltier heat into a transient heat physics arrives after tick 0's steps,
-        unless that starts from its steady state).
+        flows back before tick 0 (Joule or Peltier heat reaches a transient heat physics between the steps of tick 0,
+        _heated_names, unless that starts from its steady state).
         Physics that read each other: one pass; the one that starts first reads the other as it was built, the run
         closes the loop over its first steps. solved: physics that hold their start state already, solved together with
         the couplings among them (study._solve_steady_start).
@@ -680,12 +731,13 @@ class MultiphysicsRunner:
             times.ticks(n_run)
         return n_run, t
 
-    def _step_trailing(self, name, solver):
+    def _step_trailing(self, name, solver, tick_start=None):
         """Step a trailing solver over the ticks since its last step (a whole window, or the rest of one), ending at
-        the runner time."""
+        the runner time. tick_start: the time the last of these ticks began (the start of a step of one tick)."""
         n_ticks = self.tick - self._covered_tick[name]
         if n_ticks > 0:
-            solver.step(self.t - n_ticks * self._dt_sync, n_ticks * self._dt_sync)
+            start = tick_start if n_ticks == 1 and tick_start is not None else self.t - n_ticks * self._dt_sync
+            solver.step(start, n_ticks * self._dt_sync)
             self._covered_tick[name] = self.tick
 
     def _realign_covered(self):
@@ -697,7 +749,7 @@ class MultiphysicsRunner:
     def flushed_last(self, coupling) -> bool:
         """True for a coupling that flush() flushes after the last solves (its quasi-static target has solved then)."""
         return (bool(getattr(coupling, 'after_source_step', False))
-                or any(other is coupling for other, _ in self._after_trailing))
+                or not coupling.source_fields and any(entry[1] is coupling for entry in self._closing))
 
     def flush(self):
         """End of a time-dependent run: flush the couplings that feed their target's next step (em_heat_joule: the
@@ -735,7 +787,7 @@ class MultiphysicsRunner:
         self._schedule = ()
         self._coupling_schedule = ()
         self._trailing_schedule = ()
-        self._after_trailing = ()
+        self._closing = ()
         self._covered_tick.clear()
         self._hand_off = None
         self._start_couplings = ()

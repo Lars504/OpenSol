@@ -600,6 +600,14 @@ Masks and paint order:
   listed in the table's `failed`, the status stays 'completed' (api: 'partial', CLI exit 1).
 - Study loops of several builds: every item goes through `study._build_and_run`, one `_collect_baseline` around the
   whole loop (never nested), sweep tables through `_SweepTable`. A new loop uses them, never a copy.
+- Cases beside each other (`parallel_cases`, `RunControl.jobs`, cpu): a loop over independent cases asks
+  `cases.take(index, session)` first and builds and logs through `cases.build` / `cases.emit`.
+  - A new setting that makes a case need the one before must be named in `parallel_cases.serial_reason`: nothing else
+    notices that the results are wrong.
+  - Which process computes a case, and when, follows the wall time: nothing that a case leaves behind in its process (a
+    cache, a loaded library, a kept factor analysis) may change the digits of the next.
+  - What is logged once per study asks `warning_log.first(key)`, never a set of its own: cases log out of turn.
+  - `SentCase` is pickled: no session, solver or cupy array in a summary, a failure or a kept snapshot.
 - Time loops run chunks of ~0.1 s wall time, for progress, live view and cancel only. An end criterion is tested at
   ticks of the model: a pulse by `_PulseClock`, a rule of a solver by `runner.advance(until=)` (host-only, every tick).
 - Loops that stop on a cancel between items test `control.checkpoint_cancelled(service)`.

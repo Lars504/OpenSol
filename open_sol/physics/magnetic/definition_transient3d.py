@@ -68,6 +68,7 @@ from .definition_transient_surfaces import (IMPEDANCE_FEATURE, IMPEDANCE_FIT_PAR
 from .surface_impedance_fit import DEFAULT_POLES
 from .definition_unset import TRANSIENT_UNSET_VALUES
 from .definition_waveforms import feature_harmonics, waveform_from_values, waveform_issues, waveform_params
+from .definition_windings import winding_loss_scalar_names
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
 from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_3D, has_infinite_elements
@@ -1621,7 +1622,8 @@ def _scalar_outputs(settings_values, physics_spec):
             continue
         names.extend(f'{feature.name}_{suffix}' for suffix in FORCE_SUFFIXES)
     return tuple(names + surface_scalar_names(physics_spec) + homogenization_scalar_names(physics_spec)
-                 + core_loss_scalar_names(physics_spec) + machine_scalar_names(physics_spec))
+                 + core_loss_scalar_names(physics_spec) + machine_scalar_names(physics_spec)
+                 + winding_loss_scalar_names(physics_spec, cumulative=True))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1779,6 +1781,10 @@ _SCALARS_HELP = (
     'their stored energy is in energy); with displacement_current electric_energy [J] = (1/2) int eps0 eps_dc '
     '|dA/dt|^2 dV at the latest step (stored, a term of energy_balance_error; the scheme\'s dissipation of the '
     'displacement term is in numerical_dissipation, the Lorentz totals stay on the conduction current); '
+    'winding_loss [W] and winding_energy [J] (with coils): resistive loss of the stranded coils at the latest step and '
+    'its time sum (R_dc I^2 with a litz winding\'s skin effect; 0 for windings of sigma_dc 0; in a '
+    'periodic_steady_state study the period mean and the loss per period), which magnetic_transient_3d_heat_loss hands '
+    'to the heat; not in the energy balance. '
     + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window (unfolded; 0 before the first); '
     + MACHINE_SCALARS_HELP + '. In a periodic_steady_state study: eddy_loss the period-mean loss [W], energy the '
     'period-mean stored energy, eddy_energy, hysteresis_energy (the closed loops\' loss) and input_energy per period '

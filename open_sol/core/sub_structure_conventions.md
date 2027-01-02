@@ -96,6 +96,12 @@ A new accepted sync joins this list.
 - Precision variants: scalars are numpy scalars of the field dtype. cupy casts Elementwise scalars to T, so a float32 dt
   silently rounds a double step; a RawKernel reads wrong bytes. Float32 material inputs are cast explicitly, and
   float32-only intrinsics (__fmul_rn) need an `#if REAL_IS_DOUBLE` branch.
+- A rule that takes the numba twin only once numba is loaded ('numba' in sys.modules) makes the digits depend on what ran
+  before: round such a twin in the order of its numpy version where it costs nothing (`host_direct._scale_numba`).
+
+## Child programs (`child_process`)
+- Child programs start through `child_process.start_process`, which ends them with this process and, on Windows, ends the
+  interpreter behind a venv's launcher too.
 
 ## Half storage (`half_storage`)
 - float16 arrays (fields of em_fdtd_3d and elastic_waves, populations of laminar_flow) are written only by own kernels:

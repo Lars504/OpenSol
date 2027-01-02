@@ -14,8 +14,8 @@ from .schema import refusal_issue, resolve_values
 from .study import (LogEvent, Progress, StudyFailed, _append_derived_row, _build_and_run, _build_takes_every_value,
                     _clamped_fraction, _collect_baseline, _drop_live_results, _emit_study_failed, _fail_sweep_setup,
                     _parity_sectors_requested, _record_failure, _reusable_parameters, _seed_warm_start,
-                    _shortage_record, _take_values, _warm_start_state, lost_run_text, parameter_set_spec, run_clock,
-                    run_convergence, summed_runs)
+                    _shortage_record, _take_values, _warm_start_state, lost_run_text, parameter_set_spec, release_session,
+                    run_clock, run_convergence, summed_runs)
 
 _STAGE = 'Parameter study'
 _TIME_CHECKED_RUNS = 20   # runs whose time check enters the summary (one merged item per run and phase)
@@ -39,10 +39,17 @@ def run_parameter_study(spec, registry, build, emit, control, service, on_sessio
     except Exception as exc:   # text only; reported through the build path with the node paths
         _fail_sweep_setup(spec, registry, build, emit, on_session, _record_failure(exc), what='parameter study')
         return None
-    loop = _ParameterStudy(spec, resolved, sectors, bool(study_values.get('warm_start')) and not sectors, live,
-                           registry, build, emit, control, service, on_session)
-    with _collect_baseline(on_session):
-        return loop.run()
+    from .parallel_cases import opened_cases   # it imports this module
+    with (_collect_baseline(on_session),
+          opened_cases(spec, registry, build, emit, control, service, on_session) as cases):
+        return _ParameterStudy(spec, resolved, sectors, bool(study_values.get('warm_start')) and not sectors, live,
+                               registry, build, emit, control, service, on_session, cases).run()
+
+
+def run_line(resolved, index) -> str:
+    """Log line at the start of run `index`."""
+    return (f'parameter study, run {index + 1}/{len(resolved.labels)} ({resolved.labels[index]}): '
+            + ', '.join(f'{name} = {value:.8g}' for name, value in resolved.run_values(index).items()))
 
 
 class _ParameterStudy:
@@ -51,11 +58,11 @@ class _ParameterStudy:
     of the runs), else the previous computed run's."""
 
     def __init__(self, spec, resolved, sectors, warm_start, live_parameters, registry, build, emit, control, service,
-                 on_session):
+                 on_session, cases):
         self.spec, self.resolved, self.sectors, self.warm_start = spec, resolved, sectors, warm_start
         self.live_parameters, self.reuse_build = live_parameters, bool(live_parameters)
         self.registry, self.build, self.emit, self.control = registry, build, emit, control
-        self.service, self.on_session = service, on_session
+        self.service, self.on_session, self.cases = service, on_session, cases
         self.count = len(resolved.labels)
         self.derived_names = [derived.name for derived in spec.derived_values]
         self.reference_names = [derived.name for derived in spec.derived_values if derived.reference is not None]
@@ -85,23 +92,34 @@ class _ParameterStudy:
                                        f'chosen runs of the {self.count}, the derived values of all'))
         cancelled = False
         for index in range(self.count):
-            if index > 0 and self.control.checkpoint_cancelled(self.service):
+            taken, self.session = self.cases.take(index, self.session)   # of another process, or ahead of its turn
+            if taken is not None:
+                self.started = True
+                taken.replay()
+                self.builds += taken.builds
+                summary, failure, live, snapshots = taken.summary, taken.failure, taken.live, taken.snapshots
+            elif index > 0 and self.control.checkpoint_cancelled(self.service):
                 cancelled = True
                 break
-            with run_times.pass_(f'run {index + 1}', reused_build=self.reused_session is not None):
-                summary, failure = self._run_set(index)
+            else:
+                with run_times.pass_(f'run {index + 1}', reused_build=self.reused_session is not None):
+                    summary, failure = self._run_set(index)
+                live, snapshots = True, self.session.snapshots if failure is None else ()
             if failure is not None:
                 if self.resolved.kinds[index] == 'nominal':   # a model that fails as designed: nothing to study
+                    if taken is not None and not live and self.session is not None:   # of a later run
+                        release_session(self.on_session, self.session, self.emit)
+                        self.session = None
                     _emit_study_failed(self.emit, failure, self.session, prefix='parameter study, nominal run: ')
                     return None
                 self._failed(index, failure)
                 continue
-            self.summary, self.run_index, self.last_live = summary, index, True
+            self.summary, self.run_index, self.last_live = summary, index, live
             self._add_costs(index, summary)
             if summary['status'] == 'cancelled':   # a partial run is no row
                 cancelled = True
                 break
-            self._computed(index, summary)
+            self._computed(index, summary, snapshots)
         return self._finish(cancelled)
 
     def _run_set(self, index):
@@ -111,11 +129,10 @@ class _ParameterStudy:
         run_spec = parameter_set_spec(self.spec, values)
         kept, warm_state = self.reused_session, self.warm_state
         run_emit = self._run_emit(index)
-        self.emit(LogEvent('info', f'parameter study, run {index + 1}/{self.count} ({self.resolved.labels[index]}): '
-                                   + ', '.join(f'{name} = {value:.8g}' for name, value in values.items())))
+        self.emit(LogEvent('info', run_line(self.resolved, index)))
         if self.sectors:
             from .study_sectors import _merge_runs, _run_sectors   # it imports study's helpers, as this module
-            outcome = _run_sectors(run_spec, self.registry, self.build, run_emit, self.control, self.service,
+            outcome = _run_sectors(run_spec, self.registry, self.cases.build, run_emit, self.control, self.service,
                                    self.on_session, self.session, self.started)
             self.started, self.session = outcome.started, outcome.session
             self.builds += outcome.builds
@@ -139,7 +156,7 @@ class _ParameterStudy:
                 self.warm_state is None or self.resolved.kinds[0] != 'nominal')
             return _warm_start_state(session, 0.0) if keep else self.warm_state
 
-        outcome = _build_and_run(run_spec, self.registry, self.build, self.emit, self.control, self.service,
+        outcome = _build_and_run(run_spec, self.registry, self.cases.build, self.emit, self.control, self.service,
                                  self.on_session, previous=self.session, started=self.started, kept=kept,
                                  live_parameters=self.live_parameters, on_built=on_built if self.reuse_build else None,
                                  prepare=prepare, finish=finish, run_emit=run_emit)
@@ -150,13 +167,14 @@ class _ParameterStudy:
         return outcome.summary, outcome.failure
 
     # ---- table ----
-    def _computed(self, index, summary):
+    def _computed(self, index, summary, snapshots):
         unconverged = run_convergence(summary)[1]
         converged, message = not unconverged, '; '.join(unconverged)
         if message:
             self.emit(LogEvent('warning', f'parameter study, run {index + 1}: {message}; its values are listed but '
                                           'used in no statistic'))
-        self._append(index, _COMPLETED if converged else _NOT_CONVERGED, message, summary['derived'])
+        self._append(index, _COMPLETED if converged else _NOT_CONVERGED, message, summary['derived'],
+                     snapshots=snapshots)
 
     def _failed(self, index, failure):
         self.emit(LogEvent('error', lost_run_text('parameter study, run', index + 1, failure.message)))
@@ -166,7 +184,7 @@ class _ParameterStudy:
         self.shortages.append(failure.memory_shortage)
         self._append(index, _FAILED, failure.message, {}, failure.memory_shortage)
 
-    def _append(self, index, status, message, derived, shortage=None):
+    def _append(self, index, status, message, derived, shortage=None, snapshots=()):
         values = self.resolved.run_values(index)
         for key, entry in (('label', self.resolved.labels[index]), ('kind', self.resolved.kinds[index]),
                            ('status', status), ('message', message),
@@ -174,8 +192,7 @@ class _ParameterStudy:
             self.table[key].append(entry)
         for name, value in values.items():
             self.table['parameters'][name].append(value)
-        self.snapshots.append(self.kept_fields.take(self.session.snapshots)
-                              if status != _FAILED and index in self.kept_runs else [])
+        self.snapshots.append(self.kept_fields.take(snapshots) if snapshots and index in self.kept_runs else [])
         _append_derived_row(self.table, self.derived_names, self.reference_names, self.spec,
                             parameter_set_spec(self.spec, values) if self.reference_names else self.spec, derived)
 
@@ -229,7 +246,7 @@ class _ParameterStudy:
                                 message=f'{label}: {event.message}' if event.message else label, stages=(_STAGE,),
                                 stage_index=0, stage_fraction=inner, stage_elapsed=event.wall_elapsed,
                                 counted=(index, self.count, 'runs'))
-            self.emit(event)
+            self.cases.emit(event)
         return emit
 
 

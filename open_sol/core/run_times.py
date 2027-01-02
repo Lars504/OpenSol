@@ -42,6 +42,10 @@ The record (`RunTimes.record`, plain JSON data; `check` raises where one breaks 
                                functions), cost_seconds (of keeping the table), mismatch_seconds (None: both add up to
                                the clock of the step; else by how much they do not: the table is wrong), rows, syncs}},
                                rows and syncs as core.function_times.FunctionTimes.tables
+    parallel                   None, or of a study with cases in other processes (model.parallel_cases): {processes (at
+                               once, this one too), threads (of each), cases, seconds (of these cases: their passes are
+                               in `passes`, not in the steps, which are this process's own), peak_bytes (of all
+                               processes together)}
     repeats                    [{cold, wall_seconds, steps {step key: seconds}}] of a run timed several times in one
                                process, in time order: the first is the cold one (imports, kernels, step graphs), the
                                last is the run of this record; else []
@@ -158,6 +162,7 @@ class RunTimes:
         self.memory = None
         self.describe = None
         self.repeats = []           # the earlier runs of the same model (`repeat_record` of their records)
+        self.parallel = None        # the record's 'parallel'
         self.device_peaks = {}      # step key -> bytes
         self.graph_captures = None if synchronize is None else 0
         self._synchronize, self._device_bytes, self._clock = synchronize, device_bytes, clock
@@ -313,6 +318,19 @@ class RunTimes:
         for key, seconds in current.steps.items():
             last.steps[key] = last.steps.get(key, 0.0) + seconds
 
+    def take_passes(self, start) -> list:
+        """The passes from number `start` on, taken out: `add_passes` puts them back after those of other processes."""
+        taken = self._passes[start:]
+        del self._passes[start:]
+        return taken
+
+    def add_passes(self, passes) -> None:
+        for item in passes:
+            self._keep_pass(item)
+
+    def passes(self) -> list:
+        return list(self._passes)
+
     # -- function tables
     def _functions(self, steps) -> dict:
         """The function tables, each held against the clock of its step (`steps` of the record, None: not covered)."""
@@ -369,7 +387,7 @@ class RunTimes:
                 'memory': self.memory, 'machine': self.machine,
                 'first_call': {'imports_seconds': 0.0 if loading is None else round(loading[1], 6),
                                'graph_captures': self.graph_captures},
-                'functions': self._functions(clocks), 'repeats': []}
+                'functions': self._functions(clocks), 'parallel': self.parallel, 'repeats': []}
         if self.repeats:
             record['repeats'] = [*self.repeats, repeat_record(record, cold=False)]
         return record
@@ -575,7 +593,8 @@ def check(record) -> None:
     for item in record['passes']:
         if check_steps(item['steps'], item['label']) > seconds_of(item, 'seconds', item['label']) + SUM_TOLERANCE:
             problems.append(f"pass {item['label']}: its steps take longer than the pass")
-    if sum(item['seconds'] for item in record['passes']) > wall + SUM_TOLERANCE:
+    elsewhere = seconds_of(record['parallel'], 'seconds', 'parallel') if record.get('parallel') else 0.0
+    if sum(item['seconds'] for item in record['passes']) > wall + elsewhere + SUM_TOLERANCE:
         problems.append('the passes take longer than the run')
     for item in record['repeats']:
         check_steps(item['steps'], 'repeats')
