@@ -25,6 +25,7 @@ from .carrier_models import (BAND_EDGES, CAUGHEY_THOMAS, CHYNOWETH, DOPING_MOBIL
 from .density_gradient import QUANTUM_FIELDS, DensityGradient
 from .nonlocal_tunneling import NonlocalBandToBand, SchottkyBarriers
 from .surface_states import INTERFACE_TRAPS, SURFACE_RECOMBINATION, SurfaceFeature, SurfaceStates
+from .terminal_currents import contact_sums, steady_currents
 from .thermal_models import (REFERENCE_TEMPERATURE, check_law_values, mobility_ratio, reciprocal_log_mean,
                              scaled_band_values)
 
@@ -43,8 +44,6 @@ _CARRIER_FLOOR = 1e-280           # scaled n, p floor of a Newton update (n exp(
 # gaps) they are solved as dn / n, dp / p: the round-off of the potential column (~1e-16) would else drown them
 _RELATIVE_CARRIERS = 1e-20
 _UNRESOLVED_BARRIER = 'the cells at a schottky_contact are thinner than its lowered barrier'
-_LOST_CURRENT = 'the current is below the round-off of the drift and diffusion parts that cancel in a contact'
-_CURRENT_ROUND_OFF = 1e-12        # of the gross current of a contact (contact_current_gross)
 _SMALLEST_SCALE = 1e10            # density scale [1/m^3] of a material without doping and with hardly any carriers
 _LARGEST_DENSITY_LOG = 65.0       # ln of 1.7e28 1/m^3: a barrier beyond the gap (refused) must not set the scale
 _UNIFORM_LOG_RATIO = 1e-12        # |band offset| below which a face counts as one material (round-off of node means)
@@ -199,6 +198,9 @@ class DriftDiffusionCore:
         self._inputs_ready = False
         self._converged = None   # physical state + the applied voltages / generation it was converged for
         self._state = None       # scaled (N, 3) state of the last solve
+        # terminal_currents.TerminalCurrents of a state: computed when a contact current is read (terminal_currents()),
+        # or those of the last accepted transient step
+        self._terminal_currents = None
         self.models = CarrierModels()   # statistics / ionisation / band model (set_carrier_models)
         self.doping_mobility = []   # (mask, model, electron, hole coefficients) per doping_dependent_mobility feature
         self._saturation = None     # per-carrier face data of field_dependent_mobility (_prepare_saturation)
@@ -582,25 +584,10 @@ class DriftDiffusionCore:
             self.geiger.start(self)
         self._solve_state()
         self._settle_lagged_terms()
-        if self.relative_carriers and len(set(self.contact_voltages)) > 1:
-            self._check_contact_currents()
         if self.light is not None:
             self.light.check_density(self, self._state)
         if self.geiger is not None:
             self.geiger.finish(self)
-
-    def _check_contact_currents(self) -> None:
-        """Run warning when an insulator carries less current than the round-off of a contact's drift and diffusion parts,
-        which cancel almost completely where the contact holds many carriers."""
-        names = [name for index, name in enumerate(self.contact_names)
-                 if abs(sum(self.contact_currents(index))) < _CURRENT_ROUND_OFF * self.contact_current_gross(index)]
-        if not names or any(_LOST_CURRENT in text for text in self.runtime_warnings):
-            return
-        others = [name for name in self.contact_names if name not in names]
-        self.runtime_warnings.append(
-            f"{self.label()}: {_LOST_CURRENT} (contact {', '.join(names)}): its value is numerical noise there. "
-            + (f"Read it at {', '.join(others)}" if others else 'The fields and the trapped charge hold; the true current '
-               'is at most of this size'))
 
     def _settle_lagged_terms(self) -> None:
         """The re-solves of solve() with lagged terms (nothing without any)."""
@@ -717,7 +704,7 @@ class DriftDiffusionCore:
 
     def _finish(self, state, voltages, generation):
         """Keep the converged state (scaled, and physical for the next continuation)."""
-        self._state = state
+        self._state, self._terminal_currents = state, None
         self._converged = {'psi': state[:, 0] * self.vt, 'n': state[:, 1] * self.scale, 'p': state[:, 2] * self.scale,
                            'voltages': voltages.copy(), 'generation': generation.copy()}
         if self.light is not None:
@@ -917,7 +904,7 @@ class DriftDiffusionCore:
         """(residual, COO values in _POISSON_LAYOUT order) of the scaled equilibrium Poisson equation in u alone (n, p
         and the ionised dopants of Fermi level 0); values None without jacobian (a chord step)."""
         lo, hi = self.face_lo, self.face_hi
-        g = self.poisson_conductance * self.vt / (ELEMENTARY_CHARGE * self.scale)
+        g = self._poisson_coefficient()
         flux = g * (u[lo] - u[hi])
         area = self.cell_area
         fraction = self.charge_fraction
@@ -1076,7 +1063,7 @@ class DriftDiffusionCore:
         area = self.cell_area
         fraction = self.charge_fraction
         terms = self._carrier_terms(n, p, potentials)
-        g = self.poisson_conductance * self.vt / (ELEMENTARY_CHARGE * self.scale)
+        g = self._poisson_coefficient()
         flux_u = g * (u[lo] - u[hi])
         d_n, d_p = self._sg_arguments(u, terms)
         (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
@@ -2150,6 +2137,32 @@ class DriftDiffusionCore:
                                                                 self._hall.face_fluxes((shape_n, shape_p))))
         return flux_n, flux_p
 
+    def _gross_fluxes(self, u, n, p, terms):
+        """Per carrier the summed magnitudes of the parts that cancel in each face term of _carrier_fluxes (drift and
+        diffusion, the two thermionic directions, the magnetic part): the scale of its round-off."""
+        d_n, d_p = self._sg_arguments(u, terms)
+        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n, d_p)
+        n_lo, n_hi, p_lo, p_hi = self._face_carriers(n, p)
+        c_n, c_p, _, _ = self._face_coefficients(u)
+        shapes = (n_lo * bn_minus + n_hi * bn_plus, p_lo * bp_plus + p_hi * bp_minus)
+        gross = [np.abs(coefficient) * shape for coefficient, shape in zip((c_n, c_p), shapes)]
+        if self._thermionic is not None:
+            for carrier, (carriers, argument) in enumerate(((n, d_n), (p, d_p))):
+                faces, forward, backward, *_ = self._thermionic_sides(carrier, u, argument)
+                gross[carrier][faces] = (forward * carriers[self.face_lo[faces]]
+                                         + backward * carriers[self.face_hi[faces]])
+        if self._hall is not None:
+            gross = [values + part for values, part in zip(gross, self._hall.gross_fluxes(shapes))]
+        return tuple(gross)
+
+    def _poisson_coefficient(self):
+        """Per face the D flux of a unit step of u in scaled charges: poisson_conductance V_T / (q C_s)."""
+        return self.poisson_conductance * self.vt / (ELEMENTARY_CHARGE * self.scale)
+
+    def gate_carrier_sites(self):
+        """Sites held by a gate that also carry carriers (element meshes: the nodes of the insulator interface)."""
+        return np.flatnonzero(self.gate_cells & self.semiconductor)
+
     def _carrier_terms(self, n, p, potentials=None):
         """carrier_models.CarrierTerms of scaled n, p, or None under Boltzmann statistics with full ionisation (the
         classic terms: no per-iteration work). With the density-gradient correction always terms, which hold its
@@ -2416,28 +2429,22 @@ class DriftDiffusionCore:
             outputs.update({'Lambda_n': terms.potential_n * self.vt, 'Lambda_p': terms.potential_p * self.vt})
         return outputs
 
+    def terminal_currents(self):
+        """terminal_currents.TerminalCurrents of the last state: of a transient step as the integrator recorded them, else
+        steady_currents (one factorisation and a solve per contact on the first call after a solve)."""
+        state, currents = self._require_state(), self._terminal_currents
+        if currents is None or currents.state is not state:
+            currents = self._terminal_currents = steady_currents(self, state)
+            self.release_kept_factors(self.n_cells)   # no second kept factor beside the coupled one
+        return currents
+
     def contact_currents(self, index):
         """(electron, hole) current [A/m per unit z length; A of the whole ring in (r, z)] flowing out of ohmic contact
-        `index` into the domain: the continuity reaction of its held sites (faces to other sites + their volume (R - G);
-        the latter is 0 for tensor cells, which hold equilibrium and get no generation)."""
-        state = self._require_state()
-        flux_n, flux_p = self._face_fluxes()
-        member = self.contact_cells & (self.contact_index == index)
-        out_of_lo = member[self.face_lo] & ~member[self.face_hi]
-        out_of_hi = member[self.face_hi] & ~member[self.face_lo]
-        # per control volume, / C_s
-        recombination, _, _ = self._recombination(state[:, 1], state[:, 2],
-                                                  terms=self._carrier_terms(state[:, 1], state[:, 2]))
-        volume_source = float(np.sum(self.cell_area[member] * (recombination[member] * self.scale
-                                                                - self.generation[member])))
-        lagged_n = lagged_p = 0.0   # non-local tunnelling electrons / holes placed in a held site (lagged sources)
-        if self._lagged_sources is not None:
-            lagged_n, lagged_p = (float(value) * self.scale for value in np.sum(self._lagged_sources[member], axis=0))
-        electron = -ELEMENTARY_CHARGE * (float(np.sum(flux_n[out_of_lo])) - float(np.sum(flux_n[out_of_hi]))
-                                         + volume_source - lagged_n)
-        hole = ELEMENTARY_CHARGE * (float(np.sum(flux_p[out_of_lo])) - float(np.sum(flux_p[out_of_hi]))
-                                    + volume_source - lagged_p)
-        return electron, hole
+        `index` into the domain (terminal_currents: their sum from every face of the device, free of the round-off at the
+        contact; the minority carrier from the faces of the contact, the majority carrier the rest). A transient step:
+        without the displacement current."""
+        currents = self.terminal_currents()
+        return float(currents.electron[index]), float(currents.hole[index])
 
     def heat_power(self, radiative_escape=0.0, peltier=False):
         """(heat [W/m per unit z length; W of the ring / in 3D] per site, escaping light [W/m; W]) of the last state:
@@ -2533,37 +2540,17 @@ class DriftDiffusionCore:
         return float(np.dot(currents, voltages)), float(np.sum(gross) * (np.max(voltages) - np.min(voltages)))
 
     def contact_current_gross(self, index):
-        """Gross [A/m; A in (r, z)] of contact `index`'s currents: q x the summed magnitudes of the SG drift and
-        diffusion parts of its boundary faces + its volume terms (>= |electron| + |hole|); near equilibrium the net
-        currents cancel to roundoff of this (the conservation check's scale)."""
+        """Gross [A/m; A in (r, z)] of the face terms next to contact `index`: q x the summed magnitudes of the drift and
+        diffusion parts of its boundary faces + its volume terms (>= |electron| + |hole|): the round-off scale of sums over
+        those faces (heat against sum(I V)), not of contact_currents."""
         state = self._require_state()
-        n, p = state[:, 1] * self.scale, state[:, 2] * self.scale
         terms = self._carrier_terms(state[:, 1], state[:, 2])
-        member = self.contact_cells & (self.contact_index == index)
-        boundary = member[self.face_lo] != member[self.face_hi]
-        d_n, d_p = self._sg_arguments(state[:, 0], terms)
-        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(d_n[boundary], d_p[boundary])
-        c_n, c_p, _, _ = self._face_coefficients(state[:, 0])
-        n_lo, n_hi, p_lo, p_hi = (values[boundary] for values in self._face_carriers(n, p))
-        gross_n = np.abs(c_n[boundary]) * (n_lo * bn_minus + n_hi * bn_plus)
-        gross_p = np.abs(c_p[boundary]) * (p_lo * bp_plus + p_hi * bp_minus)
-        if self._thermionic is not None:   # Schottky faces: the two thermionic flux directions
-            selected = np.flatnonzero(boundary)
-            for carrier, (gross, carriers, argument) in enumerate(((gross_n, n, d_n), (gross_p, p, d_p))):
-                faces, forward, backward, *_ = self._thermionic_sides(carrier, state[:, 0], argument)
-                position = np.full(boundary.size, -1)
-                position[faces] = np.arange(faces.size)
-                hit = position[selected] >= 0
-                chosen = position[selected[hit]]
-                face = faces[chosen]
-                gross[hit] = (forward[chosen] * carriers[self.face_lo[face]]
-                              + backward[chosen] * carriers[self.face_hi[face]])
         recombination, _, _ = self._recombination(state[:, 1], state[:, 2], terms=terms)
-        volume = np.sum(self.cell_area[member] * (np.abs(recombination[member]) * self.scale
-                                                  + np.abs(self.generation[member])))
+        volume = 2.0 * self.cell_area * (np.abs(recombination) + np.abs(self.generation) / self.scale)
         if self._lagged_sources is not None:
-            volume = volume + 0.5 * np.sum(np.abs(self._lagged_sources[member])) * self.scale
-        return ELEMENTARY_CHARGE * float(np.sum(gross_n) + np.sum(gross_p) + 2.0 * volume)
+            volume = volume + np.sum(np.abs(self._lagged_sources), axis=1)
+        gross = sum(self._gross_fluxes(state[:, 0], state[:, 1], state[:, 2], terms))
+        return ELEMENTARY_CHARGE * self.scale * float(contact_sums(self, gross, volume, absolute=True)[index])
 
     def gate_charge(self, index):
         """Free charge [C/m per unit z length; C of the whole ring in (r, z)] on gate `index`: the D flux out of its

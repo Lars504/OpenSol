@@ -22,8 +22,9 @@ _ALL_GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)
 _PROBE_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)
 _TRANSIENT_ONLY = (('time_stepping', (TRANSIENT,)),)
 # host float64 arrays per site of a transient run beside the Newton ones: 3 history points x (state 3 + stored 2 +
-# rate 2), the stage history / guess / error temporaries (~12) and the per-site generation inputs (~4); uncalibrated
-_TRANSIENT_ARRAYS_PER_SITE = 37
+# rate 2 + potential rate 1), the stage history / guess / error temporaries (~12) and the per-site generation inputs
+# (~4); uncalibrated
+_TRANSIENT_ARRAYS_PER_SITE = 40
 # run-time guesses (calibrate from the summary counters transient_steps / rejected_steps / newton_iterations):
 # accepted + rejected internal steps per time_step (the controller grows the step to time_step on smooth stretches) and
 # Newton iterations per stage (from the extrapolated guess)
@@ -40,7 +41,8 @@ TRANSIENT_SETTINGS = (
                          (TRANSIENT, 'Transient (carrier dynamics)')),
           help="'quasi_static' (default): a time_dependent study re-solves the steady state when an input changed "
                '(voltages and generation of their waveforms at the step time, materials, the coupled generation): '
-               "carriers follow instantly. 'transient': carrier continuity in time, dS/dt + div flux = G - R with the "
+               'carriers follow instantly. Alone it is no time-dependent study (no physics steps in time): for a series of '
+               "steady states sweep the voltage in a stationary study. 'transient': carrier continuity in time, dS/dt + div flux = G - R with the "
                'stored carriers S = n - N_D+ (p - N_A-; ionisation instantaneous, as the small-signal M), Poisson '
                'quasi-static (algebraic), integrated from the steady state at the study start by time_scheme with '
                'adaptive internal steps (time_tolerance) of at most time_step, landing on time_step multiples and on '
@@ -50,7 +52,7 @@ TRANSIENT_SETTINGS = (
                'Contact currents then include the displacement current (transient_current); stationary and '
                'frequency_response studies ignore the setting.',
           tip='Quasi-static re-solves the steady state at each time; transient follows the carriers in time (charge '
-              'storage, recovery, dielectric relaxation).'),
+              'storage, recovery, dielectric relaxation). For steady states at several voltages use a sweep.'),
     Param('time_step', 'float', 1e-9, label='Largest time step', unit='s', min=0.0, min_exclusive=True,
           visible_if=_TRANSIENT_ONLY,
           help='dt_limit of the physics: the largest internal step and the synchronisation step with the other '
@@ -264,12 +266,12 @@ CURRENT_FEATURE = FeatureType(
     description="time_stepping 'transient' in a time_dependent study. Result 'xy' versus time [s] at every accepted "
                 'internal step (and the start) of the current into the device through `terminal`: series '
                 f"{', '.join(TRANSIENT_CURRENT_SERIES)} (total = conduction + displacement; conduction = electron + "
-                'hole: the carrier-row reactions of the held sites; displacement = the time derivative of their '
-                'Poisson reaction by the same discrete scheme, so the currents of all terminals sum to 0 per step); '
+                'hole; displacement = the time derivative of the D flux out of the contact by the same discrete scheme. The '
+                'total is summed over the whole device, free of the round-off at the contact); '
                 'A/m (A axisymmetric or 3D), x 2 per model mirror plane the terminal reaches. Extras: terminal, '
                 'I_last, charge (trapezoidal integral of I over the run, C/m), current_sum (max over the steps of '
-                '|sum of every terminal current| / the largest electron, hole or displacement part of the run: '
-                'Kirchhoff, ~ the Newton tolerance, or the round-off of the contact currents when they are small).',
+                'the sum of every terminal current or the estimated error of one contact current, whichever is larger / '
+                'the largest electron, hole or displacement part of the run: ~ the Newton tolerance).',
     apply=_apply_current, result=_current_result, validate=_validate_current, grids=_ALL_GRIDS)
 
 

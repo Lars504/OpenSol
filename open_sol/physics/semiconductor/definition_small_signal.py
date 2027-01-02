@@ -31,8 +31,9 @@ ADMITTANCE_SERIES = ('G', 'C', 'Y_abs', 'Y_phase', 'Y_re', 'Y_im')
 _PHASE_DEGREES = 180.0 / math.pi
 # host bytes per CSR entry of the small-signal analysis beside the factor: the real Jacobian (8), the unpinned
 # reaction values (8) and their row / column indices (2 x 8), the complex equilibrated copy per frequency (16) and the
-# unpinned pattern's slot map while it is built (8); uncalibrated
-_HOST_BYTES_PER_ENTRY = 56
+# unpinned pattern's slot map while it is built (8); the face derivatives of the contact currents (8 arrays per face,
+# at least 10 entries per face: 7); uncalibrated
+_HOST_BYTES_PER_ENTRY = 63
 _ASSEMBLY_BYTES_PER_ENTRY = 64   # host bytes moved per CSR entry and frequency (complex copy, jwM, equilibration)
 SMALL_SIGNAL_PART = 'small-signal'
 
@@ -103,8 +104,12 @@ ADMITTANCE_FEATURE = FeatureType(
                 'model mirror plane the terminal reaches, as the DC results). A transadmittance (terminal != the '
                 'driven one) is the current into the device at that terminal: -Y of the self-admittance for a '
                 'two-terminal device. Extras: terminal, drive, G_last / C_last (the highest frequency), current_sum '
-                '(max |sum of every terminal current| / max |current|: Kirchhoff, ~1e-12). Low frequency: C = dQ / dV '
-                'of the DC solution (depletion and diffusion capacitance).',
+                '(the largest over the frequencies of max(|sum of every terminal current|, estimated error of a contact '
+                'current) / max |current|; above 0.01 a run warning). Low frequency: C = dQ / dV '
+                'of the DC solution (depletion and diffusion capacitance), G = dI / dV, which needs no sweep of the '
+                'voltage: a diode at current I, a few V_T = k T / q above 0, has the ideality factor n = I / (V_T G); a '
+                'transistor with the gate driven and terminal = the drain gives the transconductance g_m = G and the '
+                'subthreshold swing ln(10) I_drain / g_m [V per decade], each at this one bias.',
     apply=_apply_admittance, result=_admittance_result, validate=_validate_admittance,
     grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))
 

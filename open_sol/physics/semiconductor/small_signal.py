@@ -1,7 +1,7 @@
 """Small-signal (AC) analysis of a converged drift-diffusion state (host numpy, complex128): the Newton Jacobian J of
 the DC operating point and the carrier storage M, (J + j omega M) dx = b per frequency (exp(+j omega t)) with the AC
 contact / gate voltages on the held unknowns and / or a modulated pair generation on the free carrier rows, and the
-terminal currents from the reactions of the held sites (conduction + displacement); one complex factor per frequency on
+terminal currents (conduction + displacement: terminal_currents.LinearCurrents); one complex factor per frequency on
 the core's 'linear' sparse direct solver. With an external circuit (circuit_drive.CircuitDrive) the driven terminals'
 AC voltages are the circuit's phasors."""
 # Equations (scaled as the Newton system): continuity rows F_n = net particle outflow + V (R - G) and the transient
@@ -9,8 +9,8 @@ AC voltages are the circuit's phasors."""
 # alike); Poisson rows are quasi-static (M = 0). Held rows stay identity rows carrying their AC values (contacts: du =
 # V_ac / V_T, carriers 0; gates: du = V_ac / V_T). Terminal current out of a contact into the device: the electron /
 # hole reactions -q C_s sum F_n, +q C_s sum F_p of its sites plus the displacement current j omega q C_s sum V r_psi
-# (the D flux out of the held region); a gate: the displacement current alone. Kirchhoff: their sum is 0 up to
-# round-off (outer faces insulating), reported as current_sum.
+# (the D flux out of the held region), taken as the equal weighted sum over every face (terminal_currents header), which
+# the round-off of the contact does not reach; a gate: the displacement current alone.
 # Generation: a modulation dG of the pair generation puts +V dG on both free carrier rows. Circuit: the solution is x =
 # x_0 + sum_k V_k x_k, x_0 for the prescribed drives (driven terminals at 0) and x_k for 1 V on driven terminal k, so
 # the device is I = I_0 + Y V at its driven terminals; the circuit linearised at the operating point closes it for V.
@@ -25,9 +25,10 @@ import numpy as np
 
 from ...core.constants import ELEMENTARY_CHARGE
 from ...solvers.cudss_factor import release_factor
-from .drift_diffusion import COMPONENTS, _PinnedPattern
+from .drift_diffusion import _COUPLED_LAYOUT, COMPONENTS, _PinnedPattern
 from .light_emission import LED, PhotonBorder
 from .noise import TerminalNoise
+from .terminal_currents import LinearCurrents, warn_small_signal
 
 
 def bandwidth_3db(frequencies, values) -> float:
@@ -79,6 +80,8 @@ class SmallSignalAnalysis:
         reaction = _PinnedPattern(core._site_graph(), layout, components, np.zeros_like(pinned))   # not cached
         self.reaction_values = np.bincount(reaction.slots, values, reaction.nnz + 1)[:reaction.nnz]
         self.reaction_rows, self.reaction_columns = reaction.slot_rows, reaction.indices
+        self.contact_response = LinearCurrents(core, state, values, layout, len(_COUPLED_LAYOUT),
+                                               core.terminal_currents().weights)
         # carrier storage on the diagonal slots of the free carrier rows
         terms = core._carrier_terms(state[:, 1], state[:, 2])
         volume = core.cell_area * core.charge_fraction
@@ -198,7 +201,7 @@ class SmallSignalAnalysis:
         if not driven:
             terminals = self.contact_ac.size + self.gate_ac.size
             return self._point(frequency, np.zeros(self.rhs.size, dtype=np.complex128), np.zeros(terminals),
-                               noise=noise)
+                               np.zeros(terminals), noise=noise)
 
         border = None
 
@@ -225,24 +228,26 @@ class SmallSignalAnalysis:
             border = PhotonBorder(row, solve(column), diagonal + 1j * omega / core.light.group_velocity, guard=False)
 
         def currents_of(solution):
-            return self._terminal_currents(omega, self._reactions(solution).reshape(core.n_cells, core.components))
+            return self._terminal_currents(omega, solution)
 
         drive = self.circuit_drive
         if drive is None:
             solution = solve(self.rhs)
-            return self._point(frequency, solution, currents_of(solution), noise=noise)
+            return self._point(frequency, solution, *currents_of(solution), noise=noise)
         ports = [solve(rhs) for rhs in self.port_rhs]
-        responses = np.stack([currents_of(port) for port in ports], axis=1)   # (terminals, ports) [per V]
+        responses, response_errors = (np.stack(part, axis=1) for part in   # (terminals, ports) [per V]
+                                      zip(*(currents_of(port) for port in ports)))
         if self.prescribed:
             solution = solve(self.rhs)
-            currents = currents_of(solution)
+            currents, errors = currents_of(solution)
         else:
             solution = np.zeros(ports[0].size, dtype=np.complex128)
-            currents = np.zeros(responses.shape[0], dtype=np.complex128)
+            currents, errors = np.zeros(responses.shape[0], dtype=np.complex128), np.zeros(responses.shape[0])
         circuit, voltages = drive.close_harmonic(omega, responses[drive.ports], currents[drive.ports])
         for voltage, port in zip(voltages, ports):
             solution = solution + voltage * port
-        return self._point(frequency, solution, currents + responses @ voltages, circuit, noise)
+        return self._point(frequency, solution, currents + responses @ voltages,
+                           errors + response_errors @ np.abs(voltages), circuit, noise)
 
     def _reactions(self, solution):
         """J x per row of the unpinned Jacobian (complex)."""
@@ -251,43 +256,40 @@ class SmallSignalAnalysis:
         return (np.bincount(self.reaction_rows, products.real, size)
                 + 1j * np.bincount(self.reaction_rows, products.imag, size))
 
-    def _terminal_currents(self, omega, reaction):
-        """Complex current into the device per terminal (contacts, then gates) of the held-row reactions (N,
-        components)."""
+    def _terminal_currents(self, omega, solution):
+        """(complex currents into the device, their errors) per terminal (contacts, then gates; no error there) of a
+        solution."""
         core = self.core
-        charge = ELEMENTARY_CHARGE * core.scale
-        area = core.cell_area
-        contact_currents, gate_currents = [], []
-        for index in range(len(core.contact_names)):
-            member = core.contact_cells & (core.contact_index == index)
-            conduction = charge * (-np.sum(reaction[member, 1]) + np.sum(reaction[member, 2]))
-            displacement = 1j * omega * charge * np.sum(area[member] * reaction[member, 0])
-            contact_currents.append(complex(conduction + displacement))
-        for index in range(len(core.gate_names)):
-            member = core.gate_cells & (core.gate_index == index)
-            gate_currents.append(complex(1j * omega * charge * np.sum(area[member] * reaction[member, 0])))
-        return np.array(contact_currents + gate_currents, dtype=np.complex128)
+        poisson = core.cell_area * self._reactions(solution).reshape(core.n_cells, core.components)[:, 0]
+        contacts, errors = self.contact_response.currents(
+            1j * omega, solution[:self.rhs.size].reshape(core.n_cells, core.components), poisson)
+        held, gates = core.gate_cells, len(core.gate_names)
+        reactions = (np.bincount(core.gate_index[held], poisson[held].real, gates)
+                     + 1j * np.bincount(core.gate_index[held], poisson[held].imag, gates))
+        return (np.concatenate([contacts, 1j * omega * ELEMENTARY_CHARGE * core.scale * reactions]),
+                np.concatenate([errors, np.zeros(gates)]))
 
-    def _point(self, frequency, solution, currents, circuit=None, noise=None):
+    def _point(self, frequency, solution, currents, errors, circuit=None, noise=None):
         core, contacts = self.core, len(self.core.contact_names)
+        warn_small_signal(core, currents, errors, frequency)
         output_power = None if self._light_gradient is None else complex(self._light_gradient @ solution)
         solution = solution[:self.rhs.size].reshape(core.n_cells, core.components)
         currents = [complex(value) for value in currents]
         return SmallSignalPoint(float(frequency), currents[:contacts], currents[contacts:],
                                 psi=solution[:, 0] * core.vt, electrons=solution[:, 1] * core.scale,
                                 holes=solution[:, 2] * core.scale, circuit=circuit, output_power=output_power,
-                                noise=noise)
+                                noise=noise, current_error=float(np.max(errors, initial=0.0)))
 
 
 class SmallSignalPoint:
     """One solved frequency: complex terminal currents [A/m; A in (r, z)] per contact / gate (into the device, drawn
     half: the physics applies the mirror factor), the complex per-site amplitudes psi [V], electrons, holes
     [1/m^3], the circuit's phasors (core.circuit_mna.HarmonicResult; None without a circuit), the complex amplitude
-    [W] of the light output of a laser or LED (the whole device's; None without one) and the noise.NoisePoint of the
-    noise terminals (None without any)."""
+    [W] of the light output of a laser or LED (the whole device's; None without one), the noise.NoisePoint of the
+    noise terminals (None without any) and the largest error of the contact currents (terminal_currents)."""
 
     def __init__(self, frequency, contact_currents, gate_currents, psi, electrons, holes, circuit=None,
-                 output_power=None, noise=None):
+                 output_power=None, noise=None, current_error=0.0):
         self.frequency = frequency
         self.contact_currents = contact_currents
         self.gate_currents = gate_currents
@@ -295,3 +297,4 @@ class SmallSignalPoint:
         self.circuit = circuit
         self.output_power = output_power
         self.noise = noise
+        self.current_error = current_error
