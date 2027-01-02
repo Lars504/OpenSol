@@ -332,8 +332,10 @@ INDUCTION_CASES = (
                      'current or amplitude, in the others it is steady. The integral of the heat source equals '
                      'the sum of the loss scalars, each once, and (all but litz) the closed form R_dc <I^2>, R_dc = '
                      f'turns^2 path / (fill area sigma_dc), and the heat stored in time is that loss times the '
-                     f'duration, no step without its loss; relative {_SURFACE_TOLERANCE:g} (float32 heat source).'),
-        specs=lambda: {run: _coil_heat_spec(run) for run in _COIL_RUNS}, check=_check_coil_heat),
+                     f'duration, no step without its loss; relative {_SURFACE_TOLERANCE:g} (float32 heat source). '
+                     'Variant cpu: the same runs on the cpu backend, same tolerance.'),
+        specs=lambda: {run: _coil_heat_spec(run) for run in _COIL_RUNS}, check=_check_coil_heat,
+        variants=(SelfTestVariant('cpu', tolerance=_SURFACE_TOLERANCE, backend='cpu'),)),
 )
 
 LORENTZ_CASES = (
