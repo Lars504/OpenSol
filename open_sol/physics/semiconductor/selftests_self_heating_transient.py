@@ -246,8 +246,8 @@ def _bar_specs():
 
 def _check_bar(results_by_name):
     """Temperature rise and current at the end against the lumped equation. First order in the coupling interval: the
-    implicit Euler of heat, the lagging temperature of the carriers and (every 1) the power of the step before leave
-    ~1.5 % of the rise at 100 heat steps, ~6 % at 20."""
+    implicit Euler of heat and the lagging temperature of the carriers leave well under 1 % of the rise at 100 heat
+    steps, a few % at 20."""
     from scipy.integrate import solve_ivp
     length = (_BAR_CELLS - 1) * _BAR_CELL
     conductance = ELEMENTARY_CHARGE * _MOBILITY_N * _DONORS / length   # per area

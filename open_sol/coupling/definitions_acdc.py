@@ -10,7 +10,7 @@ Jiles-Atherton hysteresis loss, averaged over the transfer window), magnetic_h_a
 (q_core of the core_loss features of magnetic_fields_ac / _ac_3d / _transient / _transient_3d); transforms
 physics/magnetic/loss_couplings.py; discovered and registered by definitions.register."""
 from ..model.definition_helpers import is_axisymmetric
-from ..model.schema import CouplingType, Issue
+from ..model.schema import CouplingType, Issue, effective_coupling_every, valid_every
 from ..physics.magnetic.loss_couplings import StateLossHeatSource, TransientLossHeatSource
 from .coupling_term import CouplingTerm
 from .definitions import HEAT_SOURCE_SUM_TEXT, HEAT_TYPE_NAME, writes_heat_source
@@ -124,10 +124,11 @@ def _geometry_issues(vctx, coupling_spec, values):
 
 
 def _transient_loss_issues(vctx, coupling_spec, values):
-    """Error for a second enabled coupling of this type (magnetic_transient_heat_loss, _3d_heat_loss,
-    magnetic_h_transient_heat_loss, _3d_heat_loss or currents_transient_heat_joule) reading the same source (each
-    transfer restarts the source's loss window, so a second reader would see only what the first left), plus the
-    geometry check."""
+    """Warning for transfers rarer than the steps of a transient heat (the loss of an interval is known at its end: heat
+    gets it one interval late). Error for a second enabled coupling of this type (magnetic_transient_heat_loss,
+    _3d_heat_loss, magnetic_h_transient_heat_loss, _3d_heat_loss or currents_transient_heat_joule) reading the same
+    source (each transfer restarts the source's loss window, so a second reader would see only what the first left),
+    plus the geometry check."""
     readers = [coupling.name for coupling in vctx.spec.couplings
                if coupling.enabled and coupling.type == coupling_spec.type and coupling.source == coupling_spec.source]
     issues = []
@@ -135,6 +136,16 @@ def _transient_loss_issues(vctx, coupling_spec, values):
         issues.append(Issue('error', ('coupling', coupling_spec.name),
                             f"'{readers[0]}' already reads the loss of '{coupling_spec.source}': each transfer "
                             f'restarts its loss window, so one {coupling_spec.type} per source physics'))
+    source, _ = physics_and_type(vctx, coupling_spec.source)
+    heat, heat_type = physics_and_type(vctx, coupling_spec.target)
+    every = effective_coupling_every(coupling_spec, source, heat) if source is not None and heat is not None else None
+    settings = vctx.values(heat_type.settings, heat.settings) if every is not None and valid_every(heat.every) else None
+    if settings is not None and settings.get('time_mode') == 'transient' and every > heat.every:
+        issues.append(Issue('warning', ('coupling', coupling_spec.name),
+                            f"'{heat.name}' steps {every // heat.every} times per transfer of the mean loss of "
+                            f"'{source.name}' (every = {every} against {heat.every}): the loss of each interval heats "
+                            'the next one, the first interval gets none and the loss of the last one is missing at the '
+                            f"end; give '{heat.name}' every = {every}"))
     return issues + _geometry_issues(vctx, coupling_spec, values)
 
 

@@ -107,11 +107,13 @@ _COIL_SIGMA, _COIL_CURRENT, _COIL_TURNS, _COIL_FILL = 5.8e7, 10.0, 20, 0.5   # S
 _COIL_SECTION = (0.008, 0.016)          # m: the 2D coil's x range, as wide as high
 _COIL_RING = (0.008, 0.012, 0.004)      # m: the 3D square ring's outer and inner corner, height
 _COIL_BOX, _COIL_CELL = (0.04, 0.04, 0.012), 0.004   # m
-_COIL_STEP, _COIL_STEPS = 1e-3, 2       # s: the transient runs, one transfer window
+_COIL_STEP, _COIL_STEPS = 1e-3, 2       # s: the runs in time, heat insulated and stepped as often as the field
+_COIL_CAPACITY = (1.0, 100.0)           # kg/m^3, J/(kg K): rises of some kelvin in these steps
 _COIL_RUNS = {   # run -> (magnetic type, coupling, mesh kind)
     'axisymmetric': ('magnetic_fields_ac', INDUCTION_COUPLING_NAME, 'tensor'),
     'litz': ('magnetic_fields_ac', INDUCTION_COUPLING_NAME, TRIANGLE_MESH),
     'harmonic_losses': ('magnetic_fields_ac', INDUCTION_COUPLING_NAME, 'tensor'),
+    'ac_in_time': ('magnetic_fields_ac', INDUCTION_COUPLING_NAME, TRIANGLE_MESH),
     'ac_3d': ('magnetic_fields_ac_3d', 'magnetic_3d_heat_induction', TETRAHEDRON_MESH),
     'transient': ('magnetic_fields_transient', 'magnetic_transient_heat_loss', TRIANGLE_MESH),
     'transient_3d': ('magnetic_fields_transient_3d', 'magnetic_transient_3d_heat_loss', TETRAHEDRON_MESH)}
@@ -120,6 +122,7 @@ _COIL_RUNS = {   # run -> (magnetic type, coupling, mesh kind)
 def _coil_heat_spec(run):
     magnetic_type, coupling, mesh_kind = _COIL_RUNS[run]
     solid, transient = mesh_kind == TETRAHEDRON_MESH, run.startswith('transient')
+    in_time = transient or run == 'ac_in_time'
     geometry_setting = {'geometry': 'axisymmetric'} if run == 'axisymmetric' else {}
     width, height, depth = _COIL_BOX
     faces = ['x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi'][int(run == 'axisymmetric'):6 if solid else 4]
@@ -148,21 +151,26 @@ def _coil_heat_spec(run):
         values.append(_scalar_value('P_winding', f'{_MAGNETIC}_winding_loss'))
     if not transient:
         values.append(_scalar_value('P_magnetic', f'{_MAGNETIC}_magnetic_loss'))
+    body = {'k': 1.0}
+    heat = PhysicsSpec(_HEAT, HEAT_TYPE_NAME, settings={'T0': _T0, **geometry_setting}, features=[
+        FeatureSpec('walls', 'temperature', ['y_lo', 'y_hi'], {'temperature': _T0})])
+    if in_time:
+        body.update(zip(('rho', 'cp'), _COIL_CAPACITY))
+        heat.settings.update(time_mode='transient', time_step=_COIL_STEP)
+        heat.features.clear()
+        values.append(DerivedValueSpec('stored', f'{math.prod(_COIL_CAPACITY)!r}*{_HEAT}_T_rise', ['all'], 'integral'))
     return ModelSpec(
         title=f'Self-test: winding loss of a coil as heat ({run})',
         domain=DomainSpec(size_x=width, size_y=height, size_z=depth if solid else None), geometry=geometry,
-        materials=[MaterialSpec('body', properties={'k': 1.0}, selection=['all']),
-                   MaterialSpec('copper', properties={'k': 1.0, 'sigma_dc': _COIL_SIGMA}, selection=['winding'])],
+        materials=[MaterialSpec('body', properties=body, selection=['all']),
+                   MaterialSpec('copper', properties={**body, 'sigma_dc': _COIL_SIGMA}, selection=['winding'])],
         physics=[PhysicsSpec(_MAGNETIC, magnetic_type, settings={
                      **({'time_step': _COIL_STEP} if transient else {'frequency': 1e4}), **geometry_setting},
-                     features=features),
-                 PhysicsSpec(_HEAT, HEAT_TYPE_NAME, settings={'T0': _T0, **geometry_setting}, features=[
-                     FeatureSpec('walls', 'temperature', ['y_lo', 'y_hi'], {'temperature': _T0})],
-                     every=_COIL_STEPS if transient else 1)],
+                     features=features), heat],
         couplings=[CouplingSpec('loss', coupling, _MAGNETIC, _HEAT)],
         mesh=MeshSpec(kind=mesh_kind, mode='uniform', dx=_COIL_CELL,
                       **({} if mesh_kind == 'tensor' else {'mesher': 'builtin'})),
-        study=(StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _COIL_STEPS * _COIL_STEP}) if transient
+        study=(StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _COIL_STEPS * _COIL_STEP}) if in_time
                else StudySpec(type=STATIONARY_STUDY)),
         derived_values=values)
 
@@ -235,13 +243,15 @@ def _check_surface_losses(results_by_name):
 
 def _check_coil_heat(results_by_name):
     """Per run: the winding loss against R_dc <I^2>, R_dc = turns^2 path / (fill area sigma_dc), and the integral of the
-    heat source against the magnetic losses (each once)."""
+    heat source against the magnetic losses (each once); in time the heat stored against the closed loss times the
+    duration: the first step has its loss and the last one is not left out."""
     checks, details = SubChecks(), {}
     side = _COIL_SECTION[1] - _COIL_SECTION[0]
     per_path = _COIL_TURNS ** 2 / (_COIL_FILL * _COIL_SIGMA)
     ring = 4.0 * (_COIL_BOX[0] - _COIL_RING[0] - _COIL_RING[1]) / ((_COIL_RING[1] - _COIL_RING[0]) * _COIL_RING[2])
     closed = {'axisymmetric': 0.5 * per_path * 2.0 * math.pi * 0.5 * sum(_COIL_SECTION) / side ** 2,
               'harmonic_losses': per_path / side ** 2 / 3.0,   # triangle wave: <I^2> = I^2 / 3
+              'ac_in_time': 0.5 * per_path / side ** 2,
               'ac_3d': 0.5 * per_path * ring, 'transient': per_path / side ** 2, 'transient_3d': per_path * ring}
     for run, results in results_by_name.items():
         names = ('P_eddy', *(('P_winding',) if run != 'harmonic_losses' else ()),
@@ -254,6 +264,10 @@ def _check_coil_heat(results_by_name):
         else:
             checks.add(f'{run}_parts', min(losses['P_winding'], losses['P_magnetic']) > 0.0, losses)
         details[run] = {'Q': heat, **losses}
+        if 'stored' in results.summary()['derived']:
+            details[run]['stored'] = stored = _derived_value(results, 'stored')
+            checks.add_relative(f'{run}_stored', stored,
+                                closed[run] * _COIL_CURRENT ** 2 * _COIL_STEPS * _COIL_STEP, _SURFACE_TOLERANCE)
     return checks.result(**details)
 
 
@@ -310,13 +324,15 @@ INDUCTION_CASES = (
     SelfTestCase(
         name='magnetic_winding_loss_heat', label='Magnetic AC / transient, 2D / 3D -> heat: winding loss of a coil',
         description=(f'One stranded coil ({_COIL_TURNS} turns, {_COIL_CURRENT:g} A, sigma_dc {_COIL_SIGMA:g} S/m) in '
-                     f'air, steady heat on the same mesh of {_COIL_CELL * 1e3:g} mm. Runs axisymmetric (tensor, '
+                     f'air, heat on the same mesh of {_COIL_CELL * 1e3:g} mm. Runs axisymmetric (tensor, '
                      f'{INDUCTION_COUPLING_NAME}), litz (triangles; proximity loss in magnetic_loss, skin effect in '
                      'winding_loss), harmonic_losses (tensor, a triangle current: the winding loss is in eddy_loss), '
-                     'ac_3d and transient_3d (a square ring on tetrahedra) and transient (triangles; the transient '
-                     'runs with a constant current and one transfer window). The integral of the heat source equals '
+                     'ac_3d and transient_3d (a square ring on tetrahedra), transient and ac_in_time '
+                     f'(triangles). In the last three heat is insulated and takes {_COIL_STEPS} steps under a constant '
+                     'current or amplitude, in the others it is steady. The integral of the heat source equals '
                      'the sum of the loss scalars, each once, and (all but litz) the closed form R_dc <I^2>, R_dc = '
-                     f'turns^2 path / (fill area sigma_dc); relative {_SURFACE_TOLERANCE:g} (float32 heat source).'),
+                     f'turns^2 path / (fill area sigma_dc), and the heat stored in time is that loss times the '
+                     f'duration, no step without its loss; relative {_SURFACE_TOLERANCE:g} (float32 heat source).'),
         specs=lambda: {run: _coil_heat_spec(run) for run in _COIL_RUNS}, check=_check_coil_heat),
 )
 

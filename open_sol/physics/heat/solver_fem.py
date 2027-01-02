@@ -60,6 +60,7 @@ class FEMHeatMixin(SteadyStart, MovingSourceMixin, StateSolveMixin):
     material_schema = THERMAL_SCHEMA
     solves_every_step = True   # no dirty check (as HeatPhysics)
     slot_names = ('volumetric_power', THERMOELECTRIC_SLOT, SURFACE_LAW_SLOT)
+    power_slots = ('volumetric_power', THERMOELECTRIC_SLOT)
     _probe_field = 'T'
     _operator_materials = frozenset()
     radiating_places = 'boundaries'

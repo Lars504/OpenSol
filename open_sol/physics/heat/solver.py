@@ -51,6 +51,7 @@ class SteadyStart:
     ._solve_steady_start)."""
 
     initial_state = INITIAL_VALUES
+    power_slots = ('volumetric_power',)
     storage_materials = CAPACITY_MATERIALS
     _start_solved = False   # since the last reset_records
 
