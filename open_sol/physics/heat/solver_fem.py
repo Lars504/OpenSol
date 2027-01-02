@@ -171,7 +171,13 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
     def _step_start(self):
         return self.system.values.copy()
 
+    def _melts(self) -> bool:
+        """Whether the step of this assembly takes latent heat."""
+        return self._phase is not None and math.isfinite(self._assembled_time_step)
+
     def _last_solution(self):
+        if self._melts():   # whose linear solves leave their changes in _solution
+            return self.system.values[self.system.free_ids()].copy()
         solution = self.system._solution
         return None if solution is None else solution.copy()   # None: no free unknown
 
@@ -180,25 +186,28 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
 
     def _solve_load(self, load, start, guess) -> None:
         system = self.system
-        peltier = self._thermoelectric_load()
+        if self._melts():
+            if guess is not None:
+                system.set_free_values(guess)
+            self._solve_phase_change(self._assembled_time_step, start, load)
+            return
         if start is not None:
-            system.values[...] = start   # the capacity terms read the step start
+            system.values[...] = start   # the capacity terms and the Peltier heat read the step start
+        peltier = self._thermoelectric_load()
         if guess is not None:
             system._solution[...] = guess
-        source = self._source()
-        if load is not None:
-            source = source + load.elements
-            peltier = load.nodal if peltier is None else load.nodal + peltier
+        source, peltier = self._with_load(self._source(), peltier, load)
         if self._surface_law is None:
             system.solve(source, peltier)
         else:
             self._surface_law.solve(source, peltier)
 
-    def _solve_alone(self, time_step, transient, start) -> bool:
-        if not transient or self._phase is None:
-            return False
-        self._solve_phase_change(time_step, start)
-        return True
+    @staticmethod
+    def _with_load(source, nodal, load) -> tuple:
+        """(source per element, nodal load or None) with an ElementLoad (None: without)."""
+        if load is None:
+            return source, nodal
+        return source + load.elements, load.nodal if nodal is None else load.nodal + nodal
 
     def _further_terms(self, transient) -> list:
         if self._surface_law is None:
@@ -798,10 +807,11 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         self._assembled_time_step = time_step
         self._capacity_stale = False
 
-    def _solve_phase_change(self, time_step, start=None) -> None:
+    def _solve_phase_change(self, time_step, start=None, added=None) -> None:
         """One implicit-Euler step with latent heat on the per-node enthalpy C_i T + L_i alpha(T) (C_i, L_i: row sums of
         rho cp and rho L over the node's phase elements, whose capacity is lumped) by phase_change.settle_phase_step,
-        from `start` (the unknown at the step start; None: the present one) with the present unknown as the guess."""
+        from `start` (the unknown at the step start; None: the present one) with the present unknown as the guess;
+        `added`: an ElementLoad beside the sources."""
         system = self.system
         phase = self._phase
         materials = self.domain.materials
@@ -821,8 +831,8 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         if start is not None:
             guess = values[free].copy()
             values[...] = start   # the capacity terms of the load read the step start
-        source = self._source()
-        peltier = self._thermoelectric_load()   # at the step start (lagged), on the free set of this step
+        # the Peltier heat at the step start (lagged), on the free set of this step
+        source, peltier = self._with_load(self._source(), self._thermoelectric_load(), added)
         if not positions.size:   # every phase node held: a plain step on the lumped capacity
             system.solve(source, extra_load=peltier)
             return

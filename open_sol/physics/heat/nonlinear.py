@@ -36,7 +36,7 @@ WORST_ROUNDING = 1e-3         # the largest change that may pass as rounding, wh
 STEP_TOLERANCE = 5e-3         # the same of a transient step, and ...
 MISSED_SHARE = 0.02           # ... the heat a round misses of the laws, as a share of its change in the step: implicit
 #                               Euler itself is off by half that change. T^4 stays below it at STEP_TOLERANCE
-STEP_ROUNDS = 6               # rounds after which the temperature alone decides: an h or a sigma that jumps within the
+STEP_ROUNDS = 10              # rounds after which the temperature alone decides: an h or a sigma that jumps within the
 #                               step has no tangent there
 POINT_FACTOR = 1.5            # h(T), sigma(T): most a linearisation point moves per round (factor)
 UNSETTLED_SOLVES = 10          # steady solves in a row that find no state: a coupling loop around them does not help
@@ -210,8 +210,7 @@ class StateSolveMixin:
     """The Newton loop over `state_terms`, and those of _further_terms(transient). A solver has
     _prepare_round(time_step, transient) (assemble what is stale), _step_start(), _new_load(), _solve_load(load, start,
     guess) with load None for none and start the unknown at the step start (None: the present values, which are those),
-    _last_solution(), _solve_alone(time_step, transient, start) -> bool (True: a solve of its own, phase change, was
-    done instead), starts_steady, _further_terms(transient) and `radiating_places`."""
+    _last_solution(), starts_steady, _further_terms(transient) and `radiating_places`."""
 
     radiating_places = 'cells'
     # solver_hooks.SettlingSolver: a coupling loop solves again with newer fields, so a steady state that was not found
@@ -265,7 +264,8 @@ class StateSolveMixin:
     def _solve_rounds(self, time, time_step, transient) -> None:
         """Steady: rounds until no term's temperature changes by more than STATE_TOLERANCE, else RuntimeError
         (check_settled where the solve is repeated). Transient: every round solves the step from its start; the first,
-        linearised at the start, is the step when _step_settled. The last linearisation is not written again: the system stays the solved one."""
+        linearised at the start, is the step when _step_settled. The last linearisation is not written again: the system
+        stays the solved one."""
         terms = self.state_terms + self._further_terms(transient)
         self._unsettled = ''
         for term in terms:
@@ -303,8 +303,6 @@ class StateSolveMixin:
             self._prepare_round(time_step, transient)
             if transient and terms and start is None:
                 start = self._step_start()
-            if self._solve_alone(time_step, transient, start):
-                continue
             growth = self._solve_coupled(terms, start)
 
     @staticmethod
@@ -315,9 +313,10 @@ class StateSolveMixin:
                 or all(term.missed() <= MISSED_SHARE for term in terms))
 
     def _solve_coupled(self, terms, start) -> float:
-        """The linearised problem with the terms' z (module header) by GMRES on z = F(z). Returns the growth of the terms that heat: the largest eigenvalue of F, >= 1 where
-        the heat grows faster with the temperature than the cooling (then z = 0 is solved: the temperature rises and the
-        next round judges the cooling there)."""
+        """The linearised problem with the terms' z (module header) by GMRES on z = F(z). Beside melting _solve_load is
+        a nonlinear solve, whose F is affine for small z only: the next round judges the rest. Returns the growth of
+        the terms that heat: the largest eigenvalue of F, >= 1 where the heat grows faster with the temperature than
+        the cooling (then z = 0 is solved: the temperature rises and the next round judges the cooling there)."""
         terms = [term for term in terms if term.unknowns]
         self._solve_load(None, start, None)
         self.state_linear_solves += 1

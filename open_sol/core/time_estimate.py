@@ -338,14 +338,16 @@ def diffusion_probe_count(physics_spec) -> int:
 
 def diffusion_time_estimate(context, window_cells, dimensions=2, cross_term=False, transient=False, time_step=None,
                             iterations=None, every_step=True, held=None, operator_changes=None,
-                            entries_per_row=None, face_value_updates=0, diffusivity=None) -> 'TimeEstimate':
+                            entries_per_row=None, face_value_updates=0, diffusivity=None,
+                            solves_per_round=(1.0, 1)) -> 'TimeEstimate':
     """Recipe of a DiffusionSystem physics (core.fv_diffusion: heat, electric_currents, electrostatics,
     magnetostatics(_3d)): its 'linear' role on the window system (5 / 9 / 7 entries per row) plus the assembly and the
     right-hand side. Transient (time_dependent, time_step): one solve per step, one assembly (with iterations: one
     assembly or diagonal refresh, and one factorisation, per solve of every step); quasi-static: the
     study's static solves (fixed point: the first cold, the rest warm, each re-assembled), in a time_dependent study one
     per step of its stride (every_step False: only when something changed, i.e. when coupled). iterations = (guess,
-    limit) of a nonlinear loop (Picard / Newton / Anderson) multiplying the solves; held (HeldValues) gives the
+    limit) of a nonlinear loop (Picard / Newton / Anderson) multiplying the solves, solves_per_round = (guess, limit) of
+    those on one assembly and factor of it (GMRES over the solve); held (HeldValues) gives the
     Jacobi-PCG condition estimate; operator_changes False: coupled quasi-static steps and fixed-point rounds keep the
     build's assembly (None: re-assembled whenever coupled). Fixed-point re-solves are priced warm-started (the first
     cold), transient steps cold (their 'initial_residual' stop asks for the full reduction).
@@ -376,8 +378,8 @@ def diffusion_time_estimate(context, window_cells, dimensions=2, cross_term=Fals
         assemblies, assemblies_per_step = (1.0 if operator_changes is False else solves), False
     if iterations is not None:
         guess, iteration_limit = iterations
-        solves, kind = solves * guess, 'guess'
-        limit = None if iteration_limit is None else (limit or 1.0) * iteration_limit
+        solves, kind = solves * guess * solves_per_round[0], 'guess'
+        limit = None if iteration_limit is None else (limit or 1.0) * iteration_limit * solves_per_round[1]
         assemblies *= guess
     # the first assembly through build_laplacian; re-assemblies on the kept plain pattern (no c_xy term; FEM operators
     # aside) through core.fv_diffusion_fused: two kernels plus the copies, masks and the anchor pattern test

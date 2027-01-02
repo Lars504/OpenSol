@@ -60,6 +60,12 @@ structure_conventions.md.
   patches, the redistribution of a current, the change of a contact resistance) goes through
   `unknowns` / `response` / `add_inflow`: few numbers z solved by GMRES on the kept factor. Lagging it instead is what
   made closed enclosures of low emissivity diverge.
+- Nothing of a term may be lagged in a transient step either, its first round included: an error of first order in the
+  step adds up over the steps to more than that of implicit Euler (a closed enclosure lost 2 to 3 % of its heat), and
+  no temperature tolerance sees it. Where a tangent is incomplete (a falling loss, a conductivity that rises with T)
+  `StateTerm.missed`, the heat the solve misses of the law, asks for another round: a new term needs it. Test new terms
+  with steps that change T by less than STEP_TOLERANCE, against the heat given.
+- Melting is the same loop: `_solve_load` then ends in `_solve_phase_change`, every z on top of it.
 - T^4 linearised at a cold point overshoots by thousands of kelvin: `radiated_point` takes the temperature that radiates
   the linear solution's heat. Do not put Anderson mixing on top, it extrapolates to cold points.
 - An unsettled loop raises, with the last change; a warning only where the rest is the rounding of the linear solver
@@ -148,8 +154,8 @@ On tensor meshes (`ContactDiffusionSystem`, the system of every HeatPhysics):
 - `staircase_factor` compares exposed cell faces with the smoothed outline: parts that are one cell thin or stepped by
   one cell count as aligned.
 
-On both: a resistance R(T) is read at the mean interface temperature, not at cell values. In steady solves it is a term
-of the Newton loop (`ContactTerm`), a transient step reads it once, before the capacity refresh. The resistances in use
+On both: a resistance R(T) is read at the mean interface temperature, not at cell values. It is a term of the Newton loop
+(`ContactTerm`), steady and transient. The resistances in use
 and the `inflow` beside jump / R belong to `solution_state`: a flux read without the inflow is that of a lagged law.
 - The next point of a face is where the law carries the flux of the linear solve (`_share`). The solved temperature as
   the point overshoots by orders of magnitude for R ~ T^-3, and a lagged R oscillates where R falls within a few kelvin.

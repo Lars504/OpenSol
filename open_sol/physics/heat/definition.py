@@ -64,7 +64,7 @@ from .definition_temperature_laws import (
     temperature_law_features, validate_convection, validate_current_heating)
 from .definition_thermal_network import NETWORK_FEATURE_TYPES, network_memory, network_time
 from .materials import THERMAL_PROPERTY_ARRAYS, THERMAL_SCHEMA
-from .nonlinear import KRYLOV_STEPS, MAX_SOLVES, STATE_TOLERANCE, STEP_TOLERANCE
+from .nonlinear import KRYLOV_STEPS, MAX_SOLVES, MISSED_SHARE, STATE_TOLERANCE, STEP_TOLERANCE
 from .phase_change import PHASE_MAX_ITERATIONS, PHASE_TOLERANCE
 from .renderer import HeatRenderer
 from .solver import INITIAL_STATES, INITIAL_VALUES, STATIC_EQUILIBRIUM, HeatPhysics
@@ -1310,18 +1310,16 @@ def _contact_facets(n_selected_cells, mesh) -> tuple:
 
 def _contact_law_memory(values, mesh, context, faces) -> tuple:
     """(host items, run items) of a layer whose resistance follows T (else none): per face the arrays of contact_layers.
-    ContactTerm (point, solved and weights at up to both sides, two jumps, h, crossing, inflow) and its entry in z of
-    the Krylov basis with three vectors beside it; shared by all such layers of the physics the loads and the kept first
-    solution of a round."""
-    settings = context.physics_spec.settings
-    steps_only = settings.get('time_mode') == 'transient' and settings.get('initial_state') != STATIC_EQUILIBRIUM
-    if steps_only or not follows_temperature(values, context.parameters):
+    ContactTerm (point, solved and weights at up to both sides, two jumps, h, crossing, inflow, the flux at the start)
+    and its entry in z of the Krylov basis with three vectors beside it; shared by all such layers of the
+    physics the loads and the kept first solution of a round."""
+    if not follows_temperature(values, context.parameters):
         return (), ()
     followed = sum(feature.enabled and feature.type == CONTACT_LAYER_FEATURE
                    and follows_temperature(feature.params, context.parameters)
                    for feature in context.physics_spec.features)
     unknowns = (int(mesh.n_nodes + mesh.n_edges) if mesh.kind in FREE_MESH_KINDS else math.prod(mesh.window_axis_cells))
-    per_face = (3 * 2 + 5 + min(KRYLOV_STEPS, faces) + 3) * FLOAT64_BYTES
+    per_face = (3 * 2 + 6 + min(KRYLOV_STEPS, faces) + 3) * FLOAT64_BYTES
     return ((('contact layer Newton and Krylov vectors (host)', faces * per_face),),
             (('contact layer heat of the Newton rounds (4 vectors)',
               math.ceil(4 * unknowns * FLOAT64_BYTES / followed)),))
@@ -1754,20 +1752,23 @@ def _with_out_of_plane_loss(words, physics_spec):
                    loss_drive=r'h_{v} T_{\infty}')
 
 
-def _followed_text(context, transient) -> str:
-    """The heats that follow the temperature, as the subject of a sentence of the method text (transient: a contact
-    layer is none, its resistance is that of the last step); '' without one."""
+def _followed_text(context) -> str:
+    """The heats that follow the temperature, as the subject of a sentence of the method text; '' without one."""
     physics_spec = context.physics_spec
     law_types = {feature.type for feature in temperature_law_features(physics_spec)}
     parts = ((['radiated heat'] if _radiates(physics_spec) else [])
              + (['convection with its changing coefficient'] if 'convection' in law_types else [])
              + (['heat of the current'] if CURRENT_FEATURE in law_types else [])
-             + (['heat through a contact with its changing resistance'] if _contacts_follow(context) and not transient
-                else [])
+             + (['heat through a contact with its changing resistance'] if _contacts_follow(context) else [])
              + (['heat that the coupled surface takes'] if surface_law_coupled(context.spec, physics_spec.name)
                 else []))
     text = ' and '.join(([', '.join(parts[:-1])] if len(parts) > 1 else []) + parts[-1:])
     return f'The {text}' if text else ''
+
+
+_COUPLED_TEXT = (' What one place adds to another (radiation between surfaces, the current that moves to cooler parts, '
+                 'the change of a contact resistance, a gas that carries heat from one place to another) does not fit '
+                 'on the diagonal: a few more solves with the same set-up find it in every round (GMRES).')
 
 
 def _newton_repeat(followed, coupled, radiation):
@@ -1776,9 +1777,7 @@ def _newton_repeat(followed, coupled, radiation):
             'and the steps from the solver set-up on repeat until the temperature there changes by less than '
             f'{STATE_TOLERANCE:.0e} (relative; the run fails if {MAX_SOLVES} rounds do not reach it).')
     if coupled:
-        text += (' What one place adds to another (radiation between surfaces, the current that moves to cooler parts, '
-                 'the change of a contact resistance, a gas that carries heat from one place to another) does not fit '
-                 'on the diagonal: a few more solves with the same set-up find it in every round (GMRES).')
+        text += _COUPLED_TEXT
     if radiation:
         text += (' From a cold start the tangent of the fourth power would shoot over, so the next temperature is the '
                  'one that radiates the heat just solved.')
@@ -1803,9 +1802,7 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
     if context.spec.study.type == OPTIMIZATION_STUDY:
         return estimate
     radiation = _radiates(context.physics_spec)
-    follows = _heat_follows(context.physics_spec)
-    followed = _followed_text(context, transient)
-    contacts_follow = _contacts_follow(context)
+    followed, coupled = _followed_text(context), _couples_solves(context)
     # a material value of the state (a heat that follows T or a contact resistance of T also makes refactorizes True)
     materials_follow = refactorizes and material_follows_state(
         context, _CONDUCTIVITY_PROPERTIES + (('rho', 'cp') if transient else ()))
@@ -1821,14 +1818,12 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
         if materials_follow:
             changes.append('A material value that follows the temperature rebuilds the matrix and the solver set-up '
                            'first.')
-        if contacts_follow:
-            changes.append('A contact resistance that follows the temperature is taken at the interface temperatures '
-                           'of the last step, which rebuilds the matrix and the solver set-up too.')
-        if follows:
+        if followed:
             changes.append(f'{followed} is linearised at the temperature of the last step: the diagonal of the matrix '
                            'changes, so the solver is set up again. Where that temperature changes by more than '
-                           f'{STEP_TOLERANCE:g} (relative) in the step, the step is solved again from its start at '
-                           'the new temperature (Newton).')
+                           f'{STEP_TOLERANCE:g} (relative) in the step, or the solve misses more than '
+                           f'{MISSED_SHARE:g} of the change of that heat, the step is solved again from its start at '
+                           'the new temperature (Newton).' + (_COUPLED_TEXT if coupled else ''))
         if phase:
             changes.append('Where a material melts or freezes, each step repeats two parts until the heat that is '
                            f'missing is below {PHASE_TOLERANCE:g} of the heat exchanged in the step (at most '
@@ -1858,7 +1853,8 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
                                                     'with time are taken at its start t_n (coupled sources as last '
                                                     'written), a first-order lag'),
                                 (r'\Delta t', f'time step, {time_step:.3g} s')),
-                       terms=('implicit_euler',) + (('damped_newton',) if phase else ()),
+                       terms=(('implicit_euler',) + (('damped_newton',) if phase else ())
+                              + (('gmres',) if coupled else ())),
                        diagram='time_steps:scheme=implicit_euler'))
     elif context.spec.study.type == TIME_DEPENDENT_STUDY:
         repeat = ('Solve again at every step of the study',
@@ -1874,7 +1870,7 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
                                  'the matrix with the conductivities of those temperatures')),
                        diagram='iteration'))
     elif followed:
-        repeat = _newton_repeat(followed, _couples_solves(context), radiation)
+        repeat = _newton_repeat(followed, coupled, radiation)
     elif any(coupling.enabled and coupling.target == context.physics_spec.name for coupling in context.spec.couplings):
         repeat = ('Repeat while the coupled physics settle',
                   "A coupling changes the heat sources: the sources, the solve and the write-back repeat with the same "
@@ -2041,20 +2037,19 @@ def _time_estimate(settings_values, mesh, context):
     held = None if transient else _HELD_TEMPERATURE   # implicit steps: the capacity term is not in the estimate
     # the operator is re-assembled only when k changes (a coupling writing Q leaves the build's factorisation)
     operator_changes = material_follows_state(context, _CONDUCTIVITY_PROPERTIES)
-    iterations = None
+    iterations, solves_per_round = None, (1.0, 1)
+    follows = (_heat_follows(context.physics_spec) or _contacts_follow(context)
+               or surface_law_coupled(context.spec, context.physics_spec.name))
+    if follows and _couples_solves(context):
+        solves_per_round = _COUPLED_SOLVES_GUESS, KRYLOV_STEPS + 2
     if transient and _has_phase_change(context.physics_spec):
         # ~_PHASE_SOLVES_GUESS solves per step (a melting front), each with a new latent diagonal
-        iterations = (_PHASE_SOLVES_GUESS, PHASE_MAX_ITERATIONS)
-    elif _heat_follows(context.physics_spec) or surface_law_coupled(context.spec, context.physics_spec.name):
-        iterations = (1.0, MAX_SOLVES)   # a step is mostly solved once
-        operator_changes = True
-    if _contacts_follow(context):   # R(T): re-assembled per steady round, once per step
-        iterations = iterations or (1.0, 1)
-        operator_changes = True
-    if iterations is not None and not transient:
-        # each round on a re-linearised loss (refactorisation)
-        iterations = ((_STATE_ROUNDS_GUESS * _COUPLED_SOLVES_GUESS, MAX_SOLVES * (KRYLOV_STEPS + 1))
-                      if _couples_solves(context) else (_STATE_ROUNDS_GUESS, MAX_SOLVES))
+        iterations = tuple(solves * per_round for solves, per_round in zip(
+            (_PHASE_SOLVES_GUESS, PHASE_MAX_ITERATIONS * (MAX_SOLVES if follows else 1)), solves_per_round))
+        solves_per_round = 1.0, 1
+    elif follows:   # each round on a re-linearised loss (refactorisation); a step is mostly one
+        iterations = (1.0 if transient else _STATE_ROUNDS_GUESS, MAX_SOLVES)
+    operator_changes = operator_changes or follows
     if mesh.kind in FREE_MESH_KINDS:
         order = element_order(settings_values)
         unknowns, entries = fem_time_system(mesh, order)
@@ -2063,7 +2058,7 @@ def _time_estimate(settings_values, mesh, context):
                                            3 if mesh.kind == TETRAHEDRON_MESH else 2,
                                            transient=transient, time_step=settings_values['time_step'], held=held,
                                            operator_changes=operator_changes, entries_per_row=entries,
-                                           iterations=iterations)
+                                           iterations=iterations, solves_per_round=solves_per_round)
         # the FEM system's host work per solve (loads, T at the centroids, transfers), counted like its rhs
         rhs = next(item for item in estimate.items if item.label == DIFFUSION_RHS_ITEM)
         host = TimeItem(FEM_HOST_WORK_ITEM, 'solve', rhs.count, rhs.count_kind,
@@ -2080,7 +2075,7 @@ def _time_estimate(settings_values, mesh, context):
         return combine_time((estimate, TimeEstimate(tuple(items)), network or TimeEstimate()))
     optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
     if optimization is not None:   # refuses radiation and transient runs
-        iterations = optimization
+        iterations, solves_per_round = optimization, (1.0, 1)
     diffusivity = _largest_diffusivity(context) if transient else None
     if diffusivity is not None:
         held = _HELD_TEMPERATURE   # steps long against the diffusion time are conditioned as the steady operator
@@ -2088,7 +2083,7 @@ def _time_estimate(settings_values, mesh, context):
                                        cross_term=context.material_sets('k_xy'), transient=transient,
                                        time_step=settings_values['time_step'], held=held,
                                        operator_changes=operator_changes or optimization is not None,
-                                       iterations=iterations,
+                                       iterations=iterations, solves_per_round=solves_per_round,
                                        face_value_updates=time_following_values(context.physics_spec),
                                        diffusivity=diffusivity)
     if transient and _has_phase_change(context.physics_spec):
@@ -2517,7 +2512,8 @@ _FEATURES = (
                             'eps sigma T^3 ~ 5 W/(m^2 K) at 300 K). Adds to the face condition (with convection both '
                             'act). Solved by Newton rounds: a steady solve ends when the radiating temperatures change '
                             f'by < {STATE_TOLERANCE:.0e} relative and fails when {MAX_SOLVES} rounds do not reach it; '
-                            f'a transient step takes more than one when they change by > {STEP_TOLERANCE:g} in it. '
+                            f'a transient step takes more than one when they change by > {STEP_TOLERANCE:g} in it or '
+                            f'the solve misses > {MISSED_SHARE:g} of the change of the heat. '
                             'Anchors a steady solve when eps > 0. Every surface sees only the ambient; '
                             'radiation exchanged between surfaces that see each other: surface_to_surface_radiation. '
                             + _CUT_TEXT,
@@ -2665,8 +2661,7 @@ _FEATURES = (
                             f'temperature: a steady solve takes Newton rounds until it changes by less than '
                             f'{STATE_TOLERANCE:g} (relative) and fails when {MAX_SOLVES} rounds do not reach it (a '
                             'resistance that jumps, or rises so fast that no steady state exists), a transient step '
-                            'uses the '
-                            'temperatures at its start (first order in the step). What leaves one side enters the '
+                            'takes the same rounds, as radiation does. What leaves one side enters the '
                             'other exactly, at any step. Phonon radiation in the thermal_noise study is 4 A_K T0^3. '
                             'Element meshes: not combined with '
                             'convection, radiation (surface-to-ambient or surface-to-surface) or heat_flux on the same '
