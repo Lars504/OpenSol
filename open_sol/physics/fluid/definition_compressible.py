@@ -5,25 +5,30 @@ import math
 import numpy as np
 
 from ...core.constants import FACES_3D, TENSOR_MESH
-from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate
+from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.model_check import ERROR
 from ...core.monitors import probe_result
 from ...core.solve_method import MethodStep, SolveMethod
 from ...core.time_estimate import (Elementwise, HostStream, PythonCalls, Sync, TimeEstimate, TimeItem,
                                    explicit_step_label)
 from ...model.definition_helpers import (evaluates_to, face_conflicts, optional_material_param, plain_number,
-                                         point_cells, selected_material_data, validate_points_inside)
-from ...model.expressions import Expression, compile_expression
+                                         point_cells, resolved_stepper_precision, selected_material_data,
+                                         validate_points_inside)
+from ...model.expressions import Expression, ExpressionError, compile_expression, referenced_names
 from ...model.geometry import expand_entities
 from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole,
                              feature_path, model_check_level, refusal_issue, resolve_values)
-from .compressible import (CFL_CONSEQUENCE, CFL_LIMIT, DEFAULT_CFL, GAS_SCHEMA, MAX_CFL, OUTPUT_FIELDS,
+from ...solvers.explicit_kernels import stepper_precision
+from .compressible import (CFL_CONSEQUENCE, CFL_LIMIT, DEFAULT_CFL, GAS_SCHEMA, GAUGE_FIELD, MAX_CFL, OUTPUT_FIELDS,
                            PERIODIC_GRAVITY_CONSEQUENCE, PROBE_QUANTITIES, SUBSTEP_SLACK, VISCOUS_DT_FACTOR,
                            CompressibleFlow, GasRenderer)
 from .definition import FLUID_MATERIAL_PROPERTIES
 
 COMPRESSIBLE_TYPE_NAME = 'compressible_flow'   # = selftests_compressible.COMPRESSIBLE_TYPE_NAME
-STEPPER_ROLE_COMPRESSIBLE = SolverRole('general', 'explicit_kernels', precisions=('single',))
+STEPPER_ROLE_COMPRESSIBLE = SolverRole('general', 'explicit_kernels', precisions=('single', 'double'))
+# single precision is warned about when no difference in the model is a larger part of the background (~2e3 rounding
+# steps of the pressure): standing waves over 1 to 8 periods lost 2 to 12 % at 1e-4, 0.4 to 2 % at 4e-4
+SMALL_DIFFERENCE = 2e-4
 LOW_MACH_INFO = 0.3            # below this initial / inflow Mach number validation points to the lattice-Boltzmann flow
 _BOUNDARY_FEATURES = frozenset({'wall', 'slip_wall', 'inflow', 'outflow', 'pressure_outlet', 'periodic',
                                 'isothermal_wall'})
@@ -55,6 +60,16 @@ _SETTINGS = (
                  'outflow / pressure faces normal to it are not balanced.'
                  + (' 3D models only.' if axis == 'z' else ''))
       for axis in _AXES),
+    Param('reference_pressure', 'float', None, label='Reference pressure', unit='Pa', min=0.0, optional=True,
+          choice_labels=((None, 'No output of pressure differences'),),
+          tip='Pressure that is subtracted from the absolute one, e.g. the ambient pressure 101325. It adds the output '
+              'Pressure above the reference, which shows small pressure differences that the absolute pressure '
+              'hides.',
+          help=f'Adds the output field and probe quantity {GAUGE_FIELD} = p - reference_pressure [Pa], for small '
+               'pressure differences (weak sound in a gas, slow leaks): it is subtracted in the precision of the '
+               'stepper and only then stored as float32, which resolves 0.008 Pa of an absolute 101325 Pa but 1e-9 Pa '
+               'of a difference of 0.01 Pa. Output only: the flow does not read it. Differences below ~2e-4 of the '
+               'pressure also need precision double in the stepper solver (explicit_kernels).'),
 )
 
 _GAS_PROPERTY_ARRAYS = {'heat_capacity_ratio': ('heat_capacity_ratio',), 'gas_constant': ('gas_constant',)}
@@ -127,7 +142,7 @@ def _apply_periodic(ctx, solver, feature_spec, values, selection):
 
 def _apply_initial_state(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
-    solver.set_initial_state(mask, *(ctx.eval_field(values[name], mask=mask)
+    solver.set_initial_state(mask, *(ctx.eval_field(values[name], mask=mask, dtype=solver.dtype)
                                      for name in ('density', 'velocity_x', 'velocity_y', 'velocity_z', 'pressure')))
     return None
 
@@ -177,6 +192,85 @@ def _mesh_issues(vctx, path):
                                  f'span {min(widths):.4g} .. {max(widths):.4g} m: set the mesh mode to uniform')]
 
 
+def _pressure_gauge_issues(vctx, physics_spec, settings_values, path):
+    """Error naming what reads GAUGE_FIELD (stored fields, derived values, curves, probes) without a
+    reference_pressure."""
+    if (settings_values or {}).get('reference_pressure') is not None:
+        return []
+    spec, qualified = vctx.spec, f'{physics_spec.name}.{GAUGE_FIELD}'
+    readers = ['the stored fields of the study'] if qualified in (spec.study.stored_fields or ()) else []
+    for value in spec.derived_values:
+        try:
+            names = referenced_names(value.expression)
+        except ExpressionError:   # reported at the derived value
+            continue
+        if names & {GAUGE_FIELD, qualified.replace('.', '_')}:
+            readers.append(f"derived value '{value.name}'")
+    readers.extend(f"curve '{curve.name}'" for curve in spec.analytic_curves if curve.field == qualified)
+    readers.extend(f"probe '{feature.name}'" for feature in physics_spec.features
+                   if feature.enabled and feature.type == 'gas_probe' and isinstance(feature.params, dict)
+                   and feature.params.get('component') == GAUGE_FIELD)
+    if not readers:
+        return []
+    return [Issue('error', path, f"{', '.join(readers)}: {GAUGE_FIELD} is the pressure above the setting "
+                                 'reference_pressure, which is not set: set reference_pressure [Pa] (e.g. the ambient '
+                                 'pressure 101325)')]
+
+
+def _largest_difference(vctx, physics_spec, settings_values, gamma):
+    """The largest relative difference that drives the flow: spreads of pressure, density and temperature over the
+    initial and inflow states, outlets and isothermal walls, the Mach number of states and walls, the hydrostatic
+    pressure drop over the window. 0.0 = a uniform gas at rest; None when a value does not resolve. From the model's
+    values in float64, so neither rounding in a run nor a difference lost by it counts."""
+    mesh, parameters = vctx.mesh, vctx.parameters
+    gas_constant = next((plain_number(properties.get('gas_constant'), parameters)
+                         for _, properties in gas_materials(vctx)), None)
+    try:
+        states = _sampled_states(physics_spec, parameters, mesh)
+        outlets, walls = [], []
+        for feature in physics_spec.features:
+            if feature.enabled and feature.type in ('pressure_outlet', 'isothermal_wall'):
+                values = resolve_values(COMPRESSIBLE_FLOW.feature_type(feature.type).params, feature.params,
+                                        parameters)
+                (outlets if feature.type == 'pressure_outlet' else walls).append(values)
+    except (ExpressionError, ValueError, KeyError, TypeError):   # reported at the feature
+        return None
+    if not states or not gas_constant or any((state[0] <= 0.0).any() or (state[-1] <= 0.0).any() for state in states):
+        return None
+
+    def spread(values):
+        low, high = min(float(np.min(value)) for value in values), max(float(np.max(value)) for value in values)
+        return (high - low) / high
+    pressures, densities = [state[-1] for state in states], [state[0] for state in states]
+    temperatures = [pressure / (density * gas_constant) for pressure, density in zip(pressures, densities)]
+    coldest = min(float(temperature.min()) for temperature in temperatures)
+    speeds = [math.sqrt(float(sum(component ** 2 for component in state[1:4]).max())) for state in states]
+    speeds += [math.sqrt(sum(wall[f'velocity_{axis}'] ** 2 for axis in _AXES)) for wall in walls]
+    drop = sum(abs(settings_values.get(f'gravity_{axis}') or 0.0) * (float(edges[-1]) - float(edges[0]))
+               for axis in _AXES[:len(mesh.window_axis_cells)] for edges in (mesh.window_edges(axis),))
+    return max(spread(pressures + [outlet['pressure'] for outlet in outlets]), spread(densities),
+               spread(temperatures + [wall['temperature'] for wall in walls]),
+               max(speeds) / math.sqrt(gamma * gas_constant * coldest), drop / (gas_constant * coldest))
+
+
+def _single_precision_issues(vctx, physics_spec, settings_values, path, gamma):
+    """Warning in single precision when every difference in the model is small against the background, but not 0."""
+    mesh = vctx.mesh
+    if (gamma is None or settings_values is None or mesh is None or getattr(mesh, 'kind', TENSOR_MESH) != TENSOR_MESH
+            or resolved_stepper_precision(vctx.solvers(physics_spec)) != 'single'):
+        return []
+    difference = _largest_difference(vctx, physics_spec, settings_values, gamma)
+    if difference is None or not 1e-14 < difference < SMALL_DIFFERENCE:   # below: rounding of the expressions
+        return []
+    return [Issue('warning', path,
+                  f'the initial state, the faces and gravity make differences of only {difference:.1e} of the gas '
+                  'pressure, density, temperature or speed of sound, and single precision keeps only about 7 digits of '
+                  'these in every step. Of the pressure differences and the flow they drive, rounding takes a few '
+                  'percent at 1e-4 (more in long runs and on fine meshes) and everything at 1e-6. '
+                  "Set precision 'double' in a stepper solver (explicit_kernels) and assign it to this "
+                  'physics')]
+
+
 def _plain_states(vctx, physics_spec):
     """[(density, speed, pressure)] of the enabled initial_state and inflow features whose values are plain numbers."""
     states = []
@@ -223,6 +317,8 @@ def validate_compressible(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, 'compressible_flow needs an initial_state feature (density and pressure > 0) '
                                            'on every gas cell'))
     gamma = _gas_gamma(vctx)
+    issues.extend(_pressure_gauge_issues(vctx, physics_spec, settings_values, path))
+    issues.extend(_single_precision_issues(vctx, physics_spec, settings_values, path, gamma))
     states = _plain_states(vctx, physics_spec)
     if gamma is not None and states and len(states) == sum(1 for feature in physics_spec.features if feature.enabled
                                                              and feature.type in ('initial_state', 'inflow')):
@@ -272,7 +368,12 @@ def _gravity_wall_issues(vctx, physics_spec, settings_values, path, gases):
 
 # ---- physics factory callbacks ----
 def _create_flow(ctx, physics_spec, values):
+    gases = gas_materials(ctx)   # one gas (validated); a value of x, y has none to hand over
+    model_gas = ({name: plain_number(gases[0][1].get(name), ctx.parameters) for name in GAS_SCHEMA}
+                 if len(gases) == 1 else None)
     return CompressibleFlow(ctx.domain, cfl=values['cfl'], prandtl=values['prandtl'],
+                            precision=stepper_precision(ctx.solvers(physics_spec.name)),
+                            reference_pressure=values['reference_pressure'], model_gas=model_gas,
                             **{f'gravity_{axis}': values[f'gravity_{axis}'] for axis in _AXES})
 
 
@@ -290,7 +391,9 @@ _VISCOUS_WORK = (58, 100)     # _subtract_viscous of one axis
 _RESIDUAL_WORK = (34, 80)     # _residual without the sweeps: primitives, ghost layers
 _STAGE_WORK = 7               # _rk2 around the two residuals
 _OUTPUT_WORK = (66, 110)      # _stable_dt and _publish of a runner step
-_BYTES_PER_OPERATION = 16     # per window cell: 12 of a float32 binary operation, 12 n_vars on the state arrays
+_BYTES_PER_OPERATION = 16     # per window cell: 12 of a float32 binary operation, 12 n_vars on the state arrays;
+                              # twice as many in double precision
+_HLLC_FLOPS = 130             # of the flux kernel per face; every other array operation counts one per cell
 _STATE_SAMPLES = {2: 256, 3: 48}   # samples per axis of a position-dependent initial state
 
 
@@ -305,8 +408,11 @@ def _n_vars(mesh):
 def _memory_estimate(settings_values, mesh, context):
     cells = _window_cells(mesh)
     n_vars = _n_vars(mesh)
+    double = resolved_stepper_precision(context.solvers) == 'double'
+    real, real_name = (FLOAT64_BYTES, 'float64') if double else (FLOAT32_BYTES, 'float32')   # CompressibleFlow.dtype
+    n_fields = len(OUTPUT_FIELDS) + (settings_values.get('reference_pressure') is not None)
     padded = math.prod(count + 4 for count in mesh.window_axis_cells)
-    transient = (_TRANSIENT_FLOATS_PER_VAR * n_vars + _TRANSIENT_FLOATS_EXTRA) * FLOAT32_BYTES * cells
+    transient = (_TRANSIENT_FLOATS_PER_VAR * n_vars + _TRANSIENT_FLOATS_EXTRA) * real * cells
     # CompressibleFlow.step / _rk2 / _residual: equal sub-steps at the current CFL limit, two stages each; viscous and
     # conductive fluxes with a gas viscosity (may be > 0: not a plain zero), the well-balanced gravity source
     gases = gas_materials(context)
@@ -330,9 +436,9 @@ def _memory_estimate(settings_values, mesh, context):
         set_up=f'The gas lives on the {cells:,} uniform cells of the window, {n_vars} conserved values per cell; no '
                'matrix is built.')
     return MemoryEstimate.from_items(
-        ((f'fields ({len(OUTPUT_FIELDS)} x float32)', len(OUTPUT_FIELDS) * FLOAT32_BYTES * int(mesh.n_cells)),
-         (f'conserved state, RK stage and update (3 x {n_vars} x float32)', 3 * n_vars * FLOAT32_BYTES * cells),
-         (f'padded primitives ({n_vars} x float32, 2 ghost layers)', n_vars * FLOAT32_BYTES * padded),
+        ((f'fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * int(mesh.n_cells)),
+         (f'conserved state, RK stage and update (3 x {n_vars} x {real_name})', 3 * n_vars * real * cells),
+         (f'padded primitives ({n_vars} x {real_name}, 2 ghost layers)', n_vars * real * padded),
          ('gas masks', BOOL_BYTES * (cells + padded))),
         transient_items=(('finite-volume step', 'face states, fluxes and gradients of one axis sweep',
                           transient),),
@@ -350,7 +456,7 @@ def _swept_axes(spec, physics_spec, axis_cells) -> list:
             if not (int(cells) == 1 and axis in periodic)]
 
 
-def _sampled_states(context, mesh) -> list:
+def _sampled_states(physics_spec, parameters, mesh) -> list:
     """[(density, u_x, u_y, u_z, pressure)] of the enabled initial_state and inflow features, float64 arrays over the
     window cell centres (strided to _STATE_SAMPLES per axis; a feature's region is ignored)."""
     axes = _AXES[:len(mesh.window_axis_cells)]
@@ -359,7 +465,7 @@ def _sampled_states(context, mesh) -> list:
         edges = np.asarray(mesh.window_edges(axis), dtype=np.float64)
         middle = 0.5 * (edges[:-1] + edges[1:])
         centres.append(middle[::math.ceil(middle.size / _STATE_SAMPLES[len(axes)])])
-    namespace = {**context.parameters, **dict(zip(axes, np.meshgrid(*centres, indexing='ij')))}
+    namespace = {**parameters, **dict(zip(axes, np.meshgrid(*centres, indexing='ij')))}
     shape = tuple(middle.size for middle in centres)
 
     def sampled(value):
@@ -367,10 +473,9 @@ def _sampled_states(context, mesh) -> list:
             value = compile_expression(value).evaluate(namespace)
         return np.broadcast_to(np.asarray(value, dtype=np.float64), shape)
     states = []
-    for feature in context.physics_spec.features:
+    for feature in physics_spec.features:
         if feature.enabled and feature.type in ('initial_state', 'inflow'):
-            values = resolve_values(COMPRESSIBLE_FLOW.feature_type(feature.type).params, feature.params,
-                                    context.parameters)
+            values = resolve_values(COMPRESSIBLE_FLOW.feature_type(feature.type).params, feature.params, parameters)
             states.append(tuple(sampled(values[name]) for name in ('density', 'velocity_x', 'velocity_y', 'velocity_z',
                                                                    'pressure')))
     return states
@@ -410,12 +515,17 @@ def _viscous_dt(settings_values, context, gamma, lowest_density, dx, n_axes) -> 
     return settings_values['cfl'] / MAX_CFL * VISCOUS_DT_FACTOR * dx ** 2 / (2.0 * n_axes * diffusivity)
 
 
-def _array_ops(context, launches, numpy_calls, cells) -> tuple:
-    """Ops of `launches` device array operations / their `numpy_calls` host calls on the window cells."""
+def _array_ops(context, launches, numpy_calls, cells, fluxes=0) -> tuple:
+    """Ops of `launches` device array operations, `fluxes` of them HLLC kernels, / their `numpy_calls` host calls on the
+    window cells, in the precision of the stepper."""
+    double = resolved_stepper_precision(context.solvers) == 'double'
+    bytes_per_operation = _BYTES_PER_OPERATION * (2 if double else 1)
     if context.backend == 'cpu':
-        return ((float(numpy_calls), HostStream(_BYTES_PER_OPERATION * cells)),)
-    traffic = float(launches) * _BYTES_PER_OPERATION * cells
-    return PythonCalls(launches), Elementwise(traffic * 2.0 / 3.0, traffic / 3.0, int(launches))
+        return ((float(numpy_calls), HostStream(bytes_per_operation * cells)),)
+    traffic = float(launches) * bytes_per_operation * cells
+    return PythonCalls(launches), Elementwise(traffic * 2.0 / 3.0, traffic / 3.0, int(launches),
+                                              flops=float(launches + _HLLC_FLOPS * fluxes) * cells,
+                                              flop_bytes=FLOAT64_BYTES if double else FLOAT32_BYTES)
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -424,7 +534,7 @@ def _time_estimate(settings_values, mesh, context):
     if mesh.kind != TENSOR_MESH:
         return TimeEstimate(not_estimated=('compressible_flow runs on a tensor mesh only',))
     gamma = _gas_gamma(context)
-    states = _sampled_states(context, mesh)
+    states = _sampled_states(context.physics_spec, context.parameters, mesh)
     if gamma is None or not states or any((state[0] <= 0.0).any() or (state[-1] <= 0.0).any() for state in states):
         return TimeEstimate(not_estimated=('no positive initial state and plain heat_capacity_ratio to estimate the '
                                            'sound speed from',))
@@ -445,7 +555,8 @@ def _time_estimate(settings_values, mesh, context):
     launches, numpy_calls = (2 * sum(work) + _STAGE_WORK for work in zip(*parts))
     counters = ('solvers', context.name, 'counters')
     items = (TimeItem(COMPRESSIBLE_STEP_ITEM, 'step', substeps, 'guess' if substeps > 1.0 else 'exact',
-                      _array_ops(context, launches, numpy_calls, cells), per_step=True, counter=(*counters, 'fv_steps')),
+                      _array_ops(context, launches, numpy_calls, cells, fluxes=2 * len(swept)), per_step=True,
+                      counter=(*counters, 'fv_steps')),
              TimeItem(COMPRESSIBLE_OUTPUT_ITEM, 'step', 1.0, 'exact',
                       (*_array_ops(context, *_OUTPUT_WORK, cells), Sync()), per_step=True,
                       counter=(*counters, 'runner_steps')))
@@ -533,12 +644,14 @@ INITIAL_FEATURE = FeatureType(
     params=tuple(_state_param(*entry) for entry in _STATE_PARAMS),
     summary='Gas density, velocity and pressure at the start (every gas cell needs one).',
     description='Expressions of x, y, z per cell (a later feature wins its cells), e.g. a shock tube: density '
-                "'where(x < 0.5, 1, 0.125)'.",
+                "'where(x < 0.5, 1, 0.125)'. Evaluated in the precision of the stepper: with double a small difference "
+                "on a large background, e.g. pressure '101325 + 0.01 * cos(pi * x / 2)', is kept.",
     apply=_apply_initial_state)
 PROBE_FEATURE = FeatureType(
     'gas_probe', 'Gas probe', 'probe', 'point', object_kinds=('point',), max_entities=1, result_kind='timeseries',
     params=(Param('component', 'choice', 'pressure', label='Quantity', choices=tuple(PROBE_QUANTITIES),
-                  help='density, pressure (absolute), temperature, velocity components, speed u_abs or Mach number.',
+                  help='density, pressure (absolute), temperature, velocity components, speed u_abs, Mach number or '
+                       f'{GAUGE_FIELD} (pressure above the setting reference_pressure, which it needs).',
                   tip='Which gas quantity is recorded.'),),
     summary='Records a gas quantity at a point after every time step.',
     description='The cell containing the point.',
@@ -568,7 +681,11 @@ COMPRESSIBLE_FLOW = PhysicsType(
                 'rest; no periodic faces normal to it, inflow / outflow / pressure faces normal to it not balanced). '
                 'Mach range: shock-capturing at any Mach number, accurate above ~0.3; below that the lattice-Boltzmann '
                 'physics (laminar_flow, fluid_flow_3d, valid below lattice Mach ~0.2) are faster and less diffusive '
-                '(no low-Mach preconditioning here). Time-dependent studies only (no steady solver). Not built: '
+                '(no low-Mach preconditioning here). Stepper (role stepper, explicit_kernels): precision single '
+                '(float32, default) or double (float64 state and arithmetic, twice the memory; the output fields and '
+                'probes stay float32): double for weak sound in a gas and other small pressure differences, below '
+                f'~{SMALL_DIFFERENCE:g} of the pressure (validation warns), read as {GAUGE_FIELD} (setting '
+                'reference_pressure). Time-dependent studies only (no steady solver). Not built: '
                 'real-gas equations of state, multi-species / combustion, turbulence models, body forces other than '
                 'uniform gravity, isothermal interior solids, '
                 'non-uniform meshes, couplings to other physics, a fused per-axis kernel (the reconstruction is '

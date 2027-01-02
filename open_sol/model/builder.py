@@ -314,12 +314,13 @@ class BuildContext:
         """Number or expression of parameters -> finite float."""
         return evaluate_scalar(value, self.parameters)
 
-    def eval_field(self, value, mask=None, bounds_param=None):
-        """Float, or a fresh cupy float32 array when the expression uses x, y (clamped cell centres): full-grid in 2D,
-        (nx, ny, 1) in 3D (broadcast along z, no full-grid float temporary); 3D with z: a BoxValues on the mask's
-        bounding box. ExpressionError on unknown names, non-finite values or values outside bounds_param's min / max
-        (under mask; 3D x, y values: cells it covers in any z), the overridable refusal outside its soft range (values
-        of parameters only: validation judged those)."""
+    def eval_field(self, value, mask=None, bounds_param=None, dtype=DTYPE):
+        """Float, or a fresh cupy array in `dtype` when the expression uses x, y (clamped cell centres): full-grid in
+        2D, (nx, ny, 1) in 3D (broadcast along z, no full-grid float temporary); 3D with z: a BoxValues on the mask's
+        bounding box. dtype float64, for a solver that steps in double precision: coordinates and arithmetic are
+        float64 too, so a small difference on a large background survives. ExpressionError on unknown names,
+        non-finite values or values outside bounds_param's min / max (under mask; 3D x, y values: cells it covers in
+        any z), the overridable refusal outside its soft range (values of parameters only: validation judged those)."""
         if value is None:
             raise ValueError('eval_field: missing value (None)')
         if not isinstance(value, (str, Expression)):
@@ -336,16 +337,16 @@ class BuildContext:
         three_d = self.masks.paints_by_slabs   # 3D tensor grids (tetrahedra: per element, as triangles)
         xp = self.xp
         if three_d and not expression.names.isdisjoint(THREE_D_COORDINATE_NAMES):
-            return self._eval_box_planes(expression, mask, bounds_param)
+            return self._eval_box_planes(expression, mask, bounds_param, dtype)
         if not expression.names.isdisjoint(FIELD_COORDINATE_NAMES):
-            namespace.update(self.masks.field_coordinates())
+            namespace.update(self.masks.field_coordinates(dtype))
         result = expression.evaluate(namespace, xp=xp)
         if not isinstance(result, xp.ndarray):
             scalar = evaluate_scalar(result, {})
             _check_range(text, bounds_param, scalar, scalar, model_check=model_check_of(self.domain))
             return scalar
         grid_shape = self.domain.materials.shape
-        grid = xp.empty(grid_shape[:2] + (1,) if three_d else grid_shape, dtype=DTYPE)
+        grid = xp.empty(grid_shape[:2] + (1,) if three_d else grid_shape, dtype=dtype)
         grid[...] = result
         if three_d and mask is not None and mask.ndim == 3:
             mask = mask.any(axis=2, keepdims=True)
@@ -354,13 +355,13 @@ class BuildContext:
                      model_check=model_check_of(self.domain))
         return grid
 
-    def _eval_box_planes(self, expression, mask, bounds_param):
+    def _eval_box_planes(self, expression, mask, bounds_param, dtype):
         """3D BoxValues of a z-dependent expression on the bounding box of the full-grid mask (None: the grid), one z
         plane at a time; range-checked under mask (one host sync after the box's three)."""
         box = _mask_box(mask, self.domain.materials.shape)
-        values = self.xp.empty(tuple(axis.stop - axis.start for axis in box), dtype=DTYPE)
+        values = self.xp.empty(tuple(axis.stop - axis.start for axis in box), dtype=dtype)
         running_extremes = _new_running_extremes(self.xp)
-        for offset, plane in _z_planes(self, expression, box):
+        for offset, plane in _z_planes(self, expression, box, dtype):
             values[:, :, offset] = plane
             plane_mask = None if mask is None else mask[box[0], box[1], box[2].start + offset]
             _accumulate_extremes(running_extremes, plane, plane_mask)
@@ -542,10 +543,10 @@ class BuildContext:
         clamped zero-stride grids, or the cached mapped centres of a polar / spherical window (DomainMap)."""
         return self.masks.coordinate_grids()
 
-    def plane_coordinates(self, window_x=slice(None), window_y=slice(None)):
-        """3D: device float32 drawing-plane (x, y) [m] of the cells of a full-grid (window x, window y) box,
+    def plane_coordinates(self, window_x=slice(None), window_y=slice(None), dtype=DTYPE):
+        """3D: device drawing-plane (x, y) [m] in `dtype` of the cells of a full-grid (window x, window y) box,
         broadcastable to (bx, by): the clamped 1D centres, or the cropped mapped centres of a cylindrical sector."""
-        return self.masks.plane_coordinates(window_x, window_y)
+        return self.masks.plane_coordinates(window_x, window_y, dtype)
 
     def boundary_edges(self, entities) -> np.ndarray:
         """Triangle mesh: sorted int64 mesh edges of a boundary / line selection (outer faces, domain object outlines,
@@ -1301,14 +1302,14 @@ def _write_z_planes_3d(ctx, expression, window, region_mask, bounds_param, array
                          model_check_of(ctx.domain))
 
 
-def _z_planes(ctx, expression, box):
-    """Yield (z offset in box, float32 (bx, by) values) of expression per z cell of a full-grid box of the Domain3D, on
+def _z_planes(ctx, expression, box, dtype=DTYPE):
+    """Yield (z offset in box, (bx, by) values in dtype) of expression per z cell of a full-grid box of the Domain3D, on
     the clamped (a sector: mapped) centres of every build mask; one buffer reused per plane: copy before keeping it."""
-    z_centres = ctx.domain.host_centres()[2]
+    z_centres = ctx.domain.mask_centres()[2].astype(dtype)
     xp = ctx.xp
     namespace = dict(ctx.parameters)
-    namespace['x'], namespace['y'] = ctx.plane_coordinates(box[0], box[1])
-    plane = xp.empty((box[0].stop - box[0].start, box[1].stop - box[1].start), dtype=DTYPE)
+    namespace['x'], namespace['y'] = ctx.plane_coordinates(box[0], box[1], dtype)
+    plane = xp.empty((box[0].stop - box[0].start, box[1].stop - box[1].start), dtype=dtype)
     for offset, z in enumerate(z_centres[box[2]]):
         namespace['z'] = float(z)
         plane[...] = expression.evaluate(namespace, xp=xp)

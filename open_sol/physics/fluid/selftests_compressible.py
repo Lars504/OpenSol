@@ -2,16 +2,17 @@
 solution, discrete mass / momentum / energy conservation in a periodic box, the viscous decay of a shear wave (and a
 solid body at the faces of a periodic box against the same body in its middle), an
 isothermal atmosphere at rest under gravity (well-balanced source), Couette flow between isothermal walls (viscous
-heating profile), and the cpu-vs-gpu parity of the shock tube; registered by definition_compressible.register."""
+heating profile), a standing sound wave of 0.01 Pa on 1 atm in double precision, and the cpu-vs-gpu parity of the shock
+tube and of that wave; registered by definition_compressible.register."""
 import dataclasses
 import math
 
 import numpy as np
 
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.selftest_helpers import SubChecks, cases_named
+from ...model.selftest_helpers import SubChecks, cases_named, solver_role
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           SolverDefaultsSpec, StudySpec)
+                           SolverDefaultsSpec, SolverSpec, StudySpec)
 from ..em.selftests_backend import PARITY_TOLERANCE, backend_parity_case
 
 COMPRESSIBLE_TYPE_NAME = 'compressible_flow'   # = definition_compressible.COMPRESSIBLE_TYPE_NAME
@@ -404,6 +405,46 @@ def _check_couette(results_by_name):
                                                          'peak_rise_K': _COUETTE_RISE}}
 
 
+# ---- standing wave of small pressure differences (double precision) ----
+_WAVE_CELLS = 64
+_WAVE_CELL = 1.0 / _WAVE_CELLS         # closed tube of 1 m
+_WAVE_BACKGROUND = 101325.0            # Pa: float32 spacing 7.8e-3 Pa
+_WAVE_DENSITY = 1.2                    # kg/m^3
+_WAVE_AMPLITUDE = 0.01                 # Pa
+_WAVE_PERIOD = 2.0 / math.sqrt(GAMMA * _WAVE_BACKGROUND / _WAVE_DENSITY)   # s, of the first mode
+_WAVE_TOLERANCE = 1e-2                 # of the amplitude: minmod flattens the crests, ~3.5e-3 in double; state, fluxes,
+                                       # initial or output values rounded to float32 leave > 0.2
+
+
+def _wave_specs():
+    spec = gas_model(
+        'Self-test: sound wave of 0.01 Pa in a closed tube (compressible flow, double precision)', (1.0, _WAVE_CELL),
+        _WAVE_CELL, [
+            FeatureSpec('start', 'initial_state', ['all'], {
+                'density': _WAVE_DENSITY, 'velocity_x': 0.0, 'velocity_y': 0.0, 'velocity_z': 0.0,
+                'pressure': f'{_WAVE_BACKGROUND!r} + {_WAVE_AMPLITUDE!r} * cos(pi * x)'}),
+            FeatureSpec('periodic_y', 'periodic', ['y_lo', 'y_hi'])],
+        _WAVE_PERIOD, settings={'reference_pressure': _WAVE_BACKGROUND})   # compressible_cpu_gpu sets the backend
+    spec.physics[0].features[-1].params['component'] = 'pressure_gauge'
+    spec.solvers = [SolverSpec('fp64_state', 'explicit_kernels', {'precision': 'double'})]
+    spec.physics[0].solvers = {'stepper': 'fp64_state'}
+    return {RUN: spec}
+
+
+def _check_wave(results_by_name):
+    results = results_by_name[RUN]
+    precision = solver_role(results, GAS, 'stepper').get('precision')
+    if precision != 'double':
+        raise ValueError(f"expected the stepper to run double, summary 'solvers' records {precision!r}")
+    values, x = field_values(results, 'pressure_gauge')
+    exact = (_WAVE_AMPLITUDE * np.cos(math.pi * x)) * math.cos(2.0 * math.pi * final_time(results) / _WAVE_PERIOD)
+    probe = float(np.asarray(results.result(GAS, 'probe')['values'], dtype=np.float64)[-1])   # the first cell
+    errors = {'field': float(np.max(np.abs(values[:, 0] - exact))) / _WAVE_AMPLITUDE,
+              'probe': abs(probe - float(exact[0])) / _WAVE_AMPLITUDE}
+    return {'measured': probe, 'expected': float(exact[0]), 'error': max(errors.values()), 'tolerance': _WAVE_TOLERANCE,
+            'details': {'errors': errors, 'final_time_s': final_time(results)}}
+
+
 COMPRESSIBLE_CASES = (
     SelfTestCase(
         name='compressible_sod_shock_tube', label='Compressible flow: Sod shock tube',
@@ -455,6 +496,15 @@ COMPRESSIBLE_CASES = (
                      'mid-gap rise and the velocity deviation / U; measured = the mid-gap rise; tolerance '
                      f'{_COUETTE_TOLERANCE:g}.'),
         specs=_couette_specs, check=_check_couette),
+    SelfTestCase(
+        name='compressible_small_pressure_wave', label='Compressible flow: sound wave of 0.01 Pa in double precision',
+        description=(f'compressible_flow with the stepper at precision double on {_WAVE_CELLS} x 1 cells of a closed '
+                     f'1 m tube: pressure {_WAVE_BACKGROUND:g} + {_WAVE_AMPLITUDE:g} cos(pi x) Pa at rest, one period. '
+                     'Linear acoustics: p - p0 = A cos(pi x) cos(omega t). error = max of the deviations of the field '
+                     'pressure_gauge (setting reference_pressure) and of its probe in the first cell, over the '
+                     f'amplitude; tolerance {_WAVE_TOLERANCE:g} (single precision is off by more than the amplitude). '
+                     "Raises unless summary 'solvers' records the stepper precision double."),
+        specs=_wave_specs, check=_check_wave),
 )
 
 
@@ -467,9 +517,10 @@ def compressible_parity_case(name, label, wrapped_cases, max_wall_time):
         f'relative {PARITY_TOLERANCE:g}. Without a usable GPU only the cpu checks count.'))
 
 
-_SOD_NAME = 'compressible_sod_shock_tube'   # runs only inside compressible_cpu_gpu (both backends)
+# run only inside compressible_cpu_gpu (both backends): the kernel in float32 and in float64
+_PARITY_NAMES = ('compressible_sod_shock_tube', 'compressible_small_pressure_wave')
 SELFTEST_CASES_COMPRESSIBLE = (
-    *(case for case in COMPRESSIBLE_CASES if case.name != _SOD_NAME),
+    *(case for case in COMPRESSIBLE_CASES if case.name not in _PARITY_NAMES),
     compressible_parity_case('compressible_cpu_gpu', 'Compressible flow: CPU backend vs GPU',
-                             cases_named(COMPRESSIBLE_CASES, _SOD_NAME), max_wall_time=600.0),
+                             cases_named(COMPRESSIBLE_CASES, *_PARITY_NAMES), max_wall_time=600.0),
 )

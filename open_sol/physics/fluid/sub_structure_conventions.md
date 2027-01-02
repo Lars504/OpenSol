@@ -117,13 +117,22 @@ not built in the type descriptions. Root file: structure_conventions.md.
   gradients read. `definition_compressible._swept_axes` must name the same axes.
 - The gas mask has ghost cells too (`_gas_padded`): the other side's cells beyond a periodic face, gas beyond every
   other face. A solid taken as gas is a gas at 1 Pa (`_start_from_initial_state`).
+- Precision (`CompressibleFlow.dtype`): state, stages, padding, initial state and every scalar of the stepping code are
+  in the stepper's dtype, scalars only as `self._real(...)`: a `DTYPE(...)` or an `sqrtf` / `fminf` there keeps float32
+  accuracy without a message. `GasFields`, renderers and probes are float32 always; what must survive that is a
+  difference taken before the cast (`GAUGE_FIELD`).
+- A double state runs on the model's own gamma, R and viscosity (`_model_value`), not on the rounded material arrays
+  (6e-8 in the speed of sound and the temperature; a column at rest balances with either, it reads neither).
+- `_largest_difference` judges single precision from the model's values, not from the run: rounding noise of a gas at
+  rest is no small signal, and a difference that float32 lost at the start would not be seen. A new feature or setting
+  that drives the gas joins it, else its small drive is not warned about or a large one is.
 - Small grids are launch-bound on the gpu: run such self-tests on the cpu. Open: one fused kernel per axis
   (reconstruction, ghosts and viscous fluxes are array code).
 
 ## Self-tests
 - The gpu store modes, strides and step graphs are covered only by the fluid_cpu_gpu parities (`selftests_backend.py`).
-- A case in a module's `_PARITY_NAMES` (compressible: `_SOD_NAME`) runs only inside that module's `*_cpu_gpu` case and
-  has no name of its own on the command line.
+- A case in a module's `_PARITY_NAMES` runs only inside that module's `*_cpu_gpu` case and has no name of its own on the
+  command line.
 - The closure and viscosity-model channels stop at `_MODEL_MARCH_STOP` (1e-4): the error is the mesh's, ~1 / H^2, and
   the march grows as H^2.
 

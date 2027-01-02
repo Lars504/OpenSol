@@ -2,10 +2,11 @@
 Domain3D by a finite-volume method: MUSCL reconstruction of the primitive variables (minmod limiter, first order next
 to solids and where the reconstruction loses positivity), HLLC Riemann fluxes (one fused kernel twin per axis sweep),
 central viscous and conductive face fluxes (conductivity from a Prandtl number), SSP-RK2 (Heun) time stepping at an
-adaptive CFL step; float32 state on the Domain's array module (gpu and cpu backends). Gravity: a well-balanced source
-(local isothermal hydrostatic reconstruction of density and pressure, Kaeppeli & Mishra 2014: a discrete isothermal
-atmosphere at rest stays at rest to rounding) with hydrostatic ghosts at wall / slip faces. Isothermal (optionally
-moving) walls: the conductive flux takes the wall temperature, the Riemann flux the adiabatic mirror.
+adaptive CFL step; float32 or float64 state on the Domain's array module (gpu and cpu backends). Gravity: a
+well-balanced source (local isothermal hydrostatic reconstruction of density and pressure, Kaeppeli & Mishra 2014: a
+discrete isothermal atmosphere at rest stays at rest to rounding) with hydrostatic ghosts at wall / slip faces.
+Isothermal (optionally moving) walls: the conductive flux takes the wall temperature, the Riemann flux the adiabatic
+mirror.
 
 Mach range: shock-capturing at any Mach number; below Mach ~0.3 the lattice-Boltzmann physics (laminar_flow,
 fluid_flow_3d) are the right tool (the acoustic CFL step and the HLLC dissipation, which grows as 1 / Mach relative to
@@ -28,9 +29,11 @@ from ...core.solver_base import SUB_STEPS, PhysicsSolver
 GAS_SCHEMA = {'heat_capacity_ratio': 0.0, 'gas_constant': 0.0, 'viscosity': 0.0}
 FACE_KINDS = ('wall', 'slip', 'inflow', 'outflow', 'pressure', 'periodic', 'isothermal')
 _MIRROR_KINDS = ('wall', 'slip', 'isothermal')   # mirrored ghosts (hydrostatic along gravity)
-PROBE_QUANTITIES = {'density': 'kg/m^3', 'pressure': 'Pa', 'temperature': 'K', 'u_x': 'm/s', 'u_y': 'm/s',
-                    'u_z': 'm/s', 'u_abs': 'm/s', 'mach': '1'}
 OUTPUT_FIELDS = ('density', 'u_x', 'u_y', 'u_z', 'u_abs', 'pressure', 'temperature', 'mach')
+GAUGE_FIELD = 'pressure_gauge'           # p - reference_pressure: exists only with a reference pressure
+PROBE_QUANTITIES = {'density': 'kg/m^3', 'pressure': 'Pa', 'temperature': 'K', 'u_x': 'm/s', 'u_y': 'm/s',
+                    'u_z': 'm/s', 'u_abs': 'm/s', 'mach': '1', GAUGE_FIELD: 'Pa'}
+STATE_DTYPES = {'single': np.float32, 'double': np.float64}   # stepper precision -> dtype of the solver's own state
 DEFAULT_CFL = 0.4
 # SSP-RK2 + MUSCL-HLLC is stable up to a CFL number of ~1 per axis sum (CFL_LIMIT: no solver takes more); MAX_CFL keeps
 # a margin for the per-step dt estimate: above it a run is refused (model_check)
@@ -50,26 +53,28 @@ _AXIS_NAMES = 'xyz'
 # HLLC flux (Toro; Davis wave speeds) along the face normal: inputs the left / right primitive states (density, normal
 # velocity, two tangential velocities, pressure) and the ratio of specific heats; outputs the fluxes of mass, normal
 # momentum, the two tangential momenta and total energy E = p / (gamma - 1) + rho |u|^2 / 2. A mirrored state pair
-# (wall) gives S* = 0: zero mass and energy flux, the pressure as the normal momentum flux.
+# (wall) gives S* = 0: zero mass and energy flux, the pressure as the normal momentum flux. T = the dtype of the states:
+# only the overloaded sqrt / fmin / fmax, since sqrtf / fminf / fmaxf round a double to float without a message (the
+# literals 0.5f, 1.f are exact).
 _HLLC_SOURCE = r'''
-    const float g1 = gamma - 1.f;
-    const float c_l = sqrtf(gamma * p_l / rho_l);
-    const float c_r = sqrtf(gamma * p_r / rho_r);
-    const float s_l = fminf(un_l - c_l, un_r - c_r);
-    const float s_r = fmaxf(un_l + c_l, un_r + c_r);
-    const float e_l = p_l / g1 + 0.5f * rho_l * (un_l * un_l + ut_l * ut_l + uw_l * uw_l);
-    const float e_r = p_r / g1 + 0.5f * rho_r * (un_r * un_r + ut_r * ut_r + uw_r * uw_r);
-    const float m_l = rho_l * (s_l - un_l);
-    const float m_r = rho_r * (s_r - un_r);
-    const float s_m = (p_r - p_l + un_l * m_l - un_r * m_r) / (m_l - m_r);
+    const T g1 = gamma - 1.f;
+    const T c_l = sqrt(gamma * p_l / rho_l);
+    const T c_r = sqrt(gamma * p_r / rho_r);
+    const T s_l = fmin(un_l - c_l, un_r - c_r);
+    const T s_r = fmax(un_l + c_l, un_r + c_r);
+    const T e_l = p_l / g1 + 0.5f * rho_l * (un_l * un_l + ut_l * ut_l + uw_l * uw_l);
+    const T e_r = p_r / g1 + 0.5f * rho_r * (un_r * un_r + ut_r * ut_r + uw_r * uw_r);
+    const T m_l = rho_l * (s_l - un_l);
+    const T m_r = rho_r * (s_r - un_r);
+    const T s_m = (p_r - p_l + un_l * m_l - un_r * m_r) / (m_l - m_r);
     const bool left = s_m >= 0.f;
-    const float rho = left ? rho_l : rho_r, un = left ? un_l : un_r, ut = left ? ut_l : ut_r;
-    const float uw = left ? uw_l : uw_r, p = left ? p_l : p_r, e = left ? e_l : e_r;
-    const float m = left ? m_l : m_r, s = left ? s_l : s_r;
-    float fr = rho * un, fn = rho * un * un + p, ft = rho * un * ut, fw = rho * un * uw, fe = un * (e + p);
+    const T rho = left ? rho_l : rho_r, un = left ? un_l : un_r, ut = left ? ut_l : ut_r;
+    const T uw = left ? uw_l : uw_r, p = left ? p_l : p_r, e = left ? e_l : e_r;
+    const T m = left ? m_l : m_r, s = left ? s_l : s_r;
+    T fr = rho * un, fn = rho * un * un + p, ft = rho * un * ut, fw = rho * un * uw, fe = un * (e + p);
     if (s_l < 0.f && s_r > 0.f) {
         // star state of the upwind side: U* = m / (s - s_m) (1, s_m, ut, uw, e / rho + (s_m - un)(s_m + p / m))
-        const float factor = m / (s - s_m);
+        const T factor = m / (s - s_m);
         fr += s * (factor - rho);
         fn += s * (factor * s_m - rho * un);
         ft += s * (factor * ut - rho * ut);
@@ -86,18 +91,18 @@ _HLLC_SOURCE = r'''
     f_rho = fr; f_mn = fn; f_mt = ft; f_mw = fw; f_e = fe;
 '''
 _hllc_gpu = cp.ElementwiseKernel(
-    'float32 rho_l, float32 un_l, float32 ut_l, float32 uw_l, float32 p_l, float32 rho_r, float32 un_r, '
-    'float32 ut_r, float32 uw_r, float32 p_r, float32 gamma',
-    'float32 f_rho, float32 f_mn, float32 f_mt, float32 f_mw, float32 f_e',
+    'T rho_l, T un_l, T ut_l, T uw_l, T p_l, T rho_r, T un_r, '
+    'T ut_r, T uw_r, T p_r, T gamma',
+    'T f_rho, T f_mn, T f_mt, T f_mw, T f_e',
     _HLLC_SOURCE, 'compressible_hllc_flux')
 
 
 def _hllc_host(rho_l, un_l, ut_l, uw_l, p_l, rho_r, un_r, ut_r, uw_r, p_r, gamma):
-    """numpy twin of the HLLC flux kernel (same arithmetic, float32)."""
-    f32 = np.float32
-    gamma = f32(gamma)
-    g1 = gamma - f32(1.0)
-    half = f32(0.5)
+    """numpy twin of the HLLC flux kernel (same arithmetic, in the dtype of rho_l)."""
+    real = rho_l.dtype.type
+    gamma = real(gamma)
+    g1 = gamma - real(1.0)
+    half = real(0.5)
     c_l = np.sqrt(gamma * p_l / rho_l)
     c_r = np.sqrt(gamma * p_r / rho_r)
     s_l = np.minimum(un_l - c_l, un_r - c_r)
@@ -107,7 +112,7 @@ def _hllc_host(rho_l, un_l, ut_l, uw_l, p_l, rho_r, un_r, ut_r, uw_r, p_r, gamma
     m_l = rho_l * (s_l - un_l)
     m_r = rho_r * (s_r - un_r)
     s_m = (p_r - p_l + un_l * m_l - un_r * m_r) / (m_l - m_r)
-    left = s_m >= f32(0.0)
+    left = s_m >= real(0.0)
 
     def pick(a, b):
         return np.where(left, a, b)
@@ -115,7 +120,7 @@ def _hllc_host(rho_l, un_l, ut_l, uw_l, p_l, rho_r, un_r, ut_r, uw_r, p_r, gamma
         pick(p_l, p_r), pick(e_l, e_r)
     m, s = pick(m_l, m_r), pick(s_l, s_r)
     fr, fn, ft, fw, fe = rho * un, rho * un * un + p, rho * un * ut, rho * un * uw, un * (e + p)
-    star = (s_l < f32(0.0)) & (s_r > f32(0.0))
+    star = (s_l < real(0.0)) & (s_r > real(0.0))
     with np.errstate(divide='ignore', invalid='ignore'):
         factor = m / (s - s_m)
         star_flux = (fr + s * (factor - rho), fn + s * (factor * s_m - rho * un), ft + s * (factor * ut - rho * ut),
@@ -126,8 +131,8 @@ def _hllc_host(rho_l, un_l, ut_l, uw_l, p_l, rho_r, un_r, ut_r, uw_r, p_r, gamma
                  un_l * (e_l + p_l))
     right_flux = (rho_r * un_r, rho_r * un_r * un_r + p_r, rho_r * un_r * ut_r, rho_r * un_r * uw_r,
                   un_r * (e_r + p_r))
-    supersonic_left, supersonic_right = s_l >= f32(0.0), s_r <= f32(0.0)
-    return tuple(np.where(supersonic_left, lf, np.where(supersonic_right, rf, value)).astype(np.float32)
+    supersonic_left, supersonic_right = s_l >= real(0.0), s_r <= real(0.0)
+    return tuple(np.where(supersonic_left, lf, np.where(supersonic_right, rf, value)).astype(rho_l.dtype, copy=False)
                  for lf, rf, value in zip(left_flux, right_flux, flux))
 
 
@@ -136,15 +141,17 @@ hllc_flux = twin('fluid.compressible_hllc_flux', _hllc_gpu, _hllc_host)
 
 def _minmod(a, b, xp):
     """minmod(a, b): the smaller magnitude where a and b share a sign, else 0."""
-    return xp.where(a * b > 0.0, xp.where(xp.abs(a) < xp.abs(b), a, b), DTYPE(0.0))
+    return xp.where(a * b > 0.0, xp.where(xp.abs(a) < xp.abs(b), a, b), a.dtype.type(0.0))
 
 
 class GasFields:
-    """Full-grid float32 SI fields (OUTPUT_FIELDS) on array module xp; u_z stays 0 on a 2D domain."""
+    """Full-grid float32 SI fields (names: OUTPUT_FIELDS, with a reference pressure GAUGE_FIELD too) on array module xp,
+    float32 also beside a float64 state; u_z stays 0 on a 2D domain."""
 
-    def __init__(self, shape, xp):
+    def __init__(self, shape, xp, gauge=False):
         self.shape = tuple(shape)
-        for name in OUTPUT_FIELDS:
+        self.names = OUTPUT_FIELDS + ((GAUGE_FIELD,) if gauge else ())
+        for name in self.names:
             setattr(self, name, xp.zeros(self.shape, dtype=DTYPE))
 
 
@@ -163,10 +170,14 @@ class GasRenderer(PhysicsRenderer):
         'u_x': FieldInfo('u_x', 'Velocity x', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_x'),
         'u_y': FieldInfo('u_y', 'Velocity y', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_y'),
         'u_z': FieldInfo('u_z', 'Velocity z', unit='m/s', signed=True, cmap='RdBu_r', parity='polar_z'),
+        GAUGE_FIELD: FieldInfo(GAUGE_FIELD, 'Pressure above the reference', unit='Pa', signed=True, cmap='RdBu_r',
+                               parity='even'),
     }
 
     def __init__(self, physics):
         self.physics = physics
+        if physics.reference_pressure is None:   # per instance: Session.available_fields reads it
+            self.field_infos = {name: info for name, info in type(self).field_infos.items() if name != GAUGE_FIELD}
 
     def device_field(self, component: str):
         self.field_info(component)
@@ -184,14 +195,18 @@ class CompressibleFlow(PhysicsSolver):
     CFL step of the initial state, each step sub-cycles at the current CFL step. gravity (g_x, g_y, g_z) [m/s^2]: the
     body force rho g in momentum and its work in energy, well-balanced for hydrostatic (isothermal) equilibria;
     periodic faces normal to a gravity component are refused (model_check), inflow / outflow / pressure faces normal to
-    it hold no hydrostatic ghost (not balanced there)."""
+    it hold no hydrostatic ghost (not balanced there). precision: 'single' or 'double' (STATE_DTYPES) of the state and
+    all arithmetic; `fields` and probes are float32 in both. reference_pressure [Pa]: the field GAUGE_FIELD = p -
+    reference_pressure, subtracted before the rounding to float32; None = no such field. model_gas {name of GAS_SCHEMA:
+    value}: the values behind the float32 material arrays, which a double state takes in their place."""
 
     name = 'gas'
     type_label = 'compressible flow'
     long_step = SUB_STEPS   # step() splits dt at the current CFL step
 
     def __init__(self, domain, cfl: float = DEFAULT_CFL, prandtl: float = 0.71, gravity_x: float = 0.0,
-                 gravity_y: float = 0.0, gravity_z: float = 0.0):
+                 gravity_y: float = 0.0, gravity_z: float = 0.0, precision: str = 'single', reference_pressure=None,
+                 model_gas=None):
         if not 0.0 < cfl <= CFL_LIMIT:
             raise ValueError(f'cfl must lie in (0, {CFL_LIMIT:g}], got {cfl}')
         check = model_check_of(domain)
@@ -202,6 +217,14 @@ class CompressibleFlow(PhysicsSolver):
         gravity = tuple(float(value) for value in (gravity_x, gravity_y, gravity_z))
         if not all(math.isfinite(value) for value in gravity):
             raise ValueError(f'gravity components must be finite, got {gravity}')
+        if precision not in STATE_DTYPES:
+            raise ValueError(f"precision must be one of {', '.join(STATE_DTYPES)}, got {precision!r}")
+        if reference_pressure is not None and not math.isfinite(float(reference_pressure)):
+            raise ValueError(f'reference_pressure must be finite, got {reference_pressure}')
+        self.dtype = np.dtype(STATE_DTYPES[precision])
+        self._real = self.dtype.type   # every scalar of the stepping code: a float32 one keeps float32 accuracy quietly
+        self.reference_pressure = None if reference_pressure is None else float(reference_pressure)
+        self._model_gas = dict(model_gas or {})
         self.cfl = float(cfl)
         self.prandtl = float(prandtl)
         self.gravity = gravity
@@ -246,13 +269,13 @@ class CompressibleFlow(PhysicsSolver):
         if not hasattr(self, 'faces'):
             self.faces = {face: ('wall', None) for face in self.faces_names}
         if self.fields is None or self.fields.shape != grid_shape or array_module_of(self.fields.density) is not xp:
-            self.fields = GasFields(grid_shape, xp)
+            self.fields = GasFields(grid_shape, xp, gauge=self.reference_pressure is not None)
         n_vars = self.ndim + 2
         self.n_vars = n_vars
-        self._state = xp.zeros((n_vars,) + self.window_shape, dtype=DTYPE)       # rho, rho u_a, E
+        self._state = xp.zeros((n_vars,) + self.window_shape, dtype=self.dtype)       # rho, rho u_a, E
         self._stage = xp.zeros_like(self._state)
         self._update = xp.zeros_like(self._state)
-        self._padded = xp.zeros((n_vars,) + tuple(count + 4 for count in self.window_shape), dtype=DTYPE)
+        self._padded = xp.zeros((n_vars,) + tuple(count + 4 for count in self.window_shape), dtype=self.dtype)
         self._gas = xp.zeros(self.window_shape, dtype=np.bool_)
         self._gas_padded = xp.ones(tuple(count + 4 for count in self.window_shape), dtype=np.bool_)
         self._gamma = self._gas_constant = self._viscosity = None
@@ -326,7 +349,7 @@ class CompressibleFlow(PhysicsSolver):
     # --- snapshot solutions (solver_hooks.SolutionStateSolver) ------------------
     def solution_state(self, materials=False) -> dict:
         return {'state': host_copy(self._state), 'fields': {name: host_copy(getattr(self.fields, name))
-                                                           for name in OUTPUT_FIELDS},
+                                                           for name in self.fields.names},
                 'total_steps': self.total_steps}
 
     def restore_solution(self, state) -> None:
@@ -399,19 +422,21 @@ class CompressibleFlow(PhysicsSolver):
             raise ValueError('a 2D model has no u_z: the initial u_z must be 0')
         mask_window = self._window_mask(mask)
         if self._initial is None:
-            self._initial = tuple(xp.zeros(self.window_shape, dtype=DTYPE) for _ in range(5))
+            self._initial = tuple(xp.zeros(self.window_shape, dtype=self.dtype) for _ in range(5))
             self._initial_set = xp.zeros(self.window_shape, dtype=np.bool_)
         for target, value in zip(self._initial, (density, u_x, u_y, u_z, pressure)):
             if isinstance(value, BoxValues):
                 value.copy_masked_to(target, mask_window, self.window)
             else:
-                xp.copyto(target, xp.asarray(self._window_values(value), dtype=DTYPE), where=mask_window)
+                xp.copyto(target, xp.asarray(self._window_values(value), dtype=self.dtype), where=mask_window)
         self._initial_set |= mask_window
 
     def add_probe(self, *cell, component: str = 'density') -> FieldProbe:
         """Record `component` (PROBE_QUANTITIES) at full-grid window cell (ix, iy[, iz]) after every step."""
         if component not in PROBE_QUANTITIES:
             raise ValueError(f"probe component must be one of {list(PROBE_QUANTITIES)}, got {component!r}")
+        if component == GAUGE_FIELD and self.reference_pressure is None:
+            raise ValueError(f"{self.type_label} '{self.name}': a probe of {GAUGE_FIELD} needs a reference_pressure")
         if len(cell) != self.ndim or not all(axis_window.start <= index < axis_window.stop
                                              for axis_window, index in zip(self.window, cell)):
             raise ValueError(f'gas probe cell {cell} lies outside the physical window')
@@ -439,10 +464,10 @@ class CompressibleFlow(PhysicsSolver):
     def _window_values(self, value):
         """A host scalar, or the window part of a full-grid (3D: also (nx, ny, 1)) array / BoxValues."""
         if isinstance(value, BoxValues):
-            return value.window_array(self.window)
+            return value.window_array(self.window, dtype=self.dtype)
         if np.ndim(value) == 0:
             return float(value) if array_module_of(value) is np else value
-        array = self.xp.asarray(value, dtype=DTYPE)
+        array = self.xp.asarray(value, dtype=self.dtype)
         if array.shape == self.fields.shape:
             return array[self.window]
         if self.ndim == 3 and array.shape == self.fields.shape[:2] + (1,):
@@ -473,7 +498,8 @@ class CompressibleFlow(PhysicsSolver):
                              f'{values[5]:.6g} .. {values[6]:.6g} over the gas cells')
         if values[5] < 0.0:
             raise ValueError(f"{self.type_label} '{self.name}': viscosity must be >= 0, got {values[5]}")
-        self._gamma, self._gas_constant, self._viscosity = values[1], values[3], values[5]
+        self._gamma, self._gas_constant, self._viscosity = (
+            self._model_value(name, value) for name, value in zip(GAS_SCHEMA, (values[1], values[3], values[5])))
         xp.copyto(self._gas, gas)
         interior = tuple(slice(2, count + 2) for count in self.window_shape)
         self._gas_padded.fill(True)
@@ -503,6 +529,14 @@ class CompressibleFlow(PhysicsSolver):
             raise ValueError(f"{self.type_label} '{self.name}': isothermal walls ({', '.join(isothermal)}) need a gas "
                              'viscosity (heat conduction k = mu c_p / prandtl); without one the gas conducts no heat')
 
+    def _model_value(self, name, value):
+        """The value of a gas property the solver runs on: that of its float32 material array (the same in every gas
+        cell), for a double state the model's own, if the array holds that one rounded."""
+        model_value = self._model_gas.get(name)
+        if self.dtype == DTYPE or model_value is None or float(DTYPE(model_value)) != value:
+            return value
+        return float(model_value)
+
     def _axis_faces(self, axis):
         name = _AXIS_NAMES[axis]
         return f'{name}_lo', f'{name}_hi'
@@ -522,15 +556,15 @@ class CompressibleFlow(PhysicsSolver):
             raise ValueError(f"{self.type_label} '{self.name}': {uncovered} gas cells have no initial state and "
                              f'{bad} have density or pressure <= 0 (every gas cell needs density > 0 and pressure > 0)')
         velocity = (u_x, u_y, u_z)[:self.ndim]
-        one = DTYPE(1.0)
+        one = self._real(1.0)
         rho = xp.where(gas, density, one)
         self._state[0] = rho
-        kinetic = xp.zeros(self.window_shape, dtype=DTYPE)
+        kinetic = xp.zeros(self.window_shape, dtype=self.dtype)
         for axis, component in enumerate(velocity):
-            moving = xp.where(gas, component, DTYPE(0.0))
+            moving = xp.where(gas, component, self._real(0.0))
             self._state[1 + axis] = rho * moving
             kinetic += moving * moving
-        self._state[-1] = xp.where(gas, pressure, one) / DTYPE(self._gamma - 1.0) + DTYPE(0.5) * rho * kinetic
+        self._state[-1] = xp.where(gas, pressure, one) / self._real(self._gamma - 1.0) + self._real(0.5) * rho * kinetic
         self._initial = self._initial_set = None
         self._publish()
 
@@ -543,7 +577,7 @@ class CompressibleFlow(PhysicsSolver):
             out[1 + axis] = state[1 + axis] / rho
             term = state[1 + axis] * out[1 + axis]
             kinetic = term if kinetic is None else kinetic + term
-        out[-1] = DTYPE(self._gamma - 1.0) * (state[-1] - DTYPE(0.5) * kinetic)
+        out[-1] = self._real(self._gamma - 1.0) * (state[-1] - self._real(0.5) * kinetic)
         return out
 
     def _layer(self, axis, index, component=None):
@@ -581,7 +615,7 @@ class CompressibleFlow(PhysicsSolver):
                         # hydrostatic ghost: the mirrored density and pressure carried along the source cell's local
                         # isothermal equilibrium over the ghost-source distance (-(1 + 2 layer) dx on lo, + on hi)
                         distance = (1 + 2 * layer) * self.dx * (1.0 if side else -1.0)
-                        factor = self.xp.exp(padded[self._layer(axis, ghost, 0)] * DTYPE(gravity * distance)
+                        factor = self.xp.exp(padded[self._layer(axis, ghost, 0)] * self._real(gravity * distance)
                                              / padded[self._layer(axis, ghost, self.n_vars - 1)])
                         padded[self._layer(axis, ghost, 0)] *= factor
                         padded[self._layer(axis, ghost, self.n_vars - 1)] *= factor
@@ -592,12 +626,13 @@ class CompressibleFlow(PhysicsSolver):
                     else:
                         flipped = ()
                     for component in flipped:
-                        padded[self._layer(axis, ghost, 1 + component)] *= DTYPE(-1.0)
+                        padded[self._layer(axis, ghost, 1 + component)] *= self._real(-1.0)
                     if kind == 'isothermal':
                         # a moving no-slip wall: the ghost's tangential velocity 2 U_wall - u
                         for component in range(self.ndim):
                             if component != axis and values[1 + component]:
-                                padded[self._layer(axis, ghost, 1 + component)] += DTYPE(2.0 * values[1 + component])
+                                padded[self._layer(axis, ghost, 1 + component)] += self._real(
+                                    2.0 * values[1 + component])
                     if kind == 'pressure':
                         padded[self._layer(axis, ghost, self.n_vars - 1)] = values[0]
 
@@ -627,7 +662,8 @@ class CompressibleFlow(PhysicsSolver):
             gravity = self.gravity[axis]
             if not gravity:
                 continue
-            source = DTYPE(2.0 / self.dx) * pressure * xp.sinh(DTYPE(0.5 * gravity * self.dx) * rho / pressure)
+            source = (self._real(2.0 / self.dx) * pressure
+                      * xp.sinh(self._real(0.5 * gravity * self.dx) * rho / pressure))
             out[1 + axis] += source
             term = primitive[1 + axis] * source
             work = term if work is None else work + term
@@ -654,7 +690,7 @@ class CompressibleFlow(PhysicsSolver):
             # well-balanced: density and pressure reconstructed as deviations from each cell's local isothermal
             # equilibrium q0(x) = q exp(g (x - x_k) / (R T_k)) (b = g dx / (2 R T) = g dx rho / (2 p)), whose face
             # values are the first-order states: a discrete isothermal atmosphere has equal face states
-            grow = xp.exp(cells[0] * DTYPE(0.5 * gravity * self.dx) / cells[-1])   # q0(x_k + dx/2) / q_k
+            grow = xp.exp(cells[0] * self._real(0.5 * gravity * self.dx) / cells[-1])   # q0(x_k + dx/2) / q_k
             inner_grow = grow[1:-1]
             for component in (0, self.n_vars - 1):
                 values = cells[component]
@@ -669,7 +705,7 @@ class CompressibleFlow(PhysicsSolver):
         else:
             base_l, base_r = centre_l, centre_r
         slope *= (gas[1:-1] & gas[:-2] & gas[2:])                      # first order next to solids
-        half = DTYPE(0.5)
+        half = self._real(0.5)
         left = base_l + half * slope[:, 0:count + 1]
         right = base_r - half * slope[:, 1:count + 2]
         del slope
@@ -681,25 +717,25 @@ class CompressibleFlow(PhysicsSolver):
         # a face with one solid side: the gas cell's (first-order, with gravity hydrostatic) face state against its
         # mirror (zero normal velocity at the face)
         mirror_r = base_l.copy()
-        mirror_r[normal] *= DTYPE(-1.0)
+        mirror_r[normal] *= self._real(-1.0)
         mirror_l = base_r.copy()
-        mirror_l[normal] *= DTYPE(-1.0)
+        mirror_l[normal] *= self._real(-1.0)
         left = xp.where(solid_r & ~solid_l, base_l, xp.where(solid_l & ~solid_r, mirror_l, left))
         right = xp.where(solid_r & ~solid_l, mirror_r, xp.where(solid_l & ~solid_r, base_r, right))
         del base_l, base_r
         del mirror_l, mirror_r
         tangential = [1 + other for other in others]
-        zero = DTYPE(0.0)
+        zero = self._real(0.0)
         flux = hllc_flux(left[0], left[normal], left[tangential[0]], left[tangential[1]] if len(others) > 1 else zero,
                          left[-1], right[0], right[normal], right[tangential[0]],
-                         right[tangential[1]] if len(others) > 1 else zero, right[-1], DTYPE(self._gamma))
+                         right[tangential[1]] if len(others) > 1 else zero, right[-1], self._real(self._gamma))
         components = [None] * self.n_vars
         components[0], components[normal], components[-1] = flux[0], flux[1], flux[4]
         for index, component in enumerate(tangential):
             components[component] = flux[2 + index]
         if self._viscosity:
             self._subtract_viscous(full, gas_full, axis, others, count, components)
-        scale = DTYPE(1.0 / self.dx)
+        scale = self._real(1.0 / self.dx)
         moved_out = xp.moveaxis(out, axis + 1, 1)
         for component, face_flux in enumerate(components):
             moved_out[component] -= (face_flux[1:] - face_flux[:-1]) * scale
@@ -709,12 +745,12 @@ class CompressibleFlow(PhysicsSolver):
         normal derivatives by the two cells (a solid side: its no-slip adiabatic mirror), tangential ones by the mean
         of the two cells' central differences (0 at a face with a solid side)."""
         xp = self.xp
-        mu = DTYPE(self._viscosity)
-        conductivity = DTYPE(self._viscosity * self._gamma * self._gas_constant
-                             / ((self._gamma - 1.0) * self.prandtl))
-        inverse_r = DTYPE(1.0 / self._gas_constant)
-        inv_dx = DTYPE(1.0 / self.dx)
-        half = DTYPE(0.5)
+        mu = self._real(self._viscosity)
+        conductivity = self._real(self._viscosity * self._gamma * self._gas_constant
+                                  / ((self._gamma - 1.0) * self.prandtl))
+        inverse_r = self._real(1.0 / self._gas_constant)
+        inv_dx = self._real(1.0 / self.dx)
+        half = self._real(0.5)
         transverse = (slice(2, -2),) * len(others)
         ndim = self.ndim
         cells = full[(slice(None), slice(None)) + transverse]
@@ -734,9 +770,9 @@ class CompressibleFlow(PhysicsSolver):
         # dx / 2; the ghost state itself is the adiabatic mirror of the Riemann flux)
         lo, hi = self._axis_faces(axis)
         if self.faces[lo][0] == 'isothermal':
-            temperature_l[0] = DTYPE(2.0 * self.faces[lo][1][0]) - temperature_r[0]
+            temperature_l[0] = self._real(2.0 * self.faces[lo][1][0]) - temperature_r[0]
         if self.faces[hi][0] == 'isothermal':
-            temperature_r[count] = DTYPE(2.0 * self.faces[hi][1][0]) - temperature_l[count]
+            temperature_r[count] = self._real(2.0 * self.faces[hi][1][0]) - temperature_l[count]
         gradient = [[None] * ndim for _ in range(ndim)]   # gradient[i][j] = d u_j / d x_i at the faces
         for c in range(ndim):
             gradient[axis][c] = (velocity_r[c] - velocity_l[c]) * inv_dx
@@ -751,11 +787,11 @@ class CompressibleFlow(PhysicsSolver):
             for c in range(ndim):
                 central = (upper[1 + c] - lower[1 + c]) * (half * inv_dx)   # every padded cell along axis
                 face = half * (central[1:count + 2] + central[2:count + 3])
-                gradient[other][c] = xp.where(wall_face, DTYPE(0.0), face)
+                gradient[other][c] = xp.where(wall_face, self._real(0.0), face)
         divergence = gradient[0][0]
         for c in range(1, ndim):
             divergence = divergence + gradient[c][c]
-        two_thirds = DTYPE(2.0 / 3.0)
+        two_thirds = self._real(2.0 / 3.0)
         energy = conductivity * (temperature_r - temperature_l) * inv_dx
         for c in range(ndim):
             stress = mu * (gradient[axis][c] + gradient[c][axis])
@@ -769,13 +805,13 @@ class CompressibleFlow(PhysicsSolver):
         """One SSP-RK2 (Heun) step of size h: U1 = U + h L(U); U = (U + U1 + h L(U1)) / 2."""
         state, stage, update = self._state, self._stage, self._update
         self._residual(state, update)
-        self.xp.multiply(update, DTYPE(h), out=update)
+        self.xp.multiply(update, self._real(h), out=update)
         self.xp.add(state, update, out=stage)
         self._residual(stage, update)
-        update *= DTYPE(h)
+        update *= self._real(h)
         stage += update
         state += stage
-        state *= DTYPE(0.5)
+        state *= self._real(0.5)
 
     def _stable_dt(self):
         """cfl / max over gas cells of sum_a (|u_a| + c) / dx over the swept axes (and the explicit viscous limit);
@@ -786,14 +822,14 @@ class CompressibleFlow(PhysicsSolver):
         primitive = self._primitive(self._state, xp.empty_like(self._state))
         gas = self._gas
         rho, pressure = primitive[0], primitive[-1]
-        sound = xp.sqrt(xp.maximum(DTYPE(self._gamma) * pressure / rho, DTYPE(0.0)))
-        rate = DTYPE(len(axes)) * sound
+        sound = xp.sqrt(xp.maximum(self._real(self._gamma) * pressure / rho, self._real(0.0)))
+        rate = self._real(len(axes)) * sound
         for axis in axes:
             rate = rate + xp.abs(primitive[1 + axis])
-        big = DTYPE(np.inf)
+        big = self._real(np.inf)
         values = [float(value) for value in to_host(xp.stack([
-            xp.where(gas, rate, DTYPE(0.0)).max(), xp.where(gas, rho, big).min(),
-            xp.where(gas, pressure, big).min(), xp.where(gas, rate, DTYPE(0.0)).sum()]))]
+            xp.where(gas, rate, self._real(0.0)).max(), xp.where(gas, rho, big).min(),
+            xp.where(gas, pressure, big).min(), xp.where(gas, rate, self._real(0.0)).sum()]))]
         max_rate, rho_min, p_min, total = values
         if not (math.isfinite(total) and rho_min > 0.0 and p_min > 0.0):
             raise RuntimeError(f"{self.type_label} '{self.name}' failed after {self.total_steps} steps: density min "
@@ -808,25 +844,28 @@ class CompressibleFlow(PhysicsSolver):
         return dt
 
     def _publish(self):
-        """SI fields on the window from the conserved state (0 on solid cells)."""
+        """float32 SI fields on the window from the conserved state (0 on solid cells)."""
         xp = self.xp
         primitive = self._primitive(self._state, xp.empty_like(self._state))
         gas = self._gas
-        zero = DTYPE(0.0)
+        zero = self._real(0.0)
         fields, window = self.fields, self.window
         rho, pressure = primitive[0], primitive[-1]
-        speed_squared = xp.zeros(self.window_shape, dtype=DTYPE)
+        speed_squared = xp.zeros(self.window_shape, dtype=self.dtype)
         for axis, name in enumerate(('u_x', 'u_y', 'u_z')[:self.ndim]):
             xp.copyto(getattr(fields, name)[window], xp.where(gas, primitive[1 + axis], zero))
             speed_squared += primitive[1 + axis] * primitive[1 + axis]
         speed = xp.sqrt(speed_squared)
-        sound = xp.sqrt(xp.maximum(DTYPE(self._gamma) * pressure / rho, zero))
+        sound = xp.sqrt(xp.maximum(self._real(self._gamma) * pressure / rho, zero))
         xp.copyto(fields.density[window], xp.where(gas, rho, zero))
         xp.copyto(fields.pressure[window], xp.where(gas, pressure, zero))
-        xp.copyto(fields.temperature[window], xp.where(gas, pressure / (rho * DTYPE(self._gas_constant)), zero))
+        if self.reference_pressure is not None:   # the difference in the state's dtype, then float32
+            xp.copyto(getattr(fields, GAUGE_FIELD)[window],
+                      xp.where(gas, pressure - self._real(self.reference_pressure), zero))
+        xp.copyto(fields.temperature[window], xp.where(gas, pressure / (rho * self._real(self._gas_constant)), zero))
         xp.copyto(fields.u_abs[window], xp.where(gas, speed, zero))
-        xp.copyto(fields.mach[window], xp.where(gas & (sound > 0.0), speed / xp.where(sound > 0.0, sound, DTYPE(1.0)),
-                                                zero))
+        mach = speed / xp.where(sound > 0.0, sound, self._real(1.0))
+        xp.copyto(fields.mach[window], xp.where(gas & (sound > 0.0), mach, zero))
 
     def _record_probes(self, t):
         for probe in self.probes:
