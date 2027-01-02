@@ -32,11 +32,11 @@ HOT_T = 320.0                  # K: Stefan number cp (T_hot - T_pc) / L = 0.2
 SLAB_STEP = 0.02               # s
 SLAB_STEPS = 20                # 0.4 s: the front ~0.5 mm in
 PROBE_CELLS = (2, 5, 8)        # probe cell indices along x: liquid, near the front, solid
-TOLERANCE = 2e-5               # of the rise: float32 T (~3e-5 K near 300 K) over rises of 10-30 K; Newton to 1e-6 dT
+TOLERANCE = 2e-5               # of the rise: float32 T (~3e-5 K near 300 K) over rises of 10-30 K
 
 
 def _fraction(temperature):
-    """Liquid fraction (= solver.phase_fraction) of float64 numpy T."""
+    """Liquid fraction (= phase_change.phase_fraction) of float64 numpy T."""
     s = np.clip((temperature - MELT_T) / INTERVAL + 0.5, 0.0, 1.0)
     return s * s * (3.0 - 2.0 * s), 6.0 * s * (1.0 - s) / INTERVAL
 

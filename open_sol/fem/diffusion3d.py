@@ -237,11 +237,10 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         return assemble_lagrange_load_3d(self.full, np.asarray(density, dtype=np.float64),
                                          elements=np.asarray(elements, dtype=bool))
 
-    def assemble(self, tensor, capacity_over_dt=None, lumped=None, nodal_capacity=None) -> None:
+    def assemble(self, tensor, capacity_over_dt=None, lumped=None) -> None:
         """Assemble on the window elements that conduct (tensor (n_elements, 3, 3) of C), lose or (capacity_over_dt
-        per element, transient) store; lumped (bool per element) / nodal_capacity (full numbering): a diagonal
-        capacity (_capacity_split, linear elements); eliminate the fixed dofs, check every free region's anchor,
-        factorise."""
+        per element, transient) store; lumped (bool per element): a diagonal capacity (_capacity_split, linear
+        elements); eliminate the fixed dofs, check every free region's anchor, factorise."""
         mesh, full = self.mesh, self.full
         tensor = np.asarray(tensor, dtype=np.float64)
         if tensor.shape != (mesh.n_elements, 3, 3):
@@ -278,7 +277,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
                                       lambda loss: assemble_lagrange_mass_3d(full, loss, elements=active)))
         self._capacity_matrix = self._capacity_diagonal = None
         if capacity_over_dt is not None:
-            consistent, diagonal = self._capacity_split(capacity_over_dt, lumped, nodal_capacity, active, full)
+            consistent, diagonal = self._capacity_split(capacity_over_dt, lumped, active, full)
             self._capacity_matrix = kept.term('capacity', (active, consistent),
                                               lambda: assemble_lagrange_mass_3d(full, consistent, elements=active))
             terms.append(self._capacity_matrix)
@@ -397,9 +396,17 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
 
     # ---- solve ----
     def solve(self, source_density=None, extra_load=None) -> None:
-        """Solve with the P0 source density f per element (None: none) and an assembled (n_dofs,) extra_load (gradient
-        loads of drives; None: none) on top of the face, loss and point terms (transient: + C/dt u of the current
-        values); writes `values` and extends them into the PML shell."""
+        """Solve the last assembly for assembled_load(source_density, extra_load); writes `values` and extends them
+        into the PML shell."""
+        self._solve_reduced(self.assembled_load(source_density, extra_load))
+        self._level_step()
+        self._extend_into_shell()
+        self.n_solves += 1
+
+    def assembled_load(self, source_density=None, extra_load=None) -> np.ndarray:
+        """Load of the last assembly: the P0 source density f per element (None: none) and an assembled (n_dofs,)
+        extra_load (gradient loads of drives; None: none) on top of the face, loss and point terms (transient: + C/dt u
+        of the current values)."""
         if self.operator_dirty or self.active is None:
             raise RuntimeError(f'{self.label()}: assemble before solve')
         if self._constants_stale:
@@ -431,10 +438,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             load += self._capacity_matrix @ self.values
         if self._capacity_diagonal is not None:
             load += self._capacity_diagonal * self.values
-        self._solve_reduced(load)
-        self._level_step()
-        self._extend_into_shell()
-        self.n_solves += 1
+        return load
 
     def _extend_into_shell(self) -> None:
         """PML shell dofs = the field at their position clamped just inside the window (the tensor edge extension)."""
