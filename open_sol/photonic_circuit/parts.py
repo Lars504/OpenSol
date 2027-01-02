@@ -17,7 +17,7 @@ Modulators. While the voltage changes a modulator maps the waves into its ports 
     which `ring_component` therefore takes. Scattering between the two directions inside the ring is not in it.
 
 Temperature. The builders know none: temperature.operate gives them the values a component has at its temperature, by
-its TemperatureResponse (last section)."""
+its TemperatureResponse (last sections)."""
 import math
 from dataclasses import dataclass
 from functools import lru_cache
@@ -34,7 +34,7 @@ from ..photonic_link.modulators import (MachZehnder, PhaseSection, RingResponse,
                                         voltage_table)
 from ..photonic_link.propagation import LEAST_POINTS, fibre_transmission, tabulated_transmission
 from ..photonic_link.receiver import Receiver
-from ..photonic_link.signals import bessel_thomson, drive_waveform, first_order, prbs, symbols_from_bits
+from ..photonic_link.signals import bessel_thomson, drive_waveform, filtered, first_order, prbs, symbols_from_bits
 from .laser_dynamics import LaserDynamics
 
 # extra port of a light source and of a receiver's face: into it goes light the part sends out by itself, out of it
@@ -163,6 +163,18 @@ def _phase_section(values, context) -> PhaseSection:
                         context.model_check)
 
 
+def _drive_shares(values) -> tuple:
+    """Of the drive voltage at the two arms of a Mach-Zehnder; one of a modulator with one junction."""
+    return {'push_pull': (0.5, -0.5), 'single': (1.0, 0.0)}[values['drive']] if 'drive' in values else (1.0,)
+
+
+def junction_span(values, drive, time_step) -> tuple:
+    """(lowest, highest) voltage [V] at the junctions of a modulator under the drive (n,), behind its bandwidth."""
+    reached = [filtered(values['bias'] + share * drive, time_step, _bandwidth(values))
+               for share in _drive_shares(values)]
+    return min(float(np.min(voltage)) for voltage in reached), max(float(np.max(voltage)) for voltage in reached)
+
+
 def phase_modulator(values, context) -> Part:
     section, bias = _phase_section(values, context), values['bias']
     passive = 10.0 ** (-values['loss_db'] / 20.0) * np.exp(-1j * values['phase'])
@@ -179,7 +191,7 @@ def mach_zehnder(values, context) -> Part:
     extinction = values['extinction_ratio']
     split = 0.5 if extinction is None else 0.5 * (1.0 + 10.0 ** (-extinction / 20.0))     # 1 / (2 s - 1)^2
     interferometer = MachZehnder(section, section, values['bias_phase'], split, split, values['loss_db'])
-    shares = (0.5, -0.5) if values['drive'] == 'push_pull' else (1.0, 0.0)
+    shares = _drive_shares(values)
 
     def transmission(drive, time_step):
         return interferometer.modulate(np.ones(drive.size), bias + shares[0] * drive, bias + shares[1] * drive,
@@ -363,6 +375,20 @@ def fibre_part(values, context) -> Part:
             values['dispersion_slope'], values['group_index'])
         return s
     return Part(Component(('in', 'out'), evaluate, label='fibre'))
+
+
+# ---- rings that light warms ----
+def ring_half_width(values) -> float:
+    """Half width at half height of a resonance, as phase once round the ring [rad], for the smallest loss it has: half
+    the energy lost in one round trip."""
+    loss = min(row[2] for row in values['table']) if values.get('law') == 'table' else values['loss_db_per_m']
+    return 0.5 * (math.log(10.0) / 10.0 * loss * values['length'] - math.log1p(-values['coupling'])
+                  - math.log1p(-(values.get('drop_coupling') or 0.0)))
+
+
+def own_half_width(values) -> float:
+    """The part of ring_half_width that no light coming back to the ring can take away: that of its own loss."""
+    return ring_half_width({**values, 'coupling': 0.0, 'drop_coupling': 0.0})
 
 
 # ---- values at a temperature ----

@@ -7,7 +7,7 @@ and run as a spectrum (S matrix over wavelength) or as a data link (bit patterns
     api.check_circuit('link.json')                           # every problem, each with its place
     api.photonic_component_catalogue()                       # palette and forms as plain data
     api.run_circuit_variation('link.json').report['yield']   # random chips and corners, by the file's 'variation'
-    result.temperature                                       # of every component, from chip temperature and heaters
+    result.temperature                                       # of every component: chip, heaters, light in rings
     api.tune_circuit_heaters('link.json', {'ring': 1.55e-6})     # heater powers that put it there
 
 or in Python:
@@ -16,6 +16,7 @@ or in Python:
     run(circuit, 'link')
 
 Modules: document (file format), components (catalogue), parts (models), temperature (heat between the parts),
+self_heating (rings warmed by the light they absorb),
 laser_dynamics (a laser that returning light acts on, its stationary states), feedback (such lasers followed in time),
 validation, spectrum, link; tuning (heater powers for given phases); variation (random chips and corners), batch (their
 spectra at once), measures (the numbers read from them)."""

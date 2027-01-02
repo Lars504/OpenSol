@@ -233,3 +233,41 @@ def check_circuit_one_way(checks):
         _close(checks, f'ring_through_from_{entry}', turned.leaving[f'ring.{opposite}'], through, _EXACT)
         _close(checks, f'ring_drop_from_{entry}', turned.leaving[f'ring.{other}'], drop, _EXACT)
         checks.add(f'ring_dark_from_{entry}', not np.any(turned.leaving[f'ring.{dark}']))
+
+
+# ---- rings on either side of their resonance ----
+def check_circuit_ring_eye(checks):
+    """A ring turns the eye over with the side of its resonance the light lies on; a receiver that expects one sign
+    reads the other one wrong; a filtered drive that leaves the table of a modulator is found by the check."""
+    from . import run
+    from .measures import link_measure
+    from .validation import check_circuit
+
+    def link(side, **receiver):
+        return _circuit({'laser': ('laser', {}), 'pattern': ('pattern', {'low': 0.0, 'high': 2.0}),
+                         'ring': ('ring_modulator', {'resonance_wavelength': C0 / (_CARRIER + side * 10e9)}),
+                         'receiver': ('receiver', {'noise_current': 300e-12, **receiver})},
+                        ['laser.out ring.in', 'ring.out receiver.in', 'pattern.out ring.drive'], noise_repeats=0)
+
+    rates = {}
+    for side, upright in ((1.0, 'normal'), (-1.0, 'inverted')):              # a higher voltage raises the resonance
+        either = run(link(side))
+        rates[upright] = either.receivers['receiver'].estimate
+        checks.add(f'sign_{upright}', link_measure(either, 'eye_inverted', 'receiver') == float(upright == 'inverted'))
+        checks.add(f'no_sign_{upright}', link_measure(either, 'eye_amplitude', 'receiver') > 0.0
+                   and link_measure(either, 'eye_extinction', 'receiver') > 0.0)
+        for polarity in ('normal', 'inverted'):
+            estimate = run(link(side, polarity=polarity)).receivers['receiver'].estimate
+            expected = rates[upright].ber if polarity == upright else 1.0 - rates[upright].ber
+            checks.add_error(f'{polarity}_of_{upright}', abs(estimate.ber - expected), 1e-12)
+            checks.add(f'mirrored_{polarity}_of_{upright}', estimate.levels.mirrored == (polarity != upright))
+
+    table = [[0.0, 0.0, 3000.0], [3.0, 1e-4, 2500.0], [6.0, 2e-4, 2000.0]]
+    circuit = link(1.0)
+    circuit.instance('pattern').parameters['high'] = 4.0
+    ring = circuit.instance('ring').parameters
+    ring.update(law='table', table=table, bandwidth=30e9)
+    checks.add('undershoot', [issue.path for issue in check_circuit(circuit).errors]
+               == [('instances', 'ring', 'table')])
+    ring['bias'] = 0.1
+    checks.add('with_bias', not check_circuit(circuit).errors)

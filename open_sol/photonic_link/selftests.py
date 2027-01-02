@@ -289,6 +289,8 @@ def check_link_errors(checks):
     expected = (63.0 * outer + 64.0 * inner) / 254.0
     checks.add_relative('four_levels', four.ber, expected, _THRESHOLD)
     _close(checks, 'four_level_thresholds', four.levels.thresholds, [-2.0, 0.0, 2.0], 0.02)
+    wrong_sign = estimate_ber(-staircase, 0.05, quads, samples, polarity='normal')
+    checks.add_error('four_levels_mirrored', abs(wrong_sign.ber - 0.5), 1e-12)
 
     generator = np.random.default_rng(3)
     for name, sent, wave, sigma, at, rate in (

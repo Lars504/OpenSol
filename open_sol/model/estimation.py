@@ -15,6 +15,10 @@ ESTIMATION_METHODS = ('least_squares', 'nelder_mead')
 STOP_REASONS = ('converged', 'max_evaluations', 'not_finite', 'failed', 'cancelled')
 _MODEL_ALIAS = 'model_samples'   # derived-curve alias that reads a curve's 'physics.feature:sample' source
 _EDGE_SLACK = 1e-9               # measured x may lie this fraction of the model's span beyond its ends
+# own share of a fitted parameter (own_shares) below which the fit tells it apart from the others too poorly: of two
+# parameters a correlation of +-0.999. Finite differences leave up to ~5e-3 where only a ratio is determined
+OWN_SHARE_LIMIT = 0.045
+_TRADE_ENTRY = 0.1               # a parameter with this entry (of 1) in a weak direction takes part in the trade-off
 
 
 @dataclass
@@ -306,28 +310,109 @@ def weighted_residuals(resolved, derived, curve_models, model_check=STRICT) -> n
     return np.concatenate(parts)
 
 
+def _unit_columns(matrix) -> np.ndarray:
+    """The columns divided by their lengths (a zero column stays zero)."""
+    largest = np.max(np.abs(matrix), axis=0, initial=0.0)   # first, so that no square under- or overflows
+    matrix = matrix / np.where(largest > 0.0, largest, 1.0)
+    lengths = np.linalg.norm(matrix, axis=0)
+    return matrix / np.where(lengths > 0.0, lengths, 1.0)
+
+
+def own_shares(jacobian) -> np.ndarray:
+    """(n,) own share of each parameter of a Jacobian (m, n): the part of its effect on the residuals that no
+    combination of the other parameters can copy, 1 (independent) .. 0 (not determined, no effect at all included) = 1 /
+    sqrt(cov_ii (J^T J)_ii). Computed as the length of its unit column left beside the span of the others, without
+    squaring or inverting J."""
+    columns = _unit_columns(np.asarray(jacobian, dtype=np.float64))
+    shares = np.linalg.norm(columns, axis=0)
+    for index in range(columns.shape[1]):
+        others = np.delete(columns, index, axis=1)
+        if not others.any():
+            continue
+        basis, singular, _ = np.linalg.svd(others, full_matrices=False)
+        basis = basis[:, singular > np.finfo(np.float64).eps * max(others.shape) * singular[0]]
+        rest = columns[:, index] - basis @ (basis.T @ columns[:, index])
+        shares[index] = np.linalg.norm(rest - basis @ (basis.T @ rest))   # twice: the round-off of the first
+    return shares
+
+
+def _trade_offs(jacobian, shares) -> list:
+    """Groups [[parameter index]] of parameters that trade off against each other: those with a sizeable entry in the
+    directions of the (column-scaled) parameters that the residuals hardly feel, split where no such direction joins
+    them. Each group has a parameter with an own share below OWN_SHARE_LIMIT; one without any effect is in none."""
+    acting = np.flatnonzero(np.any(jacobian != 0.0, axis=0))
+    if not np.any(shares[acting] < OWN_SHARE_LIMIT):
+        return []
+    _, singular, right = np.linalg.svd(_unit_columns(jacobian[:, acting]), full_matrices=True)
+    singular = np.concatenate([singular, np.zeros(acting.size - singular.size)])
+    weak = right[singular <= OWN_SHARE_LIMIT * math.sqrt(acting.size)]
+    projector = weak.T @ weak   # the same whatever basis the SVD picks among equally weak directions
+    taking_part = np.diag(projector) >= _TRADE_ENTRY ** 2
+    joined = np.abs(projector) >= _TRADE_ENTRY ** 2
+    groups, left = [], set(np.flatnonzero(taking_part).tolist())
+    while left:
+        group, pending = set(), [min(left)]
+        while pending:
+            index = pending.pop()
+            if index in left:
+                left.remove(index)
+                group.add(index)
+                pending.extend(np.flatnonzero(joined[index]).tolist())
+        members = sorted(int(acting[index]) for index in group)
+        if len(members) > 1 and np.any(shares[members] < OWN_SHARE_LIMIT):
+            groups.append(members)
+    return groups
+
+
+def _listed(names) -> str:
+    """'a', 'a and b', 'a, b and c'."""
+    return ' and '.join(filter(None, [', '.join(names[:-1]), names[-1]]))
+
+
+def _trade_off_text(names, shares) -> str:
+    numbers = ', '.join('0' if share < 1e-9 else f'{share:.2g}' for share in shares)
+    return (f'check {_listed(names)}: these data hardly tell them apart (the part of the effect of each that the '
+            f'others cannot copy is {numbers}; told below {OWN_SHARE_LIMIT:g}). Changed together they fit almost as '
+            'well, so perhaps only a combination of them, such as a ratio, is determined. Fix one of them at a known '
+            'value, or add data of another kind')
+
+
 def fit_statistics(jacobian, residuals, scale, absolute_sigma, at_bound=None, names=None) -> dict:
-    """{rank, reduced_chi_square, standard_errors [per parameter], correlation [[...]], note} of the weighted residuals'
-    Jacobian d r / d z (z = search vector, value = initial + (z - 1) scale): covariance (J^T J)^-1, times the reduced
-    chi-square unless absolute_sigma; standard errors None (with a note) when rank-deficient or undetermined;
-    at_bound: per-parameter flags of an active bound (noted: their errors assume an unconstrained minimum)."""
+    """{rank, reduced_chi_square, standard_errors [per parameter], correlation [[...]], own_shares [per parameter],
+    trade_offs [[name]], warnings [text], note} of the weighted residuals' Jacobian d r / d z (z = search vector, value
+    = initial + (z - 1) scale): covariance (J^T J)^-1, times the reduced chi-square unless absolute_sigma; standard
+    errors None (with a note) when rank-deficient or undetermined; at_bound: per-parameter flags of an active bound
+    (noted: their errors assume an unconstrained minimum). warnings: parameters without effect or hardly told apart
+    (own_shares, OWN_SHARE_LIMIT; valid also where the rank is full: finite differences hide an exact dependence); note
+    holds them too."""
     jacobian = np.atleast_2d(np.asarray(jacobian, dtype=np.float64))
     residuals = np.asarray(residuals, dtype=np.float64)
     n_residuals, n_parameters = jacobian.shape
+    names = [str(index) for index in range(n_parameters)] if names is None else [str(name) for name in names]
     dof = n_residuals - n_parameters
     chi_square = float(residuals @ residuals)
     record = {'rank': None, 'reduced_chi_square': chi_square / dof if dof > 0 else None, 'standard_errors': None,
-              'correlation': None, 'note': ''}
+              'correlation': None, 'own_shares': None, 'trade_offs': [], 'warnings': [], 'note': ''}
     if not np.all(np.isfinite(jacobian)):
         record['note'] = 'the Jacobian is not finite'
         return record
+    shares = own_shares(jacobian)
+    record['own_shares'] = shares.tolist()
+    idle = [names[index] for index in np.flatnonzero(~np.any(jacobian != 0.0, axis=0))]
+    if idle:
+        record['warnings'].append(f'check {_listed(idle)}: no effect on the compared values at the best point, so '
+                                  f'these data do not determine {_listed(idle)}')
+    groups = _trade_offs(jacobian, shares)
+    record['trade_offs'] = [[names[index] for index in group] for group in groups]
+    record['warnings'] += [_trade_off_text([names[index] for index in group], shares[group]) for group in groups]
+    notes = list(record['warnings'])
     _, singular, right = np.linalg.svd(jacobian, full_matrices=False)
     threshold = np.finfo(np.float64).eps * max(jacobian.shape) * (float(singular[0]) if singular.size else 0.0)
     rank = int(np.count_nonzero(singular > threshold))
     record['rank'] = rank
     if rank < n_parameters:
-        record['note'] = (f'the Jacobian has rank {rank} < {n_parameters} parameters: the data do not determine them '
-                          'separately')
+        record['note'] = '; '.join([f'the Jacobian has rank {rank} < {n_parameters} parameters: the data do not '
+                                    'determine them separately', *notes])
         return record
     scale = np.asarray(scale, dtype=np.float64)
     covariance = (right.T / singular ** 2) @ right * np.outer(scale, scale)
@@ -337,14 +422,34 @@ def fit_statistics(jacobian, residuals, scale, absolute_sigma, at_bound=None, na
         correlation = covariance / np.outer(unscaled_errors, unscaled_errors)
     if not absolute_sigma:
         if dof <= 0:
-            record['note'] = ('as many parameters as measured values and no sigma given: the residual variance (and '
-                              'with it the standard errors) is unknown')
+            record['note'] = '; '.join(['as many parameters as measured values and no sigma given: the residual '
+                                        'variance (and with it the standard errors) is unknown', *notes])
             return record
         covariance = covariance * record['reduced_chi_square']
     record['standard_errors'] = np.sqrt(np.maximum(np.diag(covariance), 0.0)).tolist()
     record['correlation'] = correlation.tolist()
     if at_bound is not None and np.any(at_bound):
-        bound_names = [str(names[index]) if names is not None else str(index) for index in np.flatnonzero(at_bound)]
-        record['note'] = (f"{', '.join(bound_names)} at a bound: their standard errors and correlations assume an "
-                          'unconstrained minimum (the fit would move past the bound)')
+        notes.insert(0, f"{', '.join(names[index] for index in np.flatnonzero(at_bound))} at a bound: their standard "
+                        'errors and correlations assume an unconstrained minimum (the fit would move past the bound)')
+    record['note'] = '; '.join(notes)
     return record
+
+
+# ---- texts ----
+def value_with_error(value, error=None) -> str:
+    """'14.584 +- 0.017': a value rounded to the two leading digits of its standard error; '(1.0230 +- 0.0012)e+07'
+    outside 1e-3 .. 1e6. Without a usable error (None, 0, far below the digits of a float): the value alone, 8 digits,
+    and the error where there is one."""
+    value = float(value)
+    if error is None:
+        return f'{value:.8g}'
+    error = float(error)
+    size = max(abs(value), abs(error))
+    if not (math.isfinite(value) and math.isfinite(error) and error > 1e-9 * size):
+        return f'{value:.8g} +- {error:.2g}'
+    plain = 1e-3 <= size < 1e6
+    exponent = 0 if plain else math.floor(math.log10(size))
+    value, error = value / 10.0 ** exponent, error / 10.0 ** exponent
+    decimals = max(1 - math.floor(math.log10(error)), 0)
+    text = f'{value:.{decimals}f} +- {error:.{decimals}f}'
+    return text if plain else f'({text})e{exponent:+03d}'

@@ -217,11 +217,12 @@ def _check_taper_gradient(_results):
 
 
 def _run_specs():
-    """'nominal': the ends drawn exactly on the edges of the gap; 'robust': one iteration over shifted edges."""
+    """'nominal': the ends drawn exactly on the edges of the gap; 'robust': one iteration over shifted edges from
+    each of two starts."""
     shape = {'extend_ends': False, 'half_widths': [[_GAP[0], _HALF_WIDTH], ['x1', 'w1'], [_GAP[1], _HALF_WIDTH]]}
     return {'nominal': _taper_spec('em_fdfd_ez', shape, w1=0.07e-6, max_iterations=8, tolerance=1e-4),
             'robust': _taper_spec('em_fdfd_ez', shape, w1=0.07e-6, max_iterations=1, robust='mean',
-                                  robust_edge_shift=1e-8)}
+                                  robust_edge_shift=1e-8, starts=2)}
 
 
 def _corner_distance(first, second):
@@ -250,6 +251,14 @@ def _check_run(results_by_name):
     checks.add_error('history ends on the final values', np.max(np.abs(visited[-1] - final)), 0.0)
     checks.add('two variables, one row per iterate',
                summary['design_cells'] == 2 and visited.shape == (history.size, 2), visited.tolist())
+    lower, upper = (np.asarray(taper[f'variable_{side}'], dtype=np.float64) for side in ('lower', 'upper'))
+    margin = 1e-6 * (upper - lower)
+    on_bound = {name: 'lower' if value <= low + gap else 'upper'
+                for name, value, low, high, gap in zip(taper['variables'], final, lower, upper, margin)
+                if value <= low + gap or value >= high - gap}
+    checks.add('parameters on a bound are named', summary['at_bounds'] == on_bound
+               and all(f'{name} at its {side} bound' in taper['note'] for name, side in on_bound.items())
+               and bool(taper['note']) == bool(on_bound), (on_bound, summary['at_bounds'], taper['note']))
     w1, x1 = final
     across = np.array([-_HALF_WIDTH, -w1, -_HALF_WIDTH])
     wanted = np.concatenate([np.column_stack([[_GAP[0], x1, _GAP[1]], _MIDDLE + sign * across])
@@ -275,6 +284,11 @@ def _check_run(results_by_name):
     scenarios = record['scenario_objectives']
     checks.add('three scenarios', sorted(scenarios) == ['dilated', 'eroded', 'nominal']
                and len(set(scenarios.values())) == 3, scenarios)
+    starts = record['starts']
+    best = starts[record['best_start'] - 1]
+    checks.add('the best of two starts is kept', len(starts) == 2
+               and best['objective'] == max(start['objective'] for start in starts), starts)
+    checks.add_relative('J of the best start', record['objective_final'], best['objective'], 1e-7)
     checks.add_relative('robust J is their mean', record['objective_final'], np.mean(list(scenarios.values())), 1e-12)
     checks.add('edge sensitivity', math.isfinite(record['edge_sensitivities'][0]), record['edge_sensitivities'])
 
@@ -374,7 +388,8 @@ SHAPE_DESIGN_SELFTEST_CASES = (
         'over its half width and position; the straight slab, which loses nothing, lies within the bounds, so at most '
         f'{_LOSS_FACTOR:g} of the initial loss may stay (uncalibrated). The final corners follow from the final '
         'parameters, and the exported layer and its GDSII file hold the same corners. One robust iteration over edges '
-        'moved by 10 nm gives three scenarios. Bad settings are validation errors.',
+        'moved by 10 nm gives three scenarios, from two starts of which the better is kept. The note names the '
+        'parameters that end on a bound. Bad settings are validation errors.',
         specs=_run_specs, check=_check_run),
     SelfTestCase(
         'em3d_fdtd_shape_gradient', 'em_fdtd_3d gradient of a strip section by its shape parameters',

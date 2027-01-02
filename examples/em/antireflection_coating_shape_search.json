@@ -1,0 +1,107 @@
+{
+  "title": "Antireflection coating found by a shape search from several starts (FDFD, analytic)",
+  "description": "Searches the thickness of a coating that lets the most light of two wavelengths into silicon, as on a photodetector. The best thickness, a quarter of a wavelength, is known from a formula, and a second, poorer optimum at three quarters shows why the search starts from several shapes.\n\n### Model\n- Light from air falls straight on silicon (index `n_sub`) behind a coating of index `n_coat`; 2D with E_z out of the plane (`em_fdfd_ez`), two cells high with periodic sides, so only the thickness matters. `em_short` and `em_long` solve 1400 nm and 1700 nm.\n- `coating` (`shape_region`): a rectangle whose front face lies `t_coat` before the silicon; the optimisation may choose `t_coat` from 50 to 1000 nm.\n- Objective: the photons that get through, lambda_1 T_1 + lambda_2 T_2 divided by lambda_0 (at equal power a longer wavelength carries more photons).\n- Optimization study with `starts` = 5: it begins at `t_coat` = 650 nm, then at 4 thicknesses spread over the allowed range, and keeps the best end.\n\n### Analytic\nOne layer between air and an index n_s: T = 4 n_s n^2 / (n^2 (1 + n_s)^2 cos^2 d + (n_s + n^2)^2 sin^2 d), d = 2 pi n t / lambda. At t = lambda_0 / (4 n), 2 / lambda_0 = 1 / lambda_1 + 1 / lambda_2, the two phases d lie evenly about pi / 2: one T rises as fast as the other falls, so the weighted sum has its maximum exactly there, t = 255.9 nm for the values here. At three times that thickness the phases lie three times as far apart: a maximum too, but a lower one.\n\n### What to look at\n- The table of the starts (command line, page of the run, summary.json): where each began and ended. Three of the five end near 256 nm with the objective 1.91, two get stuck near 768 nm with 1.79, the one from `t_coat` = 650 nm among them. Another `start_seed` draws other starts.\n- Result of `coating`: objective and thickness over the iterations of the best start.\n\n### Derived values tab\n- `t_best`: the thickness found, against lambda_0 / (4 n).\n- `T_short`, `T_long`: transmission at the two wavelengths, against the formula at the best thickness.\n\n### Notes\n- The cells are 5 nm wide; the front face lies anywhere between grid lines, a cell it crosses gets the mean permittivity.\n- Set `starts` to 1: the search ends at the poorer optimum.\n- A parameter that ends on a bound is named in a warning: try an upper bound of 200 nm.\n- About 2 s on the CPU.",
+  "version": 2,
+  "parameters": [
+    {"name": "t_coat", "expression": "650*nm", "description": "thickness of the coating [m]: the start of the search"},
+    {"name": "lam_short", "expression": "1400*nm", "description": "first wavelength [m]"},
+    {"name": "lam_long", "expression": "1700*nm", "description": "second wavelength [m]"},
+    {"name": "n_coat", "expression": 1.5, "description": "index of the coating"},
+    {"name": "n_sub", "expression": 3.48, "description": "index of silicon"},
+    {"name": "dx_cell", "expression": "5*nm", "description": "cell size [m]"},
+    {"name": "x_face", "expression": "1.6*um", "description": "position of the silicon surface [m]"},
+    {"name": "P_in", "expression": "2*dx_cell/(2*mu0_const*c_const)",
+     "description": "power the source sends toward +x [W/m] for 1 V/m"},
+    {"name": "lam_mid", "expression": "2/(1/lam_short + 1/lam_long)",
+     "description": "wavelength halfway in frequency [m]"},
+    {"name": "t_quarter", "expression": "lam_mid/(4*n_coat)", "description": "best thickness [m]: a quarter wave"}
+  ],
+  "domain": {"size_x": "2.2*um", "size_y": "2*dx_cell", "size_z": null, "coordinates": "cartesian", "radius_min": 0.0,
+    "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [
+    {"name": "silicon", "kind": "rectangle", "params": {"x0": "x_face", "y0": 0.0, "x1": "2.2*um", "y1": "2*dx_cell"}},
+    {"name": "coating_box", "kind": "rectangle",
+     "params": {"x0": "0.5*um", "y0": 0.0, "x1": "x_face", "y1": "2*dx_cell"}},
+    {"name": "source_line", "kind": "line",
+     "params": {"x0": "40.5*dx_cell", "y0": 0.0, "x1": "40.5*dx_cell", "y1": "2*dx_cell"}},
+    {"name": "output_line", "kind": "line",
+     "params": {"x0": "2*um + dx_cell/2", "y0": 0.0, "x1": "2*um + dx_cell/2", "y1": "2*dx_cell"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": null, "properties": {"eps_r": "n_sub**2", "sigma_e": 0.0}, "dispersion": null,
+     "selection": ["silicon"]}
+  ],
+  "physics": [
+    {
+      "name": "em_short",
+      "type": "em_fdfd_ez",
+      "settings": {"wavelength": "lam_short", "bc_y_lo": "periodic", "bc_y_hi": "periodic"},
+      "features": [
+        {"name": "source", "type": "line_source", "selection": ["source_line"], "params": {"amplitude": 1.0},
+         "enabled": true},
+        {"name": "transmitted", "type": "flux_monitor", "selection": ["output_line"], "params": {}, "enabled": true},
+        {"name": "transmission", "type": "adjoint_objective", "selection": ["output_line"],
+         "params": {"quantity": "flux", "weight": "lam_short/(lam_mid*P_in)"}, "enabled": true},
+        {"name": "coating", "type": "shape_region", "selection": ["coating_box"],
+         "params": {"eps_min": 1.0, "eps_max": "n_coat**2", "variables": [["t_coat", "50*nm", "1000*nm"]],
+           "outline": "polygon",
+           "corners": [["x_face - t_coat", "-dx_cell"], ["x_face + dx_cell", "-dx_cell"],
+             ["x_face + dx_cell", "3*dx_cell"], ["x_face - t_coat", "3*dx_cell"]]},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    },
+    {
+      "name": "em_long",
+      "type": "em_fdfd_ez",
+      "settings": {"wavelength": "lam_long", "bc_y_lo": "periodic", "bc_y_hi": "periodic"},
+      "features": [
+        {"name": "source", "type": "line_source", "selection": ["source_line"], "params": {"amplitude": 1.0},
+         "enabled": true},
+        {"name": "transmitted", "type": "flux_monitor", "selection": ["output_line"], "params": {}, "enabled": true},
+        {"name": "transmission", "type": "adjoint_objective", "selection": ["output_line"],
+         "params": {"quantity": "flux", "weight": "lam_long/(lam_mid*P_in)"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "mesh", "kind": "tensor", "mode": "uniform", "dx": "dx_cell", "max_ratio": null, "wavelength_min": null,
+     "points_per_wavelength": null, "refinements": [], "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null,
+     "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1,
+     "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "optimization",
+    "settings": {"max_iterations": 20, "tolerance": 1e-07, "starts": 5, "start_seed": 3}, "stored_fields": [],
+    "sweep": null, "stored_cuts": [], "adaptation": null, "estimation": null, "solved_physics": [],
+    "parameter_study": null},
+  "derived_values": [
+    {"name": "t_best", "expression": "em_short_design_density/(2*dx_cell)", "selection": [], "operation": "integral",
+     "source": null, "at": null, "reference": "t_quarter", "tolerance": 0.01, "window": [], "wavelength": null,
+     "fit": "", "degree": 1, "point": "", "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null,
+     "level": null, "unit": ""},
+    {"name": "T_short", "expression": "power/P_in", "selection": [], "operation": "max",
+     "source": "em_short.transmitted", "at": null,
+     "reference": "4*n_sub*n_coat**2/(n_coat**2*(1 + n_sub)**2*cos(2*pi*n_coat*t_quarter/lam_short)**2 + (n_sub + n_coat**2)**2*sin(2*pi*n_coat*t_quarter/lam_short)**2)",
+     "tolerance": 0.003, "window": [], "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "",
+     "over_time": "", "exceeded_size": null, "exceeded_fraction": null, "level": null, "unit": ""},
+    {"name": "T_long", "expression": "power/P_in", "selection": [], "operation": "max", "source": "em_long.transmitted",
+     "at": null,
+     "reference": "4*n_sub*n_coat**2/(n_coat**2*(1 + n_sub)**2*cos(2*pi*n_coat*t_quarter/lam_long)**2 + (n_sub + n_coat**2)**2*sin(2*pi*n_coat*t_quarter/lam_long)**2)",
+     "tolerance": 0.003, "window": [], "wavelength": null, "fit": "", "degree": 1, "point": "", "by": "",
+     "over_time": "", "exceeded_size": null, "exceeded_fraction": null, "level": null, "unit": ""}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

@@ -21,9 +21,11 @@ MEASURES = {   # type: (analysis, unit, meaning)
     'peak_width': (SPECTRUM, 'm', 'full width of that peak at half its power (3 dB)'),
     'log10_bit_error_rate': (LINK, '', 'calculated error rate of the receiver, as its decimal logarithm'),
     'received_power': (LINK, 'W', 'mean power that enters the receiver'),
-    'eye_extinction': (LINK, 'dB', 'highest over lowest level of the received power'),
-    'eye_amplitude': (LINK, 'W', 'highest minus lowest level of the received power'),
-    LASER_FEEDBACK: (LINK, 'dB', 'light that comes back to the laser over the light it sends out')}
+    'eye_extinction': (LINK, 'dB', 'highest over lowest level of the received power, never negative: an inverted eye '
+                                   'counts as an upright one'),
+    'eye_amplitude': (LINK, 'W', 'highest minus lowest level of the received power, never negative either'),
+    LASER_FEEDBACK: (LINK, 'dB', 'light that comes back to the laser over the light it sends out'),
+    'eye_inverted': (LINK, '', '1 where a higher symbol gives less light, else 0, whatever sign the receiver expects')}
 AT_A_WAVELENGTH = ('transmission',)
 LEAST_SEARCHED = {'peak_wavelength': 3, 'dip_wavelength': 3, 'peak_width': 3}      # points, 1 for the others
 _FLOOR_DB = -300.0                       # of a port that gets no light at all
@@ -103,6 +105,8 @@ def link_measure(result, kind, output) -> float:
         return float(np.mean(report.power))
     if kind == 'log10_bit_error_rate':
         return math.nan if report.estimate is None else report.estimate.log10_ber
+    if kind == 'eye_inverted':
+        return math.nan if report.estimate is None else float(report.estimate.levels.inverted)
     if report.optical is None:
         return math.nan
     if kind == 'eye_amplitude':

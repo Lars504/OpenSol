@@ -1741,6 +1741,16 @@ ANALYTIC_SELFTEST_CASES = (
         check=_photonic_circuit_check('check_circuit_one_way'),
         max_wall_time=30.0),
     SelfTestCase(
+        name='photonic_circuit_ring_eye',
+        label='Photonic circuits: sign of the eye behind a ring',
+        description='CPU checks of photonic_circuit.link (no model run): light on either side of the resonance of a '
+                    'ring modulator gives eyes of opposite signs, a receiver that expects the other sign reads 1 minus '
+                    'the error rate (1e-12), and check_circuit finds a filtered drive that leaves the table of a '
+                    'modulator. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_ring_eye'),
+        max_wall_time=20.0),
+    SelfTestCase(
         name='photonic_circuit_variation_correlation',
         label='Photonic circuits: correlated variation over a chip',
         description='CPU checks of photonic_circuit.variation (no model run): variance of the phase between two arms '
@@ -1829,6 +1839,17 @@ ANALYTIC_SELFTEST_CASES = (
         specs=lambda: {},
         check=_photonic_circuit_check('check_circuit_temperature_network_file', 'selftests_temperature'),
         max_wall_time=20.0),
+    SelfTestCase(
+        name='photonic_circuit_self_heating',
+        label='Photonic circuits: ring warmed by its light',
+        description='CPU checks of photonic_circuit.self_heating (no model run): number and stability of the states of '
+                    'a ring on both sides of the edges of its bistable range and of the least power that has one, '
+                    'against p = a / (1 + (d - p)^2) (3e-3 half linewidths); the heat of a modulated ring against the '
+                    'light it loses (1e-6), cold and hot start; refusals. error = number of failed sub-checks, '
+                    'tolerance 0.',
+        specs=lambda: {},
+        check=_photonic_circuit_check('check_circuit_self_heating', 'selftests_temperature'),
+        max_wall_time=30.0),
     SelfTestCase(
         name='photonic_circuit_feedback_laser',
         label='Photonic circuits: laser that reacts to light, by itself',

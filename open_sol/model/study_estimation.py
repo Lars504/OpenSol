@@ -101,6 +101,7 @@ class _Estimation:
                                      at_bound=jacobian_record[2], names=resolved.names)
                       if jacobian_record is not None else
                       {'rank': None, 'reduced_chi_square': None, 'standard_errors': None, 'correlation': None,
+                       'own_shares': None, 'trade_offs': [], 'warnings': [],
                        'note': 'no Jacobian at the best point (nelder_mead, or the search stopped early)'})
         summary['estimation'] = self._report(stop_reason, message, statistics)
         summary.update(summed_runs(self.runs))
@@ -109,6 +110,8 @@ class _Estimation:
             summary['status'] = 'cancelled'
         level = 'info' if stop_reason == 'converged' else 'warning'
         self.emit(LogEvent(level, f"parameter estimation: {summary['estimation']['message']}"))
+        for text in statistics['warnings']:
+            self.emit(LogEvent('warning', f'parameter estimation: {text}'))
         summary['sweep'], summary['sweep_index'] = None, None
         return summary
 
@@ -276,7 +279,7 @@ class _Estimation:
         resolved, best = self.resolved, self.best
         names = resolved.names
         fitted = resolved.values_of(best['key'])
-        errors = statistics['standard_errors']
+        errors, shares = statistics['standard_errors'], statistics['own_shares']
         initial_cost = self.history['cost'][0] if self.history['cost'] else math.nan
         residuals = best['residuals']
         targets = [{'derived': target.derived, 'measured': target.value, 'sigma': target.sigma,
@@ -298,6 +301,8 @@ class _Estimation:
                 'fitted': dict(zip(names, map(float, fitted))),
                 'standard_errors': None if errors is None else dict(zip(names, errors)),
                 'correlation': statistics['correlation'], 'rank': statistics['rank'],
+                'own_shares': None if shares is None else dict(zip(names, shares)),
+                'trade_offs': statistics['trade_offs'],
                 'reduced_chi_square': statistics['reduced_chi_square'], 'statistics_note': statistics['note'],
                 'absolute_sigma': resolved.absolute_sigma, 'cost': best['cost'], 'cost_initial': initial_cost,
                 'best_evaluation': best['evaluation'], 'evaluations': self.evaluations,

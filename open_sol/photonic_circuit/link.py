@@ -13,7 +13,8 @@ one-way chain and ends after as many steps as modulators follow each other.
 
 The state found is the one that repeats with the pattern. Delays longer than the pattern wrap round, as they do for a
 pattern that has run for ever. A build-up from darkness and temperatures that change meanwhile (heat is far slower than
-the data: temperature) are not in it.
+the data: temperature) are not in it. Rings that their light warms (absorbed_share) have the temperature that the mean
+light over the pattern gives them: self_heating finds it, with solves of this kind for the shortest pattern.
 
 A laser that reacts to light coming back (returning_light 'acts') need not repeat with the pattern. feedback.react
 follows it in time together with the same circuit first; its last period is its light in the solve above."""
@@ -30,13 +31,16 @@ from ..photonic_link.modulators import continuous_wave, optical_waveform
 from .document import LINK
 from .feedback import march_bytes, react
 from .parts import OUTSIDE
+from .self_heating import entering_power, settle
 from .spectrum import laser_estimates
+from .temperature import self_heated
 from .validation import CircuitError, evaluated, issue_dict
 
 TOLERANCE = 1e-10                        # true residual |x - P M x - s| / |s|
 _MOST_ITERATIONS = 300
 _OUTSIDE_A_TABLE = 1e-4                  # largest fraction of the light at a part outside its tabulated frequencies
 _MOST_TRACES = 200_000                   # of an eye diagram
+_SHORTEST = 7                            # pattern order of the solves that look for temperatures
 
 
 # ---- results ----
@@ -60,7 +64,9 @@ class LaserReport:
 class ReceiverReport:
     """power (n,): light that enters [W]; signal, noise (n,): current and standard deviation of its noise [A]. pattern:
     the instance compared with. estimate, optical (levels of the power), count, eye: photonic_link.eye, None without a
-    pattern, without an open order of the levels (then an issue says so), count also without noisy repeats."""
+    pattern, without an open order of the levels (then an issue says so), count also without noisy repeats. An inverted
+    eye (estimate.levels.inverted) is judged as the receiver's `polarity` says; extinction ratio and modulation
+    amplitude have no sign."""
     name: str
     power: np.ndarray
     signal: np.ndarray
@@ -89,7 +95,7 @@ class ReceiverReport:
 def _levels_dict(levels) -> dict:
     return {'delay': int(levels.delay), 'phase': int(levels.phase), 'inverted': bool(levels.inverted),
             'means': levels.means, 'deviations': levels.deviations, 'thresholds': levels.thresholds,
-            'q_factors': levels.q_factors}
+            'q_factors': levels.q_factors, **({'mirrored': True} if levels.mirrored else {})}
 
 
 @dataclass(frozen=True, eq=False)
@@ -170,26 +176,62 @@ def _mean_power(wave) -> float:
 
 
 # ---- the run ----
+@dataclass(frozen=True, eq=False)
+class _Solution:
+    """The light of one period. drives, lasers: as in LinkResult and _sources; the others: _waves."""
+    step: float
+    drives: dict
+    sources: dict
+    offsets: dict
+    leaving: dict
+    arriving: dict
+    iterations: int
+    residual: float
+    reactions: dict
+
+
+def _solved(checked, order, light) -> _Solution:
+    settings = checked.settings
+    samples = settings['samples_per_symbol']
+    size, step = (2 ** order - 1) * samples, 1.0 / (settings['symbol_rate'] * samples)
+    drives = {name: checked.parts[name].pattern for name in dict.fromkeys(checked.drives.values())}
+    for name, pattern in drives.items():
+        symbols = pattern.symbols(order)
+        drives[name] = symbols, pattern.drive(symbols, samples)
+    sources, offsets = _sources(checked, size, step, light)
+    return _Solution(step, drives, sources, offsets, *_waves(checked, drives, sources, size, step))
+
+
+def _warmed(checked, light) -> _Solution:
+    """With the rings at the temperature their light gives them; a laser with a given envelope needs its own pattern."""
+    order = checked.settings['pattern_order']
+    powers = {name: _mean_power(wave) for name, wave in _sources(
+        checked, (2 ** order - 1) * checked.settings['samples_per_symbol'],
+        1.0 / (checked.settings['symbol_rate'] * checked.settings['samples_per_symbol']), light)[0].items()}
+
+    def lost(order):
+        def solve(trial, rings):
+            solution = _solved(trial, order, light)
+            return {name: sum(_mean_power(solution.arriving[name, port]) - _mean_power(solution.leaving[name, port])
+                              for port in trial.parts[name].component.ports) for name in rings}, solution
+        return solve
+    return settle(checked, entering_power(checked, powers), lost(order if light else _SHORTEST), lost(order))
+
+
 def run_link(checked, light=None) -> LinkResult:
     """Of a validation.CheckedCircuit without errors. light: {laser instance: envelope (n,) [sqrt(W)] around the
     reference frequency} instead of its steady light, e.g. of laser.LumpedLaser at the time step of the link; its noise
     does not repeat with the pattern (`skip`). Not for a laser that reacts to returning light."""
-    settings = checked.settings
-    samples = settings['samples_per_symbol']
-    size = (2 ** settings['pattern_order'] - 1) * samples
-    step = 1.0 / (settings['symbol_rate'] * samples)
-    drives = {name: checked.parts[name].pattern for name in dict.fromkeys(checked.drives.values())}
-    for name, pattern in drives.items():
-        symbols = pattern.symbols(settings['pattern_order'])
-        drives[name] = symbols, pattern.drive(symbols, samples)
-    sources, offsets = _sources(checked, size, step, light or {})
-    leaving, arriving, iterations, residual, reactions = _waves(checked, drives, sources, size, step)
+    settings, light = checked.settings, light or {}
+    found = _warmed(checked, light) if self_heated(checked) else _solved(checked, settings['pattern_order'], light)
+    step, drives, leaving, arriving = found.step, found.drives, found.leaving, found.arriving
     lasers = {}
     for name, source in checked.of_kind('light').items():
-        report = LaserReport(name, _mean_power(sources[name]), _mean_power(arriving[name, 'out']), offsets[name])
+        report = LaserReport(name, _mean_power(found.sources[name]), _mean_power(arriving[name, 'out']),
+                             found.offsets[name])
         lasers[name] = report
-        if name in reactions:
-            offset, reaction = reactions[name]
+        if name in found.reactions:
+            offset, reaction = found.reactions[name]
             lasers[name] = LaserReport(name, report.emitted_power, report.returned_power, offset, reaction)
             _judge_reaction(checked, lasers[name])
         elif report.feedback > source.feedback_limit:
@@ -201,13 +243,13 @@ def run_link(checked, light=None) -> LinkResult:
     receivers = {name: _receive(checked, name, detector, arriving[name, 'in'], step, drives, noise, index)
                  for index, (name, detector) in enumerate(checked.of_kind('detector').items())}
     return LinkResult(
-        step, checked.frequency, settings['symbol_rate'], samples,
+        step, checked.frequency, settings['symbol_rate'], settings['samples_per_symbol'],
         {'.'.join(port): wave for port, wave in leaving.items()},
         {'.'.join(port): wave for port, wave in arriving.items()},
         {name: '.'.join(port) for name, port in checked.external.items()},
         [(index, '.'.join(first), '.'.join(second))
          for index, (first, second) in zip(checked.connection_index, checked.connections)],
-        drives, lasers, receivers, iterations, residual, checked.issues, checked.temperature)
+        drives, lasers, receivers, found.iterations, found.residual, checked.issues, checked.temperature)
 
 
 def _judge_reaction(checked, report):
@@ -438,7 +480,8 @@ def _receive(checked, name, detector, arriving, step, drives, intensity_noise, i
     symbols, samples, skip = drives[pattern][0], settings['samples_per_symbol'], settings['skip']
     try:
         optical = eye_levels(power, symbols, samples, skip=skip)
-        estimate = estimate_ber(detected.signal, detected.noise, symbols, samples, skip=skip)
+        estimate = estimate_ber(detected.signal, detected.noise, symbols, samples, skip=skip,
+                                polarity=checked.values[name]['polarity'])
     except ValueError as error:
         checked.add('warning', ('instances', name), f'no eye diagram and error rate: {error}')
         return plain

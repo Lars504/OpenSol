@@ -67,8 +67,9 @@ class RunPage:
     of the field player, case_name what they differ in; field_notes, curve_notes, table_notes, footer: texts. pictures
     [Picture] under the heading pictures_name, picture_notes: texts. curves: the part index of the curve page or None;
     dots [Dots]; columns [Column] and rows [[str | ByUnit | Number]] of the values under the heading values_name;
-    across: (heading, columns, rows) of the values across a sweep, above them. temperature_unit: 'K' | 'C' the page
-    opens with, None = the one the browser remembers (K at first)."""
+    across: (heading, columns, rows) of the values across a sweep, above them; tables: the same and notes of further
+    tables (a fit, the starts of a shape search), also above. temperature_unit: 'K' | 'C' the page opens with, None =
+    the one the browser remembers (K at first)."""
     title: str
     facts: list = field(default_factory=list)
     description: tuple = ('', '')
@@ -84,6 +85,7 @@ class RunPage:
     rows: list = field(default_factory=list)
     table_notes: list = field(default_factory=list)
     across: tuple = ()
+    tables: list = field(default_factory=list)
     footer: list = field(default_factory=list)
     temperature_unit: str | None = None
     pictures: list = field(default_factory=list)
@@ -103,6 +105,7 @@ def write_run_page(path, page, parts) -> str:
     middle, after = rest.split(_PARTS)
     sections = [_header(page), _messages('error', page.errors), _messages('warning', page.warnings), _player(page),
                 _pictures(page), _dots(page.dots), _curves(page), _values(*page.across),
+                *(_values(*table) for table in page.tables),
                 _values(page.values_name, page.columns, page.rows, page.table_notes),
                 f"<footer>{_notes(page.footer, '')}</footer>" if page.footer else '']
     scripts = [f'<script type="application/json" id="opening">{data_text({"temperature": page.temperature_unit})}'

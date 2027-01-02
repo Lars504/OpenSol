@@ -2,11 +2,12 @@
 
 Read the first three sections always, then the section of your file (`grep '^#'`). Root rules:
 `structure_conventions.md`. Methods and what they leave out are in the headers: `link`, `parts` (models),
-`laser_dynamics` (laser with returning light), `feedback` (its time steps), `variation`, `temperature`, `tuning`.
+`laser_dynamics` (laser with returning light), `feedback` (its time steps), `variation`, `temperature`,
+`self_heating` (rings warmed by their light), `tuning`.
 
 ## Layout and imports
-- `document`, `laser_dynamics` <- `parts` <- `components`, `feedback` <- `temperature` <- `validation` <- `spectrum`,
-  `tuning` <- `link` <- `measures`, `batch` <- `variation`.
+- `document`, `laser_dynamics` <- `parts` <- `components`, `feedback` <- `temperature` <- `validation` <-
+  `tuning`, `self_heating` <- `spectrum` <- `link` <- `measures`, `batch` <- `variation`.
 - `feedback` imports core.kernels inside `react` only, because it imports the backend.
 - Only `api` imports the package; front ends use its functions, an editor also `api.photonic_circuits` (contracts
   photonic_circuit_*). The texts here (labels, tips, summaries, issue messages) are the texts of the GUI: plain words.
@@ -24,6 +25,9 @@ Read the first three sections always, then the section of your file (`grep '^#'`
   photonic_circuit_feedback_modulated compares both forms).
 - A type follows the temperature by its `ComponentType.temperature` with slopes that default to 0, so that old files
   give the same bits. A type with `heat_power` needs `thermal_resistance` too.
+- A type with `absorbed_share` is found by that param alone (`temperature.self_heated`). It needs the values of a ring:
+  the step of the search relies on a loss that is a sum of Lorentz curves no narrower than `parts.own_half_width`.
+- A modulator whose drive reaches its table in another way changes `parts.junction_span`, by which the check judges it.
 
 ## File and problems (document, validation)
 - Wrong structure raises in `CircuitSpec.from_dict`. Everything else (unknown type, bad value, loose port) loads and
@@ -67,8 +71,15 @@ Read the first three sections always, then the section of your file (`grep '^#'`
   it when it adds whole turns.
 - The arms of the Mach-Zehnder modulator share one place, so it has no temperature response: a heater in one arm needs a
   circuit of splitters and phase modulators.
-- Heats are steady numbers, no temperature acts back on a heat (absorbed light, laser efficiency, heater resistance).
-  That would make T a fixed point and break the matrix form, `tuning` and the arrays of runs.
+- Heats are steady numbers, and no temperature acts back on a heat (laser efficiency, heater resistance), with one
+  exception: light absorbed in a ring, whose T is a fixed point that `self_heating.settle` finds per run. `tuning` and
+  the arrays of runs need the matrix form, so they refuse it (`refuse_self_heating`).
+- `checked.operating`, `parts` and `temperature` of a CheckedCircuit are those without absorbed light until a run has
+  settled it in place (`TemperatureReport.not_lit`): a new analysis settles before it reads them.
+- `settle` tries temperatures on copies of the CheckedCircuit with issues of their own. What a run does to `checked`
+  must go through that object, never through a kept reference to its issues or parts.
+- The heat must be a continuous function of the temperatures. A quantity that the link rounds (the line of a laser) may
+  not follow them: no state fits then.
 
 ## Link solver (link, feedback)
 - `feedback.react` follows a reacting laser in time before the periodic solve, which takes its last period as given

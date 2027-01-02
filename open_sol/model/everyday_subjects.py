@@ -206,4 +206,13 @@ SUBJECTS = (
      ('examples/magnetic/spinning_bar_eddy_brake_3d.json', 'magnetic_fields_ac.moving_conductor'),
      'The force of a conductor moving past a magnet.'),
     (('infrared camera', 'thermal camera', 'bolometer'),
-     ('examples/multiphysics/analytic_bolometer_feedback_nep.json', 'noise_equivalent_input'), ''))
+     ('examples/multiphysics/analytic_bolometer_feedback_nep.json', 'noise_equivalent_input'), ''),
+    (('curve fitting', 'fit', 'parameter estimation', 'parameter fit', 'fitting measured data',
+      'fit to measurement', 'inverse problem'),
+     ('examples/heat/fit_slab_conductivity_heat_capacity.json', 'spec.EstimationSpec', 'spec.EstimationCurveSpec'),
+     'The study block "estimation" changes model parameters until the results match measured values or curves.'),
+    (('shape optimisation', 'shape optimization', 'design search', 'optimal shape', 'geometry optimisation',
+      'geometry optimization'),
+     ('examples/em/antireflection_coating_shape_search.json', 'em_fdfd_ez.shape_region', 'optimization'),
+     'The shape of a part described by a few dimensions. Free material layouts: design_region, '
+     'examples/em/waveguide_bend_optimization.json.'))

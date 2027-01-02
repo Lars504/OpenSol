@@ -874,6 +874,8 @@ Masks and paint order:
   material: `design_issues` of the solids warns without a limit or a material_cost.
 - Shape parameters: only the outline follows a varied parameter, while geometry and mesh keep its start value (a
   warning). `_ParameterFormulas` differentiates the raw expressions (`feature_spec.params`), not the resolved values.
+- Several starts (`shape_starts`): the state of one climb (history, last design, warm-start peaks) is reset in
+  `_DesignProblem.begin_start`. New per-climb state belongs there, else a start depends on the ones before it.
 - Another physics gets shape_region by an `add_shape_region` that builds a region of `core.shape_map` (tensor mesh in
   the plane; tetrahedra would need polygon-element areas) and `shape_params(plane)`; `shape_outline` and
   `validate_shape` take the same plane.

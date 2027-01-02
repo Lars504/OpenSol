@@ -2045,8 +2045,9 @@ def _study_steps(spec, study_type, counts, run_time, registry):
                               'One driven solve per frequency (or a faster reduced or modal sweep where chosen); '
                               f'{kept}.', [], _SOLVED_JOBS)]
     if name == OPTIMIZATION_STUDY:
-        iterations = values.get('iterations')
-        return [('Optimization loop', f'up to {iterations} iterations' if iterations else '',
+        iterations, starts = values.get('iterations'), int(values.get('starts') or 1)
+        return [('Optimization loop', (f'up to {iterations} iterations' if iterations else '')
+                 + (f' from each of {starts} starts' if iterations and starts > 1 else ''),
                  'A gradient-based optimiser (L-BFGS-B, or MMA under a volume limit, restarted per continuation stage) '
                  'changes the material densities of the design region: each evaluation writes them into the '
                  'material values, solves every physics the objective reads (each robust scenario when chosen) and '

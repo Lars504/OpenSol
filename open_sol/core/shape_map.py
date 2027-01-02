@@ -329,6 +329,8 @@ class _ShapeRegionMixin:
         self.density = outline.start_positions
         self.position_history = []               # positions between the bounds, one row per recorded iterate
         self.edge_sensitivity = float('nan')     # dJ/d edge offset of the last nominal evaluation
+        # what the finished study adds to the result (model.shape_starts): a note, the arrays of several starts
+        self.study_note, self.study_extras = '', {}
 
     def set_scenario(self, nominal_eta, sign, eta_shift, edge_shift):
         self.map.edge_offset = -sign * edge_shift   # sign 1: eroded, every edge inward
@@ -370,7 +372,8 @@ def shape_region_result(region) -> dict:
     objective_unit] and, per parameter, '<name> position' (0 = lower, 1 = upper bound); extras variables (names),
     variable_start / _final / _lower / _upper (m,) and variable_history (iterates, m) in the parameters' own units,
     vertices (n, 2) [m] of the outline shown (columns: the two axes of layout['plane']), edge_sensitivity
-    [objective_unit / m] and layout (layout_result). Without an iterate one point + note."""
+    [objective_unit / m] and layout (layout_result). Without an iterate one point + note; else the
+    region's study_note and study_extras."""
     outline = region.map.outline
     history = region.history or [(0, float('nan'), float('nan'))]
     positions = np.array(region.position_history if region.history else [region.density])
@@ -386,4 +389,5 @@ def shape_region_result(region) -> dict:
             'variable_upper': outline.upper, 'variable_history': outline.values(positions),
             'vertices': layout['outline'], 'edge_sensitivity': region.edge_sensitivity,
             'fill_fraction': region.map.fill_fraction(region.density), 'layout': layout,
-            'note': '' if region.history else 'no iteration recorded: only an optimization study records J'}
+            'note': (region.study_note if region.history
+                     else 'no iteration recorded: only an optimization study records J'), **region.study_extras}

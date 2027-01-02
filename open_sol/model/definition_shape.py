@@ -114,7 +114,9 @@ SHAPE_DESCRIPTION = (
     'variable_final, variable_lower, variable_upper, variable_history (one row per iteration) in the units of the '
     'parameters, vertices (corners [m] of the final outline, columns as in corners), edge_sensitivity (dJ per metre of '
     'outward shift of all edges at the last evaluated shape), fill_fraction, n_cells, n_variables, eps_min, eps_max, '
-    'layout and note. '
+    'layout and note (the parameters that end on a bound); with several starts of the study also starts_initial, '
+    'starts_final (one row per start, in the units of the parameters), starts_objective_initial and starts_objective '
+    '(NaN: a start that failed). '
     'export_layout(design=...) writes the final polygon itself, cut to the region.')
 SHAPE_SUMMARY = ('Marks an area holding a shape, such as a taper or a splitter, whose widths or corner points an '
                  "optimization study may adjust to improve the 'Optimization objective' features.")

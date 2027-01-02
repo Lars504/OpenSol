@@ -136,7 +136,25 @@ def _check_parts(_results):
         and math.isclose(exact['correlation'][0][1], -1.0 / math.sqrt(10.0), rel_tol=1e-12)
         and np.allclose(exact['standard_errors'], 0.0) and exact['note'].startswith('b at a bound'), exact)
     deficient = fit_statistics([[1.0, 2.0], [2.0, 4.0]], np.zeros(2), [1.0, 1.0], True)
-    add('rank_deficient', deficient['rank'] == 1 and deficient['standard_errors'] is None, deficient)
+    add('rank_deficient', deficient['rank'] == 1 and deficient['standard_errors'] is None
+        and deficient['trade_offs'] == [['0', '1']], deficient)
+    # own share of unit columns at the cosine 0.9: sqrt(1 - 0.81)
+    told_apart = fit_statistics([[1.0, 0.9], [0.0, math.sqrt(0.19)]], np.zeros(2), [1.0, 1.0], True)
+    add('own_shares', np.allclose(told_apart['own_shares'], math.sqrt(0.19), rtol=1e-12)
+        and not told_apart['warnings'], told_apart)
+    # a heated slab, T = q / k (1 - exp(-k t / c)) at k = c = q = 1: k, c and q times one factor change nothing, yet
+    # finite differences (step 1e-2) leave the Jacobian at full rank
+    times = np.linspace(0.1, 3.0, 30)
+
+    def heated(point):
+        conductivity, capacity, flux = point
+        return flux / conductivity * (1.0 - np.exp(-conductivity * times / capacity))
+    steps = 1.0 + 1e-2 * np.eye(3)
+    undetermined = np.column_stack([(heated(step) - heated(np.ones(3))) / 1e-2 for step in steps])
+    traded = fit_statistics(undetermined, np.zeros(times.size), np.ones(3), True, names=['k', 'c', 'q'])
+    add('traded_parameters', traded['rank'] == 3
+        and [sorted(group) for group in traded['trade_offs']] == [['c', 'k', 'q']]
+        and len(traded['warnings']) == 1 and traded['warnings'][0] in traded['note'], traded)
 
     # validation refusals ('estimation' errors at the study node)
     registry = get_registry()

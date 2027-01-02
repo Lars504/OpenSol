@@ -16,39 +16,39 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/materials/: lines 467-536
 - open_sol/mesh_study/: lines 538-548
 - open_sol/method_compare/: lines 550-559
-- open_sol/model/: lines 561-745
-- open_sol/photonic_circuit/: lines 747-766
-- open_sol/photonic_link/: lines 768-782
-- open_sol/physics/: lines 784-788
-- open_sol/physics/acoustics/: lines 790-847
-- open_sol/physics/ale/: lines 849-855
-- open_sol/physics/em/: lines 857-1021
-- open_sol/physics/em/solvers/: lines 1023-1047
-- open_sol/physics/em3d/: lines 1049-1148
-- open_sol/physics/eme/: lines 1150-1171
-- open_sol/physics/fluid/: lines 1173-1205
-- open_sol/physics/heat/: lines 1207-1262
-- open_sol/physics/magnetic/: lines 1264-1438
-- open_sol/physics/mechanics/: lines 1440-1741
-- open_sol/physics/membrane/: lines 1743-1787
-- open_sol/physics/migration/: lines 1789-1797
-- open_sol/physics/moisture/: lines 1799-1807
-- open_sol/physics/nlfd/: lines 1809-1845
-- open_sol/physics/particles/: lines 1847-1855
-- open_sol/physics/pde/: lines 1857-1869
-- open_sol/physics/potential/: lines 1871-1970
-- open_sol/physics/semiconductor/: lines 1972-2054
-- open_sol/physics/species/: lines 2056-2065
-- open_sol/physics/superfluid/: lines 2067-2197
-- open_sol/plane_wave/: lines 2199-2205
-- open_sol/quantum/: lines 2207-2224
-- open_sol/quantum_well/: lines 2226-2233
-- open_sol/rcwa/: lines 2235-2244
-- open_sol/solvers/: lines 2246-2276
-- open_sol/thin_film/: lines 2278-2284
-- open_sol/times_report/: lines 2286-2294
-- open_sol/viz/: lines 2296-2316
-- open_sol/web/: lines 2318-2357
+- open_sol/model/: lines 561-746
+- open_sol/photonic_circuit/: lines 748-768
+- open_sol/photonic_link/: lines 770-784
+- open_sol/physics/: lines 786-790
+- open_sol/physics/acoustics/: lines 792-849
+- open_sol/physics/ale/: lines 851-857
+- open_sol/physics/em/: lines 859-1023
+- open_sol/physics/em/solvers/: lines 1025-1049
+- open_sol/physics/em3d/: lines 1051-1150
+- open_sol/physics/eme/: lines 1152-1173
+- open_sol/physics/fluid/: lines 1175-1207
+- open_sol/physics/heat/: lines 1209-1264
+- open_sol/physics/magnetic/: lines 1266-1440
+- open_sol/physics/mechanics/: lines 1442-1743
+- open_sol/physics/membrane/: lines 1745-1789
+- open_sol/physics/migration/: lines 1791-1799
+- open_sol/physics/moisture/: lines 1801-1809
+- open_sol/physics/nlfd/: lines 1811-1847
+- open_sol/physics/particles/: lines 1849-1857
+- open_sol/physics/pde/: lines 1859-1871
+- open_sol/physics/potential/: lines 1873-1972
+- open_sol/physics/semiconductor/: lines 1974-2056
+- open_sol/physics/species/: lines 2058-2067
+- open_sol/physics/superfluid/: lines 2069-2199
+- open_sol/plane_wave/: lines 2201-2207
+- open_sol/quantum/: lines 2209-2226
+- open_sol/quantum_well/: lines 2228-2235
+- open_sol/rcwa/: lines 2237-2246
+- open_sol/solvers/: lines 2248-2278
+- open_sol/thin_film/: lines 2280-2286
+- open_sol/times_report/: lines 2288-2296
+- open_sol/viz/: lines 2298-2318
+- open_sol/web/: lines 2320-2359
 
 ## open_sol/
 
@@ -699,6 +699,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_unset_values.py`: Self-tests of what validate says about a model that would be computed otherwise than it reads, CPU only (specs() is empty): unset material values (model.unset_values: exactly the materials that leave a value unset which counts, silent for ...
 - `session.py`: A built model on the GPU (worker thread only): field sampling, feature results and derived-value evaluation, each on the mesh of the physics concerned (S7.2); close() releases its GPU data.
 - `shape_contact.py`: Do drawn objects touch or overlap? Tests the shapes themselves, every copy of an array on its own: `contact` for two lists of objects, `contact_of` with the window of a validation context, `array_overlap` / `varied_overlap` for the copies ...
+- `shape_starts.py`: Several starts of a shape search (settings starts and start_seed of the optimization study): the start shapes spread over the bounds, the loop over them that keeps the best, the record of every start and its table, and the parameters that ...
 - `size_density.py`: Element sizes as densities on a raster: the size field of a meshing.TriangleSizing / TetrahedronSizing at the points of a uniform grid, and from it elements per area or volume
 - `solve_flow.py`: Solve flow of a model (GUI Solvers > Show solve flow): its build and study steps in run order, the solver every physics role resolves to and the memory / run-time estimate items each step books
 - `solver_hooks.py`: Solver hooks the studies call, as runtime-checkable Protocols; StudyType.solver_protocols names those a solver of a physics listing the study satisfies (one of them), checked by the builder right after create (check_study_hooks).
@@ -755,6 +756,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `link.py`: Data link through a photonic circuit: light in both directions, with every reflection, over one period of a pattern that repeats for ever.
 - `measures.py`: Numbers read from the runs of a varied circuit: MEASURES names them
 - `parts.py`: Numerical form of the components of a photonic circuit (host numpy): a time-independent S matrix for each, light sources, bit patterns and receivers, and the modulators as linear maps of the light from both sides.
+- `self_heating.py`: Rings of a photonic circuit that the light they absorb warms: the steady temperatures they can have in the light of a run, which of them are stable, and the one the run takes.
 - `selftests.py`: Self-test checks of the photonic circuits (CPU, no model run): file round trip and list of problems, spectra against closed forms, light in both directions against the Airy formula and a sum over round trips, and a circuit without ...
 - `selftests_feedback.py`: Self-test checks of lasers that returning light acts on (CPU, no model run): the free laser, its relaxation oscillation, noise and numbers against open_sol.laser; frequency and power behind an echo against the stationary Lang-Kobayashi ...
 - `selftests_temperature.py`: Self-test checks of the temperatures of photonic circuits (CPU, no model run): shifts of components and an interferometer with a heater against closed forms, heat through the substrate against its two series and an image sum, heater powers ...

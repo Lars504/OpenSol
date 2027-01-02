@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from ..core.model_check import ERROR, MODEL_CHECKS, WARNING
 from ..model.schema import Param, _check_params
+from ..photonic_link.eye import EITHER, INVERTED, NORMAL, POLARITIES
 from . import parts
 from .document import LINK, SPECTRUM
 
@@ -13,6 +14,7 @@ OPTICAL, ELECTRICAL = 'optical', 'electrical'
 SIDES = ('left', 'right', 'top', 'bottom')
 CHIP_TEMPERATURE = 'chip_temperature'    # the one setting a variation may vary
 NO_CROSSTALK, SUBSTRATE = 'given', 'substrate'               # choices of thermal_crosstalk
+COLD, HOT = 'cold', 'hot'                # choices of thermal_start
 GROUPS = ('Light and signals', 'Modulators', 'Guides and couplers', 'Filters', 'Ends and receivers', 'Data')
 
 
@@ -85,6 +87,13 @@ def _heat_params(label, power_tip):
 _HEATER = _heat_params('Heater power', 'Steady electrical power of a heater on this part. For a voltage on a '
                                        'resistance write V**2/R.\n\nThe whole part takes one temperature: split a '
                                        'guide that is heated in one place only.')
+_ABSORBED = Param('absorbed_share', 'float', 0.0, 'Absorbed share of the loss', min=0.0, max=1.0,
+                  tip='How much of the light lost in the ring turns into heat there. The rest is scattered away. The '
+                      'heat warms the ring by the thermal resistance, as its heater does, and moves the resonance. '
+                      '0: light does not warm it.\n\nTwo temperatures can be possible in the same light: see Rings '
+                      'warmed by light in the settings of the analysis.\n\nThe ring follows the mean light over the '
+                      'whole pattern: heat needs microseconds, a bit far less. Heaters are tuned and random chips run '
+                      'with 0 only.')
 
 
 _WHERE_IT_ACTS = (('returning_light', (parts.ACTS,)),)
@@ -166,7 +175,7 @@ def _ring_modulator_params(drop):
               columns=(('voltage', 'V'), ('index change', ''), ('loss', 'dB/m')), visible_if=(('law', ('table',)),),
               tip='Rows with rising voltage. The index change is averaged over the whole round trip. The voltages must '
                   'cover the drive and the bias.'),
-        _BIAS, _BANDWIDTH, _INDEX_SLOPE, *_HEATER)
+        _BIAS, _BANDWIDTH, _INDEX_SLOPE, *_HEATER, _ABSORBED)
 
 
 _FOUR_PORTS = (PortInfo('in', 'In', 'left'), PortInfo('through', 'Through', 'right'),
@@ -321,13 +330,13 @@ _TYPES = (
         parts.reflector),
     ComponentType(
         'ring_filter', 'Ring filter', GROUPS[3], 'A ring beside a guide that removes or delays light on resonance.',
-        (_IN, _OUT), (*_ring_params(1e-4, 0.05, False), _GUIDE_LOSS, _INDEX_SLOPE, *_HEATER), parts.ring_filter,
-        temperature=parts.RING_TEMPERATURE),
+        (_IN, _OUT), (*_ring_params(1e-4, 0.05, False), _GUIDE_LOSS, _INDEX_SLOPE, *_HEATER, _ABSORBED),
+        parts.ring_filter, temperature=parts.RING_TEMPERATURE),
     ComponentType(
         'ring_filter_add_drop', 'Ring filter with drop port', GROUPS[3],
         'A ring between two guides that moves light on resonance from one to the other.',
-        _FOUR_PORTS, (*_ring_params(1e-4, 0.05, True), _GUIDE_LOSS, _INDEX_SLOPE, *_HEATER), parts.ring_filter,
-        temperature=parts.RING_TEMPERATURE),
+        _FOUR_PORTS, (*_ring_params(1e-4, 0.05, True), _GUIDE_LOSS, _INDEX_SLOPE, *_HEATER, _ABSORBED),
+        parts.ring_filter, temperature=parts.RING_TEMPERATURE),
     # ends and receivers
     ComponentType(
         'receiver', 'Receiver', GROUPS[4],
@@ -344,7 +353,14 @@ _TYPES = (
          Param('dark_current', 'float', 0.0, 'Dark current', 'A', min=0.0),
          _REFLECTANCE,
          Param('responsivity_per_kelvin', 'float', 0.0, 'Responsivity change per kelvin', '1/K',
-               tip='As a fraction of the responsivity given above.')),
+               tip='As a fraction of the responsivity given above.'),
+         Param('polarity', 'choice', EITHER, 'Sign of the eye', choices=POLARITIES,
+               choice_labels=((EITHER, 'Either, found by itself'), (NORMAL, 'Higher symbol, more light'),
+                              (INVERTED, 'Higher symbol, less light')),
+               tip='A modulator with a falling slope sends more light for a lower symbol: a ring does so on one side '
+                   'of its resonance.\n\n- Either: both count as good, as if the receiver or the data could turn the '
+                   'sign.\n- The others: the receiver expects this sign. An eye of the other sign is read with every '
+                   'symbol turned round, so nearly all bits are wrong with two levels and half of them with four.')),
         parts.detector, instance_params=(('pattern', 'pattern'),), temperature=parts.RECEIVER_TEMPERATURE),
     ComponentType(
         'termination', 'End', GROUPS[4], 'Ends a guide. It absorbs the light, or reflects part of it.',
@@ -378,7 +394,7 @@ COMMON_SETTINGS = (
           tip='What happens when a part is used outside the range its model holds for.'),
     Param(CHIP_TEMPERATURE, 'float', 300.0, 'Chip temperature', 'K', min=0.0, min_exclusive=True,
           tip='Temperature under the parts, for example of the cooler the chip sits on. Every part has it, plus what '
-              'heaters add. It acts on parts with a change per kelvin.'),
+              'heaters and light absorbed in rings add. It acts on parts with a change per kelvin.'),
     Param('reference_temperature', 'float', 300.0, 'Reference temperature', 'K', min=0.0, min_exclusive=True,
           tip='Temperature at which the values of the parts are given.'),
     Param('thermal_crosstalk', 'choice', NO_CROSSTALK, 'Heat between parts', choices=(NO_CROSSTALK, SUBSTRATE),
@@ -397,6 +413,13 @@ COMMON_SETTINGS = (
           optional=True, visible_if=(('thermal_crosstalk', (SUBSTRATE,)),),
           tip='From the parts down to the cooler, which holds the chip temperature. Heat hardly spreads further than '
               'this. A 200 mm silicon wafer has 725e-6 m. Empty: very thick.'),
+    Param('thermal_start', 'choice', COLD, 'Rings warmed by light', choices=(COLD, HOT),
+          choice_labels=((COLD, 'Start cold'), (HOT, 'Start hot')),
+          tip='Matters for rings with an absorbed share of the loss. With the laser on one side of the resonance such '
+              'a ring can have two stable temperatures in the same light, and a warning says so.\n\n'
+              '- Cold: the light is switched on at this wavelength.\n'
+              '- Hot: the ring was hotter before and cools down to its state, for example because the laser came from '
+              'the short-wavelength side (index rising with temperature) or the heater was turned down.'),
 )
 SPECTRUM_SETTINGS = (
     Param('start', 'float', 1.54e-6, 'From wavelength', 'm', min=0.0, min_exclusive=True),

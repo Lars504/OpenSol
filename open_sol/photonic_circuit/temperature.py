@@ -2,7 +2,9 @@
 
 Heat conduction is linear (conductivities taken constant), so with heats P_j [W] component i has the steady temperature
     T_i = T_chip + R_ii P_i + sum_j R_ij P_j,
-T_chip the setting chip_temperature, R_ii its value thermal_resistance [K/W]. The heat between two components,
+T_chip the setting chip_temperature, R_ii its value thermal_resistance [K/W], P_i its heat_power and, for a ring with an
+absorbed_share, the light it turns into heat (self_heating: a run finds it, `operate` knows no light). The heat between
+two components,
 R_ij = R_ji (reciprocity), is
   - from CircuitSpec.thermal_network, the exported network of a heat model of OpenSol with the heaters and the cores of
     the guides as its heat sources (monitor thermal_resistance_matrix): 1 W into the heat pin of j warms the temperature
@@ -12,8 +14,8 @@ R_ij = R_ji (reciprocity), is
     two chip_positions;
   - else 0.
 Each component takes one temperature, without the time heat needs (microseconds to milliseconds, against picoseconds of
-the data in a link): the powers are those of a settled circuit. Not included: absorbed light, resistances of heaters and
-wasted powers that follow the temperature.
+the data in a link): the powers are those of a settled circuit. Not included: light absorbed in any part but the rings,
+resistances of heaters and wasted powers that follow the temperature.
 
 The values of a component at T_i follow from those at reference_temperature by its changes per kelvin
 (parts.TemperatureResponse). `operate` makes them for one circuit, `ThermalNetwork.state` for arrays of runs
@@ -250,14 +252,16 @@ class ThermalNetwork:
     responding: frozenset
     between: np.ndarray
 
-    def state(self, varied=None, chip=None) -> ThermalState:
+    def state(self, varied=None, chip=None, absorbed=None) -> ThermalState:
         """At the circuit's values, with varied {component: {value: (runs,)}} and the chip temperature chip (runs,) in
-        place of some."""
+        place of some, and absorbed {component: W} added to the heats."""
         checked, varied = self.checked, varied or {}
         own = {name: {**checked.values[name], **varied.get(name, {})} for name in self.names}
         types = {item.name: COMPONENT_TYPES[item.type] for item in checked.circuit.instances if item.name in own}
         chip = checked.settings[CHIP_TEMPERATURE] if chip is None else chip
         heat = _columns([values.get('heat_power', 0.0) for values in own.values()])
+        if absorbed:
+            heat = heat + np.array([absorbed.get(name, 0.0) for name in self.names])
         resistances = [values.get('thermal_resistance') for values in own.values()]
         itself = _columns([0.0 if value is None else value for value in resistances])
         with np.errstate(invalid='ignore'):                                   # a run left out holds nan
@@ -337,10 +341,28 @@ class ThermalNetwork:
         return problems
 
 
+def self_heated(checked) -> tuple:
+    """Names of the rings that the light they absorb warms (an absorbed_share above 0)."""
+    return tuple(name for name, values in checked.values.items() if values.get('absorbed_share', 0.0) > 0.0)
+
+
+def refuse_self_heating(checked, what, names=None):
+    """An error at every ring of `names` (default: those with an absorbed_share) for a calculation that needs heats
+    which do not depend on the temperatures."""
+    for name in self_heated(checked) if names is None else names:
+        checked.add('error', ('instances', name, 'absorbed_share'),
+                    f'{what} takes all heats as given, but the heat of absorbed light depends on the temperature of '
+                    'the ring: set the share to 0 here, or run the circuits one by one')
+
+
 def thermal_network(checked, varied=None, heated=()):
     """ThermalNetwork of a CheckedCircuit with resolved values, None where no component has a heat or a change per
     kelvin. A value in varied {component: {value: ..}} counts as one, and the components `heated` have a heat. A missing
-    place on the chip is an issue of `checked`."""
+    place on the chip is an issue of `checked`, and with `varied` (arrays of runs) a ring that its own light warms."""
+    if varied is not None:
+        refuse_self_heating(checked, 'a variation', [
+            name for name, values in checked.values.items()
+            if values.get('absorbed_share', 0.0) > 0.0 or 'absorbed_share' in varied.get(name, {})])
     varied, names, sources, responding = varied or {}, [], [], []
     for item in checked.circuit.instances:
         response = COMPONENT_TYPES[item.type].temperature
@@ -390,42 +412,84 @@ def _between(checked, names, sources) -> np.ndarray:
 # ---- one circuit ----
 @dataclass(frozen=True, eq=False)
 class PartTemperature:
-    """temperature [K]; heat: its own [W]; phase: added by the temperature in one pass, or once round a ring [rad];
-    two_pi_power: own heat that adds 2 pi, which takes a ring to its next resonance [W]; both None where there is none.
-    values {name: (given, used)}: what the temperature changed."""
+    """temperature [K]; heat: its own [W], absorbed light included; phase: added by the temperature in one pass, or once
+    round a ring [rad]; two_pi_power: own heat that adds 2 pi, which takes a ring to its next resonance [W]; both None
+    where there is none. values {name: (given, used)}: what the temperature changed. absorbed: part of the heat that is
+    absorbed light [W]."""
     temperature: float
     heat: float
     phase: float
     two_pi_power: float
     values: dict
+    absorbed: float = 0.0
+
+
+@dataclass(frozen=True, eq=False)
+class HeatedState:
+    """One steady state of the rings that their own light warms: {ring: its temperature [K]}, {ring: absorbed light that
+    heats it [W]}. stable: it returns there after a small disturbance; used: the run has it."""
+    temperature: dict
+    absorbed: dict
+    stable: bool
+    used: bool
+
+
+@dataclass(frozen=True, eq=False)
+class SelfHeating:
+    """The steady states found (self_heating), coldest first. complete: these are all there are (one such ring); else
+    those reached from cold and from hot rings, and others may exist. trials: circuits solved to find them. scan_error:
+    relative difference between the heat of the search (a link: on the shortest pattern) and that of the whole run at
+    the same temperature; the state the run uses is corrected for it, the others are not."""
+    states: list
+    complete: bool
+    trials: int
+    scan_error: float
+
+    def to_dict(self) -> dict:
+        return {'states': [{'temperature': state.temperature, 'absorbed_power': state.absorbed,
+                            'stable': state.stable, 'used': state.used} for state in self.states],
+                'complete': self.complete, 'trials': self.trials, 'scan_error': self.scan_error}
 
 
 @dataclass(frozen=True, eq=False)
 class TemperatureReport:
     """heat: of all components together [W]. resistances (n, n) [K/W] of the components `parts`, in their order: nan on
-    the diagonal where thermal_resistance is not given."""
+    the diagonal where thermal_resistance is not given. self_heating: SelfHeating where light warms rings. not_lit:
+    rings whose absorbed light is not in these numbers, as no run has found it yet (validation.check_circuit)."""
     chip: float
     reference: float
     heat: float
     parts: dict                          # {component: PartTemperature}
     resistances: np.ndarray
+    self_heating: object = None
+    not_lit: tuple = ()
 
     def to_dict(self) -> dict:
         """{'chip_temperature', 'reference_temperature' [K], 'heat_power' [W], 'parts': [{'name', 'temperature',
-        'heat_power', 'phase', 'two_pi_power', 'values': {name: [given, used]}}]}."""
+        'heat_power', 'phase', 'two_pi_power', 'values': {name: [given, used]}}]}; where light warms rings also
+        'absorbed_power' of a part, the share of its heat_power that is light, and 'self_heating' (SelfHeating.to_dict),
+        before a run 'not_lit': [ring]."""
         return {'chip_temperature': self.chip, 'reference_temperature': self.reference, 'heat_power': self.heat,
                 'parts': [{'name': name, 'temperature': part.temperature, 'heat_power': part.heat, 'phase': part.phase,
                            'two_pi_power': part.two_pi_power,
-                           'values': {value: list(pair) for value, pair in part.values.items()}}
-                          for name, part in self.parts.items()]}
+                           'values': {value: list(pair) for value, pair in part.values.items()},
+                           **({'absorbed_power': part.absorbed} if part.absorbed else {})}
+                          for name, part in self.parts.items()],
+                **({} if self.self_heating is None else {'self_heating': self.self_heating.to_dict()}),
+                **({'not_lit': list(self.not_lit)} if self.not_lit else {})}
 
 
 def operate(checked):
-    """Fill checked.operating, the values of every component at its temperature, and checked.temperature, a
-    TemperatureReport or None where no component has a heat or a change per kelvin."""
+    """Fill checked.operating, the values of every component at its temperature, checked.temperature, a
+    TemperatureReport or None where no component has a heat or a change per kelvin, and checked.network. Light that
+    warms rings is not in them yet: self_heating.settle."""
     checked.operating = dict(checked.values)
-    before = len(checked.errors)
-    network = thermal_network(checked)
+    before, lit = len(checked.errors), self_heated(checked)
+    for name in lit:
+        if checked.values[name]['thermal_resistance'] is None:
+            checked.add('error', ('instances', name, 'thermal_resistance'),
+                        'this ring absorbs light: give how much it warms up per watt')
+    checked.network = network = thermal_network(checked, heated=lit)
     chip, reference = checked.settings[CHIP_TEMPERATURE], checked.settings['reference_temperature']
     if chip != reference and (network is None or not network.responding):
         checked.add('warning', ('analysis', 'common', CHIP_TEMPERATURE),
@@ -433,11 +497,20 @@ def operate(checked):
     if network is None or len(checked.errors) > before:
         return
     state = network.state()
+    if apply_state(checked, network, state, not_lit=lit):
+        _hints(checked, network, state.heat[0], lit)
+
+
+def apply_state(checked, network, state, absorbed=None, self_heating=None, not_lit=()) -> bool:
+    """Fill checked.operating and checked.temperature from a ThermalState of one run, found with `absorbed`; False with
+    the errors it has."""
+    before, absorbed = len(checked.errors), absorbed or {}
     for problem in state.problems:
         path = ('instances', problem.name, *([problem.value] if problem.value else []))
         problem.report(checked.model_check(path), lambda text, path=path: checked.add('error', path, text), 0)
     if len(checked.errors) > before:
-        return
+        return False
+    chip, reference = checked.settings[CHIP_TEMPERATURE], checked.settings['reference_temperature']
     types, parts = {item.name: COMPONENT_TYPES[item.type] for item in checked.circuit.instances}, {}
     for index, name in enumerate(network.names):
         given, response = checked.values[name], types[name].temperature
@@ -449,16 +522,17 @@ def operate(checked):
         parts[name] = PartTemperature(
             temperature, heat, None if response.phase is None else slope * (temperature - reference),
             None if slope == 0.0 or own is None else 2.0 * math.pi / (abs(slope) * own),
-            {param: (given[param], value) for param, value in used.items() if value != given[param]})
+            {param: (given[param], value) for param, value in used.items() if value != given[param]},
+            float(absorbed.get(name, 0.0)))
     diagonal = [checked.values[name].get('thermal_resistance') for name in network.names]
     checked.temperature = TemperatureReport(
         chip, reference, float(state.heat[0].sum()), parts,
-        network.between + np.diag([math.nan if value is None else value for value in diagonal]))
-    _hints(checked, network, state.heat[0])
+        network.between + np.diag([math.nan if value is None else value for value in diagonal]), self_heating, not_lit)
+    return True
 
 
-def _hints(checked, network, heat):
-    heated = [name for name, power in zip(network.names, heat) if power != 0.0]
+def _hints(checked, network, heat, lit):
+    heated = [name for name, power in zip(network.names, heat) if power != 0.0 or name in lit]
     for name in heated:
         if name not in network.responding:
             checked.add('info' if network.responding else 'warning', ('instances', name),
