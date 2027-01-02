@@ -54,7 +54,10 @@ HEAT_SOURCE_SUM_TEXT = (
     'magnetic_h_transient_3d_heat_loss / magnetic_h_ac_heat_loss / magnetic_h_ac_3d_heat_loss / '
     'magnetic_heat_core_loss / semiconductor_heat_dissipation / solid_heat_inelastic_work '
     'coupling into one heat physics sums, all with the same every (validation error '
-    'otherwise); no field_transfer into volumetric_power beside them.')
+    'otherwise); no field_transfer into volumetric_power beside them. A transient heat physics steps after the physics '
+    'that heat it: each of its steps, the first one too, gets the heat of its own interval (made at the temperatures '
+    'of its start), so the heat put in over a run is complete. Exception: a loss averaged over the '
+    'steps of its source that goes over less often than heat steps (larger every) comes one such interval late.')
 INDEX_SUM_TEXT = (
     'An E13 index contributor: the slot gets eps = (n0 + the sum of dn of every index coupling into it)^2, n0 the '
     'shared reference index recorded before the first transfer, all with one every (validation error otherwise); no '
@@ -429,7 +432,7 @@ def _currents_joule_type():
                     'sigma_dc(T): give the material a sigma_dc expression of heat_T (no coupling needed; the currents '
                     're-solve after each heat step that changes it). Time-dependent study: leave every null or equal '
                     'to the heat every and the currents every at 1. Transient heat: each step uses the q_joule at its '
-                    'start temperature; the first step has no Joule source.',
+                    'start temperature.',
         create=_create_currents_joule,
         writes=writes_heat_source,
         mesh_transfer='value')
@@ -490,10 +493,10 @@ def _coupling_types(em_types, absorbing_em_types, has_currents):
                     'included). Time-stepped EM: leave every null or equal to the heat every (validation warns otherwise). '
                     'A cw window W = every * dt_EM averages cos^2 '
                     'exactly only over whole half optical periods, else up to T_opt / (2 pi W) off, varying per cell '
-                    '(validation warns above 1 % naming the nearest whole-half-period every). Transient heat with '
-                    'every > 1 steps at the end of each window, over [kW, (k+1)W] with the power of that window, and '
+                    '(validation warns above 1 % naming the nearest whole-half-period every). Transient heat '
+                    'steps at the end of each window, over [kW, (k+1)W] with the power of that window, and '
                     'the final flush steps the last partial window with its own power, so the stored heat is the '
-                    'absorbed energy (every = 1: each step uses the previous EM step). Steady heat: the final flush '
+                    'absorbed energy. Steady heat: the final flush '
                     'sends the last partial window merged with the previous full one (a study shorter than every * '
                     'dt_EM delivers its power only there). Pulsed EM sources feeding steady heat, transient heat or such a short '
                     'study: validation warning. A second reader of the absorbed power of the same time-stepped EM '

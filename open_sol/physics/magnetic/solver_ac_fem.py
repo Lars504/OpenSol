@@ -34,8 +34,8 @@ from ...fem.mesher import window_inset
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.direct_estimates import runtime_size_issue
 from ...solvers.sparse_direct import SparseDirectSolver
-from .circuit import (CIRCUIT_DRIVE, COIL_RESULT_KEYS, ConductorRow, RecycledFactor, bordered_system,
-                      coil_drive, coil_result_values, stranded_resistance, triangle_size_issue,
+from .circuit import (CIRCUIT_DRIVE, COIL_RESULT_KEYS, ConductorRow, RecycledFactor, add_to_cells,
+                      bordered_system, coil_drive, coil_result_values, stranded_resistance, triangle_size_issue,
                       tune_circuit)
 from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_source, check_settings,
                            effective_curves, effective_iteration, loss_factor, run_effective_loop)
@@ -518,7 +518,8 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         _im [A] with a planar BEM exterior (the net current that returns at return_distance, all image planes unfolded),
         per coil COIL_RESULT_KEYS, per TUNED_AT capacitor its value and inductance, per thin layer / impedance boundary
         and per core_loss region <name>_loss [W/m, W];
-        with harmonic_losses the losses of the whole period and its own (HarmonicLosses.scalars);
+        with harmonic_losses the losses of the whole period and its own (HarmonicLosses.scalars), else with coils
+        winding_loss;
         with moving conductors mechanical_power [W/m, W] (the time average of int v . (J x B) dV over them, x
         window_mirror_factor; eddy_loss holds their full int |J|^2 / (2 sigma) dV) and per region
         motion2d.region_scalars; {} before a solve."""
@@ -550,6 +551,8 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
                                          self._axisymmetric))
         if self.harmonics is not None:   # the means over the period in place of the fundamental's
             values.update(self.harmonics.scalars(self.coils))
+        elif self.coils:
+            values['winding_loss'] = self.winding_loss()
         return values
 
     def work_counters(self) -> dict:
@@ -1037,6 +1040,23 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         window_mirror_factor) is the sum of their <feature>_loss scalars; None without a sheet or impedance boundary.
         A persistent buffer: copy before keeping it."""
         return self._surface_density
+
+    def winding_loss(self) -> float:
+        """Resistive loss of the stranded coils [W/m planar, W axisymmetric]: Re R |I|^2 / 2 summed, x
+        window_mirror_factor (a litz winding with its skin effect; its proximity loss is in magnetic_loss)."""
+        return self.window_mirror_factor * sum(
+            float(np.real(self._stranded_resistance(coil))) * 0.5 * abs(self._stranded_current(coil)) ** 2
+            for coil in self.coils if coil.conductor == 'stranded')
+
+    def add_winding_loss(self, out) -> None:
+        """Add the stranded coils' resistive loss density [W/m^3] (time average, in the drawn cells, as path /
+        sigma_dc) to out; nothing with harmonic_losses, whose q_eddy holds it."""
+        if self.harmonics is not None:
+            return
+        for coil in self.coils:
+            if coil.conductor == 'stranded':
+                power = 0.5 * abs(self._stranded_current(coil)) ** 2 * self._stranded_loss_shares(coil, False)
+                add_to_cells(out, np.flatnonzero(coil.elements), power / (self._ring() * self._measure[coil.elements]))
 
     def _claim_faces(self, name, faces) -> np.ndarray:
         """Edges of whole outer faces taken by a one-sided term: natural there (checked again at assembly)."""

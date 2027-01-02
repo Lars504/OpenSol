@@ -21,6 +21,7 @@ from .contact_layers import ContactDiffusionSystem, ContactLaw, constant_conduct
 from ..em.index_reference import record_reference_index
 from .current_heating import CurrentTerm
 from .materials import THERMAL_SCHEMA
+from .moving_source import MovingSourceMixin
 from .nonlinear import ConvectionTerm, ExchangeTerm, RadiationLaw, StateSolveMixin, StateTerm, check_radiation
 from .phase_change import PhaseRecord, PhaseRows, check_phase_change, phase_fraction, settle_phase_step
 from .renderer import HeatRenderer
@@ -50,6 +51,7 @@ class SteadyStart:
     ._solve_steady_start)."""
 
     initial_state = INITIAL_VALUES
+    power_slots = ('volumetric_power',)
     storage_materials = CAPACITY_MATERIALS
     _start_solved = False   # since the last reset_records
 
@@ -152,7 +154,7 @@ class _CellStep:
         return self.physics._solve_change(residual)
 
 
-class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionPhysicsBase):
+class HeatPhysics(SteadyStart, MovingSourceMixin, StateSolveMixin, DiffusionDesignMixin, DiffusionPhysicsBase):
     """Anisotropic heat conduction on the physical window (2D planar, axisymmetric (r, z) with x = r, polar (r, phi) /
     spherical (r, theta) on a polar Domain, or 3D on a Domain3D): steady or implicit-Euler transient, a DiffusionSystem
     (`system`) solving the rise T - T0 by its linear_solver (None: Jacobi-PCG; models: the 'linear' role,
@@ -213,6 +215,7 @@ class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionP
         self._s2s_settings = None
         self._s2s = None
         self.s2s_patches = 0          # radiating patches of the enclosure (work counter)
+        self._init_moving_sources()
         self._init_design()
 
         self.prepare(domain)
@@ -278,6 +281,7 @@ class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionP
         if not solve_time_step > 0.0:
             raise ValueError(f"heat '{self.name}': transient step needs dt > 0, got {dt}")
         self._begin_step(t, transient)
+        self._move_sources(t, solve_time_step)
 
         system = self.system
         capacity_changed = transient and (self._capacity_stale or solve_time_step != self._assembled_time_step)
@@ -299,6 +303,9 @@ class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionP
             probe.record(self.fields, record_time)
 
     # --- nonlinear.StateSolveMixin ---
+    def _source_array(self):
+        return self._applied_source_window
+
     def _prepare_round(self, time_step, transient) -> None:
         system = self.system
         capacity_stale = transient and self._capacity_stale
@@ -370,6 +377,7 @@ class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionP
         """RerunSolver (reused sweep build): clear the probe series; the next run re-solves from the last field."""
         self._clear_probes()
         self._clear_state_records()
+        self._clear_moving_sources()
         self._start_solved = False
         self._phase_record = PhaseRecord()
 
@@ -387,15 +395,18 @@ class HeatPhysics(SteadyStart, StateSolveMixin, DiffusionDesignMixin, DiffusionP
         return ''
 
     def step_state(self):
-        """(rise, T, time, probe sample counts): radiation, contact layers and phase change restart from the rise."""
-        return self._current_rise().copy(), self.fields.T.copy(), self.time, probe_counts(self.probes)
+        """(rise, T, time, probe and moving source counts): radiation, contact layers and phase change restart from the
+        rise."""
+        return (self._current_rise().copy(), self.fields.T.copy(), self.time, probe_counts(self.probes),
+                self._moving_source_counts())
 
     def restore_step(self, state) -> None:
-        rise, temperature, self.time, samples = state
+        rise, temperature, self.time, samples, moving = state
         self.xp.copyto(self.system.unknown2d, rise)
         self.xp.copyto(self.fields.T, temperature)
         self._theta_stale = False
         rewind_probes(self.probes, samples)
+        self._rewind_moving_sources(moving)
 
     def state(self) -> dict:
         fields = self.fields

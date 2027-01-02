@@ -1395,7 +1395,8 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         exterior included, with an external field the scattered field's there), eddy_loss the period-mean loss [W],
         eddy_energy / hysteresis_energy / input_energy per period [J], energy_balance_error = (input - eddy loss -
         hysteresis loss) x period (the residual, the truncation and aliasing of the saturating law), the mechanical and
-        numerical ones 0; coil and conductor values and Lorentz totals of the shown sample; the core-loss region totals
+        numerical ones 0; with coils winding_loss [W] (the period mean of their resistive loss) and winding_energy [J]
+        (per period); coil and conductor values and Lorentz totals of the shown sample; the core-loss region totals
         <region>_loss [W]; the harmonic_analysis scalars."""
         if self.results is None:
             return {}
@@ -1406,6 +1407,11 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
         values['energy_balance_error'] = (values['input_energy'] - values['eddy_energy']
                                           - values['hysteresis_energy'])
         values.update(solver.lorentz_scalars())
+        if solver.coils:
+            currents = [(coil.resistance, self.coil_currents[id(coil)]) for coil in solver.coils]
+            values['winding_loss'] = solver.window_mirror_factor * sum(
+                resistance * mean_product(current, current, self.orders) for resistance, current in currents)
+            values['winding_energy'] = values['winding_loss'] * self.period
         for coil in solver.coils:
             values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.terminal_voltage,
                            f'{coil.name}_flux_linkage': coil.terminal_flux_linkage})

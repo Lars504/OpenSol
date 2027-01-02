@@ -166,10 +166,10 @@ _HARMONIC_DESCRIPTION = (
     'Fields: A, B, J and the coils\' own results show the fundamental; q_eddy, q_magnetic, q_core and the surface '
     'losses are the means over the period of all orders, so magnetic_heat_induction and magnetic_heat_core_loss carry '
     'them into the heat transfer. q_eddy (and the scalar eddy_loss) here also holds the resistive loss of stranded '
-    'windings, which a single-frequency solve leaves to the coil results. Core loss (core_loss features) follows the '
-    'flux density B(t) of all orders along the period at every point, with the loss model of the feature (igse: the '
-    'improved generalised Steinmetz equation); a mean flux does not change it, the influence of a bias on the material '
-    'is not modelled. mu_dc_loss and mu_dc count as the same at every order. '
+    'windings, which a single-frequency solve gives apart (scalar winding_loss). Core loss (core_loss features) '
+    'follows the flux density B(t) of all orders along the period at every point, with the loss model of the feature '
+    '(igse: the improved generalised Steinmetz equation); a mean flux does not change it, the influence of a bias on '
+    'the material is not modelled. mu_dc_loss and mu_dc count as the same at every order. '
     'Coils of no winding and windings without a current carry none; conductors in no coil take part with their eddy '
     'currents. Refused: effective_curve, displacement_current, superconductivity, moving conductors, external '
     'circuits, voltage-driven conductors and every other source of the field' + _POINTER + '. '
@@ -354,6 +354,13 @@ def harmonic_loss_scalar_names(physics_spec) -> tuple:
     return tuple(name for feature in _enabled(physics_spec, HARMONIC_LOSSES_FEATURE)
                  for name in (f'{feature.name}_loss', *(f'{feature.name}_{coil.name}_loss'
                                                         for coil in _enabled(physics_spec, 'coil'))))
+
+
+def winding_loss_scalar_names(physics_spec, cumulative=False) -> list:
+    """winding_loss (cumulative: and winding_energy, the transient types) with an enabled coil feature."""
+    if not _enabled(physics_spec, 'coil'):
+        return []
+    return ['winding_loss', 'winding_energy'] if cumulative else ['winding_loss']
 
 
 def harmonic_losses_feature(grids) -> FeatureType:

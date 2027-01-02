@@ -2506,7 +2506,8 @@ def _number(param, raw, parameters, field_names):
                 if (not param.state_dependent and not expression.names.isdisjoint(TIME_NAMES)
                         and not expression.names.isdisjoint(FIELD_COORDINATE_NAMES)):
                     raise ValueError(f'{expression.text!r} uses time t together with x / y / z: a feature value that '
-                                     'changes in time is uniform in space (parameters and t only)')
+                                     'changes in time is uniform in space (parameters and t only); a spot of heat that '
+                                     'moves is the feature moving_heat_source of heat')
             return expression
         raw = expression
     return _number_in_range(param, evaluate_scalar(raw, parameters))

@@ -325,5 +325,6 @@ HEAT_FLUID_PHYSICS = PhysicsType(
     scalar_outputs=heat._scalar_outputs,
     scalar_outputs_help='Those of heat for a convection whose h_from is not value (<feature>_h_mean, _h_min, _h_max) '
                         'and a current_heating (<feature>_heat_per_length, _voltage_per_length, '
-                        '_resistance_per_length).',
+                        '_resistance_per_length), and a moving_heat_source (<feature>_absorbed_power, '
+                        '_absorbed_energy, _missed_energy).',
 )

@@ -50,7 +50,7 @@ from .definition_magnetostatics import (A_TYPE_GEOMETRY_PARAM, BH_CURVE_PARAM, B
 from .definition_tuning import TUNED_SCALARS_HELP, tuned_scalar_names, tuning_issues
 from .definition_unset import AC_UNSET_VALUES
 from .definition_windings import (harmonic_loss_scalar_names, harmonic_losses_feature, harmonic_time_estimate,
-                                  winding_feature)
+                                  winding_feature, winding_loss_scalar_names)
 from .london import LONDON_ARRAY, SUPERCONDUCTIVITY_SETTING
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, MAGNETIC_PROPERTY_ARRAYS, OPTIONAL_MAGNETIC_AC_SCHEMA,
                         NEGATIVE_LOSS_CONSEQUENCE, OPTIONAL_MAGNETIC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY)
@@ -271,7 +271,10 @@ _SCALARS_HELP = (
     'external_field); exterior_current_re / _im (planar with a bem_exterior): the net current [A, peak] of the model '
     'with all its images, which returns at return_distance (0 beside an insulation plane); eddy_loss: '
     'time-averaged ohmic loss, the integral of q_eddy = sigma_dc |E|^2 / 2 over the conducting cells (stranded coils '
-    'excluded); magnetic_loss: (omega / 2) Im(A^H K A), the mu_dc_loss dissipation (the integral of q_magnetic only '
+    'excluded); winding_loss (with coils, without harmonic_losses): resistive loss of the stranded coils, the sum of '
+    'Re R |I|^2 / 2 (R_dc with a litz winding\'s skin effect; its proximity loss is in magnetic_loss; 0 for coil '
+    'cells of sigma_dc 0), which magnetic_heat_induction hands to the heat; '
+    'magnetic_loss: (omega / 2) Im(A^H K A), the mu_dc_loss dissipation (the integral of q_magnetic only '
     'approximately at material interfaces); planar per m (J/m, W/m), axisymmetric whole rings (J, W); per enabled '
     'coil <coil>_' + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; per enabled thin_layer / '
     'impedance_boundary <feature>_loss (its loss, not in eddy_loss but in the heat of magnetic_heat_induction; its '
@@ -1106,7 +1109,8 @@ def displacement_memory_items(settings_values, items, components) -> tuple:
 def _scalar_outputs(settings_values, physics_spec):
     """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current, exterior_current_re / _im with a
     planar bem_exterior; KINETIC_SCALARS with superconductivity), then <coil>_<key> per enabled coil, <feature>_loss
-    per enabled thin_layer / impedance_boundary feature, <feature>_loss per core_loss."""
+    per enabled thin_layer / impedance_boundary feature, <feature>_loss per core_loss; the harmonic_losses' names or,
+    with coils and without that feature, winding_loss."""
     names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values),
              *kinetic_scalar_names(settings_values)]
     if enabled_exterior(physics_spec) and not is_axisymmetric(settings_values):
@@ -1118,7 +1122,7 @@ def _scalar_outputs(settings_values, physics_spec):
             names.append(f'{feature.name}_loss')
     return tuple(names + core_loss_scalar_names(physics_spec) + tuned_scalar_names(physics_spec)
                  + moving_scalar_names(physics_spec, is_axisymmetric(settings_values))
-                 + list(harmonic_loss_scalar_names(physics_spec)))
+                 + list(harmonic_loss_scalar_names(physics_spec) or winding_loss_scalar_names(physics_spec)))
 
 
 # ---- type ----

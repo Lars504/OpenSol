@@ -22,7 +22,7 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .ac_nonlinear import (EFFECTIVE_CURVE, NO_NONLINEARITY, SMALL_SIGNAL, check_settings, effective_curves,
                            effective_iteration, loss_factor, run_effective_loop)
 from .ac_operator import HostOperator, assemble_operator, face_fluxes_at_centres, face_power
-from .circuit import (COIL_RESULT_KEYS, ConductorRow, RecycledFactor, bordered_system,
+from .circuit import (COIL_RESULT_KEYS, ConductorRow, RecycledFactor, add_to_cells, bordered_system,
                       coil_drive, coil_result_values, stranded_resistance)
 from .core_loss import CoreLossRegion, CoreLossSet, peak_flux_density
 from .displacement import absolute_permittivity, out_of_plane_permittivity, permittivity_columns
@@ -354,14 +354,31 @@ class MagneticACPhysics(CoilSuperposition, MagneticPhysics):
         """None: the tensor grid has no thin layers or impedance boundaries (MagneticACFEMPhysics's port)."""
         return None
 
+    def winding_loss(self) -> float:
+        """Resistive loss of the stranded coils [W/m planar, W axisymmetric]: Re R |I|^2 / 2 summed, x
+        window_mirror_factor (a litz winding with its skin effect; its proximity loss is in magnetic_loss)."""
+        return self.window_mirror_factor * sum(
+            float(np.real(self._stranded_resistance(coil))) * 0.5 * abs(coil.value) ** 2
+            for coil in self.coils if coil.conductor == 'stranded')
+
+    def add_winding_loss(self, out) -> None:
+        """Add the stranded coils' resistive loss density [W/m^3] (time average, in the drawn cells, as path /
+        sigma_dc) to out; nothing with harmonic_losses, whose q_eddy holds it."""
+        if self.harmonics is not None:
+            return
+        for coil in self.coils:
+            if coil.conductor == 'stranded' and coil.value != 0:
+                power = 0.5 * abs(coil.value) ** 2 * self._stranded_loss_shares(coil, False)
+                add_to_cells(out[self.system.window], np.nonzero(coil.mask_window), power / self._coil_path(coil))
+
     def renderer(self):
         return MagneticACRenderer(self)
 
     def scalars(self) -> dict:
         """energy [J/m, J], eddy_loss / magnetic_loss [W/m, W] (time averages; displacement_current: electric_energy
         [J/m, J]) of the window times window_mirror_factor (its images on the model mirror planes), per coil
-        COIL_RESULT_KEYS; with harmonic_losses the losses of the whole period and its own (HarmonicLosses.scalars); {}
-        before a solve."""
+        COIL_RESULT_KEYS; with harmonic_losses the losses of the whole period and its own (HarmonicLosses.scalars), else
+        with coils winding_loss; {} before a solve."""
         if self._n_harmonic_solves == 0:
             return {}
         power = face_power(self._host.operator, self._solution, self._host.held)
@@ -377,6 +394,8 @@ class MagneticACPhysics(CoilSuperposition, MagneticPhysics):
         values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
         if self.harmonics is not None:   # the means over the period in place of the fundamental's
             values.update(self.harmonics.scalars(self.coils))
+        elif self.coils:
+            values['winding_loss'] = self.winding_loss()
         return values
 
     def magnetic_stress_fields(self) -> tuple:

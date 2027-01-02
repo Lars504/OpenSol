@@ -16,39 +16,39 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/materials/: lines 465-534
 - open_sol/mesh_study/: lines 536-546
 - open_sol/method_compare/: lines 548-557
-- open_sol/model/: lines 559-737
-- open_sol/photonic_circuit/: lines 739-758
-- open_sol/photonic_link/: lines 760-774
-- open_sol/physics/: lines 776-780
-- open_sol/physics/acoustics/: lines 782-839
-- open_sol/physics/ale/: lines 841-847
-- open_sol/physics/em/: lines 849-1013
-- open_sol/physics/em/solvers/: lines 1015-1039
-- open_sol/physics/em3d/: lines 1041-1140
-- open_sol/physics/eme/: lines 1142-1163
-- open_sol/physics/fluid/: lines 1165-1197
-- open_sol/physics/heat/: lines 1199-1251
-- open_sol/physics/magnetic/: lines 1253-1427
-- open_sol/physics/mechanics/: lines 1429-1730
-- open_sol/physics/membrane/: lines 1732-1770
-- open_sol/physics/migration/: lines 1772-1780
-- open_sol/physics/moisture/: lines 1782-1790
-- open_sol/physics/nlfd/: lines 1792-1828
-- open_sol/physics/particles/: lines 1830-1838
-- open_sol/physics/pde/: lines 1840-1852
-- open_sol/physics/potential/: lines 1854-1953
-- open_sol/physics/semiconductor/: lines 1955-2030
-- open_sol/physics/species/: lines 2032-2041
-- open_sol/physics/superfluid/: lines 2043-2173
-- open_sol/plane_wave/: lines 2175-2181
-- open_sol/quantum/: lines 2183-2200
-- open_sol/quantum_well/: lines 2202-2209
-- open_sol/rcwa/: lines 2211-2220
-- open_sol/solvers/: lines 2222-2252
-- open_sol/thin_film/: lines 2254-2260
-- open_sol/times_report/: lines 2262-2270
-- open_sol/viz/: lines 2272-2292
-- open_sol/web/: lines 2294-2333
+- open_sol/model/: lines 559-740
+- open_sol/photonic_circuit/: lines 742-761
+- open_sol/photonic_link/: lines 763-777
+- open_sol/physics/: lines 779-783
+- open_sol/physics/acoustics/: lines 785-842
+- open_sol/physics/ale/: lines 844-850
+- open_sol/physics/em/: lines 852-1016
+- open_sol/physics/em/solvers/: lines 1018-1042
+- open_sol/physics/em3d/: lines 1044-1143
+- open_sol/physics/eme/: lines 1145-1166
+- open_sol/physics/fluid/: lines 1168-1200
+- open_sol/physics/heat/: lines 1202-1257
+- open_sol/physics/magnetic/: lines 1259-1433
+- open_sol/physics/mechanics/: lines 1435-1736
+- open_sol/physics/membrane/: lines 1738-1776
+- open_sol/physics/migration/: lines 1778-1786
+- open_sol/physics/moisture/: lines 1788-1796
+- open_sol/physics/nlfd/: lines 1798-1834
+- open_sol/physics/particles/: lines 1836-1844
+- open_sol/physics/pde/: lines 1846-1858
+- open_sol/physics/potential/: lines 1860-1959
+- open_sol/physics/semiconductor/: lines 1961-2036
+- open_sol/physics/species/: lines 2038-2047
+- open_sol/physics/superfluid/: lines 2049-2179
+- open_sol/plane_wave/: lines 2181-2187
+- open_sol/quantum/: lines 2189-2206
+- open_sol/quantum_well/: lines 2208-2215
+- open_sol/rcwa/: lines 2217-2226
+- open_sol/solvers/: lines 2228-2258
+- open_sol/thin_film/: lines 2260-2266
+- open_sol/times_report/: lines 2268-2276
+- open_sol/viz/: lines 2278-2298
+- open_sol/web/: lines 2300-2339
 
 ## open_sol/
 
@@ -258,7 +258,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definitions_hall.py`: Coupling type magnetic_currents_hall (magnetostatics -> electric_currents on one element mesh): the flux density of the magnetic physics' last solve becomes the B of the hall_effect features (law: physics/potential/hall.py); discovered and ...
 - `definitions_heat_fluid.py`: Coupling type laminar_flow / fluid_flow_3d -> heat_fluid: fluid_heat_fluid_velocity, the flow's cell velocity (u_x, u_y; 3D also u_z) and fluid cells copied into heat_fluid's 'velocity' slot (the flow is only read, never changed), across ...
 - `definitions_inelastic_heat.py`: Coupling type solid_heat_inelastic_work: the heat of plastic work, creep and relaxation of the nonlinear solids, an E13 'sum' contributor into heat volumetric_power; discovered and registered by definitions.register.
-- `definitions_magnetic.py`: Magnetic coupling types: magnetic_heat_induction (magnetic_fields_ac -> heat, E13 'sum' into volumetric_power, with the thin-layer / impedance-boundary loss) and magnetic_solid_lorentz_force (magnetostatics / magnetic_fields_ac -> ...
+- `definitions_magnetic.py`: Magnetic coupling types: magnetic_heat_induction (magnetic_fields_ac -> heat, E13 'sum' into volumetric_power, with the thin-layer / impedance-boundary loss and the coils' winding loss; the include_winding_loss param and its checks, shared ...
 - `definitions_magnetic3d.py`: 3D magnetic coupling types: magnetic_solid_lorentz_force_3d (magnetostatics_3d / magnetic_fields_ac_3d / magnetic_fields_transient_3d -> solid_mechanics_3d, 'sum' into body_force_x / _y / _z; transforms physics/magnetic/couplings3d.py ...
 - `definitions_magnetic_structures.py`: Magnetic force couplings into the thin structures drawn in plan (plate, shell, membrane; 2D models): currents_sheet_lorentz_force (the in-plane current of a conducting film times a magnetic flux density) and magnetic_shell_maxwell_force ...
 - `definitions_magnetoelastic.py`: Magneto-elastic coupling types (transforms physics/magnetic/magnetoelastic.py): magnetic_solid_maxwell_force / _3d (the total magnetic force density, divergence of the Maxwell stress, 'sum' into the solid's body_force_*), ...
@@ -591,6 +591,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `edge_cells.py`: Cells of a 2D grid that the outline of a drawn object may cross, found from the outlines alone, and the material at the fine samples of such cells: all samples of any other cell share one material, so one of them is enough ...
 - `estimates.py`: One model's CPU estimate sequence (ModelEstimates): parameters and geometry resolved once, the used meshes, the memory estimate fitted to the budgets (plain roles), and the run-time estimates; a stage that raised keeps its message ...
 - `estimation.py`: Parameter estimation parts that need no model run (StudySpec.estimation): the resolved setup and its checks (shared by validate and model.study_estimation), the weighted residuals of targets and measured curves, and fit statistics.
+- `everyday_subjects.py`: Everyday names of devices and processes -> the examples and topics nearest to them, for the search of the API reference (describe_search): the texts speak of physics, a first-time user of a loudspeaker or a weld.
 - `exceeded_level.py`: Operation 'exceeded_level' of derived values: the smallest level L such that the samples above L measure at most the allowed part of the selection (an area, a volume or a fraction of it)
 - `expression_derivatives.py`: Exact source-to-source derivatives of checked expression trees (model.expressions.parse_expression, before its power rewrite): differentiate(tree, name) -> the derivative tree (compile it with expressions.expression_from_tree), the folding ...
 - `expressions.py`: Safe arithmetic expressions over parameters, coordinates and physics fields (numpy / cupy generic).
@@ -630,6 +631,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `process_stack.py`: Reusable process stacks: what a fabrication process makes of the layers of a chip layout (material, height, thickness, sidewall angle per layer, films without a mask, etched regions), and the 3D model of an in-memory model.fab_layout ...
 - `quantum_seam.py`: Plain-number records of solved optical and mechanical modes and the calls that turn them into quantum figures of merit through open_sol.quantum (the only module of the package that calls it).
 - `reference_check.py`: A run against the references of its model: one entry per derived value, analytic curve and derived curve (value, reference, error, tolerance, flags) and the warning that names those missing their tolerance.
+- `reference_parameters.py`: Parameters that only references read (derived value references, analytic curves, directly or through other parameters): one without a finite value (acos(1.2), 1/0) leaves its references out instead of stopping the model.
 - `repeated_warnings.py`: The warnings that the later runs of a study (sweep values, builds) repeat with other numbers, such as the wavelength of the value: kept back and told at the end as one line that names the range of each number.
 - `resonance_follow.py`: One resonance followed through the parameter sweep of an eigenfrequency study (settings follow_resonance and follow_physics): the resonance whose field has the largest share of the field followed so far
 - `resonance_window.py`: A frequency window around a resonance of the model (study settings frequency_range 'resonance' of frequency_response and quantum_noise; nonlinear_vibration: detunings from it, detuned_range): the shared Params and their checks, the range ...
@@ -733,6 +735,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `triangle_meshing.py`: Triangle meshes of 'triangles' MeshSpecs: PSLG and size field from the resolved geometry (the only reader of shape internals for the mesher), the fem mesher (built-in or gmsh), the PML layer ring, and element regions / boundary edges / ...
 - `unset_values.py`: Materials that leave a property unset which a physics reads (schema.UnsetValue): one Issue per physics and property, naming the materials, what the run computes with instead and how to set it or to say that it is meant; a material that an ...
 - `validate.py`: CPU-only model validation: every problem of a ModelSpec becomes an Issue at its GUI node path. validate() never raises for model errors; physics / feature / coupling rules come from the types' validate callbacks.
+- `varied_values.py`: The values a study gives to parameters beside those in the model (sweep, parameter study, estimation, shape optimization), for warnings that a value of 0 or two equal values make something idle: `stays_idle`, `stays_equal`.
 - `volume_limit.py`: The volume limit of an optimization study (parameter volume_limit): the fill fraction of every density design region as a constraint of the method of moving asymptotes, and the constrained ascent it shares with the minimum width / gap ...
 - `worker.py`: Backend worker: one daemon thread owns the Session and every GPU call (budget, DeviceInfo, MemoryStatus slot); the GUI talks to it through queues only, and constructing it or calling its public methods makes no GPU call.
 
@@ -1208,11 +1211,13 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_contact_layers.py`: Model layer of the heat contact_layer feature beyond the element meshes: its conductance (a number or a law of the interface temperature, every mesh), the layer on the cell faces of a tensor mesh with the check of a stepped outline, and ...
 - `definition_enclosure.py`: Memory and time of surface-to-surface radiation before a build: the patches of the enclosure counted on the cells of the mesh (or from its element sizes), then the arrays of surface_radiation.Enclosure.
 - `definition_fluid.py`: Physics type heat_fluid (Heat Transfer in Fluids): heat's features, validators and renderer on HeatFluidPhysics (solver_fluid.py, tensor meshes) and FEMHeatFluidPhysics[3D] (solver_fluid_fem.py, triangles / tetrahedra), plus the velocity ...
+- `definition_moving_source.py`: Model layer of the heat feature moving_heat_source (moving_source.py): parameters, apply, result, scalar outputs, validation and estimates
 - `definition_temperature_laws.py`: Model layer of the heat features that follow the temperature in the Newton loop (nonlinear): convection with h(T) or natural convection in air, and the heat of a current along the bar (parameters, apply, scalar outputs, validation)
 - `definition_thermal_network.py`: Model layer of the heat features that read the model as a thermal network between its heat sources (thermal_network.py): the FeatureTypes, their validation, results with the SPICE subcircuit, and their estimates
 - `fields.py`: TemperatureField2D / TemperatureField3D: full-grid temperature T [K], coupled heat source Q and applied heat source Q_ext [W/m^3] of HeatPhysics; heat_state, the state() vocabulary of every heat solver.
 - `harmonic_heat.py`: Heat in a solid that oscillates at one frequency: (K + j omega C) theta = load on the operator of a heat physics on triangles in (r, z) or on tetrahedra (HarmonicHeat), the same for a solid of one temperature (LumpedSolid), the map between ...
 - `materials.py`: Thermal material vocabulary: THERMAL_SCHEMA (MaterialGrid arrays and defaults), THERMAL_PROPERTY_ARRAYS and attach_thermal_properties.
+- `moving_source.py`: A beam that moves over a body and heats it (feature moving_heat_source): its path in time (BeamPath), its spot averaged over a straight piece of the path in closed form (spot_density), where it lands on a tensor mesh (CellBody) or an ...
 - `nonlinear.py`: The heat solve where a surface loss or a heat source follows the temperature itself: one Newton loop for every mesh (StateSolveMixin), steady and transient, over StateTerm objects: radiation to the ambient (RadiationLaw) and between ...
 - `phase_change.py`: Latent heat of a transient heat step: the smoothed melting curve and the solver of its implicit-Euler step on every mesh, for any step length and any width of the melting interval (settle_phase_step).
 - `renderer.py`: HeatRenderer: window-shaped temperature, temperature rise, heat source and heat-flux fields of a HeatPhysics.
@@ -1228,6 +1233,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_fem3d.py`: Heat on tetrahedron meshes (FEMHeatPhysics3D, builtin Kuhn 'tetrahedra' meshes, no gmsh): a heated slab between held faces (quadratic and linear) and with a convective face (quadratic) against the closed forms, a temperature held on an ...
 - `selftests_fluid.py`: Self-tests of heat_fluid (definition_fluid.py): heat_fluid_advection_diffusion (velocity feature, 1D channels along +x and -y against the exact exponential profile and the exact discrete upwind solution) and heat_fluid_plug_flow ...
 - `selftests_fluid_fem.py`: Self-tests of heat_fluid on triangles and tetrahedra (solver_fluid_fem.py, P1 with edge-based exponential fitting): the 1D advection-diffusion channel at Peclet 1, 10 and 50 against the exact exponential profile at probe nodes, and plug ...
+- `selftests_moving_source.py`: Self-test heat_moving_source: the heat of a beam at the surface and over a depth, over an edge, on a mirror plane and along a table of places, on the three mesh kinds (the example laser_welding_sheet has the temperatures, a beam through a ...
 - `selftests_multigrid.py`: Model-run self-test of the pcg 'multigrid' preconditioner (solvers.multigrid): a heated dot on an outer-graded mesh solved by multigrid-PCG against a cpu SuperLU field, and far fewer CG iterations than Jacobi-PCG; specs fresh
 - `selftests_phase_change.py`: Self-test heat_phase_change: the latent heat feature phase_change in transient heat
 - `selftests_phase_change_fem.py`: Self-tests of phase_change on element meshes (linear triangles, planar and axisymmetric, and builtin tetrahedra): the per-node lumped enthalpy of FEMHeatPhysics / FEMHeatPhysics3D. heat_phase_change_fem_box: an insulated box heated ...
@@ -1262,7 +1268,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `coils3d.py`: Coil drive of magnetostatics_3d: T per ampere along the coil axis from the winding mask, per slice normal to the axis 1 in the enclosed hole, a distance ramp across the winding and 0 outside, over the winding's axial length; on voxel ...
 - `coils_general3d.py`: Coils of any shape on tetrahedra (path 'computed' of the 3D coil features): the winding's current direction from a current-flow problem between terminals inside the model, then T per ampere (Nedelec-1 edge dofs, curl T = turns e / A ...
 - `core_loss.py`: Iron (core) loss post-processing of the magnetic types: Steinmetz, iGSE and Bertotti loss densities from the local flux density, for the time-harmonic types (magnetic_fields_ac, magnetic_fields_ac_3d: the polarisation ellipse of the B ...
-- `couplings.py`: Transforms of the magnetic couplings (coupling/definitions_magnetic.py): induction heating q_eddy + q_magnetic into heat volumetric_power, and the Lorentz force J x B (planar) into solid_mechanics body_force_x / _y; full grid float32 on ...
+- `couplings.py`: Transforms of the magnetic couplings (coupling/definitions_magnetic.py): induction heating q_eddy + q_magnetic + the coils' winding loss into heat volumetric_power, and the Lorentz force J x B (planar) into solid_mechanics body_force_x / ...
 - `couplings3d.py`: Transforms of the 3D Lorentz coupling (coupling/definitions_magnetic3d.py): J x B of a 3D magnetic solver into solid_mechanics_3d body_force_x / _y / _z ('sum' contributors)
 - `curie.py`: Temperature-dependent magnetic materials up to the Curie temperature (coupling heat_magnetic_curie, coupling/definitions_curie.py): the scaling law of the magnetisation and of permanent-magnet remanence / coercivity (host numpy) and the ...
 - `definition.py`: Registry entry of physics/magnetic: magnetostatics, magnetic_fields_ac (it shares the mu_dc Params, so the magnetostatics ones stay the first per name), magnetostatics_3d, magnetic_fields_ac_3d, magnetic_fields_transient, then ...
@@ -1361,7 +1367,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_body_force.py`: Self-tests of the magnetic force_calculation (model.definition_force over body_force.py): the pull of an iron plate across a uniform air gap, F = B^2 A / (2 mu0), on triangles (magnetostatics; magnetic_fields_ac: the time average, half the ...
 - `selftests_coils3d.py`: Self-tests of the computed coil path (coils_general3d) and the 3D coil matrices on builtin Kuhn tetrahedra (cpu backend, no gmsh): a CPU check of the current-flow drive (cut and window-face terminals), and two square rings around x with ...
 - `selftests_core_loss.py`: Self-tests of the core_loss feature: the loss formulas on their own (the time-domain window of a sampled sine in 2D and 3D directions against Steinmetz / iGSE / Bertotti, circular and elliptic fields against the phasor formulas), and ...
-- `selftests_coupled.py`: Self-tests of the magnetic couplings (induction heating of the skin-depth slab and of a thin sheet plus an impedance boundary on triangles; Lorentz force on a current sheet); registered by coupling/definitions_magnetic
+- `selftests_coupled.py`: Self-tests of the magnetic couplings (induction heating of the skin-depth slab and of a thin sheet plus an impedance boundary on triangles; the winding loss of stranded coils as heat, 2D / 3D, time-harmonic and transient; Lorentz force on ...
 - `selftests_curie.py`: Self-tests of the Curie law (curie.py, coupling heat_magnetic_curie of coupling/definitions_curie.py): the law and the scaled B-H table evaluations without a run (against tables rebuilt with the scaled magnetisation), a winding pair around ...
 - `selftests_fem.py`: Self-tests of magnetostatics on triangle meshes (MagneticFEMPhysics): the finite-difference check of residual and tangent with a scripted Newton run, the planar current sheet, the axisymmetric uniform field, the coil pair, the remanent ...
 - `selftests_fem3d.py`: Self-tests of magnetostatics_3d on tetrahedron meshes (MagneticFEMPhysics3D; builtin Kuhn meshes on the cpu backend, no gmsh unless noted): the coil edge drive (CPU check), layered and saturating slabs against the continuous 1D solutions ...

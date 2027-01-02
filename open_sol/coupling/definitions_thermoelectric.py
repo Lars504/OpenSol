@@ -22,20 +22,21 @@ n_elements), both physics quadratic: (d + 1, d, n_elements)); allocates electric
 currents_heat_peltier (electric_currents -> heat): S J into heat's 'thermoelectric_flux' slot; needs
 heat_currents_seebeck on the same pair. A stationary study iterates heat and currents to their joint fixed point
 (relaxation / Anderson mixing of the loop-back slots; a non-finite slot raises here, a growing change stops the loop
-with a warning); in a time-dependent study the Peltier load lags one heat solve (explicit). heat_currents_seebeck is an
-initial transfer (CouplingTerm initial_transfer, coupling sub file "Runner and couplings"): before the run's first step
+with a warning); in a time-dependent study the Peltier load takes T of the step's start (explicit).
+heat_currents_seebeck is an initial transfer (CouplingTerm initial_transfer, coupling sub file "Runner and couplings"):
+before the run's first step
 heat's start state goes over (its initial condition, or with time_mode stationary its steady solve at t0), so the
 currents' initial state ('stationary' too) and first step carry the Seebeck load (no zero EMF for one step). One-way at
-t0: heat's start state sees no Joule / Peltier load (the currents have not stepped), those transfer after the first step
-as usual.
+t0: heat's start state sees no Joule / Peltier load (the currents have not stepped); a transient heat steps after the
+currents, so its first step has both.
 
 electric_currents_transient (time-dependent only; solver side in the physics/potential/solver_transient_fem header):
 the Seebeck load of each transfer stays on every currents sub-step until the next one; the Peltier source is the
 dt-weighted mean S J_cond over the currents' sub-steps since the previous transfer (take_seebeck_heat_flux, enabled
 at create: one reader per source, a validation error otherwise; J_cond = sigma (E - S grad T), the displacement and
 polarisation currents carry no heat), the window convention of currents_transient_heat_joule (which carries J_cond .
-E). Staggering: explicit, each physics' step reads the other's of the previous transfer (with every 1 the currents'
-step [t, t + dt] sees heat's grad T at t, heat's step the S J mean of the currents' step [t - dt, t]). Refused in
+E). Staggering: explicit, with every 1 the currents' step [t, t + dt] sees heat's grad T at t, then heat's step over
+the same interval the S J mean of that currents' step. Refused in
 Drude conductors (drude_tau: a run error). Not on tensor meshes, not across meshes, not in optimization studies, not
 from electric_currents_ac (a static Seebeck drive has no phasor)."""
 from ..core.constants import DTYPE, TENSOR_MESH
@@ -237,10 +238,10 @@ _COMMON_TEXT = (
     ' Both physics on one triangle / tetrahedron mesh (not tensor meshes, not across meshes), planar, axisymmetric or '
     '3D alike; J = sigma_dc (E - S grad T), q = S T J - k grad T. A stationary study iterates heat and currents to '
     'their fixed point (relaxed / Anderson-mixed slots; a non-finite value raises); in a time-dependent study the '
-    'Peltier load lags one heat solve. electric_currents or electric_currents_transient (time-dependent: each step '
-    'reads the other physics\' previous transfer, explicitly staggered; the Seebeck load of a transfer stays on every '
-    'currents sub-step until the next, the Peltier source is the mean S J of the conduction current over the '
-    'currents\' sub-steps since the previous transfer, as currents_transient_heat_joule\'s window: one Peltier reader '
+    'Peltier load takes T of the step\'s start. electric_currents or electric_currents_transient (time-dependent: the '
+    'currents step with the T of the start, then a transient heat with the currents of that step; the Seebeck load of '
+    'a transfer stays on every currents sub-step until the next, the Peltier source is the mean S J of the '
+    'conduction current over the currents\' sub-steps since the previous transfer, as currents_transient_heat_joule\'s window: one Peltier reader '
     'per transient source; not in Drude conductors, drude_tau). Not in optimization studies; not electric_currents_ac '
     '(a static Seebeck drive has no phasor: the DC thermoelectric state is electric_currents\').')
 
