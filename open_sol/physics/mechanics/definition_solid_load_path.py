@@ -10,7 +10,7 @@ from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_E
                                      superlu_host_bytes)
 from ...model.schema import (LOAD_PATH_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, Issue, Param, feature_path)
 from ...model.switches import model_switches
-from .constitutive import HYPERELASTIC, initial_history
+from .constitutive import ANNEALING, HYPERELASTIC, initial_history
 from .definition_common import plain_value
 from .definition_constant_loads import CONSTANT_LOAD
 from .definition_load_path import (load_path_features, path_iterations, path_memory_items, probe_table_issues,
@@ -134,7 +134,8 @@ def _history_floats(context, settings_values) -> int:
     counts = [0]
     for model, values, _ in used_laws(context.physics_spec, settings_values):
         try:
-            counts.append(sum(array.size for array in initial_history(model, 1, values).values()))
+            counts.append(sum(array.size for array in initial_history(model, 1, values).values())
+                          + (18 if values.get(ANNEALING) not in (None, '') else 0))   # its reference strain and stress
         except (TypeError, ValueError, KeyError):   # constants that do not resolve here: their own error says so
             pass
     return max(counts)

@@ -20,6 +20,11 @@ the rhs and for each column, forms the device impedance matrix Z = scale (C^T X)
 voltages V0 = scale (C^T x0) + offset, solves the circuit with the devices as V = Z I + V0, writes
 target.circuit_current and returns the field solution x0 + X I.
 
+Tuned capacitors (C ... TUNED_AT=f COIL=X2): a harmonic physics that passed tunable=True solves its operator at every
+frequency of tuning_frequencies, calls tune(physics, host) there and then returns to its own frequency. The value is
+tuned_capacitance of the device's own entry of Z at f (the other devices open); it stays over a change of the solve
+frequency and is found again after forget_tuning() (a change of material).
+
 Nonlinear field devices (a semiconductor junction): FieldCircuit(..., port_form='admittance') and solve_ports, which
 takes the devices linearised at their present terminal voltages, I = Y (v(n+) - v(n-)) + I0, and closes the circuit
 with them; the physics iterates (new voltages, new Y and I0) until they agree and calls it for every analysis, the AC
@@ -64,7 +69,7 @@ reduce)."""
 import math
 import re
 from collections import OrderedDict, namedtuple
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -72,7 +77,7 @@ from . import time_stepping
 from .backend import to_host
 from .circuit_mna import ERROR_CURRENT_ATOL, ERROR_VOLTAGE_ATOL, RELTOL, CircuitSystem, StageCoefficients
 from .circuit_netlist import (BRANCH_KINDS, ELEMENT_KINDS, GROUND_NAMES, NONLINEAR_KINDS,  # noqa: F401 (re-exported)
-                              Element, Netlist, parse_netlist)
+                              PARALLEL, Element, Netlist, parse_netlist)
 from .circuit_sources import SourceSpec, parse_source, parse_value  # noqa: F401 (re-exported)
 from .model_check import STRICT
 
@@ -94,6 +99,9 @@ CircuitQuantity.__doc__ = """A recorded circuit series (circuit_quantity): canon
 'voltage' (node indices plus / minus in netlist.nodes, -1 = ground) or 'current' (element index in
 netlist.elements), unit 'V' / 'A'."""
 _QUANTITY = re.compile(r'^\s*([VvIi])\s*\(\s*([^,()\s]+)\s*(?:,\s*([^,()\s]+)\s*)?\)\s*$')
+TunedValue = namedtuple('TunedValue', 'capacitance inductance')
+TunedValue.__doc__ = """What a TUNED_AT capacitor was given: capacitance [F] and the inductance Im Z / omega [H] of its coil
+at the tuned frequency, the other devices open."""
 _Responses = namedtuple('_Responses', 'responses projected')     # X [n, m], C^T X [m, m]
 _PortPoint = namedtuple('_PortPoint', 'time values')             # committed port projections (values None: unknown)
 _PortStage = namedtuple('_PortStage', 'coefficients values rate flux_scale')
@@ -110,6 +118,19 @@ def response_cache_bytes(unknowns, ports, value_bytes=16, entries=1) -> float:
     if entries < 1:
         raise ValueError(f'response_cache_bytes: entries must be >= 1, got {entries}')
     return float(entries) * float(unknowns) * float(ports) * float(value_bytes)
+
+
+def tuned_capacitance(impedance, omega, kind) -> TunedValue:
+    """TunedValue of a coil of complex impedance Z = R + j omega L: in series 1 / (omega^2 L), which cancels its
+    reactance; 'PARALLEL' L / (R^2 + omega^2 L^2), which leaves the pair a pure resistance and gives the largest voltage
+    for a voltage induced in the coil. ValueError unless L > 0."""
+    impedance, omega = complex(impedance), float(omega)
+    if not (math.isfinite(abs(impedance)) and impedance.imag > 0.0):
+        raise ValueError(f'the coil has impedance {impedance:.6g} ohm at {omega / (2.0 * math.pi):.6g} Hz: no positive '
+                         'inductance that a capacitor could cancel')
+    capacitance = (impedance.imag / (omega * abs(impedance) ** 2) if kind == PARALLEL
+                   else 1.0 / (omega * impedance.imag))
+    return TunedValue(capacitance, impedance.imag / omega)
 
 
 def circuit_quantity(netlist, text, label='circuit') -> CircuitQuantity:
@@ -160,12 +181,15 @@ class FieldCircuit:
     field devices (X elements) as V = Z I + V0 of the field's Schur complement. Stationary (solve_stationary), harmonic
     (solve_harmonic, the physics' omega) or transient (solve_transient, then commit() / discard()); module header:
     protocols. model_check: parse_netlist's. Keyword options go to CircuitSystem (reltol, vntol, abstol, gmin,
-    event_fraction)."""
+    event_fraction). tunable: the physics finds the values of TUNED_AT capacitors (module header), else they raise."""
 
-    def __init__(self, netlist_text, label='external_circuit', model_check=STRICT, **options):
+    def __init__(self, netlist_text, label='external_circuit', model_check=STRICT, tunable=False, **options):
         self.label = label
+        self._options = {**options, 'untuned_allowed': bool(tunable)}
         self.netlist = parse_netlist(netlist_text, label, model_check)
-        self.system = CircuitSystem(self.netlist, label, **options)
+        self.system = CircuitSystem(self.netlist, label, **self._options)
+        self.tuned_values = {}             # TUNED_AT capacitor -> TunedValue (empty until tune)
+        self._due = frozenset(element.name for element in self.netlist.tuned)   # the ones to tune before a solve
         self._device_names = frozenset(element.device for element in self.netlist.devices)
         self._n_ports = len(self.system.port_names)
         self._nonlinear = tuple(element.name for element in self.netlist.nonlinear_elements)
@@ -188,6 +212,58 @@ class FieldCircuit:
     def drives(self, target) -> bool:
         """Whether an X element names this coil / terminal (its .name is the feature name)."""
         return getattr(target, 'name', None) in self._device_names
+
+    def replace_elements(self, elements) -> None:
+        """New elements of a circuit that has not stepped (found values, winding capacitances); back to rest (reset).
+        The X elements stay as they are."""
+        self.netlist = replace(self.netlist, elements=tuple(elements))
+        self.system = CircuitSystem(self.netlist, self.label, **self._options)
+        self.reset()
+
+    # --- tuned capacitors ---------------------------------------------------------
+    @property
+    def tuning_frequencies(self) -> tuple:
+        """Distinct frequencies [Hz] at which tune() is due, ascending; () when every capacitor has its value."""
+        return tuple(sorted({element.tuning.frequency for element in self.netlist.tuned if element.name in self._due}))
+
+    def forget_tuning(self) -> None:
+        """The field changed otherwise than in frequency (a material): the tuned capacitors are due again."""
+        self._due = frozenset(element.name for element in self.netlist.tuned)
+
+    def tune(self, physics, host) -> None:
+        """Give the due capacitors of TUNED_AT = physics.omega / (2 pi) their value, from the port impedances of the
+        physics' present operator (solved for `host`; the responses stay cached for the solve that follows)."""
+        ports = self._ports(physics, host)
+        columns = np.stack([port.column for port in ports], axis=1)
+        diagonal = np.diag(self._port_impedance(physics, ports, columns)[1])
+        places = {element.name.upper(): index for index, element in enumerate(self.netlist.devices)}
+        values, tuned = dict(self.tuned_values), set()
+        for element in self.netlist.tuned:
+            here = math.isclose(2.0 * math.pi * element.tuning.frequency, physics.omega, rel_tol=1e-12)
+            if element.name not in self._due or not here:
+                continue
+            try:
+                values[element.name] = tuned_capacitance(diagonal[places[element.tuning.port.upper()]], physics.omega,
+                                                         element.tuning.kind)
+            except ValueError as exc:
+                raise ValueError(f'{self.label}: {element.name} (TUNED_AT, COIL={element.tuning.port}): '
+                                 f'{exc}') from None
+            tuned.add(element.name)
+        self._due -= tuned
+        self.set_tuned(values)
+
+    def set_tuned(self, values) -> None:
+        """Put {capacitor name: TunedValue} into the circuit (tune, or a restored solution)."""
+        if values == self.tuned_values:
+            return
+        self.tuned_values = dict(values)
+        self.replace_elements(replace(element, value=values[element.name].capacitance) if element.name in values
+                              else element for element in self.netlist.elements)
+
+    def tuned_scalars(self) -> dict:
+        """{<capacitor>_capacitance [F], <capacitor>_inductance [H]} of the tuned capacitors."""
+        return {f'{name}_{key}': value for name, found in self.tuned_values.items()
+                for key, value in found._asdict().items()}
 
     def operator_changed(self, key=None) -> None:
         """The field operator was rebuilt. No key: every cached port response is stale (forgotten). A hashable key
@@ -261,6 +337,8 @@ class FieldCircuit:
             raise ValueError(f'{self.label}: {", ".join(self._nonlinear)}: nonlinear elements (D / S / M / Q / J) '
                              'cannot enter a field-coupled harmonic solve (no operating point to linearise at); use '
                              'R L C K V I E F G H T X, or a transient study')
+        if self._due:
+            raise RuntimeError(f"{self.label}: {', '.join(sorted(self._due))}: TUNED_AT needs tune() before the solve")
         return self._coupled_solve(physics, host, rhs, 'harmonic', omega=float(physics.omega))
 
     def solve_transient(self, physics, host, rhs, time, dt, coefficients=None):
@@ -358,6 +436,12 @@ class FieldCircuit:
             self._responses.popitem(last=False)
         return entry
 
+    def _port_impedance(self, physics, ports, columns) -> tuple:
+        """(_Responses of the present operator, Z [m, m] of the ports, every other source off)."""
+        found = self._port_responses(physics, ports, columns, columns.shape[0])
+        scales = np.array([port.voltage_scale for port in ports])
+        return found, scales[:, None] * found.projected + np.diag([port.series for port in ports])
+
     def _coupled_solve(self, physics, host, rhs, analysis, *, omega=None, coefficients=None, time=None):
         system = self.system
         ports = self._ports(physics, host)
@@ -365,10 +449,9 @@ class FieldCircuit:
         impedance = open_voltage = None
         if ports:
             columns = np.stack([port.column for port in ports], axis=1)
-            responses, projected = self._port_responses(physics, ports, columns, base.size)
+            (responses, projected), impedance = self._port_impedance(physics, ports, columns)
             scales = np.array([port.voltage_scale for port in ports])
             base_projection = columns.T @ base
-            impedance = scales[:, None] * projected + np.diag([port.series for port in ports])
             open_voltage = scales * base_projection + np.array([port.offset for port in ports])
         if analysis == 'stationary':
             warm = system.operating

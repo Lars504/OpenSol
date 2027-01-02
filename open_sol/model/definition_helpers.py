@@ -2148,7 +2148,9 @@ def axisymmetric_issues(vctx, physics_spec, path, type_text, cross_prefix=None, 
     issues = []
     mapped = vctx.domain_map is not None and vctx.domain_map.mapped
     for feature, entities in enabled_feature_entities(vctx, physics_spec) if not mapped else ():
-        if 'x_lo' in entities:
+        if 'x_lo' in entities or any(name in vctx.shapes and vctx.shapes[name].kind == 'line'
+                                     and vctx.shapes[name].values['x0'] == vctx.shapes[name].values['x1'] == 0.0
+                                     for name in entities):
             issues.append(Issue(axis_severity, feature_path(physics_spec, feature),
                                 f'x_lo is the symmetry axis (r = 0) in axisymmetric geometry: {axis_consequence}'))
     if cross_prefix is not None and not mapped:

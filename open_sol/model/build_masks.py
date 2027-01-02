@@ -5,7 +5,8 @@ import numpy as np
 
 from ..core.backend import to_host
 from ..core.constants import DTYPE, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from .geometry import (CAD_KIND, GEOMETRY_KINDS, bounding_box, box_window, perimeter_mask as geometry_perimeter_mask,
+from .geometry import (CAD_KIND, GEOMETRY_KINDS, SHEET_KIND, bounding_box, box_window,
+                       perimeter_mask as geometry_perimeter_mask,
                        perimeter_weights as geometry_perimeter_weights, rasterize, rasterize_box, rasterize_mapped,
                        rasterize_mapped_box, rasterize_window)
 
@@ -427,6 +428,10 @@ class TriangleMasks(MeshMasks):
         """Sorted int64 mesh edges of a boundary / line selection (outer faces, domain object outlines, line entities;
         the mesh's edge tags)."""
         tagged = [self.domain.edge_tag(name) for name in selection.outer_faces + selection.objects]
+        for name, edges in zip(selection.outer_faces + selection.objects, tagged):
+            if not len(edges) and name in self.ctx.resolved_geometry and (
+                    self.ctx.resolved_geometry[name].kind == 'line'):
+                raise ValueError(f"line '{name}' has no mesh edge: it lies outside the meshed window")
         return np.unique(np.concatenate(tagged).astype(np.int64)) if tagged else np.zeros(0, dtype=np.int64)
 
     def point_node(self, name):
@@ -464,11 +469,15 @@ class TetrahedraMasks(MeshMasks):
 
     def boundary_faces(self, selection):
         """Sorted int64 mesh faces of a boundary selection: outer faces = the window faces on that side
-        (fem.mesh3d.window_faces), domain objects = their interface faces (mesh.object_faces)."""
+        (fem.mesh3d.window_faces), domain objects = their interface faces (mesh.object_faces), sheets = the faces on
+        them (mesh.sheets)."""
         from ..fem.mesh3d import window_faces
         mesh = self.domain.mesh
         tagged = [window_faces(mesh, face) for face in selection.outer_faces]
         for name in selection.objects:
+            if self.ctx.resolved_geometry[name].kind == SHEET_KIND:
+                tagged.append(mesh.sheets[name].faces)
+                continue
             faces = (mesh.object_faces or {}).get(name)
             if faces is None:
                 raise ValueError(f'{name!r} has no interface faces on this tetrahedron mesh (not a domain object)')

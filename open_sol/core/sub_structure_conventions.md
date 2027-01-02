@@ -479,6 +479,8 @@ Netlist:
   whose states are not known before the run. A stepper outside `SubStepLoop` asks `take_restart` before its first step
   or refuses the outside control.
 - `circuit_sources` imports nothing of the package.
+- A C with `tuning` has the value NaN until `FieldCircuit.tune` replaces the element. New elements of a held circuit go
+  in through `FieldCircuit.replace_elements`, which keeps the other Element objects (they are found by identity).
 
 Field coupling (`FieldCircuit`):
 - A physics that owns a circuit calls `operator_changed()` after every rebuild of its matrix, else the port responses

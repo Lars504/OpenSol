@@ -446,6 +446,10 @@ def hit_entity(model, x, y, kind, feature_type, pixel):
 
     if kind == 'boundary':
         tolerance = HIT_TOLERANCE_PX * pixel
+        if feature_type is not None and 'line' in feature_type.surface_kinds and model.size_z is None:
+            line = nearest_outline(model, x, y, model.objects('line'), tolerance)
+            if line is not None:   # before the face it lies on
+                return line
         if feature_type is None or feature_type.allow_outer_faces:
             distances = {face: polyline_distance(x, y, segment) for face, segment in model.face_segments().items()}
             if distances:

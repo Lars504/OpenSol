@@ -35,7 +35,7 @@ from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, POLAR_CURVE
                        boundary_entities, bounding_box, box_window, composite_inputs, is_array_copy,
                        consumed_objects, domain_entities, domain_map, domain_object_rasterizer, expand_entities,
                        interface_entities, line_entities, mask_objects, material_paint_order, object_parts,
-                       paint_material_index, point_entities,
+                       outside_window, paint_material_index, point_entities, surface_entities,
                        preview_pixel_centers, rasterize, rasterize_box, rasterize_window, resolve_geometry,
                        Z_PARAM_NAMES, uses_copy_index, value_parameters, varied_members,
                        z_param_set)
@@ -54,7 +54,7 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, EIGENFREQ
                      FREE_MESH_KINDS, MESH_KIND_DEFAULTS, MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS, MODEL_CHECKS,
                      GYRATION_PROPERTY_NAMES, OVER_TIME, PERMITTIVITY_PROPERTY_NAMES, PRECISIONS, SELECTION_KINDS,
                      SOURCE_DERIVED_OPERATIONS, SOLVER_BACKENDS, SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES,
-                     THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, Issue, ValidationContext, check_value,
+                     SURFACE_KINDS, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, Issue, ValidationContext, check_value,
                      conformal_boundaries_physics,
                      coupling_role_text, coupling_type_accepts, coupling_writes, default_precision_ignored,
                      effective_coupling_every, with_default_precision, with_node_precision, feature_precision_misfit,
@@ -665,7 +665,8 @@ class _Validator:
 
     def _check_selection(self, path, selection, kind, *entity_rules, outside_quiet=False, point_advice=''):
         """'selection: ...' errors at path for an entity list (_entity_problems; entity_rules: object_kinds,
-        allow_outer_faces, allow_interior), then the empty-object warnings of its domain / boundary objects; returns
+        allow_outer_faces, allow_interior, surface_kinds), then the empty-object warnings of its domain / boundary objects
+        and the errors of its lines / sheets (_check_surfaces); returns
         (problems, expanded entity list or None). outside_quiet: objects wholly outside the domain are not warned about
         (materials: a layout larger than the simulated region; the canvas notes it once). point_advice:
         FeatureType.point_advice."""
@@ -675,7 +676,24 @@ class _Validator:
             self.error(path, f'selection: {problem}{advice}')
         if expanded and not problems and kind in ('domain', 'boundary'):
             self._check_object_cells(path, expanded, outside_quiet)
+            self._check_surfaces(path, expanded)
         return problems, expanded
+
+    def _check_surfaces(self, path, entities):
+        """Errors for the lines / sheets of a boundary selection (FeatureType.surface_kinds): on rectangular cells, and
+        outside the window."""
+        surfaces = [name for name in entities if name in self.vctx.shapes
+                    and self.vctx.shapes[name].kind in SURFACE_KINDS]
+        for name in surfaces:
+            kind = self.vctx.shapes[name].kind
+            if self.vctx.mesh is not None and self.vctx.mesh.kind == TENSOR_MESH:
+                self.error(path, f"the {kind} '{name}' needs a mesh that follows it: set the mesh kind to "
+                                 f"'{TRIANGLE_MESH if kind == 'line' else TETRAHEDRON_MESH}', or draw the part as an "
+                                 'object one cell thick along the face and select that')
+            elif self.vctx.domain_size is not None and outside_window(name, self.vctx.shapes, self.vctx.domain_size,
+                                                                      self.vctx.size_z):
+                self.error(path, f"the {kind} '{name}' has no part inside the domain: move it onto the outer face or "
+                                 'into the domain')
 
     def _names_point(self, entities) -> bool:
         """Whether a list names a point: a point object or a selection of points."""
@@ -691,14 +709,15 @@ class _Validator:
                 return True
         return False
 
-    def _entity_problems(self, entities, kind, object_kinds=(), allow_outer_faces=True, allow_interior=True):
+    def _entity_problems(self, entities, kind, object_kinds=(), allow_outer_faces=True, allow_interior=True,
+                         surface_kinds=()):
         """(messages, expanded entity list or None) for an entity list that must hold `kind` entities."""
         if not isinstance(entities, (list, tuple)):
             return [f'expected a list of entity names, got {short_repr(entities)}'], None
         wrong_kind = [name for name in entities
                       if isinstance(name, str) and name in self.selections and self.selections[name].kind != kind]
         if wrong_kind:
-            valid = self._valid_entities_text(kind, object_kinds, allow_outer_faces, allow_interior)
+            valid = self._valid_entities_text(kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds)
             return [f"selection '{name}' is a {self.selections[name].kind} selection; {kind} entities are needed; "
                     f"{valid}" for name in wrong_kind], None
         problems = []
@@ -707,15 +726,16 @@ class _Validator:
         except ValueError as exc:   # selection cycle or a non-text entity
             return [str(exc)], None
         for name in expanded:
-            problem = self._entity_problem(name, kind, object_kinds, allow_outer_faces, allow_interior)
+            problem = self._entity_problem(name, kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds)
             if problem is not None:
                 problems.append(problem)
         return problems, expanded
 
-    def _entity_problem(self, name, kind, object_kinds, allow_outer_faces, allow_interior):
+    def _entity_problem(self, name, kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds):
         """Message when one expanded entity does not fit a `kind` selection (ending in the valid names), else None."""
         def with_valid_names(message):
-            return f'{message}; {self._valid_entities_text(kind, object_kinds, allow_outer_faces, allow_interior)}'
+            valid = self._valid_entities_text(kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds)
+            return f'{message}; {valid}'
 
         if name == 'all':
             if kind != 'domain':
@@ -735,6 +755,10 @@ class _Validator:
         obj = self.objects.get(name)
         if obj is None:
             return with_valid_names(f"unknown entity '{name}'")
+        if kind == 'boundary' and obj.kind in surface_kinds:
+            if name not in surface_entities(self.spec, surface_kinds):
+                return with_valid_names(f"'{name}' is a {obj.kind}, which has no area in a 3D model: draw a sheet")
+            return None
         geometry_kind = GEOMETRY_KINDS.get(obj.kind)
         if geometry_kind is None:
             return None   # unknown geometry kind: reported at the geometry object
@@ -777,15 +801,15 @@ class _Validator:
                     f"({', '.join(object_kinds)}): draw one that is no input of a composite")
         return None
 
-    def _valid_entities_text(self, kind, object_kinds, allow_outer_faces, allow_interior):
+    def _valid_entities_text(self, kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds):
         """'valid <kind> entities: a, b' (or 'none') for the end of a selection message."""
-        valid = self._valid_entity_names(kind, object_kinds, allow_outer_faces, allow_interior)
+        valid = self._valid_entity_names(kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds)
         parts = (list(self.parts) if kind in ('domain', 'boundary', 'interface') and not object_kinds
                  and (kind != 'boundary' or allow_interior) else [])
         shown = f"; parts of composites: {', '.join(parts[:5])}{', ...' if len(parts) > 5 else ''}" if parts else ''
         return f"valid {kind} entities: {', '.join(valid) or 'none'}{shown}"
 
-    def _valid_entity_names(self, kind, object_kinds, allow_outer_faces, allow_interior):
+    def _valid_entity_names(self, kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds):
         """Sorted names a `kind` entity list accepts here: 'all', outer faces and objects that fit, plus the
         selections of that kind."""
         valid = set()
@@ -799,6 +823,8 @@ class _Validator:
                             and (not object_kinds or self.objects[name].kind in object_kinds))
             if accepted and isinstance(name, str):
                 valid.add(name)
+        if kind == 'boundary':
+            valid.update(name for name in surface_entities(self.spec, surface_kinds) if isinstance(name, str))
         valid.update(selection.name for selection in self.spec.selections
                      if selection.kind == kind and isinstance(selection.name, str))
         return sorted(valid)
@@ -1390,7 +1416,7 @@ class _Validator:
             return
         _, expanded = self._check_selection(path, selection, kind, feature_type.object_kinds,
                                             feature_type.allow_outer_faces, feature_type.allow_interior,
-                                            point_advice=feature_type.point_advice)
+                                            feature_type.surface_kinds, point_advice=feature_type.point_advice)
         if expanded is None:
             return
         count = len(expanded)
@@ -1398,7 +1424,7 @@ class _Validator:
             else _ENTITY_KIND_TEXT[kind]
         if count == 0 and feature_type.min_entities > 0:
             valid = self._valid_entities_text(kind, feature_type.object_kinds, feature_type.allow_outer_faces,
-                                              feature_type.allow_interior)
+                                              feature_type.allow_interior, feature_type.surface_kinds)
             self.error(path, f'selection is empty; select {wanted} ({valid})')
         elif count < feature_type.min_entities:
             self.error(path, f'selection needs at least {feature_type.min_entities} entities, has {count}')

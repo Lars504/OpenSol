@@ -10,7 +10,8 @@ from ...model.definition_helpers import element_order, is_axisymmetric, study_du
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path,
                              refusal_issue)
 from .definition_common import background_context, plain_value, solid_study
-from .definition_material_laws import constant_stiffness, linear_elastic_only
+from .constitutive import ANNEALING
+from .definition_material_laws import constant_stiffness, linear_elastic_only, used_laws
 from .definition_safety import _selected_solids, solver_name
 from .fatigue import (ACCUMULATED, AVERAGE, FATIGUE_FIELDS, LOCAL, SHOWN_LOG_LIFE, SIGNED_MAX_PRINCIPAL,
                       SIGNED_MEASURES, SIGNED_VON_MISES, STRAIN_QUANTITY, STRAIN_RANGE, STRAIN_UNIT, STRESS_UNIT,
@@ -409,6 +410,10 @@ def _validate_cycle(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', path, f'{CYCLE_FATIGUE}: every material law of this solid is linear_elastic, so '
                                            'no cycle leaves inelastic strain or work; choose a plastic or creep law, '
                                            f'or {STRESS_FATIGUE}'))
+    if values['life_model'] == _COFFIN_MANSON and any(
+            law.get(ANNEALING) not in (None, '') for _, law, _ in used_laws(physics_spec, physics_spec.settings)):
+        issues.append(Issue('warning', path, f'{CYCLE_FATIGUE}: the accumulated strain starts again at 0 where the '
+                                             f'metal passes its {ANNEALING}; the last cycle must begin after that'))
     period, start = float(values['cycle_period']), float(values['cycle_start'])
     duration = study_duration(vctx)
     if isinstance(duration, (int, float)):

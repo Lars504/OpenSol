@@ -39,7 +39,7 @@ capacitance above follows from C: another winding there is one equipotential, st
 exactly. Branches may be negative (two facing windings of capacitance C0 and linear potentials: C0 / 3 between
 corresponding ends, C0 / 6 crosswise, - C0 / 6 across each winding); the whole network stores W >= 0."""
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -581,7 +581,6 @@ def checked_matrix(outside, windings, grounded, label) -> tuple:
 def _put_elements(circuit, old, new, needed_for) -> None:
     """Replace the elements `old` (by identity) of an external circuit (core.circuit.FieldCircuit) by `new`; ValueError
     when a new name is taken (needed_for: the message's purpose)."""
-    from ...core.circuit_mna import CircuitSystem
     elements = tuple(element for element in circuit.netlist.elements if all(element is not own for own in old))
     taken = {element.name.upper() for element in elements}
     for element in new:
@@ -589,9 +588,7 @@ def _put_elements(circuit, old, new, needed_for) -> None:
             raise ValueError(f'{circuit.label}: the element name {element.name} is needed for {needed_for}: rename the '
                              "netlist's")
         taken.add(element.name.upper())
-    circuit.netlist = replace(circuit.netlist, elements=(*elements, *new))
-    circuit.system = CircuitSystem(circuit.netlist, circuit.label)
-    circuit.reset()
+    circuit.replace_elements((*elements, *new))
 
 
 def place_capacitor(circuit, item) -> None:

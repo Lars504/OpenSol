@@ -194,30 +194,38 @@ def _check_solid_strip(results_by_name):
 _CIRCUIT_SOURCE = 1e-3                  # V/m AC amplitude (planar circuit values per m of length)
 _CIRCUIT_SERIES = 2e-4                  # Ohm/m
 _CIRCUIT_NETLIST = f'V1 in 0 AC {_CIRCUIT_SOURCE:g}\nR1 in a {_CIRCUIT_SERIES:g}\nX1 a 0 bar'
+# solved at twice the frequency the capacitor is tuned at
+_TUNED_NETLIST = (f'V1 in 0 AC {_CIRCUIT_SOURCE:g}\nR1 in b {_CIRCUIT_SERIES:g}\n'
+                  f'C1 b a TUNED_AT={_STRIP_FREQUENCY!r} COIL=X1\nX1 a 0 bar')
+_TUNED_RUN = 'solid_tuned'
 _CIRCUIT_TOLERANCE = 1e-8               # linear field: the circuit Schur complement is exact (float64 round-off only)
 _CIRCUIT_TURNS = 5
 
 
 def _circuit_specs():
-    """Per conductor ('solid', 'stranded'): the strip current-driven (the reference impedance) and in the netlist."""
+    """Per conductor ('solid', 'stranded'): the strip current-driven (the reference impedance) and in the netlist; the
+    solid one with a tuned capacitor."""
     specs = {}
-    for conductor in ('solid', 'stranded'):
-        for drive in ('current', 'circuit'):
-            features = [_mirror_y(),
-                        FeatureSpec('bar', 'coil', ['band'], {'conductor': conductor, 'drive': drive,
-                                                              'current': _STRIP_CURRENT, 'turns': _CIRCUIT_TURNS})]
-            if drive == 'circuit':
-                features.append(FeatureSpec('circuit', 'external_circuit', [], {'netlist': _CIRCUIT_NETLIST}))
-            specs[f'{conductor}_{drive}'] = _ac_fem_model(
-                f'Self-test: {conductor} strip, {drive} drive (magnetic_fields_ac triangles)', features,
-                [MaterialSpec('copper', properties={'sigma_dc': _COPPER}, selection=['band'])],
-                [_band_rectangle('band', *_BAND)], _STRIP_FREQUENCY)
+    for conductor, drive in (('solid', 'current'), ('solid', 'circuit'), ('solid', 'tuned'), ('stranded', 'current'),
+                             ('stranded', 'circuit')):
+        features = [_mirror_y(),
+                    FeatureSpec('bar', 'coil', ['band'], {'conductor': conductor, 'current': _STRIP_CURRENT,
+                                                          'drive': 'current' if drive == 'current' else 'circuit',
+                                                          'turns': _CIRCUIT_TURNS})]
+        if drive != 'current':
+            features.append(FeatureSpec('circuit', 'external_circuit', [],
+                                        {'netlist': _TUNED_NETLIST if drive == 'tuned' else _CIRCUIT_NETLIST}))
+        specs[f'{conductor}_{drive}'] = _ac_fem_model(
+            f'Self-test: {conductor} strip, {drive} drive (magnetic_fields_ac triangles)', features,
+            [MaterialSpec('copper', properties={'sigma_dc': _COPPER}, selection=['band'])],
+            [_band_rectangle('band', *_BAND)], (2.0 if drive == 'tuned' else 1.0) * _STRIP_FREQUENCY)
     return specs
 
 
 def _check_circuit(results_by_name):
     """Z = V / I of the current-driven strip; the netlist current V1 / (R1 + Z), the coil's reported current against
-    the X1 current and KVL (all unfolded over the y mirror planes, as the coil reports them)."""
+    the X1 current and KVL (all unfolded over the y mirror planes, as the coil reports them). Tuned run: the capacitor
+    that the circuit holds at 2 f (I / (2 omega V)) is 1 / (omega^2 L) of the current-driven strip at f."""
     errors, tolerances, measured = {}, {}, {}
     for conductor in ('solid', 'stranded'):
         reference = results_by_name[f'{conductor}_current'].result(_MAGNETIC, 'bar')
@@ -236,6 +244,12 @@ def _check_circuit(results_by_name):
         errors[f'{conductor}_coil_voltage'] = abs(coil_voltage - voltage) / abs(voltage)
         errors[f'{conductor}_kvl'] = abs(_CIRCUIT_SERIES * current + voltage - _CIRCUIT_SOURCE) / _CIRCUIT_SOURCE
         measured[conductor] = [current.real, current.imag]
+    reference = results_by_name['solid_current'].result(_MAGNETIC, 'bar')
+    omega = 2.0 * math.pi * _STRIP_FREQUENCY
+    row = next(row for row in results_by_name[_TUNED_RUN].result(_MAGNETIC, 'circuit')['rows'] if row[0] == 'C1')
+    held = complex(float(row[4]), float(row[5])) / (2j * omega * complex(float(row[2]), float(row[3])))
+    errors['tuned_capacitance'] = abs(held * omega ** 2 * float(reference['inductance']) - 1.0)
+    measured['tuned_capacitance'] = held.real
     tolerances = {name: _CIRCUIT_TOLERANCE for name in errors}
     return scaled_worst_result(errors, tolerances, measured=measured)
 
@@ -630,7 +644,9 @@ AC_FEM_SELFTEST_CASES = (
                      f'conductor and as a {_CIRCUIT_TURNS}-turn stranded coil at f = {_STRIP_FREQUENCY:g} Hz, each '
                      'current-driven (its impedance Z = V / I, unfolded over the y mirror planes) and with drive '
                      f"circuit in '{'; '.join(_CIRCUIT_NETLIST.splitlines())}' (planar: per m): the X1 current "
-                     'against V1 / (R1 + Z), the coil result current and voltage against the X1 row and KVL, '
+                     'against V1 / (R1 + Z), the coil result current and voltage against the X1 row and KVL; the '
+                     'solid strip also at twice the frequency with a series capacitor TUNED_AT the first one, its value '
+                     'against 1 / (omega^2 L) of the current-driven strip; '
                      f'tolerance {_CIRCUIT_TOLERANCE:g} (linear field: the Schur complement is exact). error = the '
                      'largest error over its tolerance; tolerance 1.'),
         specs=_circuit_specs, check=_check_circuit),
