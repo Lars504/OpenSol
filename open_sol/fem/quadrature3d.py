@@ -148,9 +148,24 @@ def subdivided_tetrahedron_rule(degree, subdivisions) -> TetrahedronRule:
 
 
 @functools.lru_cache(maxsize=None)
+def collapsed_triangle_rule(degree) -> tuple:
+    """triangle_face_rule of any degree: the collapsed Gauss-Jacobi product rule, ((degree + 1) / 2)^2 points."""
+    count = int(math.ceil((max(int(degree), 1) + 1) / 2.0))
+    u, weight_u = _jacobi_on_unit_interval(count, 1.0)
+    v, weight_v = _jacobi_on_unit_interval(count, 0.0)
+    grid_u, grid_v = np.meshgrid(u, v, indexing='ij')
+    second, third = grid_u.ravel(), ((1.0 - grid_u) * grid_v).ravel()
+    bary = np.column_stack([1.0 - second - third, second, third])
+    weights = 2.0 * np.outer(weight_u, weight_v).ravel()
+    bary.flags.writeable = False
+    weights.flags.writeable = False
+    return bary, weights
+
+
+@functools.lru_cache(maxsize=None)
 def triangle_face_rule(degree) -> tuple:
     """(barycentric (q, 3) on a face, weights (q,) summing to 1): the fem.quadrature Dunavant rule (face integrals
-    = area x sum)."""
+    = area x sum); the degree 6 one above 6 (collapsed_triangle_rule is exact there)."""
     from .quadrature import triangle_rule
     rule = triangle_rule(min(max(int(degree), 1), 6))
     bary = np.column_stack([1.0 - rule.points[:, 0] - rule.points[:, 1], rule.points[:, 0], rule.points[:, 1]])

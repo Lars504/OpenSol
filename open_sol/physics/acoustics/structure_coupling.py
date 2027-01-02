@@ -9,19 +9,21 @@ mechanics, never the reverse: the solid only carries the hook harmonic_coupling 
 # global node). w = 2 pi axisymmetric (the solid integrates whole rings, fem.elasticity RING), 1 planar (per metre).
 #   solid (whole-ring rows):  A_s(omega) u + w S p_tot = f_s      (traction -p_tot n on the solid, p_tot = p + p_b)
 #   fluid (per-radian rows):  A_f(omega) p + omega^2 S^T u = b_f   (int phi a_in ds with a_in = -omega^2 u . n)
-# The fluid rows x w / omega^2 make the block matrix [[A_s, w S], [w S^T, (w / omega^2) A_f]] complex symmetric (A_s,
-# A_f are: exp(+j omega t), losses / PML / impedance included); it is factorised by the acoustics' 'linear' runtime
-# (factorize_host symmetric, row_scale R = |diag|^-1/2 with scale_superlu: the solid rows ~ E, the fluid rows ~ 1 /
-# (rho omega^2) differ by orders of magnitude). Held solid displacements and held fluid pressures (Dirichlet, background
+# With p = omega q and the fluid rows x w / omega the block matrix [[A_s, omega w S], [omega w S^T, w A_f]] is complex
+# symmetric (A_s, A_f are: exp(+j omega t), losses / PML / impedance included) and a sum of fixed matrices times powers
+# of omega (joined_solve.JoinedPencil: K, M, C, S, the loss terms); it is factorised by the acoustics' 'linear' runtime
+# (factorize_host symmetric, row_scale R = |diag|^-1/2 with scale_superlu: the solid rows ~ E, the fluid rows ~ 1 / rho
+# differ by orders of magnitude). Held solid displacements and held fluid pressures (Dirichlet, background
 # offsets) lift into the rhs; the background p_b loads the solid by -w S p_b (the fluid side already carries the rigid
 # obstacle flux of p_b through the void source terms of the background preparation). The solid's product row A_s u + w
 # S p_tot is handed back as its A x, so its residual (A x - f) holds the support reactions with the fluid traction an
 # external load. One solve per frequency serves both physics (whichever the study calls first solves; each takes its
 # part once). Periodic cells and sound ports of the fluid (joined_solve header): the same ties with the same Bloch wave
-# vector on both sides, P = diag(P_s, P_f), and the port waves on the fluid rows with E / (w / omega^2); the solid's own
+# vector on both sides, P = diag(P_s, P_f), and the port waves on the fluid rows with E / w; the solid's own
 # bloch_k is not used. Refused: an azimuthal order m >= 1, the mixed formulation, generalized plane strain, periodic
-# axes the fluid does not share, physics drives on the solid, different meshes or geometries, reduced sweeps; plane
-# stress unless overridden (core.model_check).
+# axes the fluid does not share, physics drives on the solid, different meshes or geometries; plane stress unless
+# overridden (core.model_check). sweep_method 'adaptive' (plan_sweep): one reduced model of the joined system for both
+# physics, planned by whichever the study plans first; refused with frequency-dependent moduli or losses and 'modal'.
 import math
 import time
 
@@ -31,11 +33,12 @@ from ...core.model_check import model_check_of
 from ...fem.dissection import dof_sites, expect_order
 from ...fem.elements import edge_geometry, edge_reference_points, lagrange_values
 from ...fem.quadrature import gauss_line
+from ...fem.reduced_harmonic import PowerCoefficient
 from ...solvers.cudss_factor import release_factor
 from ..mechanics.solver import PLANE_STRAIN, PLANE_STRESS
 from ..mechanics.solver_fem import SolidMechanicsFEMPhysics
 from .definition_coupling import PLANE_STRESS_CONSEQUENCE
-from .joined_solve import PeriodicTies, joined_load, joined_matrix, spread_solution, tied_rows
+from .joined_solve import JoinedPencil, JoinedSweep, PeriodicTies, tied_rows
 
 _PARTS = ('solid', 'fluid')
 
@@ -58,6 +61,8 @@ class StructureCoupling:
         self._solid_blocks = None         # (key, free, held, [(free x free, free x held, full) per part]) of the solid
         self._coupling_blocks = None      # (key, w S[free_s][:, free_f], w S[free_s] (all fluid columns))
         self._solid_ties = None           # (solid dof map, joined_solve.PeriodicTies of its displacements)
+        self._joined = None               # (key, JoinedPencil, solid tie columns) of the assembled blocks
+        self._sweep = None                # (key, solid load, held values, JoinedSweep, physics that planned) of a sweep
         self._factor = None
         self._cached = None               # {'omega', 'solid', 'fluid', 'pending'} of the last monolithic solve
         self.n_solves = 0                 # monolithic solves (one factorisation each)
@@ -82,7 +87,7 @@ class StructureCoupling:
                              f"{current._label()}: one structure_coupling per solid")
         setattr(solid, self.hook, self)
         self.solid = solid
-        self._cached = None
+        self._cached = self._sweep = None
         self.release()
 
     def _checked_solid(self):
@@ -257,10 +262,11 @@ class StructureCoupling:
                              'formulation displacement for a structure coupling')
         free_mask = np.asarray(operators.free, dtype=bool)
         free, held = np.flatnonzero(free_mask), np.flatnonzero(~free_mask)
-        parts = [(lambda omega: 1.0, operator), (lambda omega: -omega * omega, operators.mass)]
+        parts = [(PowerCoefficient(1.0, 0), operator), (PowerCoefficient(-1.0, 2), operators.mass)]
         if operators.loss is not None:
-            parts.append((lambda omega: 1j, operators.loss))
-        parts += [(term.coefficient, term.matrix) for term in operators.terms]
+            parts.append((PowerCoefficient(1j, 0), operators.loss))
+        parts += [(term.coefficient if term.power is None else PowerCoefficient(*term.power), term.matrix)
+                  for term in operators.terms]
         blocks = []
         for coefficient, matrix in parts:
             matrix = matrix.tocsr()
@@ -293,28 +299,7 @@ class StructureCoupling:
             self._solid_ties = (system.dofs, ties.repeated(int(system.components)))
         return self._solid_ties[1]
 
-    def _joined_terms(self, omega, solid_free, solid_held, held_values, scale) -> tuple:
-        """(P over [solid free | fluid free] or None, its solid columns or None, border waves or None, the fluid's
-        CellTerms state) of periodic cells and sound ports; (None, None, None, None) without any."""
-        import scipy.sparse
-        cell = self.acoustics._cell_terms
-        if cell is None:
-            return None, None, None, None
-        state, ties = cell.at(omega), self._ties()
-        prolongation = columns = waves = None
-        if ties is not None:
-            free = np.zeros(ties.master.size, dtype=bool)
-            free[solid_free] = True
-            columns, solid_part, phase = ties.prolongation(state['wave_vector'], free)
-            ties.check_held(solid_held, held_values[solid_held], phase, self._label())
-            prolongation = scipy.sparse.block_diag([solid_part, state['prolongation']], format='csr')
-        if state['waves'] is not None:
-            vectors, compliance = state['waves']
-            above = scipy.sparse.csr_matrix((solid_free.size, vectors.shape[1]))
-            waves = scipy.sparse.vstack([above, vectors], format='csr'), compliance / scale
-        return prolongation, columns, waves, state
-
-    def _expect_order(self, runtime, solid_free, system, columns, state, n_rows) -> None:
+    def _expect_order(self, runtime, solid_free, system, columns, n_rows) -> None:
         """The counted elimination order (fem.dissection) of the block system for a runtime's SuperLU: the solid
         unknowns solid_free, then the free pressures of the acoustic `system`, tied dofs as one (columns: the solid's
         tie columns), the border of the ports last."""
@@ -324,7 +309,7 @@ class StructureCoupling:
         rows = np.full(n_solid + fluid.n_dofs, -1, dtype=np.int64)
         ties, cell = self._ties(), self.acoustics._cell_terms
         rows[:n_solid] = tied_rows(n_solid, solid_free, columns, None if ties is None else ties.master)
-        pressures = tied_rows(system.global_ids.size, system.pencil.free, None if state is None else state['columns'],
+        pressures = tied_rows(system.global_ids.size, system.pencil.free, None if cell is None else cell.columns()[0],
                               None if cell is None or cell.ties is None else cell.ties.master)
         pressures[pressures >= 0] += solid_free.size if columns is None else columns.size
         rows[n_solid + system.global_ids] = pressures
@@ -333,87 +318,182 @@ class StructureCoupling:
                      elements=np.ones(fluid.mesh.n_elements, dtype=bool))
 
     # --- the monolithic solve -------------------------------------------------
-    def _solve(self, omega) -> dict:
-        """One monolithic factorisation and solve at omega [rad/s] (module header) -> the cache entry."""
-        import scipy.sparse
-        if not (math.isfinite(omega) and omega > 0.0):
-            raise ValueError(f'{self._label()}: a coupled solve needs an angular frequency > 0, got {omega!r}')
-        acoustics, solid = self.acoustics, self.solid
-        system, background = acoustics.coupled_inputs(omega)
+    def _joined_pencil(self, system, parts, solid_free, coupling_free, ring) -> JoinedPencil:
+        """The JoinedPencil of [solid free | fluid free] (module header), kept with its blocks."""
+        pencil, cell = system.pencil, self.acoustics._cell_terms
+        key = (parts, pencil, coupling_free, system.loss_terms, cell)
+        if self._joined is not None and all(old is new for old, new in zip(self._joined[0], key)):
+            return self._joined[1]
+        n_solid = solid_free.size
+        blocks = [(free_free, coefficient, 0, 0) for coefficient, free_free, _, _ in parts]
+        blocks += [(ring * matrix, coefficient, n_solid, n_solid) for matrix, coefficient in system.free_parts()]
+        blocks += [(coupling_free, PowerCoefficient(1.0, 1), 0, n_solid),
+                   (coupling_free.T, PowerCoefficient(1.0, 1), n_solid, 0)]
+        ties, tie, columns = self._ties(), None, None
+        if ties is not None:
+            free = np.zeros(ties.master.size, dtype=bool)
+            free[solid_free] = True
+            columns, solid_rows = ties.columns(free)
+            fluid_columns, fluid_rows = cell.columns()
+            tie = (np.concatenate([solid_rows, np.where(fluid_rows >= 0, fluid_rows + columns.size, -1)]),
+                   np.concatenate([ties.steps[solid_free], cell.ties.steps[pencil.free]]),
+                   columns.size + fluid_columns.size)
+        faces = [] if cell is None else [n_solid + unknowns for unknowns in cell.port_unknowns()]
+        joined = JoinedPencil(blocks, n_solid + pencil.free.size, tie, faces)
+        self._joined = (key, joined, columns)
+        return joined
+
+    def _solid_side(self) -> tuple:
+        """(load, held values, free, held, parts) of the solid's harmonic_parts."""
+        load, operators, held_values, operator = self.solid.harmonic_parts()
+        return (load, held_values, *self._solid_parts(operators, operator))
+
+    def _fluid_side(self, omega) -> tuple:
+        """(acoustic system with the loads of omega, p_b or None, S, turns of a ring)."""
+        system, background = self.acoustics.coupled_inputs(omega)
         system.ensure_assembled()
+        return system, background, self._interface_matrix(system), (2.0 * math.pi if self.acoustics.axisymmetric
+                                                                    else 1.0)
+
+    def _free_rhs(self, omega, solid_side, fluid_side, coupling_rows) -> np.ndarray:
+        """Loads minus the lifts of the held values over [solid free | fluid free] (module header)."""
+        load_s, held_values, solid_free, solid_held, parts = solid_side
+        system, background, interface, ring = fluid_side
         pencil = system.pencil
-        load_s, operators, held_values, operator = solid.harmonic_parts()
-        solid_free, solid_held, parts = self._solid_parts(operators, operator)
-        interface = self._interface_matrix(system)
-        if interface.shape[0] != load_s.size:
-            raise RuntimeError(f'{self._label()}: the interface has {interface.shape[0]} solid rows, the solid '
-                               f'{load_s.size} unknowns')
-        ring = 2.0 * math.pi if acoustics.axisymmetric else 1.0
-        scale = ring / (omega * omega)
-        coupling_free, coupling_rows = self._coupling(interface, solid_free, pencil.free, ring)
-        coefficients = [complex(coefficient(omega)) for coefficient, *_ in parts]
-        solid_block = sum(c * free_free for c, (_, free_free, _, _) in zip(coefficients, parts))
         held_solid = held_values[solid_held]
         rhs_solid = load_s[solid_free].astype(np.complex128)
+        rhs_fluid = (ring / omega) * system.free_rhs(omega)
         if np.any(held_solid != 0.0):
-            for c, (_, _, free_held, _) in zip(coefficients, parts):
-                rhs_solid -= c * (free_held @ held_solid)
-        # fluid: the pencil's free block and lift, plus the loss frequency terms (fem.harmonic solve)
-        fluid_held = np.asarray(system.fixed_value, dtype=np.complex128)
-        fluid_block = pencil.reduced(omega)
-        load_f = system.load_vector()
-        extra_matrix, extra_load = system.frequency_terms(omega)
-        if extra_load is not None:
-            load_f = load_f + extra_load
-        rhs_fluid = np.array(load_f[pencil.free], dtype=np.complex128)
-        if extra_matrix is not None:
-            extra_rows = extra_matrix.tocsr()[pencil.free]
-            fluid_block = fluid_block + extra_rows[:, pencil.free]
-        if pencil.fixed.size and np.any(fluid_held != 0.0):
-            lift = pencil.coupling(omega) @ fluid_held
-            if extra_matrix is not None:
-                lift = lift + extra_rows[:, pencil.fixed] @ fluid_held
-            rhs_fluid -= lift
-        rhs_fluid *= scale
-        held_full = np.zeros(load_s.size, dtype=np.complex128)
-        held_full[solid_held] = held_solid
-        if np.any(held_solid != 0.0):   # -w S^T u_h on the fluid rows
-            rhs_fluid -= ring * (interface.T @ held_full)[pencil.free]
+            for coefficient, _, free_held, _ in parts:
+                rhs_solid -= complex(coefficient(omega)) * (free_held @ held_solid)
+            held_full = np.zeros(load_s.size, dtype=np.complex128)
+            held_full[solid_held] = held_solid
+            rhs_fluid -= omega * ring * (interface.T @ held_full)[pencil.free]   # -omega w S^T u_h on the fluid rows
         pressure_known = np.zeros(system.global_ids.size, dtype=np.complex128)   # held p and the background p_b
-        pressure_known[pencil.fixed] = fluid_held
+        pressure_known[pencil.fixed] = system.fixed_value
         if background is not None:
             pressure_known += background
         if np.any(pressure_known != 0.0):
             rhs_solid -= coupling_rows @ pressure_known
-        matrix = scipy.sparse.bmat([[solid_block, coupling_free], [coupling_free.T, scale * fluid_block]],
-                                   format='csr')
-        prolongation, columns, waves, state = self._joined_terms(omega, solid_free, solid_held, held_values, scale)
-        n_waves = 0 if waves is None else waves[1].size
-        matrix, symmetric, row_scale = joined_matrix(matrix, prolongation, waves)
-        started = time.perf_counter()
+        return np.concatenate([rhs_solid, rhs_fluid])
+
+    def _factorize(self, omega, system, joined, solid_free, ring) -> int:
+        """The monolithic factor at omega; returns its border rows."""
+        cell = self.acoustics._cell_terms
+        phases, waves = None, ()
+        if cell is not None:
+            state = cell.at(omega)
+            phases = state['phases']
+            waves = [(vectors, compliance / ring) for vectors, compliance in joined.waves(state['waves'], phases)]
+        matrix, symmetric, row_scale = joined.matrix(omega, phases, waves)
         runtime = system.linear_solver
-        self._expect_order(runtime, solid_free, system, columns, state, matrix.shape[0])
+        self._expect_order(runtime, solid_free, system, self._joined[2], matrix.shape[0])
         self._factor = runtime.factorize_host(matrix, symmetric=symmetric, row_scale=row_scale, scale_superlu=True,
                                               previous=self._factor)
-        load = joined_load(np.concatenate([rhs_solid, rhs_fluid]), prolongation, n_waves)
-        solution = spread_solution(np.asarray(self._factor.solve_host(load), dtype=np.complex128), prolongation,
-                                   n_waves)
-        self.factor_seconds += time.perf_counter() - started
+        self.n_unknowns = int(matrix.shape[0])
+        return self.n_unknowns - joined.n_rows
+
+    def _solve(self, omega) -> dict:
+        """One monolithic solve at omega [rad/s] (module header: a factorisation, or the reduced model of plan_sweep)
+        -> the cache entry."""
+        if not (math.isfinite(omega) and omega > 0.0):
+            raise ValueError(f'{self._label()}: a coupled solve needs an angular frequency > 0, got {omega!r}')
+        solid_side, fluid_side = self._solid_side(), self._fluid_side(omega)
+        load_s, held_values, solid_free, solid_held, parts = solid_side
+        system, background, interface, ring = fluid_side
+        pencil, cell = system.pencil, self.acoustics._cell_terms
+        if interface.shape[0] != load_s.size:
+            raise RuntimeError(f'{self._label()}: the interface has {interface.shape[0]} solid rows, the solid '
+                               f'{load_s.size} unknowns')
+        coupling_free, coupling_rows = self._coupling(interface, solid_free, pencil.free, ring)
+        joined = self._joined_pencil(system, parts, solid_free, coupling_free, ring)
+        phases = None if cell is None else cell.at(omega)['phases']
+        if phases is not None:
+            self._ties().check_held(solid_held, held_values[solid_held], phases, self._label())
+        solution = None
+        if self._sweep is not None:
+            key, load, held, sweep, _ = self._sweep
+            if key is not self._joined[0] or not (np.array_equal(load, load_s) and np.array_equal(held, held_values)):
+                raise RuntimeError(f'{self._label()}: the operators, loads or held values changed after the reduced '
+                                   'sweep was planned')
+            solution = sweep.solution(omega)
+        if solution is None:
+            started = time.perf_counter()
+            n_waves = self._factorize(omega, system, joined, solid_free, ring)
+            load = joined.gather(self._free_rhs(omega, solid_side, fluid_side, coupling_rows), phases)
+            solution = np.asarray(self._factor.solve_host(np.concatenate(
+                [load, np.zeros(n_waves, dtype=np.complex128)])), dtype=np.complex128)
+            solution = joined.spread(solution[:joined.n_rows], phases)
+            self.factor_seconds += time.perf_counter() - started
+            self.n_solves += 1
         if not np.all(np.isfinite(solution)):
             raise ValueError(f'{self._label()}: the monolithic solve at {omega / (2.0 * math.pi):.6g} Hz is not finite '
                              '(a singular coupled system: an unheld free solid or an enclosed fluid without a held '
                              'pressure at a resonance?)')
         n_free = solid_free.size
-        displacement = held_full
-        displacement[solid_free] = solution[:n_free]
+        displacement = np.zeros(load_s.size, dtype=np.complex128)
+        displacement[solid_held], displacement[solid_free] = held_values[solid_held], solution[:n_free]
         pressure = np.zeros(system.global_ids.size, dtype=np.complex128)
-        pressure[pencil.fixed] = fluid_held
-        pressure[pencil.free] = solution[n_free:]
-        product = sum(c * (full @ displacement) for c, (_, _, _, full) in zip(coefficients, parts))
+        pressure[pencil.fixed], pressure[pencil.free] = system.fixed_value, omega * solution[n_free:]
+        product = sum(complex(coefficient(omega)) * (full @ displacement) for coefficient, _, _, full in parts)
         product = product + ring * (interface @ (pressure if background is None else pressure + background))
-        self.n_solves += 1
-        self.n_unknowns = int(matrix.shape[0])
         return {'omega': omega, 'solid': (displacement, product), 'fluid': pressure, 'pending': set(_PARTS)}
+
+    # --- one reduced model of a frequency sweep --------------------------------
+    def refuse_sweep(self, method) -> None:
+        """ValueError for a reduced sweep `method` the joined system cannot take."""
+        if method != 'adaptive':
+            raise ValueError(f"{self._label()}: sweep_method '{method}' needs the modes of one physics alone, but the "
+                             "fluid and the solid are solved in one system: use sweep_method 'adaptive' or 'direct'")
+        if self.acoustics.has_losses():
+            raise ValueError(f"{self._label()}: sweep_method '{method}' does not take the thermoviscous / attenuation "
+                             "losses of the fluid (functions of sqrt(omega)): use sweep_method 'direct'")
+
+    def plan_sweep(self, omegas, options, name) -> dict:
+        """One reduced model (joined_solve.JoinedSweep) over angular frequencies omegas [rad/s] for both physics: the
+        first of them to ask trains it, the other one (name differs) gets its info again with 'shared_with'."""
+        self.refuse_sweep(options.get('method'))
+        if self.solid is None:
+            raise RuntimeError(f'{self._label()}: not bound (the acoustics binds it at reset_frequency_response)')
+        if self._sweep is not None and self._sweep[4] != name:
+            return {**self._sweep[3].info, 'warnings': [], 'shared_with': self._sweep[4]}
+        self._cached = self._sweep = None
+        omegas = np.asarray(omegas, dtype=np.float64).ravel()
+        solid_side, (system, _, interface, ring) = self._solid_side(), self._fluid_side(float(omegas[0]))
+        load_s, held_values, solid_free, _, parts = solid_side
+        refused = [coefficient for coefficient, *_ in parts if not isinstance(coefficient, PowerCoefficient)]
+        if refused:
+            raise ValueError(f"{self._label()}: sweep_method 'adaptive' does not take the frequency-dependent moduli "
+                             f"of '{self.solid_name}' (viscosity, relaxation branches): use sweep_method 'direct'")
+        pencil = system.pencil
+        coupling_free, coupling_rows = self._coupling(interface, solid_free, pencil.free, ring)
+        joined = self._joined_pencil(system, parts, solid_free, coupling_free, ring)
+        count = solid_free.size
+        solid_rows = count if self._joined[2] is None else self._joined[2].size
+
+        def factor_of(omega):
+            self.n_solves += 1
+            n_waves = self._factorize(omega, system, joined, solid_free, ring)
+            return self._factor, n_waves
+
+        def assembled(omega, vector):
+            u, q = vector[:count], vector[count:]
+            solid = sum(complex(coefficient(omega)) * (block @ u) for coefficient, block, _, _ in parts)
+            return np.concatenate([solid + omega * (coupling_free @ q),
+                                   omega * (coupling_free.T @ u) + ring * (pencil.reduced(omega) @ q)])
+        sweep = JoinedSweep(joined, self.acoustics._cell_terms,
+                            lambda omega: self._free_rhs(omega, solid_side, self._fluid_side(omega), coupling_rows),
+                            factor_of, assembled, (slice(0, solid_rows), slice(solid_rows, joined.n_rows)),
+                            self._label(), border_scale=ring, pressure_of=lambda omega: omega)
+        try:
+            info = sweep.plan(omegas, options)
+        except Exception:
+            self.release()
+            raise
+        if not info['direct_frequencies']:
+            self.release()
+        self._sweep = (self._joined[0], load_s.copy(), held_values.copy(), sweep, name)
+        return info
 
     def text(self) -> str:
         return (f"structure coupling '{self.name}' with '{self.solid_name}': {self.n_interface_edges:,} interface "

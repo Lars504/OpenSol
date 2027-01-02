@@ -24,8 +24,9 @@ from .braced_text import text_names
 from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_NAMES, ExpressionError,
                           compile_expression, error_message, evaluate_parameters, evaluate_scalar, is_identifier,
                           is_reserved_name, referenced_names)
-from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, evaluates_to, holds_azimuthal_order,
-                                 is_axisymmetric, merged_materials, mesh_kind_of, ring_angle_conflict)
+from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, evaluates_to, frequency_response_values,
+                                 holds_azimuthal_order, is_axisymmetric, merged_materials, mesh_kind_of,
+                                 ring_angle_conflict, study_frequencies)
 from .definition_sensor import needed_derived_values
 from .derived_units import UNIT_LENGTH
 from .interface_sampling import interface_selection, partner_component
@@ -208,6 +209,9 @@ def over_on_estimated_counts(spec, mesh_estimates, estimate, memory_budget=None,
     return verdict.over and bool(verdict.pending)
 
 
+MANY_FREQUENCIES = 40   # direct solves of a frequency response above which the adaptive sweep is suggested
+
+
 def _issue_key(issue) -> tuple:
     """(path, message without its numbers): the same finding on other element counts."""
     return tuple(issue.path), re.sub(r'\d[\d.,e+-]*', '#', issue.message)
@@ -271,6 +275,8 @@ class _Validator:
         self.check_derived_curves()
         self._delegate_issues(('app',), 'the app check', app_issues, self.spec, self.registry, self.vctx.parameters)
         self.check_estimated()
+        if not self.n_errors:
+            self._call(('study',), 'the sweep method suggestion', self._suggest_adaptive_sweep)
         return self.issues
 
     # ---- issue collection ----
@@ -2486,6 +2492,45 @@ class _Validator:
         if values is not None:
             self._delegate_issues(path, f"study type '{study_type.name}' validate", study_type.validate, self.vctx,
                                   values)
+
+    def _suggest_adaptive_sweep(self):
+        """An info for a frequency_response of more than MANY_FREQUENCIES direct solves that the reduced sweep takes:
+        every solved physics' type lists it, and no check of the model finds an error more with it."""
+        values = frequency_response_values(self.spec, self.registry, self.vctx.parameters)
+        if values is None or values['sweep_method'] != 'direct':
+            return
+        count = len(set(study_frequencies(values)))
+        if count <= MANY_FREQUENCIES:
+            return
+        study = self.spec.study
+        solved = [physics_type for physics, physics_type, _ in self.physics_entries
+                  if study.type in physics_type.supported_studies
+                  and (not study.solved_physics or physics.name in study.solved_physics)]
+        if not solved or any('adaptive' not in physics_type.frequency_sweep_methods for physics_type in solved):
+            return
+        settings = {**(study.settings or {}), 'sweep_method': 'adaptive'}
+        adaptive = replace(self.vctx, spec=replace(self.spec, study=replace(study, settings=settings)))
+        study_type = self.registry.study_type(study.type)
+        # (validate, leading arguments, params, values at direct, values at adaptive, mesh)
+        checks = [(study_type.validate, (), study_type.params, study.settings or {}, settings, None)]
+        checks += [(physics_type.validate, (physics,), physics_type.settings, physics.settings, physics.settings,
+                    self._physics_mesh(physics, physics_type)) for physics, physics_type, _ in self.physics_entries]
+        checks += [(entry_type.validate, (*arguments, owner), entry_type.params, owner.params, owner.params, mesh)
+                   for owner, entry_type, arguments, mesh, _ in self._typed_entries()]
+
+        def errors(context, check, arguments, params, raw, mesh):
+            with context.on_mesh(mesh):
+                found = check(context, *arguments, resolve_values(params, raw, context.parameters)) or ()
+            return {_issue_key(issue) for issue in found if issue.level == 'error'}
+        for check, arguments, params, now, then, mesh in checks:
+            if check is None:
+                continue
+            refused = errors(adaptive, check, arguments, params, then, mesh)
+            if refused and refused - errors(self.vctx, check, arguments, params, now, mesh):
+                return
+        self.info(('study',), f"{count} frequencies are solved one by one: sweep_method 'adaptive' gives the same "
+                              'curves from fewer full solves, often 5 to 10 (more with many sharp resonances in the '
+                              'band)')
 
     def _check_solved_physics(self, path, solved_physics, study_type):
         """StudySpec.solved_physics: a list of distinct physics names, only in a study with supports_solved_physics,
