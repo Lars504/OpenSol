@@ -1,0 +1,71 @@
+{
+  "title": "Silicon solar cell in sunlight: current-voltage curve, open-circuit voltage and efficiency (analytic)",
+  "description": "Silicon solar cell under standard sunlight: current-voltage curve, short-circuit current, open-circuit voltage and efficiency, with a back contact that recombines at a finite speed.\n\n### Model\n- 1D n+ / p silicon cell along x, 10 um thick, one cell high: emitter `N_D` = 1e24 1/m^3, 0.2 um; base `N_A` = 1e22 1/m^3.\n- `sun` (feature illumination): AM1.5G scaled to 1000 W/m^2, straight on the emitter side (x_lo), absorption from the silicon library table, no reflection (`reflectance` 0).\n- `front` and `back`: ohmic contacts on 2 nm with the recombination velocities `S_front` (holes) and `S_back` (electrons); empty would be a bare metal contact.\n- Sweep of the cell voltage `V_a` on one build (`reuse_build`).\n\n### Analytic\nLow injection, currents from diffusion to the junction. A pair made at depth x is collected with the probability f (Donolato's reciprocity), 1 in the depletion region and in the base\n- f = (cosh(u) + s sinh(u)) / (cosh(w) + s sinh(w)), u = (x_back - x) / L_n, w the same at the depletion edge, s = S L_n / D_n\n- J = J_light - J_0 (exp(V_a / V_T) - 1), J_light = q x integral of generation x f between the contact layers (the pairs inside them, 2 A/m^2, are lost)\n- J_0 = q n_i^2 / N_A x D_n / L_n x (s cosh(w) + sinh(w)) / (cosh(w) + s sinh(w)), and the same for the holes of the emitter.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `J` | current density out of the cell [A/m^2]; 10 A/m^2 = 1 mA/cm^2; at `V_a` = 0 the short-circuit current | |\n| `J_balance` | 1 + (J - closed form) / J_light | 1 within 0.03 %: recombination in the depletion region and its blurred edge are left out of the closed form |\n| `collected_share` | J over the largest possible photocurrent | |\n| `V_oc_closed` | V_T ln(1 + J_light / J_0), the open-circuit voltage | where `J` crosses 0 in the sweep |\n| `power` | J V_a [W/m^2]; its largest value over the sweep is the maximum power | |\n| `efficiency` | `power` / incident power at this voltage | its largest value, 12 %, is the efficiency of the cell |\n\n### Sweep tab\n- `J` versus `V_a`: short-circuit current at 0 V, open-circuit voltage where it crosses 0.\n- `efficiency` versus `V_a`: the peak is the maximum power point; fill factor = largest `power` / (J at 0 V x V_oc), 0.82.\n\n### To change\n- `S_back` down to 0.1 m/s (good back surface field) or empty (metal contact), `W_base`, `tau`.\n- feature `sun`: a reflection table, `back_reflectance` (mirror), another spectrum.",
+  "version": 1,
+  "parameters": [
+    {"name": "V_a", "expression": 0.0, "description": "cell voltage: back (p side) against front [V]; swept"},
+    {"name": "S_back", "expression": 100.0, "description": "recombination velocity of electrons at the back contact [m/s]; 100 m/s = 1e4 cm/s"},
+    {"name": "S_front", "expression": 10.0, "description": "recombination velocity of holes at the front contact [m/s]"},
+    {"name": "W_base", "expression": "10*um", "description": "base thickness, junction to back contact [m]"},
+    {"name": "W_emitter", "expression": "0.2*um", "description": "emitter thickness [m]"},
+    {"name": "N_A", "expression": 1e+22, "description": "acceptors of the base [1/m^3]"},
+    {"name": "N_D", "expression": 1e+24, "description": "donors of the emitter [1/m^3]"},
+    {"name": "tau", "expression": 0.0001, "description": "carrier lifetime [s]"},
+    {"name": "mu_n", "expression": 0.12, "description": "electron mobility [m^2/(V s)]"},
+    {"name": "mu_p", "expression": 0.02, "description": "hole mobility [m^2/(V s)]"},
+    {"name": "n_i", "expression": 1e+16, "description": "intrinsic density [1/m^3]"},
+    {"name": "T_lat", "expression": 300.0, "description": "temperature [K]"},
+    {"name": "q_e", "expression": 1.602176634e-19, "description": "elementary charge [C]"},
+    {"name": "V_T", "expression": "1.380649e-23*T_lat/q_e", "description": "thermal voltage [V]; 25.85 mV"},
+    {"name": "w_contact", "expression": "2*nm", "description": "thickness of the contact layers [m]"},
+    {"name": "dx_fine", "expression": "2*nm", "description": "cell size in the emitter and at the junction [m]"},
+    {"name": "dx_coarse", "expression": "100*nm", "description": "largest cell size [m]"},
+    {"name": "Ly", "expression": "dx_coarse", "description": "height of the strip [m]; one cell, a 1D problem"},
+    {"name": "Lx", "expression": "W_emitter + W_base", "description": "cell thickness [m]"},
+    {"name": "D_n", "expression": "mu_n*V_T", "description": "electron diffusion coefficient [m^2/s]"},
+    {"name": "D_p", "expression": "mu_p*V_T", "description": "hole diffusion coefficient [m^2/s]"},
+    {"name": "L_n", "expression": "sqrt(D_n*tau)", "description": "electron diffusion length [m]; 0.56 mm"},
+    {"name": "L_p", "expression": "sqrt(D_p*tau)", "description": "hole diffusion length [m]; 0.23 mm"},
+    {"name": "s_n", "expression": "S_back*L_n/D_n", "description": "back recombination over diffusion, S L / D"},
+    {"name": "s_p", "expression": "S_front*L_p/D_p", "description": "the same at the front"},
+    {"name": "V_bi", "expression": "V_T*log(N_A*N_D/n_i**2)", "description": "built-in voltage [V]"},
+    {"name": "E_j", "expression": "sqrt(2*q_e*N_A*N_D*max(V_bi - V_a - 2*V_T, V_T)/(eps0_const*11.7*(N_A + N_D)))", "description": "peak field of the junction [V/m]"},
+    {"name": "x_p", "expression": "W_emitter + eps0_const*11.7*E_j/(q_e*N_A)", "description": "edge of the depletion region in the base [m]"},
+    {"name": "x_n", "expression": "W_emitter - eps0_const*11.7*E_j/(q_e*N_D)", "description": "edge of the depletion region in the emitter [m]"},
+    {"name": "x_front", "expression": "w_contact/2", "description": "plane of the front contact: centre of its cell [m]"},
+    {"name": "x_back", "expression": "Lx - w_contact/2", "description": "plane of the back contact [m]"},
+    {"name": "w_p", "expression": "(x_back - x_p)/L_n", "description": "neutral base over the diffusion length"},
+    {"name": "w_n", "expression": "(x_n - x_front)/L_p", "description": "neutral emitter over the diffusion length"},
+    {"name": "J_0", "expression": "q_e*n_i**2*(D_n/(L_n*N_A)*(s_n*cosh(w_p) + sinh(w_p))/(cosh(w_p) + s_n*sinh(w_p)) + D_p/(L_p*N_D)*(s_p*cosh(w_n) + sinh(w_n))/(cosh(w_n) + s_p*sinh(w_n)))", "description": "dark saturation current density [A/m^2]"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly"},
+  "geometry": [
+    {"name": "emitter", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "W_emitter", "y1": "Ly"}},
+    {"name": "base", "kind": "rectangle", "params": {"x0": "W_emitter", "y0": 0.0, "x1": "Lx", "y1": "Ly"}},
+    {"name": "emitter_free", "kind": "rectangle", "params": {"x0": "w_contact", "y0": 0.0, "x1": "W_emitter", "y1": "Ly"}},
+    {"name": "base_free", "kind": "rectangle", "params": {"x0": "W_emitter", "y0": 0.0, "x1": "Lx - w_contact", "y1": "Ly"}},
+    {"name": "front_layer", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "w_contact", "y1": "Ly"}},
+    {"name": "back_layer", "kind": "rectangle", "params": {"x0": "Lx - w_contact", "y0": 0.0, "x1": "Lx", "y1": "Ly"}},
+    {"name": "junction", "kind": "rectangle", "params": {"x0": "W_emitter", "y0": 0.0, "x1": "W_emitter + 0.6*um", "y1": "Ly"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silicon", "library": "silicon", "properties": {"n_intrinsic": "n_i", "mobility_n": "mu_n", "mobility_p": "mu_p", "eps_dc": 11.7, "lifetime": "tau", "radiative_recombination": 0.0}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {"name": "cell", "type": "drift_diffusion", "settings": {"temperature": "T_lat", "max_iterations": 100}, "features": [{"name": "emitter_doping", "type": "doping", "selection": ["emitter"], "params": {"donors": "N_D"}, "enabled": true}, {"name": "base_doping", "type": "doping", "selection": ["base"], "params": {"acceptors": "N_A"}, "enabled": true}, {"name": "front", "type": "ohmic_contact", "selection": ["front_layer"], "params": {"voltage": 0.0, "velocity_p": "S_front"}, "enabled": true}, {"name": "back", "type": "ohmic_contact", "selection": ["back_layer"], "params": {"voltage": "V_a", "velocity_n": "S_back"}, "enabled": true}, {"name": "sun", "type": "illumination", "selection": ["all"], "params": {"lit_face": "x_lo", "spectrum": "am15g", "incident_power": 1000.0}, "enabled": true}], "every": 1}
+  ],
+  "couplings": [],
+  "mesh": {"mode": "nonuniform", "dx": "dx_coarse", "max_ratio": 1.2, "refinements": [{"object": "emitter", "dx": "dx_fine", "dx_x": "dx_fine", "dx_y": "dx_coarse", "margin": 0.0}, {"object": "junction", "dx": "2*dx_fine", "dx_x": "2*dx_fine", "dx_y": "dx_coarse", "margin": 0.0}, {"object": "back_layer", "dx": "w_contact", "dx_x": "w_contact", "dx_y": "dx_coarse", "margin": 0.0}]},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["cell.N", "cell.P", "cell.V"], "sweep": {"parameter": "V_a", "values": [0.0, 0.2, 0.3, 0.4, 0.44, 0.46, 0.47, 0.48, 0.49, 0.5, 0.52, 0.54, 0.55, 0.555, 0.56], "reuse_build": true}},
+  "derived_values": [
+    {"name": "J", "expression": "-cell_current_back/Ly", "selection": [], "operation": "mean"},
+    {"name": "J_base", "expression": "q_e*cell_generation_ext*(cosh((x_back - max(x, x_p))/L_n) + s_n*sinh((x_back - max(x, x_p))/L_n))/(cosh(w_p) + s_n*sinh(w_p))/Ly", "selection": ["base_free"], "operation": "integral"},
+    {"name": "J_emitter", "expression": "q_e*cell_generation_ext*(cosh((min(x, x_n) - x_front)/L_p) + s_p*sinh((min(x, x_n) - x_front)/L_p))/(cosh(w_n) + s_p*sinh(w_n))/Ly", "selection": ["emitter_free"], "operation": "integral"},
+    {"name": "J_balance", "expression": "1 + (J - (J_base + J_emitter - J_0*(exp(V_a/V_T) - 1)))/(J_base + J_emitter)", "operation": "expression", "reference": 1.0, "tolerance": 0.002},
+    {"name": "collected_share", "expression": "J/cell_absorbed_current_density_sun", "operation": "expression"},
+    {"name": "V_oc_closed", "expression": "V_T*log(1 + (J_base + J_emitter)/J_0)", "operation": "expression"},
+    {"name": "power", "expression": "J*V_a", "operation": "expression"},
+    {"name": "efficiency", "expression": "power/cell_incident_power_density_sun", "operation": "expression"}
+  ]
+}
