@@ -67,6 +67,13 @@ PURPOSES |= dict.fromkeys(('time until a value is reached', 'time to reach a val
                            'time to reach a level', 'time until temperature reached', 'how long until',
                            'stop when temperature reached', 'stop when a value is reached', 'threshold crossing time'),
                           'spec.DerivedValueSpec.level')
+PURPOSES |= dict.fromkeys(('threshold voltage', 'extract threshold voltage', 'compare sweep points', 'curve over a sweep',
+                           'value across a sweep', 'number of the whole sweep', 'result of a sweep',
+                           'slope over a sweep', 'derivative over a sweep', 'gradient over a sweep', 'fit over a sweep',
+                           'fit a sweep', 'where a sweep reaches a value', 'fill factor', 'open circuit voltage',
+                           'ideality factor', 'subthreshold slope', 'subthreshold swing', 'transconductance',
+                           'sweep in a parameter study', 'sweep within a parameter study', 'sweep for several designs',
+                           'nested sweep'), 'spec.DerivedValueSpec.source')
 PURPOSES |= dict.fromkeys(('temperature dependent heat transfer coefficient', 'heat transfer coefficient',
                            'temperature dependent convection'), 'heat.convection')
 PURPOSES |= dict.fromkeys(('tune a parameter to reach a target', 'tune to a target', 'tune a parameter', 'tuning loop',

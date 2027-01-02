@@ -23,6 +23,7 @@ from ..core.solver_base import ResultNotApplicable, ResultNotSolved
 from ..io.results_io import (LOG_FILE, RUNNING_FILE, SUMMARY_FILE, field_digest, json_safe, result_digest,
                              write_json)
 from ..io.run_status import RunStatus
+from ..model.across_sweep import curve_plots
 from ..model.builder import build as build_model
 from ..model.conservation import conservation_messages, conservation_record
 from ..model.derived_units import derived_units
@@ -47,10 +48,11 @@ _LIVE_RESULTS_WARNING_PATTERN = r'\d+ earlier Results still hold a GPU session' 
 # convergence: StudySpec.adaptation,
 # also written as convergence.json; estimation: StudySpec.estimation; quantum: quantum_noise, with noise_frequencies;
 # resonance_window: a frequency window around a resonance; parameter_study: StudySpec.parameter_study, its
-# runs also as parameter_study.csv)
+# runs also as parameter_study.csv; across_sweep: the derived values with the source 'sweep')
 _STUDY_SUMMARY_KEYS = ('optimization', 'noise_frequencies', 'n_modes', 'n_resonances', 'n_channels', 'nonlinear_solve',
                        'feedback', 'response_frequencies', 'frequency_sweep', 'convergence', 'estimation',
-                       'wavelength_sweep', 'iteration_history', 'quantum', 'parameter_study', 'resonance_window')
+                       'wavelength_sweep', 'iteration_history', 'quantum', 'parameter_study', 'across_sweep',
+                       'resonance_window')
 
 
 class RunError(PicklableError, Exception):
@@ -829,7 +831,7 @@ def _run_summary(results, outcome, collector, stack_dft):
         'derived_reference': dict(study.get('derived_reference', {})),
         'derived_error': {} if unsolved else dict(study.get('derived_error', {})),
         'curve_error': final_curve_errors,
-        'derived_curves': {} if no_curves else _derived_curve_records(results),
+        'derived_curves': {} if no_curves else _derived_curve_records(results, sweep),
         'conservation': conservation,
         'fixed_point': study.get('fixed_point'),
         'derived_series': study.get('derived_series'),
@@ -1009,11 +1011,12 @@ def _curve_errors(results, study_summary):
     return curve_errors(results.spec, study_summary, fetch, results._line_profile)
 
 
-def _derived_curve_records(results):
+def _derived_curve_records(results, sweep):
     """summary.json 'derived_curves': {curve name: {plot, label, unit, x_label, x_unit, x, y (+ y_reference,
-    curve_error with a reference)} or {plot, error}} over the final results (a sweep: its last value)."""
+    curve_error with a reference)} or {plot, error}} over the final results (a sweep: its last value) or over the points of the
+    sweep table."""
     records = {}
-    for plot, xy, errors in results.derived_curves():
+    for plot, xy, errors in curve_plots(results.spec, sweep, results._cached_result, results._built_parameters()):
         for name, error in errors.items():
             records[name] = {'plot': plot, 'error': error}
         for name, series in ({} if xy is None else xy['curve_series']).items():

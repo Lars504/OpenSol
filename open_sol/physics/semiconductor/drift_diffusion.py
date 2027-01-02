@@ -243,6 +243,10 @@ class DriftDiffusionCore:
         # evaluator (nonlocal_tunneling.SchottkyBarriers) and the lagged ln factors (2, faces), kept across set_inputs
         self.schottky_contacts = {}
         self.schottky_cells = None
+        # ohmic_contact with velocity_n / velocity_p: contact index -> (S_n, S_p) [m/s] (set_contact_recombination) and
+        # the contact_recombination.ContactRecombination of the current inputs (None: every contact ideal)
+        self.contact_velocities = {}
+        self.contact_recombination = None
         self._thermionic_base = None
         self._schottky = None
         self._schottky_offset = (0, 0)
@@ -526,6 +530,11 @@ class DriftDiffusionCore:
         self._prepare_trap_tunneling()
         self._prepare_thermionic()
         self._prepare_nonlocal()
+        self.contact_recombination = None
+        if self.contact_velocities:
+            from .contact_recombination import ContactRecombination   # imports this module
+            self.contact_recombination = ContactRecombination(self, self.contact_velocities)
+            self.generation = self.contact_recombination.free_generation(self, self.generation)
         # block layout of the coupled Newton values (_coupled_system): the field-driven generation terms append theirs
         self.newton_layout = (_COUPLED_LAYOUT + (_IMPACT_BLOCKS if self._impact is not None else ())
                               + (_TUNNELING_BLOCKS if self._tunneling is not None else ())
@@ -1234,7 +1243,14 @@ class DriftDiffusionCore:
     def _face_coefficients(self, u):
         """(c_n, c_p, dc_n / du_hi, dc_p / du_hi) per face: the SG coefficients carrier_n / _p, times the Caughey-Thomas
         high-field factor phi(mu0 E / v_sat) on the faces of field_dependent_mobility (E = V_T |du| / face length;
-        the derivatives None without any)."""
+        the derivatives None without any), limited at contacts with a recombination velocity (contact_recombination)."""
+        coefficients = self._mobility_coefficients(u)
+        if self.contact_recombination is None:
+            return coefficients
+        return self.contact_recombination.limit(self, u, *coefficients)
+
+    def _mobility_coefficients(self, u):
+        """_face_coefficients without the contacts."""
         saturation = self._saturation
         if saturation is None:
             return self.carrier_n, self.carrier_p, None, None
@@ -1557,6 +1573,19 @@ class DriftDiffusionCore:
         if not 0 <= int(index) < len(self.contact_names):
             raise ValueError(f'{self.label()}: schottky_contact index {index} is no contact')
         self.schottky_contacts[int(index)] = {**values, 'image_force': float(bool(image_force))}
+        self._inputs_ready = False
+
+    def set_contact_recombination(self, index, velocity_n, velocity_p):
+        """Surface recombination velocities S_n, S_p [m/s] >= 0 of ohmic contact `index` (None: unlimited, the ideal
+        contact; both None: as if never set)."""
+        values = tuple(math.inf if value is None else float(value) for value in (velocity_n, velocity_p))
+        if not all(value >= 0.0 for value in values):
+            raise ValueError(f"{self.label()}: velocity_n and velocity_p of ohmic_contact '{self.contact_names[index]}' "
+                             f'must be >= 0 m/s, got {velocity_n!r}, {velocity_p!r}')
+        if values == (math.inf, math.inf):
+            self.contact_velocities.pop(int(index), None)
+        else:
+            self.contact_velocities[int(index)] = values
         self._inputs_ready = False
 
     def _schottky_equilibrium(self):

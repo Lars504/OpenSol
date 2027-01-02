@@ -25,6 +25,7 @@ from .circuit_drive import CircuitDrive
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
 from .drift_diffusion_3d import DriftDiffusionSystem3D
 from .geiger import GeigerMode
+from .illumination import ILLUMINATION_SCALARS
 from .light_emission import AMPLIFIER, LASER, LED, LightEmission, mode_axis
 from .quantum_well_layer import QuantumWellLayer, WellLaw, spectra, subbands
 from .renderer import (QUANTUM_FIELD_INFOS, SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS,
@@ -286,6 +287,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self._doping_parts = []
         self._starts_dark = False   # while solve_start solves without the coupled generation
         self._trap_waveforms = []   # (bulk_traps SurfaceFeature, transient.Waveform of its light)
+        self.illuminations = []   # illumination.IlluminatedRegion per illumination feature
         self._surfaces = []   # surface_states.SurfaceFeature per add_surface
         self.n_solves = 0
         self.fields = None
@@ -696,11 +698,13 @@ class DriftDiffusionPhysics(PhysicsSolver):
             self._generation_waveforms.append([values, waveform])
         self._dirty = True
 
-    def add_ohmic_contact(self, name, mask, voltage, ac_voltage=0.0, waveform=None, circuit=False) -> ContactRegion:
+    def add_ohmic_contact(self, name, mask, voltage, ac_voltage=0.0, waveform=None, circuit=False, velocity_n=None,
+                          velocity_p=None) -> ContactRegion:
         """Hold the semiconductor cells under mask at neutral equilibrium shifted by `voltage` [V]; ac_voltage [V]: its
         small-signal drive amplitude in a frequency_response study (phase 0); waveform: a transient.Waveform of the
         voltage in time (its base is the voltage; `voltage` then unused); circuit: the external circuit sets the voltage
-        (the other three unused)."""
+        (the other three unused); velocity_n, velocity_p: surface recombination velocities [m/s] of the contact (None:
+        unlimited)."""
         waveform = self._terminal_waveform(name, ac_voltage, waveform, circuit)
         start = 0.0 if circuit else waveform(self.time) if waveform is not None else voltage
         index = self.system.add_contact(name, self._host_window_mask(mask, 'ohmic contact').ravel(), start)
@@ -708,8 +712,14 @@ class DriftDiffusionPhysics(PhysicsSolver):
         self.contacts.append(region)
         self.contact_ac_voltages.append(_finite_float(ac_voltage, f"ohmic_contact '{name}' ac_voltage"))
         self.contact_waveforms.append(waveform)
-        self._dirty = True
+        self.set_contact_recombination(region, velocity_n, velocity_p)
         return region
+
+    def set_contact_recombination(self, region: ContactRegion, velocity_n, velocity_p) -> None:
+        """Surface recombination velocities S_n, S_p [m/s] of an ohmic contact (None: unlimited): J = q S (n - n_eq) out
+        of the semiconductor; the next solve continues from the last converged state."""
+        self.system.set_contact_recombination(region.index, velocity_n, velocity_p)
+        self._dirty = True
 
     def add_schottky_contact(self, name, mask, voltage, barrier_height, richardson_n, richardson_p,
                              image_force_lowering=False, tunneling_mass=None, tunneling_length=3e-8,
@@ -1574,8 +1584,8 @@ class DriftDiffusionPhysics(PhysicsSolver):
     def scalars(self) -> dict:
         """current_<contact> (electron + hole, current_unit) and charge_<gate> (charge_unit) of the last solve, the
         unfolded structure's under mirror planes (contact_currents / gate_charge), the THERMAL_SCALARS with
-        temperature_laws, the LIGHT_SCALARS of a light_emission, the WELL_SCALARS of a quantum_well and the
-        GEIGER_SCALARS of a geiger_mode; {} before one."""
+        temperature_laws, the LIGHT_SCALARS of a light_emission, the WELL_SCALARS of a quantum_well, the
+        GEIGER_SCALARS of a geiger_mode and the ILLUMINATION_SCALARS of each illumination; {} before one."""
         if self.n_solves == 0:
             return {}
         if self.integrator is not None and self.integrator.record.times:   # transient: conduction + displacement
@@ -1603,6 +1613,9 @@ class DriftDiffusionPhysics(PhysicsSolver):
             report = self.geiger_report()
             values.update({f'{prefix}{self.geiger_name}': report[key] for prefix, key in GEIGER_SCALARS.items()
                            if key in report})
+        for lit in self.illuminations:
+            report = lit.report(self.system)
+            values.update({f'{prefix}{lit.name}': report[key] for prefix, key in ILLUMINATION_SCALARS.items()})
         if self._surfaces:
             totals = self.system.surface_totals()
             factor = ELEMENTARY_CHARGE * (touch_factor(self.mirror_faces, self.mirror_faces) if self.mirror_faces

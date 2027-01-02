@@ -11,7 +11,7 @@ from ..model.derived_units import derived_temperatures, derived_units
 from ..model.expressions import error_message
 from ..model.field_data import display_data
 from ..model.kept_fields import KEPT_RUNS
-from ..model.parameter_study import CORNERS, result_verdicts, run_label, scatter_xy
+from ..model.parameter_study import CORNERS, GRID, result_verdicts, run_label, scatter_xy
 from ..viz.common import ZERO_CELSIUS
 from ..viz.curve_viewer import CurvePlot, curve_page_data, write_curve_viewer
 from ..viz.field_viewer import time_label
@@ -19,7 +19,7 @@ from ..viz.film_viewer import FILM_VIEW_KIND
 from ..viz.mode_player import ModePageTooLarge
 from ..viz.page_common import PageParts, figure_settings
 from ..viz.run_page import MET, MISSED, UNKNOWN, ByUnit, Column, Dots, Number, RunPage, limits_text, write_run_page
-from .curve_pages import page_plots, sweep_derived_plots
+from .curve_pages import page_plots, study_plots, sweep_derived_plots
 
 RUN_PAGE_ENDING = 'page'       # of its file name: '<model file stem>_page.html'
 MAX_PAGE_BYTES = 50_000_000    # of the field players of a page together, as embedded (base64)
@@ -288,7 +288,12 @@ def _add_curves(results, page, parts, told, units, temperatures):
     if (summary.get('sweep') or {}).get('derived'):
         plots += sweep_derived_plots(summary['sweep'], units, temperatures)
     study = summary.get('parameter_study')
-    if study and len(study['names']) == 1 and study['method'] != CORNERS:
+    plots += study_plots(results).values()
+    swept = (study or {}).get('sweeps') or ()
+    if 0 < len(swept) < len(study['table']['label'] if study else ()):
+        page.curve_notes.append(f"The curves over {swept[0]['parameter']} are of {len(swept)} of the "
+                                f"{len(study['table']['label'])} runs, evenly chosen.")
+    if study and len(study['names']) == 1 and study['method'] not in (CORNERS, GRID):
         limited = ((study.get('yield') or {}).get('results') or {})
         for name in sorted(study['statistics'], key=lambda name: name not in limited):      # those with limits first
             xy = scatter_xy(study, name, study['names'][0], units.get(name, ''))
@@ -326,7 +331,10 @@ def _add_curves(results, page, parts, told, units, temperatures):
 # ---- the values ----
 def _add_values(results, page, units, temperatures):
     summary = results._data.summary
-    sweep, study = summary.get('sweep'), summary.get('parameter_study')
+    sweep, study, across = (summary.get(key) for key in ('sweep', 'parameter_study', 'across_sweep'))
+    if across and across['derived']:
+        page.across = (f"Derived values across the sweep of {across['parameter']}", *_value_table(
+            across['derived'], across.get('reference') or {}, across.get('error') or {}, {}, units, temperatures))
     if sweep:
         failed = {entry['index'] for entry in sweep.get('failed') or ()}
         states = ['failed' if index in failed else 'not converged' if converged is False else ''
@@ -354,22 +362,26 @@ def _add_values(results, page, units, temperatures):
                                                                       name in temperatures))])
                          for name, column in table['derived'].items()]
     else:
-        derived, references = summary.get('derived') or {}, summary.get('derived_reference') or {}
-        errors, extremes = summary.get('derived_error') or {}, summary.get('derived_extremes') or {}
-        page.columns = [Column('Value', text=True), Column(''), Column('Unit', text=True),
-                        *([Column('Reference'), Column('Relative error')] if references else []),
-                        *([Column('At', text=True)] if extremes else [])]
-        page.rows = [[name, Number(value, '', name in temperatures), _unit(units.get(name, ''), name in temperatures),
-                      *([Number(references[name], '', name in temperatures), Number(errors.get(name))] if name in references
-                        else ['', ''] if references else []),
-                      *([_extreme_text(extremes.get(name))] if extremes else [])]
-                     for name, value in derived.items()]
+        page.columns, page.rows = _value_table(
+            *(summary.get(key) or {} for key in ('derived', 'derived_reference', 'derived_error', 'derived_extremes')),
+            units, temperatures)
         for name, digest in (summary.get('results') or {}).items():      # a probe of a stationary run: one number
             if digest.get('kind') == 'timeseries' and digest.get('n_samples') == 1:
                 temperature = bool(digest.get('temperature'))
                 cells = {'Value': name, '': Number(digest.get('final'), '', temperature),
                          'Unit': _unit(digest.get('unit') or '', temperature)}
                 page.rows.append([cells.get(column.name, '') for column in page.columns])
+
+
+def _value_table(derived, references, errors, extremes, units, temperatures) -> tuple:
+    """(columns, rows) of derived values that are one number each."""
+    columns = [Column('Value', text=True), Column(''), Column('Unit', text=True),
+               *([Column('Reference'), Column('Relative error')] if references else []),
+               *([Column('At', text=True)] if extremes else [])]
+    return columns, [[name, Number(value, '', name in temperatures), _unit(units.get(name, ''), name in temperatures),
+                      *([Number(references[name], '', name in temperatures), Number(errors.get(name))] if name in references
+                        else ['', ''] if references else []),
+                      *([_extreme_text(extremes.get(name))] if extremes else [])] for name, value in derived.items()]
 
 
 def _extreme_text(record) -> str:

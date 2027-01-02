@@ -35,6 +35,7 @@ from ..solvers import cudss_factor, rounding
 from ..solvers.cudss_factor import cudss_orderings_kept
 from ..solvers.host_direct import host_analyses_kept, library_notes, slow_mumps_blas
 from ..solvers.roles import resolved_precision
+from .across_sweep import across_sweep
 from .analytic import (band_gap_texts, derived_references, field_on_elements, is_segment_3d, line_endpoints,
                        line_plane)
 from .builder import build as build_model, external_memory_record, run_memory_record
@@ -512,6 +513,9 @@ def _timed_run(spec, emit, control, build, service, on_session, earlier):
 def _run_study(spec, emit, control, build, service, on_session, times):
     """run_study on the clock `times`."""
     wall_start = time.perf_counter()
+    if spec.study.sweep is None and (spec.across_values() or spec.across_curves()):   # validation warns of them
+        spec = spec.copy()
+        spec.drop_across_sweep()
     emit = warning_log = _WarningLog(emit, times)
     track_session = _SessionTrack(warning_log, on_session)
     failure = None   # _RunFailure (text): the exception itself is not kept
@@ -746,36 +750,88 @@ def _parity_sectors_requested(spec, registry):
     return bool(values.get('parity_sectors'))
 
 
+class _SweepPlan:
+    """What the points of spec.study.sweep share, read before the first of them; ValueError / KeyError with the reason
+    when the sweep cannot be set up."""
+
+    def __init__(self, spec, registry, emit):
+        sweep = spec.study.sweep
+        self.parameter, self.values = sweep_values_of(spec)
+        study_values = resolve_values(registry.study_type(spec.study.type).params, spec.study.settings,
+                                      model_parameters(spec))
+        self.warm_start = bool(study_values.get('warm_start'))   # absent (time_dependent) = cold
+        self.goes_on = sweep.continue_previous is True   # hysteresis: from the previous value's state
+        if self.goes_on:
+            from .sweep_continue import refuse_misfits
+            refuse_misfits(spec, registry)
+        # build once, re-set the following loads per value
+        self.live_parameters = _reusable_parameters(spec, registry, emit) if sweep.reuse_build is True else frozenset()
+
+
 def _run_sweep(spec, registry, build, emit, control, service, on_session):
     """Run one spec copy per sweep value (_build_and_run), closing the previous value's session first -> last run's
     summary + 'sweep' table (_SweepTable: NaN / {} for failed values, listed in 'failed'; no live session if the last
     failed), or None (StudyFailed) if none ran. The releases after the first collect only the objects made since
     (_collect_baseline: ~25 ms -> ~1 ms each)."""
-    parameter = spec.study.sweep.parameter
-    setup_failure = None
     try:
-        parameter, sweep_values = sweep_values_of(spec)
-        study_values = resolve_values(registry.study_type(spec.study.type).params, spec.study.settings,
-                                      model_parameters(spec))
-        warm_start = bool(study_values.get('warm_start'))   # absent (time_dependent) = cold
-        reuse_build = spec.study.sweep.reuse_build is True   # build once, re-set the following loads per value
-        goes_on = spec.study.sweep.continue_previous is True   # hysteresis: from the previous value's state
-        if goes_on:
-            from .sweep_continue import refuse_misfits
-            refuse_misfits(spec, registry)
-        live_parameters = _reusable_parameters(spec, registry, emit) if reuse_build else frozenset()
-        reuse_build = bool(live_parameters)
-    except Exception as exc:   # text only; reported below through the build path
-        setup_failure = _record_failure(exc)
-    if setup_failure is not None:
-        _fail_sweep_setup(spec, registry, build, emit, on_session, setup_failure)
+        plan = _SweepPlan(spec, registry, emit)
+    except Exception as exc:   # text only; reported through the build path
+        _fail_sweep_setup(spec, registry, build, emit, on_session, _record_failure(exc))
         return None
+    from .parallel_cases import opened_cases   # it imports this module's helpers
+    with (_collect_baseline(on_session),
+          opened_cases(spec, registry, build, emit, control, service, on_session) as cases):
+        sweep, status, session = _sweep_points(plan, spec, registry, emit, control, service, on_session, cases)
+        return sweep.finish(status, session, on_session)
+
+
+class _OwnCases:
+    """The cases of a loop that computes each itself (parallel_cases.StudyCases without helpers)."""
+
+    def __init__(self, build, emit):
+        self.build, self.emit = build, emit
+
+    def take(self, index, session) -> tuple:
+        return None, session
+
+
+def run_inner_sweep(spec, registry, build, emit, control, service, on_session, previous=None, started=False):
+    """The sweep of spec as one run of a parameter study -> _RunOutcome: its summary is that of the last computed point
+    with the sweep table and 'across_sweep', built the number of builds. Reused build, warm start, continued state and
+    peak search act within this sweep alone. The caller holds the baseline of the collector and tells the run."""
+    place = [0, 1, '']   # index, count, text of the point
+
+    def point_emit(event):
+        if isinstance(event, SweepStep):
+            place[:] = event.index, event.count, f'{event.parameter} = {event.value:g}'
+        elif isinstance(event, Progress):
+            index, count, point = place
+            emit(replace(event, fraction=min((index + _clamped_fraction(event)) / count, 1.0),
+                         message=f'{point}: {event.message}' if event.message else point))
+        elif not isinstance(event, SweepValueDone):
+            emit(event)
+    try:
+        plan = _SweepPlan(spec, registry, point_emit)
+    except Exception as exc:   # text only
+        return _RunOutcome(previous, None, None, _record_failure(exc), started, 0, False)
+    sweep, status, session = _sweep_points(plan, spec, registry, point_emit, control, service, on_session,
+                                           _OwnCases(build, point_emit), session=previous, started=started)
+    builds, failure = sweep.table['builds'], sweep.lost(status)
+    if failure is not None:
+        return _RunOutcome(session, None, None, failure, True, builds, sweep.first_run_failure is not None)
+    summary = sweep.complete(status, session, on_session)
+    return _RunOutcome(session if sweep.last_live else None, summary, None, None, True, builds, True)
+
+
+def _sweep_points(plan, spec, registry, emit, control, service, on_session, cases, session=None, started=False):
+    """The loop over the points of a sweep -> (_SweepTable, 'completed' | 'cancelled', the open session or None).
+    session: the open one of an earlier run, closed before the first build."""
+    parameter, sweep_values, goes_on = plan.parameter, plan.values, plan.goes_on
+    live_parameters, reuse_build = plan.live_parameters, bool(plan.live_parameters)
     sweep = _SweepTable(spec, parameter, len(sweep_values), emit)
     if goes_on:
         sweep.table['continued'] = True
     search = _SweepPeak(spec.study.sweep, sweep_values, sweep) if spec.study.sweep.peak_value else None
-    started, status = False, 'completed'
-    session = None          # the previous value's session (on_session holds it too), closed before the next build
     carried = None          # sweep_continue.carried_state of the last value (continue_previous only)
     warm_state = None       # host state of the last computed value (warm_start only), seeds the next build
     reused_session = None   # reuse_build: the kept session that takes the next value (None: build it)
@@ -787,72 +843,66 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
         else:
             reuse_build, live_parameters = False, frozenset()
 
-    from .parallel_cases import opened_cases   # it imports this module's helpers
-    with (_collect_baseline(on_session),
-          opened_cases(spec, registry, build, emit, control, service, on_session) as cases):
-        for index, value in enumerate(sweep_values if search is None else search.values()):
-            taken, session = cases.take(index, session)   # computed in another process, or ahead of its turn
-            if taken is None and index > 0 and control.checkpoint_cancelled(service):
-                status = 'cancelled'
-                break
-            emit(SweepStep(index, sweep.count, parameter, value, searching=search is not None))
-            value_spec = sweep_value_spec(spec, parameter, value)
-            if taken is not None:
-                started = True
-                taken.replay()
-                sweep.table['builds'] += taken.builds
-                if taken.failure is not None:
-                    sweep.fail(index, value, taken.failure, ran=taken.ran)
-                    sweep.append(index, value, value_spec)
-                elif sweep.computed(index, value, taken.summary, live=taken.live):
-                    status = 'cancelled'
-                    break
-                else:
-                    sweep.append(index, value, value_spec, taken.summary, taken.results, taken.snapshots)
-                continue
-            kept = reused_session   # a run failure drops reused_session, so this is a computed value's session
-
-            def prepare(run_session, index=index):   # called within this iteration (kept, value, warm_state of it)
-                run_session.sweep_point = (index, value)
-                if kept is not None:   # the kept build takes this value: loads re-set, run records dropped
-                    _take_values(run_session, {parameter: value}, registry, live_parameters, emit)
-                if warm_state is not None:
-                    _seed_warm_start(run_session, warm_state, emit, value)
-                if carried is not None:
-                    from .sweep_continue import continue_session
-                    continue_session(run_session, carried, parameter, value,
-                                     _same_mesh_key(carried['mesh_key'], _mesh_key(run_session)))
-
-            def finish(run_session, summary):   # -> (feature results, warm state for the next value)
-                nonlocal carried
-                if summary['status'] == 'cancelled':
-                    return {}, warm_state
-                results = _feature_results(run_session, emit, summary)
-                if goes_on:
-                    from .sweep_continue import carried_state
-                    carried = carried_state(run_session, value, _mesh_key(run_session))
-                return results, _warm_start_state(run_session, value, warm_state) if warm_start else warm_state
-
-            with run_times.pass_(f'{parameter} = {value:g}', reused_build=kept is not None):
-                outcome = _build_and_run(value_spec, registry, cases.build, cases.emit, control, service, on_session,
-                                         previous=session, started=started, kept=kept, live_parameters=live_parameters,
-                                         on_built=check_reuse if reuse_build else None, prepare=prepare, finish=finish)
-            started, session = outcome.started, outcome.session
-            sweep.table['builds'] += int(outcome.built)
-            if outcome.failure is not None:   # NaN; the remaining values still run
-                sweep.fail(index, value, outcome.failure, ran=outcome.ran)
-                reused_session = None   # a failed run's state is not rerun: the next value builds anew
+    for index, value in enumerate(sweep_values if search is None else search.values()):
+        taken, session = cases.take(index, session)   # computed in another process, or ahead of its turn
+        if taken is None and index > 0 and control.checkpoint_cancelled(service):
+            return sweep, 'cancelled', session
+        emit(SweepStep(index, sweep.count, parameter, value, searching=search is not None))
+        value_spec = sweep_value_spec(spec, parameter, value)
+        if taken is not None:
+            started = True
+            taken.replay()
+            sweep.table['builds'] += taken.builds
+            if taken.failure is not None:
+                sweep.fail(index, value, taken.failure, ran=taken.ran)
                 sweep.append(index, value, value_spec)
-                if goes_on:   # no later value has the state it should start from
-                    _break_branch(sweep, spec, parameter, sweep_values, index)
-                    break
-                continue
-            if sweep.computed(index, value, outcome.summary):   # cancelled: a partial run, not a sweep point
-                status = 'cancelled'
+            elif sweep.computed(index, value, taken.summary, live=taken.live):
+                return sweep, 'cancelled', session
+            else:
+                sweep.append(index, value, value_spec, taken.summary, taken.results, taken.snapshots)
+            continue
+        kept = reused_session   # a run failure drops reused_session, so this is a computed value's session
+
+        def prepare(run_session, index=index):   # called within this iteration (kept, value, warm_state of it)
+            run_session.sweep_point = (index, value)
+            if kept is not None:   # the kept build takes this value: loads re-set, run records dropped
+                _take_values(run_session, {parameter: value}, registry, live_parameters, emit)
+            if warm_state is not None:
+                _seed_warm_start(run_session, warm_state, emit, value)
+            if carried is not None:
+                from .sweep_continue import continue_session
+                continue_session(run_session, carried, parameter, value,
+                                 _same_mesh_key(carried['mesh_key'], _mesh_key(run_session)))
+
+        def finish(run_session, summary):   # -> (feature results, warm state for the next value)
+            nonlocal carried
+            if summary['status'] == 'cancelled':
+                return {}, warm_state
+            results = _feature_results(run_session, emit, summary)
+            if goes_on:
+                from .sweep_continue import carried_state
+                carried = carried_state(run_session, value, _mesh_key(run_session))
+            return results, _warm_start_state(run_session, value, warm_state) if plan.warm_start else warm_state
+
+        with run_times.pass_(f'{parameter} = {value:g}', reused_build=kept is not None):
+            outcome = _build_and_run(value_spec, registry, cases.build, cases.emit, control, service, on_session,
+                                     previous=session, started=started, kept=kept, live_parameters=live_parameters,
+                                     on_built=check_reuse if reuse_build else None, prepare=prepare, finish=finish)
+        started, session = outcome.started, outcome.session
+        sweep.table['builds'] += int(outcome.built)
+        if outcome.failure is not None:   # NaN; the remaining values still run
+            sweep.fail(index, value, outcome.failure, ran=outcome.ran)
+            reused_session = None   # a failed run's state is not rerun: the next value builds anew
+            sweep.append(index, value, value_spec)
+            if goes_on:   # no later value has the state it should start from
+                _break_branch(sweep, spec, parameter, sweep_values, index)
                 break
-            results, warm_state = outcome.extra
-            sweep.append(index, value, value_spec, outcome.summary, results, session.snapshots)
-        return sweep.finish(status, session, on_session)
+            continue
+        if sweep.computed(index, value, outcome.summary):   # cancelled: a partial run, not a sweep point
+            return sweep, 'cancelled', session
+        results, warm_state = outcome.extra
+        sweep.append(index, value, value_spec, outcome.summary, results, session.snapshots)
+    return sweep, 'completed', session
 
 
 def _take_values(session, values, registry, live_parameters, emit):
@@ -973,8 +1023,9 @@ class _SweepTable:
 
     def __init__(self, spec, parameter, count, emit, columns=()):
         self.spec, self.parameter, self.count, self.emit = spec, parameter, count, emit
-        self.derived_names = [derived.name for derived in spec.derived_values]
-        self.reference_names = [derived.name for derived in spec.derived_values if derived.reference is not None]
+        values = spec.run_values()   # those across the sweep: complete()
+        self.derived_names = [derived.name for derived in values]
+        self.reference_names = [derived.name for derived in values if derived.reference is not None]
         self.table = {'parameter': parameter, 'values': [], 'derived': {name: [] for name in self.derived_names},
                       'reference': {name: [] for name in self.reference_names},   # also failed values (parameters)
                       'error': {name: [] for name in self.reference_names},
@@ -1025,7 +1076,7 @@ class _SweepTable:
         table = self.table
         table['values'].append(value)
         table['converged'].append(None if summary is None else run_convergence(summary)[0])
-        _append_derived_row(table, self.derived_names, self.reference_names, self.spec, value_spec,
+        _append_derived_row(table, self.derived_names, self.reference_names, value_spec.derived_values, value_spec,
                             {} if summary is None else summary['derived'])
         self._tell_new_pick(value, results or {})
         table['results'].append({} if results is None else results)
@@ -1057,25 +1108,37 @@ class _SweepTable:
         """-> the last computed value's summary + summed runs, status and 'sweep' / 'sweep_index'; when the last
         processed value failed its snapshot lists are cleared and `session` (that value's still open session, a non-OOM
         failed run's) is closed. None after StudyFailed when no value was computed."""
-        parameter, emit = self.parameter, self.emit
-        summary = self.last_summary
-        if summary is None:   # session: a non-OOM failed run's, still open (on_session holds it)
-            failure = self.first_run_failure or self.first_build_failure
-            if status == 'cancelled':
-                message, failure_traceback = 'the sweep was cancelled before any value was computed', ''
-                self.shortages.clear()
-            else:
-                verb = 'computed' if self.first_run_failure is not None else 'built'
-                message = f"no value of the sweep over '{parameter}' could be {verb}; first error: {failure.message}"
-                failure_traceback = failure.traceback
-            emit(StudyFailed(message, failure_traceback, out_of_memory=self.out_of_memory,
-                             session_live=session is not None, memory_shortage=worst_shortage(self.shortages)))
+        failure = self.lost(status)
+        if failure is not None:   # session: a non-OOM failed run's, still open (on_session holds it)
+            _emit_study_failed(self.emit, failure, session)
             return None
+        return self.complete(status, session, on_session)
+
+    def lost(self, status):
+        """_RunFailure of a sweep without one computed value, None otherwise."""
+        if self.last_summary is not None:
+            return None
+        if status == 'cancelled':
+            return _RunFailure('the sweep was cancelled before any value was computed', '', self.out_of_memory)
+        failure = self.first_run_failure or self.first_build_failure
+        verb = 'computed' if self.first_run_failure is not None else 'built'
+        return _RunFailure(f"no value of the sweep over '{self.parameter}' could be {verb}; first error: "
+                           f'{failure.message}', failure.traceback, self.out_of_memory, None,
+                           worst_shortage(self.shortages))
+
+    def complete(self, status, session, on_session):
+        """finish of a sweep with a computed value."""
+        summary, emit = self.last_summary, self.emit
         if not self.last_live:   # the last processed value failed: last_summary's snapshots went with its session
             _drop_live_results(summary, session, on_session, emit)
         summary.update(summed_runs(self.value_runs))
         summary['status'] = status
         summary['sweep'], summary['sweep_index'] = self.table, self.last_index
+        across, texts = across_sweep(self.spec, self.table, self.count)
+        if across is not None:
+            summary['across_sweep'] = across
+        for text in texts:
+            emit(LogEvent('warning', text))
         for text in band_gap_texts(self.table):
             emit(LogEvent('info', text))
         return summary
@@ -1089,12 +1152,12 @@ def _drop_live_results(summary, session, on_session, emit):
         release_session(on_session, session, emit)   # resets run_study's latest session
 
 
-def _append_derived_row(table, derived_names, reference_names, spec, value_spec, derived):
-    """Append one sweep value's derived values (NaN when missing) and their references / errors (over value_spec's
-    parameters) to the sweep table columns."""
+def _append_derived_row(table, derived_names, reference_names, derived_specs, value_spec, derived):
+    """Append one sweep value's derived values (NaN when missing) and the references / errors of derived_specs (over
+    value_spec's parameters) to the sweep table columns."""
     for name in derived_names:
         table['derived'][name].append(float(derived.get(name, math.nan)))
-    references, errors, _ = derived_references(spec.derived_values,
+    references, errors, _ = derived_references(derived_specs,
                                                evaluate_parameters(value_spec.parameters, errors={}), derived)
     for name in reference_names:   # failing references were logged by the value's run
         table['reference'][name].append(float(references[name]))
@@ -1120,17 +1183,22 @@ def sweep_value_spec(spec, parameter, value):
 
 
 def parameter_set_spec(spec, values):
-    """sweep_value_spec for several parameters {name: value} (a run of a parameter study: that study cleared too)."""
+    """sweep_value_spec for several parameters {name: value}: a run of a parameter study. That study is cleared; a sweep
+    within it stays, with what it gives across its points, and is the run."""
     value_spec = spec.copy()
     for name, value in values.items():
         value_spec.parameter(name).expression = repr(float(value))
     study = value_spec.study
     study.varied = varied_values(spec)
+    if study.sweep is not None and study.parameter_study is not None:
+        study.parameter_study = None
+        study.sweep.keep_fields = False   # one run keeps what its last point leaves
+        return value_spec
     varied = study.sweep if study.sweep is not None else study.parameter_study
     if varied is not None and (varied.reuse_build is True or getattr(varied, 'continue_previous', False) is True):
         study.reused_sweep = varied
     study.sweep = study.parameter_study = None
-    value_spec.analytic_curves = [curve for curve in value_spec.analytic_curves if curve.target != 'sweep']
+    value_spec.drop_across_sweep()
     return value_spec
 
 

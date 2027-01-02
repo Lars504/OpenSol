@@ -16,39 +16,39 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/materials/: lines 467-536
 - open_sol/mesh_study/: lines 538-548
 - open_sol/method_compare/: lines 550-559
-- open_sol/model/: lines 561-744
-- open_sol/photonic_circuit/: lines 746-765
-- open_sol/photonic_link/: lines 767-781
-- open_sol/physics/: lines 783-787
-- open_sol/physics/acoustics/: lines 789-846
-- open_sol/physics/ale/: lines 848-854
-- open_sol/physics/em/: lines 856-1020
-- open_sol/physics/em/solvers/: lines 1022-1046
-- open_sol/physics/em3d/: lines 1048-1147
-- open_sol/physics/eme/: lines 1149-1170
-- open_sol/physics/fluid/: lines 1172-1204
-- open_sol/physics/heat/: lines 1206-1261
-- open_sol/physics/magnetic/: lines 1263-1437
-- open_sol/physics/mechanics/: lines 1439-1740
-- open_sol/physics/membrane/: lines 1742-1786
-- open_sol/physics/migration/: lines 1788-1796
-- open_sol/physics/moisture/: lines 1798-1806
-- open_sol/physics/nlfd/: lines 1808-1844
-- open_sol/physics/particles/: lines 1846-1854
-- open_sol/physics/pde/: lines 1856-1868
-- open_sol/physics/potential/: lines 1870-1969
-- open_sol/physics/semiconductor/: lines 1971-2046
-- open_sol/physics/species/: lines 2048-2057
-- open_sol/physics/superfluid/: lines 2059-2189
-- open_sol/plane_wave/: lines 2191-2197
-- open_sol/quantum/: lines 2199-2216
-- open_sol/quantum_well/: lines 2218-2225
-- open_sol/rcwa/: lines 2227-2236
-- open_sol/solvers/: lines 2238-2268
-- open_sol/thin_film/: lines 2270-2276
-- open_sol/times_report/: lines 2278-2286
-- open_sol/viz/: lines 2288-2308
-- open_sol/web/: lines 2310-2349
+- open_sol/model/: lines 561-745
+- open_sol/photonic_circuit/: lines 747-766
+- open_sol/photonic_link/: lines 768-782
+- open_sol/physics/: lines 784-788
+- open_sol/physics/acoustics/: lines 790-847
+- open_sol/physics/ale/: lines 849-855
+- open_sol/physics/em/: lines 857-1021
+- open_sol/physics/em/solvers/: lines 1023-1047
+- open_sol/physics/em3d/: lines 1049-1148
+- open_sol/physics/eme/: lines 1150-1171
+- open_sol/physics/fluid/: lines 1173-1205
+- open_sol/physics/heat/: lines 1207-1262
+- open_sol/physics/magnetic/: lines 1264-1438
+- open_sol/physics/mechanics/: lines 1440-1741
+- open_sol/physics/membrane/: lines 1743-1787
+- open_sol/physics/migration/: lines 1789-1797
+- open_sol/physics/moisture/: lines 1799-1807
+- open_sol/physics/nlfd/: lines 1809-1845
+- open_sol/physics/particles/: lines 1847-1855
+- open_sol/physics/pde/: lines 1857-1869
+- open_sol/physics/potential/: lines 1871-1970
+- open_sol/physics/semiconductor/: lines 1972-2053
+- open_sol/physics/species/: lines 2055-2064
+- open_sol/physics/superfluid/: lines 2066-2196
+- open_sol/plane_wave/: lines 2198-2204
+- open_sol/quantum/: lines 2206-2223
+- open_sol/quantum_well/: lines 2225-2232
+- open_sol/rcwa/: lines 2234-2243
+- open_sol/solvers/: lines 2245-2275
+- open_sol/thin_film/: lines 2277-2283
+- open_sol/times_report/: lines 2285-2293
+- open_sol/viz/: lines 2295-2315
+- open_sol/web/: lines 2317-2356
 
 ## open_sol/
 
@@ -561,6 +561,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/model/
 
 - `__init__.py`: Model layer: a declarative, JSON-serialisable model spec built into GPU solvers through a physics registry
+- `across_sweep.py`: Derived values and curves across a parameter sweep (source SWEEP_SOURCE, curve inputs 'sweep:<name>'): computed once from the table of the finished sweep, kept apart from the values of its points (summary 'across_sweep').
 - `analytic.py`: Analytic comparison and post-processing on the CPU (numpy only, GUI-thread safe): derived-value references, derived values of 1D results (windows, fits, far field), analytic and derived curves (calculus, references), curve errors.
 - `app.py`: App over a model (ModelSpec.app, an AppSpec): validation of its inputs and outputs, the input values of one run (defaults, range checks), the spec of that run and the input grid of an HTML app page
 - `app_layout.py`: App layout (AppSpec.layout) and input controls (AppInputSpec.widget / choices): the one parse of the layout JSON into a tree of LayoutNodes, which the app page draws (layout_plain -> viz.app_page), its problems (model.app.app_issues ...
@@ -1974,15 +1975,18 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `bulk_traps.py`: Bulk traps of drift_diffusion (host numpy float64, no state): the energy levels of a trap distribution, the photon flux that empties traps and the field-assisted (Poole-Frenkel) release
 - `carrier_models.py`: Carrier and transport models of drift_diffusion (host numpy float64, no state): the band parameters per site (effective densities of states, band offsets, dopant ionisation; homojunction or heterostructure band edges), the Boltzmann / ...
 - `circuit_drive.py`: Contacts and gates of a drift-diffusion device driven by an external circuit (core.circuit.FieldCircuit, port_form 'admittance'): CircuitDrive closes the netlist with the nonlinear device linearised at its terminals and iterates until the ...
+- `contact_recombination.py`: Contacts of drift_diffusion with a finite surface recombination velocity (ohmic_contact velocity_n, velocity_p): ContactRecombination limits the Scharfetter-Gummel coefficient of the faces between a contact's held sites and the free ...
 - `couplings.py`: Transforms of the semiconductor <-> EM couplings (full grid, on the run backend): photogeneration G = eta q_abs / (hbar omega) from the absorbed optical power, and the free-carrier plasma-dispersion index change (E13 'index').
 - `definition.py`: Model-layer definition of the physics type 'drift_diffusion' (settings, doping / contact / gate / generation features, material vocabulary, validation, memory estimate) plus its selftests
 - `definition_bulk_traps.py`: Model-layer feature bulk_traps of drift_diffusion (bulk_traps, surface_states.Traps): parameters, validation and the counts of the estimates; imported by definition.py.
 - `definition_circuit.py`: Model-layer pieces of the external circuit of drift_diffusion (circuit_drive.CircuitDrive): the drive choice of the contacts and gates, the settings thickness and ac_generation_factor, the external_circuit and circuit_probe features, their ...
+- `definition_contact_velocity.py`: Model-layer texts of the surface recombination velocities of an ohmic_contact (contact_recombination): its Params, how they follow a sweep, and their validation; imported by definition.py.
 - `definition_density_gradient.py`: Model-layer pieces of the density-gradient quantum correction of drift_diffusion (setting quantum_correction, density_gradient.py): the settings, the effective-mass material properties, their validation, the counts of the estimates and the ...
 - `definition_doping_profiles.py`: Model-layer feature doping_profile of drift_diffusion: implanted and diffused dopants from dose, range and heat treatment (doping_profiles), with its validation; imported by definition.py.
 - `definition_field_generation.py`: Model-layer features of the field-driven generation terms of drift_diffusion: impact_ionization (avalanche generation) and band_to_band_tunneling (Hurkx or Kane), edge-based on tensor meshes and element-based on triangles, and ...
 - `definition_geiger.py`: Model-layer feature geiger_mode of drift_diffusion (geiger.py: avalanche trigger probabilities, dark counts, detected light, ionisation integral and breakdown voltage), its validation, scalar outputs and estimates; imported by ...
 - `definition_hall.py`: Feature hall_effect of drift_diffusion (law, signs, discretisation and spaces: magnetic_transport.py): Params, application, validation and memory; imported by definition.py.
+- `definition_illumination.py`: Model-layer feature illumination of drift_diffusion (illumination.py: pairs of sunlight or another spectrum absorbed behind a flat lit face), its table, scalar outputs and validation; imported by definition.py.
 - `definition_interfaces.py`: Model-layer feature of the heterointerface transport of drift_diffusion (tensor meshes): thermionic_emission (Richardson-velocity flux across a band edge step instead of the graded-band Scharfetter-Gummel term); imported by definition.py.
 - `definition_light_emission.py`: Model-layer pieces of light emission in drift_diffusion (light_emission.LightEmission, travelling_light.TravellingLight): the light_emission feature (LED, optical amplifier or laser diode), the light_profile result along a 3D device, ...
 - `definition_noise.py`: Model-layer monitors of the drift_diffusion noise analysis (noise.py) in the frequency_response study: device_noise and dopant_spread with their validation, and the terminals whose noise the estimates count; imported by definition.py.
@@ -2002,6 +2006,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `drift_diffusion_tet.py`: Drift-diffusion on a tetrahedron mesh: TetDriftDiffusionSystem, the box method on the P1 nodes of the window elements with the circumcentric dual of each element (fem.voronoi3d: signed facet area / edge length x the element's eps or ...
 - `fermi_dirac.py`: Complete Fermi-Dirac integral of order 1/2 (normalised, F(eta) -> exp(eta) for eta -> -inf) for the drift-diffusion carrier statistics: g = ln F(eta) - eta and g' (so F_-1/2 = F (1 + g')), and the inverse eta(ln F); host numpy float64, ...
 - `geiger.py`: Geiger mode of a single-photon avalanche diode on a converged drift-diffusion state (host numpy float64): the probability that one electron, one hole or one pair starts a lasting avalanche, the dark counts and the detected light, the ...
+- `illumination.py`: Illumination: electron-hole pairs of light with a spectrum (sunlight, black body, table, one wavelength) that enters a flat face of the device straight on and is absorbed with the depth; the spectra, the absorption curves and the exact ...
 - `light_emission.py`: Light emission in the active region of a drift-diffusion device: spontaneous emission (LED), stimulated emission into one guided mode of a given optical power (amplifier) or of a power that the carriers and the photons find together ...
 - `magnetic_transport.py`: Carrier currents of drift_diffusion in a magnetic field (Hall effect, magnetoresistance and magnetoconcentration of both carriers) on triangle and tetrahedron meshes: HallTransport adds the magnetic part of each element's particle fluxes ...
 - `noise.py`: Device noise of a converged drift-diffusion state by the impedance-field method (host numpy): Langevin sources of carrier motion, pair generation and recombination, light, interface traps and mobility fluctuation, carried to the terminal ...
@@ -2028,6 +2033,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_self_heating.py`: Self-tests of the lattice temperature in drift_diffusion: the temperature laws against hand values, the equations with a local temperature (host systems, no model run: Jacobian, uniform and open-circuit equilibrium, energy balance), the ...
 - `selftests_self_heating_transient.py`: Self-tests of the coupled lattice temperature with Schottky contacts and in transients of drift_diffusion: thermionic faces at a local temperature (Jacobian, the uniform array against the setting, Richardson slope, both flux directions, ...
 - `selftests_small_signal.py`: Small-signal (AC) self-tests of drift_diffusion on host DriftDiffusionSystems (no model run): the admittance of a uniform n-type bar against its exact Scharfetter-Gummel conductance and geometric capacitance, and the quasi-static gate ...
+- `selftests_solar_cell.py`: Self-tests of the parts of a solar cell that its example (examples/semiconductor/solar_cell_sunlight.json: tensor mesh) does not reach: ohmic_contact recombination velocities on triangles and tetrahedra, and light absorbed in elements and ...
 - `selftests_statistics.py`: Carrier-model self-tests of drift_diffusion (no model run: the host float64 modules directly): F_1/2 and its inverse against quadrature and the exact F(0) values, degenerate and incompletely ionised neutrality against closed forms, and the ...
 - `selftests_surface_mobility.py`: Surface-mobility self-tests of drift_diffusion on host systems (no model run): the Lombardi factor of every face of a 2D tensor plate (with an oxide row), a 3D voxel block and a jittered triangle plate held at a linear potential, against 1 ...
 - `selftests_surface_states.py`: Self-tests of the surface features of drift_diffusion (surface_states) on host systems, no model run: the Newton Jacobian with all three on every mesh kind, detailed balance of the traps, and the admittance and step response of a MOS stack ...
@@ -2035,6 +2041,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_transient.py`: Transient self-tests of drift_diffusion on host systems (transient.TransientIntegrator, no model run): dielectric relaxation of a uniform majority excess (2D tensor and 3D voxels), SRH decay of a neutral excess (2D tensor and triangles), a ...
 - `selftests_tunneling.py`: Tunnelling self-tests of drift_diffusion on host DriftDiffusionSystems (no model run): the WKB kernel (tunneling.py) against closed forms (triangular-barrier transmission, the two-band Kane integrals, the thermionic-field factor against ...
 - `small_signal.py`: Small-signal (AC) analysis of a converged drift-diffusion state (host numpy, complex128): the Newton Jacobian J of the DC operating point and the carrier storage M, (J + j omega M) dx = b per frequency (exp(+j omega t)) with the AC contact ...
+- `solar_spectrum.py`: Reference solar spectrum AM1.5G of ASTM G173-03 (global irradiance on a surface tilted 37 degrees): am15_global(), the published rows, nothing thinned.
 - `solver.py`: DriftDiffusionPhysics: the PhysicsSolver wrapper of the host drift-diffusion core (materials, doping, ohmic contacts, gates, generation); device float32 output fields, edge-extended into the PML ring.
 - `solver_fem.py`: drift_diffusion on a triangle mesh: FEMDriftDiffusionPhysics, the DriftDiffusionPhysics API over the box-method FEMDriftDiffusionSystem (P1 nodes of the window elements)
 - `solver_tet.py`: drift_diffusion on a tetrahedron mesh: TetDriftDiffusionPhysics, the FEMDriftDiffusionPhysics API over the box-method TetDriftDiffusionSystem (P1 nodes of the window elements, circumcentric dual)

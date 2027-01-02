@@ -9,7 +9,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .analytic import (FFT_SERIES, RATIO_SERIES, built_parameters, curve_error, derived_curve_plots,
+from .across_sweep import curve_plots
+from .analytic import (FFT_SERIES, RATIO_SERIES, built_parameters, curve_error,
                        feature_curve_samples, field_plane_height, is_segment_3d, line_cell_curve_values, line_endpoints,
                        line_plane, misses_tolerance, no_reference_text, parameters_with, snapshot_index, split_key,
                        sweep_curve_values, sweep_simulated, uncompared_curve)
@@ -18,6 +19,7 @@ from .expressions import error_message
 from .field_data import analysis_data
 from .interface_sampling import interface_line_profile, line_curve_field_keys
 from .reference_parameters import missing_parameters
+from .spec import reads_sweep
 
 EXACT_ERROR = 1e-9   # below this a simulated quantity matches its reference suspiciously well
 NO_REFERENCE = 'reference_unavailable'   # flag: the reference has no value at the parameters of the run (of all runs)
@@ -31,9 +33,17 @@ def comparison_entries(spec, summary) -> tuple:
     flags (over_tolerance, nonfinite, not_compared, suspicious_exact, reference_unavailable); with a sweep or parameter
     study per_value_error and, where the reference has no value in some runs, unavailable (their indices: no miss)."""
     runs = _run_table(summary)
-    derived = [_derived_entry(item, summary, runs) for item in spec.derived_values if item.reference is not None]
-    curves = [_curve_entry(curve, summary, summary.get('sweep')) for curve in spec.analytic_curves]
-    curves += [_derived_curve_entry(curve, summary) for curve in spec.derived_curves if curve.reference is not None]
+    across = summary.get('across_sweep')
+    if summary.get('parameter_study') is not None:   # its table has the values of a run, with a sweep those across it
+        names = runs['error']
+    else:
+        names = {item.name for item in spec.run_values()} | set((across or {}).get('error') or ())
+    derived = [_derived_entry(item, summary, runs, across) for item in spec.derived_values
+               if item.reference is not None and item.name in names]
+    curves = [_curve_entry(curve, summary, summary.get('sweep')) for curve in spec.analytic_curves
+              if curve.target != 'sweep' or summary.get('parameter_study') is None]
+    curves += [_derived_curve_entry(curve, summary) for curve in spec.derived_curves
+               if curve.reference is not None and (summary.get('sweep') is not None or not reads_sweep(curve))]
     return derived, curves
 
 
@@ -43,10 +53,13 @@ def _run_table(summary):
     return summary.get('sweep') or (None if study is None else study['table'])
 
 
-def _derived_entry(derived, summary, runs):
+def _derived_entry(derived, summary, runs, across=None):
     """Entry of a derived value with a reference; over several runs: value / reference / error per run, error = the
-    worst of them."""
+    worst of them; across: the record of the values across the sweep, one number each."""
     name = derived.name
+    if across is not None and name in across['error']:
+        runs, summary = None, {f'derived{key}': across[part] for key, part in (('', 'derived'), ('_reference', 'reference'),
+                                                                                ('_error', 'error'))}
     if runs is not None and name in (runs.get('error') or {}):
         values, references = runs['derived'].get(name, []), runs['reference'].get(name, [])
         errors = [float(error) for error in runs['error'][name]]
@@ -300,7 +313,8 @@ def session_warning(spec, session, study_summary):
         summary['curve_error'], summary['derived_curves'] = final, {}
         if summary.get('sweep') is not None:
             summary['sweep'] = {**summary['sweep'], 'curve_error': per_value}
-        for _plot, xy, errors in derived_curve_plots(spec.derived_curves, fetch, built_parameters(spec, study_summary)):
+        for _plot, xy, errors in curve_plots(spec, study_summary.get('sweep'), fetch,
+                                             built_parameters(spec, study_summary)):
             records = {} if xy is None else {name: {'curve_error': record}
                                              for name, record in xy['curve_error'].items()}
             summary['derived_curves'].update(records, **{name: {'error': text} for name, text in errors.items()})

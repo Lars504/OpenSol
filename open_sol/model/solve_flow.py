@@ -1489,7 +1489,7 @@ def _repeat_noun(spec) -> tuple:
     study = spec.study
     settings = study.settings if isinstance(study.settings, dict) else {}
     sectors = bool(settings.get('parity_sectors'))
-    if study.sweep is not None:
+    if study.sweep is not None and study.parameter_study is None:
         return ('sweep value / sector', 'sweep values / sectors') if sectors else ('sweep value', 'sweep values')
     if study.estimation is not None:   # the outer loop: sectors run inside each evaluation (study_estimation)
         return 'evaluation', 'evaluations'
@@ -2201,9 +2201,10 @@ def _loops(spec, builder):
                                                                 else f'a build and a run per value{goes_on}'),
                               first_study if reuse else first_build, last_study))
     if study.parameter_study is not None:
-        reuse = _reuses_build(spec)
+        reuse = _reuses_build(spec) and study.sweep is None
         loops.append(FlowLoop('Parameter study', f'{parameter_study_runs(spec):,} parameter sets: '
-                                                 + ('one build, the study reruns per set' if reuse
+                                                 + ('the whole sweep for each' if study.sweep is not None
+                                                    else 'one build, the study reruns per set' if reuse
                                                     else 'a build and a run per set'),
                               first_study if reuse else first_build, last_study))
     if study.estimation is not None:

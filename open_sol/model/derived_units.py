@@ -1,6 +1,6 @@
 """Units of the derived values, for tables, curves and the summary (no run reads them): `derived_units` and, of those
 in kelvin, `derived_temperatures`, the ones that are a temperature itself and may be shown in degrees C."""
-from .expressions import PASSAGES
+from .expressions import PASSAGES, SWEEP_SOURCE
 from .mode_scale import mode_scale
 from .schema import (FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                      get_registry, known_physics, output_field_names)
@@ -51,7 +51,8 @@ def _unchanged(spec, summary) -> dict:
             if scale is not None and scale.reference_of(info.name):
                 scaled.add((physics.name, info.name))
     curves = {curve.name: curve.unit for curve in spec.derived_curves}
-    for derived in spec.derived_values:
+    points = {derived.name: derived.unit for derived in spec.run_values()}
+    for derived in (*spec.run_values(), *spec.across_values()):
         expression = str(derived.expression).strip()
         if derived.over_time in PASSAGES:
             found[derived.name] = 's', False
@@ -67,6 +68,10 @@ def _unchanged(spec, summary) -> dict:
             if not (digest.get('normalised') if 'unit' in digest else fields[expression] in scaled):
                 info = infos[fields[expression]]
                 found[derived.name] = digest.get('unit', info.unit), info.temperature
+        elif derived.source == SWEEP_SOURCE:   # a value of one that every point has
+            if expression in points:
+                found[derived.name] = points[expression].strip() or found.get(expression, (None, False))[0], \
+                    found.get(expression, (None, False))[1]
         elif derived.source in curves:
             if expression == derived.source:
                 found[derived.name] = curves[derived.source], False

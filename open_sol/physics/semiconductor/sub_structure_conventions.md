@@ -153,6 +153,16 @@ A term left out of one of these places gives a wrong result or a broken balance,
 - Newton starts from P = 1. From below it can fall to the solution P = 0.
 - The state is solved without impact_ionization; only the coefficients of the feature ionise.
 
+## Contact velocities and sunlight (`contact_recombination.py`, `illumination.py`, `solar_spectrum.py`)
+- An ohmic contact with a recombination velocity lives in `_face_coefficients` alone. A term that reads
+  `_mobility_coefficients` or `carrier_n` / `_p` at a contact face sees an ideal contact.
+- On elements a held node owns a share of the free elements beside it. Pairs made there go to the free neighbours of a
+  slow contact (`free_generation`, used by `set_inputs` and `site_generation`), else the contact takes them whatever
+  its velocity is. A new per-element carrier source must pass through it too.
+- `illumination` refuses what straight light cannot do (a front that is not flat, an absorbing material in the way, a
+  mirror plane behind): keep it so, a wrong depth gives a believable photocurrent.
+- `solar_spectrum.py` holds published rows as text, with the licence of its source: never edit, thin or refit them.
+
 ## Light and quantum wells (`light_emission.py`, `travelling_light.py`, `quantum_well_layer.py`)
 - The photon balance is a bordered row, not an unknown of `newton_layout`. Whoever solves with J itself corrects its
   solution with the border (`_photon_border`, `PhotonBorder`), or the light stands still in that response.

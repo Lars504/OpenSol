@@ -187,7 +187,14 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - `sweep_quantities` and `sweep_overlay_xy` are the one rule of what a sweep plots (GUI Sweep tab and api figures; api
   draws no 'final' / 'table' entries).
 - Derived curves are computed from final results only, never per sweep value. Consumers pass `fetch(key)`.
-- A derived value whose source has no '.' reads a derived curve (`is_curve_source`), so sweeps get it per value.
+- A derived value whose source has no '.' reads a derived curve (`is_curve_source`), so sweeps get it per value, unless
+  that curve is one across the sweep.
+- Values and curves across the sweep (`across_sweep`; source 'sweep', curve inputs 'sweep:NAME', and the values that
+  read only such ones) stand in the same spec lists as the others. Whoever evaluates, lists or plots takes
+  `spec.run_values()` / `run_curves()` or `across_values()` / `across_curves()`, never the whole list: a Session knows
+  only its own point. All curves of a finished run: `across_sweep.curve_plots`.
+  - They read the sweep table alone, so a saved run or a run of a study gives them again. Points that failed or did not
+    converge are NaN in every series: a derivative never reaches across them, and the run says what else does.
 - A new fit adds its names to FIT_QUANTITIES / PEAK_FIT_QUANTITIES only (`fit_quantities` serves validate, run and GUI).
 - A new field operation goes into every `evaluate` of `field_access*` (tensor also per plane and over an interface) and
   into INTERFACE_OPERATIONS / RING_WEIGHTED_OPERATIONS where it applies. 'max' / 'min' set `extreme_position`.
@@ -599,7 +606,8 @@ Masks and paint order:
 - `run_study` never raises for a failed run and returns the last Session that is still alive. A failed sweep value is
   listed in the table's `failed`, the status stays 'completed' (api: 'partial', CLI exit 1).
 - Study loops of several builds: every item goes through `study._build_and_run`, one `_collect_baseline` around the
-  whole loop (never nested), sweep tables through `_SweepTable`. A new loop uses them, never a copy.
+  whole loop (never nested), sweep tables through `_SweepTable`. A new loop uses them, never a copy. A sweep and the
+  sweep in each run of a parameter study share `_sweep_points`; `run_inner_sweep` returns what `_build_and_run` does.
 - Cases beside each other (`parallel_cases`, `RunControl.jobs`, cpu): a loop over independent cases asks
   `cases.take(index, session)` first and builds and logs through `cases.build` / `cases.emit`.
   - A new setting that makes a case need the one before must be named in `parallel_cases.serial_reason`: nothing else
@@ -818,6 +826,9 @@ Masks and paint order:
 - Not yet: parameters that only derived values read still cost a build and run each.
 - The nominal value of a varied parameter is its value in the model and its expression is replaced per run: a varied
   parameter that depends on another varied one loses that link (a warning).
+- A study with a sweep in every run: table, limits and statistics hold the values across the sweep only
+  (`spec.across_values`). The runs go to the processes of --jobs whole; nothing (build, warm start) passes from one run
+  to the next. Report `sweeps` holds the sweep tables of the kept runs without their feature results.
 - Correlations and 'k sigma' are meant for the normal scores behind the parameters: only `Marginal.values` turns a score
   into a value.
 - Failed or unconverged runs stay in the table, enter no statistic and count as outside the limits (`yield_record`).

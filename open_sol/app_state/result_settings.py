@@ -7,7 +7,8 @@ from ..model.analytic import (CURVE_RESULT_KINDS, CURVE_TARGETS, CURVE_VARIABLES
                               DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FIT_QUANTITIES, MAX_FIT_DEGREE, PASSAGES,
                               RESULT_SAMPLE_NAMES, ROW_DERIVED_OPERATIONS, curve_variables, fit_quantities,
                               is_curve_source)
-from ..model.expressions import COORDINATE_NAMES
+from ..model.across_sweep import sweep_sample_names
+from ..model.expressions import COORDINATE_NAMES, SWEEP_SOURCE
 from ..model.schema import (GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, INTERFACE_VARIABLES, OVER_TIME,
                             SOURCE_DERIVED_OPERATIONS, SOURCE_FREE_DERIVED_OPERATIONS, TIME_DEPENDENT_STUDY, Param,
                             known_physics, output_field_names, scalar_output_names)
@@ -359,7 +360,8 @@ COMPUTED_RESULTS_INTRO = ('The fields, probes and spectra of the last build or r
 ROOT_ADDERS = {'derived_values': ('derived_value',), 'analytic_curves': ('analytic_curve',),
                'derived_curves': ('derived_curve',)}   # result group root -> RESULT_SETTING_ADDERS kinds
 DERIVED_SOURCE_TIP = ('What the value is computed from: fields over an area, the samples of a monitor or probe result, '
-                      'or a derived curve.')
+                      'a derived curve, or all points of the parameter sweep: then it is one number of the whole sweep, '
+                      'such as the voltage at which a current reaches a level, computed once after it.')
 DERIVED_EVALUATION_MESH_TEXT = ('the fields are evaluated on it (the mesh of the first physics the expression names; '
                                 'fields of other meshes are interpolated)')
 DERIVED_SELECTION_TITLE = 'Selection (empty or all = whole domain)'
@@ -386,7 +388,9 @@ def derived_form(document, name) -> dict:
     sources = document.result_features(DERIVED_RESULT_KINDS)
     curve_sources = [(curve.name, f'{curve.name} (derived curve)') for curve in spec.derived_curves]
     form = {'source_entries': [(None, 'Fields over the selection')]
-            + [(key, f'{key} ({kind})') for key, kind in sources] + curve_sources,
+            + [(key, f'{key} ({kind})') for key, kind in sources] + curve_sources
+            + ([(SWEEP_SOURCE, 'All points of the parameter sweep')]
+               if spec.study.sweep is not None or derived.source == SWEEP_SOURCE else []),
             'interface_entries': None, 'interface': None, 'point_entries': None, 'evaluation_mesh': None}
     earlier_names = frozenset(other.name for other in spec.derived_values[:spec.derived_values.index(derived)])
     global_value = derived.source is None and derived.operation == GLOBAL_DERIVED_OPERATION
@@ -428,6 +432,8 @@ def derived_form(document, name) -> dict:
     else:
         if is_curve_source(derived.source):   # a derived curve: its values by the curve name, abscissa x
             source_kind, sample_names = 'xy', (derived.source, 'x')
+        elif derived.source == SWEEP_SOURCE:   # the values of the points by their names, x = the swept parameter
+            source_kind, sample_names = 'xy', ('x', *sorted(sweep_sample_names(spec)))
         else:
             source_kind = dict(sources).get(derived.source)
             sample_names = RESULT_SAMPLE_NAMES.get(source_kind, (None, None))[1]
@@ -531,7 +537,10 @@ def derived_curve_names(spec, name) -> frozenset:
 
 def derived_curve_hint(document) -> str:
     features = '; '.join(curve_input_text(key, kind) for key, kind in document.result_features(DERIVED_RESULT_KINDS))
-    return ('Results you can read: ' + (features or 'none (add a monitor or probe)')
+    swept = ('' if document.spec.study.sweep is None else
+             '; for a curve over the parameter sweep: '
+             + ', '.join(f'{SWEEP_SOURCE}:{name}' for name in sorted(sweep_sample_names(document.spec))))
+    return ('Results you can read: ' + (features or 'none (add a monitor or probe)') + swept
             + '. The expression may also use gradient(y) (derivative along x) and cumtrapz(y) (running integral from '
               'the first x). Computed after every run and drawn in the Derived curves tab of the Results panel.')
 

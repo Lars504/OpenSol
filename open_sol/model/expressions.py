@@ -196,6 +196,8 @@ FIELD_COORDINATE_NAMES = frozenset({'x', 'y'}) | THREE_D_COORDINATE_NAMES
 TIME_NAMES = frozenset({'t'})
 # where (model.analytic) a curve first reaches DerivedValueSpec.level: operations over a source, and values of over_time
 PASSAGES = ('rises_to', 'falls_to')
+# DerivedValueSpec.source and the key of DerivedCurveSpec.inputs that read the points of the parameter sweep
+SWEEP_SOURCE = 'sweep'
 COORDINATE_NAMES = FIELD_COORDINATE_NAMES | TIME_NAMES
 RESERVED_NAMES = frozenset(BUILTIN_CONSTANTS) | FUNCTION_NAMES | COORDINATE_NAMES | frozenset({'value'})
 # the parser NFKC-normalises the micro sign (U+00B5) to Greek mu (U+03BC): '5*µm' then means 5*um

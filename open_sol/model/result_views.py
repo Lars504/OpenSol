@@ -10,7 +10,7 @@ from ..core.solver_base import ResultNotSolved
 from .analytic import (DEGREE_FIT_OPERATIONS, PASSAGES, ROW_DERIVED_OPERATIONS, derived_curve_plots, misses_tolerance,
                        reference_problem, relative_error, split_key, sweep_derived_xy, sweep_overlay_xy,
                        sweep_quantities, sweep_table_xy)
-from .expressions import ExpressionError, evaluate_scalar
+from .expressions import SWEEP_SOURCE, ExpressionError, evaluate_scalar
 
 _REFERENCE_ERRORS = (ValueError, KeyError, ExpressionError)   # a failing reference: shown as its error text
 
@@ -210,6 +210,8 @@ def operation_text(derived, label=str):
 
 def derived_expression_text(derived):
     """Expression column of a derived value: its expression, '<expression> of <source>' over a source."""
+    if derived.source == SWEEP_SOURCE:
+        return f'{derived.expression} over the sweep'
     return str(derived.expression) if derived.source is None else f'{derived.expression} of {derived.source}'
 
 
