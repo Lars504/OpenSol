@@ -31,12 +31,14 @@ from ...fem.line_fem import (active_dofs, assemble_line_bending, assemble_line_l
 from ...fem.quadrature import gauss_line
 from .bending_loss import assemble_line_bending_loss
 from .materials import POISSON_ARRAY, SHEET_MODULUS_ARRAY, WIDTH_ARRAY
+from .rest_shape import ExtendedSystem
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, MembraneLineRenderer
 from .solver_common import MembraneBase, complex_amplitude
 from .tension_field import tension_field
 
 LINE_FACES = ('x_lo', 'x_hi')
 _CLAMPED = HarmonicCondition('dirichlet', 0.0)
+_ELECTRODE_DEGREE = 7   # 1 / gap^2 x a shape function
 _SHAPE_DEGREE = 12   # |w|^4 of a Hermite cubic
 _FORCE_RTOL = 1e-2   # width x tension of a ribbon may vary by this much (rounded inputs); more is no equilibrium
 
@@ -64,7 +66,7 @@ class ScaledEigenPencil(HarmonicEigenPencil):
         return full if self.dof_scale is None else full * self.dof_scale
 
 
-class LineHarmonicSystem(HarmonicSystemBase):
+class LineHarmonicSystem(ExtendedSystem, HarmonicSystemBase):
     """Complex scalar harmonic system bending (u'')'' - (a u')' + (b + j omega c - omega^2 m) u = f on Lagrange P1 / P2
     or Hermite cubic line elements (fem.line_fem) over cell edges [m]; faces 'x_lo' / 'x_hi' are the end value dofs
     (Neumann / Robin values are point terms there), no PML. Coefficients: number or (n_elements,) arrays; bending only on
@@ -179,12 +181,12 @@ class LineHarmonicSystem(HarmonicSystemBase):
         transform = _diagonal(scale)
         stiffness, damping, mass = ([congruence(transform, matrix) for matrix in terms]
                                     for terms in (stiffness, damping, mass))
-        return {'global_ids': global_ids, 'stiffness': stiffness, 'damping': damping, 'mass': mass,
-                'boundary_load': boundary_load * scale, 'constraints': constraints,
-                'in_window': np.ones(size, dtype=bool)}
+        return self._extended({'global_ids': global_ids, 'stiffness': stiffness, 'damping': damping, 'mass': mass,
+                               'boundary_load': boundary_load * scale, 'constraints': constraints,
+                               'in_window': np.ones(size, dtype=bool)})
 
     def _source_load(self) -> np.ndarray:
-        dofs, global_ids = self.dofs, self.global_ids
+        dofs, global_ids = self.dofs, self.film_ids
         active = self.active_elements()
         full = np.zeros(dofs.n_dofs, dtype=np.complex128)
         if self.source is not None and not is_zero(self.source):
@@ -198,11 +200,11 @@ class LineHarmonicSystem(HarmonicSystemBase):
                 raise ValueError(f'{self.label()}: point load(s) on dofs of no active element (a hole) at x = '
                                  f'{dof_points(dofs)[outside].tolist()} m')
             full += point_load
-        return (full * self.dof_scale)[global_ids]
+        return self._padded((full * self.dof_scale)[global_ids])
 
     def _physical_values(self, full) -> np.ndarray:
         """The physical (unscaled) full-numbering values of scaled system values (HarmonicSystemBase hook)."""
-        return full * self.dof_scale
+        return full * self._padded(self.dof_scale, 1)
 
     def expect_order(self, runtime) -> None:
         """A chain of cells: minimum degree leaves no fill to save."""
@@ -211,12 +213,12 @@ class LineHarmonicSystem(HarmonicSystemBase):
         """The scaled eigen pencil whose spread gives physical fields."""
         pencil = super().eigen_pencil(region_elements, damped=damped)
         return ScaledEigenPencil(**{item.name: getattr(pencil, item.name) for item in fields(pencil)},
-                                 dof_scale=self.dof_scale)
+                                 dof_scale=self._padded(self.dof_scale, 1))
 
     def _element_rows(self, element_mask) -> np.ndarray:
         """Bool per system dof touched by the masked active elements."""
         mask = np.asarray(element_mask, dtype=bool) & self.active_elements()
-        return active_dofs(self.dofs, mask)[self.global_ids]
+        return self._padded(active_dofs(self.dofs, mask)[self.film_ids])
 
 
 class MembraneLinePhysics(MembraneBase):
@@ -262,7 +264,7 @@ class MembraneLinePhysics(MembraneBase):
         return 'Hermite cubic' if self.line_family == 'hermite' else f'P{self.order}'
 
     def _displacement_dofs(self):
-        return slice(0, None, 2) if self.line_family == 'hermite' else slice(None)
+        return slice(0, self._n_full(), 2 if self.line_family == 'hermite' else None)
 
     def _dof_points(self) -> np.ndarray:
         return dof_points(self.line_dofs)[:, None]
@@ -305,18 +307,31 @@ class MembraneLinePhysics(MembraneBase):
         cells = np.flatnonzero(system.active_elements())
         edges, widths = (np.asarray(values, dtype=np.float64) for values in (self.line_dofs.edges, self.line_dofs.widths))
         x = (edges[cells, None] + widths[cells, None] * t).ravel()
-        yield ((line_evaluation_matrix(self.line_dofs, x) @ np.stack(fields, axis=1)).T, (widths[cells, None] * weights).ravel(),
+        yield ((line_evaluation_matrix(self.line_dofs, x) @ np.stack(fields, axis=1)[:self._n_full()]).T, (widths[cells, None] * weights).ravel(),
                np.repeat(self._read_coefficients().density[cells], t.size), x[:, None])
 
-    def _new_stretching(self, system, elements, modulus, poisson):
+    def _new_stretching(self, system, elements, modulus, poisson, condense=True):
         """LineStretching of every run of stretching cells: held along x where it ends on a held or mirror end of the
         line; an end at a hole or on a free end carries no tension increase."""
         from .stretching import LineStretching
         if self.axial_wavenumber != 0.0:
             raise ValueError(f'{self._label()}: sheet_youngs_modulus with an axial_wavenumber: the stretching of a wave '
                              'along the guide is not solved in a 1D cross-section')
-        return LineStretching(self.line_dofs, system.global_ids[system.pencil.free], system.dof_scale, modulus, poisson,
+        return LineStretching(self.line_dofs, system.global_ids[system.film_free], system.dof_scale, modulus, poisson,
                               self._pieces(elements), self._read_coefficients().density, self._stretching_loss())
+
+    def _static_factorizer(self, system):
+        return lambda matrix: system.linear_solver.factorize_host(matrix, real=True, symmetric=True)
+
+    def _electrode_points(self, system, elements) -> tuple:
+        t, weights = gauss_line(_ELECTRODE_DEGREE)
+        cells = np.flatnonzero(elements)
+        edges, widths = (np.asarray(values, dtype=np.float64) for values in (self.line_dofs.edges, self.line_dofs.widths))
+        x = (edges[cells, None] + widths[cells, None] * t).ravel()
+        matrix = line_evaluation_matrix(self.line_dofs, x).tocsc()[:, system.film_ids].multiply(
+            system.dof_scale[system.film_ids][None, :]).tocsr()
+        size = (widths * self._load_width())[cells, None]
+        return matrix, (size * weights).ravel(), np.repeat(cells, t.size)
 
     def _pieces(self, elements) -> list:
         """[(first cell, last cell + 1, held along x at both ends)] of the runs of the bool cells."""
@@ -481,12 +496,12 @@ class MembraneLinePhysics(MembraneBase):
         system.set_active(~coefficients.hole)
         self._apply_bending_loss(system, coefficients)
 
-    def _tension_field(self, material, coupled, hole):
+    def _tension_field(self, material, coupled, hole, raised=None):
         edges = np.asarray(self.line_dofs.edges, dtype=np.float64)
         cells = np.arange(len(edges) - 1)
         centres = 0.5 * (edges[:-1] + edges[1:])[:, None]
         return tension_field(np.stack([cells, cells + 1], axis=1), self._material_regions(hole), centres,
-                             ((centres, material), (centres, coupled)), np.stack([cells[:-1], cells[1:]], axis=1),
+                             ((centres, material), (centres, coupled if raised is None else coupled + raised)), np.stack([cells[:-1], cells[1:]], axis=1),
                              edges[1:-1, None])
 
     @staticmethod
@@ -530,7 +545,7 @@ class MembraneLinePhysics(MembraneBase):
         system.film_loss = lambda dofs, ids: self._line_loss_form(dofs, ids, coefficients, coefficients.bending_loss)
 
     def _film_loss_form(self, system, coefficients, loss, layers=True, stored=False):
-        return self._line_loss_form(system.dofs, system.global_ids, coefficients, loss, layers, stored)
+        return self._line_loss_form(system.dofs, system.film_ids, coefficients, loss, layers, stored)
 
     def _line_loss_form(self, dofs, global_ids, coefficients, loss, layers=True, stored=False):
         clamped = {0 if face == 'x_lo' else self._n_elements() for face in self._face_clamps} if layers else set()
@@ -556,7 +571,7 @@ class MembraneLinePhysics(MembraneBase):
         return float((positions[np.flatnonzero(steps == -1)] - positions[np.flatnonzero(steps == 1)]).max(initial=0.0))
 
     def _probe_value(self, probe, values) -> complex:
-        return complex(evaluate_line(self.line_dofs, values, [probe.location])[0])
+        return complex(evaluate_line(self.line_dofs, values[:self._n_full()], [probe.location])[0])
 
     def _element_phasors(self) -> np.ndarray:
         """Complex128 w at the cell centres (0 in holes): the centre evaluation matrix kept per line dof map, the
@@ -567,7 +582,7 @@ class MembraneLinePhysics(MembraneBase):
             kept = self._centre_evaluation = (self.line_dofs, line_evaluation_matrix(self.line_dofs, self._centres),
                                               None, None)
         if kept[2] is not self.values:
-            kept = self._centre_evaluation = kept[:2] + (self.values, kept[1] @ self.values)
+            kept = self._centre_evaluation = kept[:2] + (self.values, kept[1] @ self.film_values)
         return np.where(coefficients.hole, 0.0, kept[3])
 
     # --- membrane API (the definition callbacks) --------------------------------------

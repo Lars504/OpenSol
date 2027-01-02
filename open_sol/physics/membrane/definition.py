@@ -41,7 +41,7 @@ from ...model.definition_periodic import (lattice_images, periodic_shift_issues,
                                           periodic_shift_param)
 from ...model.expressions import ExpressionError
 from ...model.geometry import expand_entities
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, NONLINEAR_VIBRATION_STUDY,
+from ...model.schema import (EIGENFREQUENCY_STUDY, ELECTROSTATIC_PULL_IN_STUDY, FREQUENCY_RESPONSE_STUDY, NONLINEAR_VIBRATION_STUDY,
                              TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType, SolverRole,
                              UnsetValue, feature_path, refusal_issue, resolve_values, solver_backend)
 from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES,
@@ -59,6 +59,8 @@ from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BENDING_LOSS_ARRAY, BETA_ARR
                         LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
                         OPTIONAL_MEMBRANE_SCHEMA, POISSON_ARRAY, REMOVED_MATERIAL_PROPERTIES, SHEET_MODULUS_ARRAY,
                         STRETCHING_LOSS_ARRAY, WIDTH_ARRAY)
+from .definition_electrode import (ELECTRODE_FEATURES, pull_in_issues, rest_features, rest_shape_time,
+                                   starts_from_rest_shape)
 from .definition_sparameters import SPARAMETERS_FEATURE, sparameter_host_items, sparameter_modes
 from .definition_steady_states import (PORT_EFFECTS, PROBE_EFFECTS, STEADY_STATES_FEATURE, steady_state_issues, steady_state_memory,
                                        steady_state_work)
@@ -1425,6 +1427,7 @@ def _validate_membrane(vctx, physics_spec, settings_values):
     issues.extend(steady_state_issues(vctx, physics_spec, settings_values, path,
                                       _study_values(vctx.spec, vctx.registry, vctx.parameters)))
     issues.extend(_port_eigen_issues(vctx, physics_spec, path))
+    issues.extend(pull_in_issues(vctx, physics_spec, path))
     return issues
 
 
@@ -1472,7 +1475,7 @@ def _stretching_issues(vctx, physics_spec, settings_values, path) -> list:
     if vctx.spec.dimensions == 1 and settings_values.get('axial_wavenumber'):
         issues.append(Issue('error', path, 'sheet_youngs_modulus with an axial_wavenumber: the stretching of a wave '
                                            'along the guide is not solved in a 1D cross-section'))
-    if vctx.study_type == FREQUENCY_RESPONSE_STUDY:
+    if vctx.study_type == FREQUENCY_RESPONSE_STUDY and not rest_features(physics_spec):
         issues.append(Issue('info', path, 'sheet_youngs_modulus is read by the eigenfrequency (Duffing columns of the '
                                           'resonance_table), nonlinear_vibration and time_dependent studies; the '
                                           'frequency_response study stays linear: for the steady states of a strong '
@@ -1740,7 +1743,23 @@ def _triangle_dofs(settings_values, mesh, context) -> int:
     return max(int(round(dofs * _film_fraction(mesh, context))), 1)
 
 
+def _deflects_in_plane(mesh, context) -> bool:
+    """The matrices hold the in-plane motion too, two unknowns per node beside w (rest_shape.RestExtension): a film on
+    triangles that stretches and rests deflected. A time run keeps w alone (its start shape factors the larger one)."""
+    return (mesh.kind == TRIANGLE_MESH and not time_domain(context) and bool(rest_features(getattr(context, 'physics_spec', None)))
+            and bool(context.material_sets(SHEET_MODULUS_ARRAY)))
+
+
 def _discretisation(settings_values, mesh, context):
+    """_film_discretisation of the matrices of the study: with the in-plane unknowns of a deflected film."""
+    dofs, elements, entries, fill, triangles = _film_discretisation(settings_values, mesh, context)
+    if _deflects_in_plane(mesh, context):      # three coupled unknowns per node: 9 x the entries
+        fill = _film_fill(settings_values, mesh, context, 3 * dofs, components=3)
+        return 3 * dofs, elements, 9 * entries, fill, triangles
+    return dofs, elements, entries, fill, triangles
+
+
+def _film_discretisation(settings_values, mesh, context):
     """(unknowns, elements, stored entries, entries of one factor triangle, triangles) of the membrane on its mesh; the
     factor counted on the film's elements (a plate: with its edge terms), a port's dense block on top."""
     order = element_order(settings_values)
@@ -1770,9 +1789,10 @@ def _film_fill(settings_values, mesh, context, unknowns, element='lagrange', com
                                part=material_part(context.spec, _film_materials(context.spec)))
 
 
-def _in_plane_factor_bytes(settings_values, mesh, context, dofs, entries) -> int:
+def _in_plane_factor_bytes(settings_values, mesh, context) -> int:
     """Host bytes of the real in-plane factor of a stretched film on triangles (two unknowns per node, 4 x the stored
     entries)."""
+    dofs, _, entries, _, _ = _film_discretisation(settings_values, mesh, context)
     return superlu_host_bytes(_film_fill(settings_values, mesh, context, 2 * dofs, components=2), 2 * dofs,
                               4 * entries, complex_values=False)
 
@@ -1884,6 +1904,12 @@ def _memory_estimate(settings_values, mesh, context):
         local = 4 if plate else element_order(settings_values) + 1
     shown = _shown_items(settings_values, mesh, context) if triangles else []
     if time_domain(context):   # definition_transient: real K, C, M, one effective factor, the step vectors
+        if triangles and starts_from_rest_shape(context):   # three coupled unknowns per node of a film that stretches
+            parts = 3 if context.material_sets(SHEET_MODULUS_ARRAY) else 1
+            start = fill if parts == 1 else _film_fill(settings_values, mesh, context, parts * dofs, components=parts)
+            shown = [*shown, ('static equilibrium at the start: real factor and its matrices',
+                              superlu_host_bytes(start, parts * dofs, parts ** 2 * entries, complex_values=False)
+                              + 2 * FLOAT64_CSR_ENTRY_BYTES * parts ** 2 * entries)]
         return transient_memory(
             dofs, entries, superlu_host_bytes(fill, dofs, entries, complex_values=False),
             triangles and resolved_back_end(context.solvers) in CUDSS_BACK_ENDS,
@@ -1893,7 +1919,7 @@ def _memory_estimate(settings_values, mesh, context):
              ('dof vectors (complex128)', _HOST_VECTORS * COMPLEX128_BYTES * dofs),
              ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements), *shown), (),
             stretches=context.material_sets(SHEET_MODULUS_ARRAY), triangles=triangles,
-            in_plane_factor=_in_plane_factor_bytes(settings_values, mesh, context, dofs, entries) if triangles else 0)
+            in_plane_factor=_in_plane_factor_bytes(settings_values, mesh, context) if triangles else 0)
     cudss = _cudss_factor(settings_values, context)
     study = context.spec.study.type
     complex_pencil = _complex_pencil(settings_values, context)
@@ -1927,7 +1953,7 @@ def _memory_estimate(settings_values, mesh, context):
             names['pencil'].append(host_items[-1][0])
     elif cudss is None:
         # a real pencil of the eigen solve keeps a real factor; fem.harmonic factors a complex copy per frequency
-        real = study == EIGENFREQUENCY_STUDY and not complex_pencil
+        real = study == ELECTROSTATIC_PULL_IN_STUDY or (study == EIGENFREQUENCY_STUDY and not complex_pencil)
         host_items = [(solver_item(role, f"{'real' if real else 'complex'} factor L + U"),
                        superlu_host_bytes(fill, dofs, entries, complex_values=not real))]
         names['factor'].append(host_items[0][0])
@@ -2055,16 +2081,24 @@ def _memory_estimate(settings_values, mesh, context):
                            phase_before_items(checked, host_factor) if eigen else checked))
     if study == NONLINEAR_VIBRATION_STUDY:
         host_items.extend(steady_state_memory(context, dofs, entries))
-    stretches = (study in (EIGENFREQUENCY_STUDY, NONLINEAR_VIBRATION_STUDY)
+    resting = bool(rest_features(getattr(context, 'physics_spec', None)))
+    if resting:
+        host_items.append(('rest shape: static film and the terms it adds (float64 CSR, 4 x)',
+                           4 * FLOAT64_CSR_ENTRY_BYTES * entries))
+        if eigen:      # RestShape.duffing: beside the factor at twice the frequency (as the shift factor)
+            host_items.append((solver_item(role, 'static factor of the film at rest (real)'),
+                               superlu_host_bytes(fill, dofs, entries, complex_values=False)))
+    stretches = ((resting or study in (EIGENFREQUENCY_STUDY, NONLINEAR_VIBRATION_STUDY))
                  and context.material_sets(SHEET_MODULUS_ARRAY))
+    film_dofs, _, film_entries, _, _ = _film_discretisation(settings_values, mesh, context)
     if stretches:   # duffing_rows: after the solve (its shift factor released), kept operators, one in-plane factor
-        host_items.append((STRETCHING_OPERATORS, stretching_operator_bytes(dofs, triangles)))
+        host_items.append((STRETCHING_OPERATORS, stretching_operator_bytes(film_dofs, triangles)))
         if triangles and cudss is None:
             host_items.append((solver_item(role, STRETCHING_FACTOR),
-                               _in_plane_factor_bytes(settings_values, mesh, context, dofs, entries)))
+                               _in_plane_factor_bytes(settings_values, mesh, context)))
         elif triangles:
-            factors += ((solver_item(role, 'in-plane cuDSS factor of the stretched film (real)'), 2 * dofs, 4 * entries,
-                         8, 2, False),)
+            factors += ((solver_item(role, 'in-plane cuDSS factor of the stretched film (real)'), 2 * film_dofs,
+                         4 * film_entries, 8, 2, False),)
     if triangles and study == FREQUENCY_RESPONSE_STUDY:
         scattering = sparameter_host_items(context, dofs)
         host_items.extend(scattering)
@@ -2474,10 +2508,14 @@ def _time_estimate(settings_values, mesh, context):
     # kink at the periodic sides
     kept = static_state_kept(context) and not (context.material_sets(FILM_BENDING_ARRAY)
                                                and context.material_sets(BENDING_LOSS_ARRAY))
-    build = te.TimeEstimate(() if kept else _build_items(settings_values, mesh, context, nnz))
     plate = triangles and _plate(context)
     host_fill = (FEM_FILL_FACTOR if triangles else 1.0) * (BENDING_SEPARATOR_WIDTH ** 2 if plate else 1.0)
     host_factor = (FEM_FILL_FACTOR if triangles else 1.0) * (BENDING_SEPARATOR_WIDTH ** 3 if plate else 1.0)
+    film_unknowns, film_fill, film_factor = unknowns, host_fill, host_factor
+    if _deflects_in_plane(mesh, context):      # fronts three times as wide on the same nodes
+        film_unknowns, host_fill, host_factor = unknowns / 3.0, 3.0 * host_fill, 3.0 ** 1.5 * host_factor
+    build = rest_shape_time(te.TimeEstimate(() if kept else _build_items(settings_values, mesh, context, nnz)), context,
+                            unknowns, host_factor, host_fill)
 
     def scales(cudss):
         return {'factor_scale': host_factor, 'solve_scale': host_fill, **({} if cudss else {'backend': 'cpu'})}
@@ -2497,8 +2535,8 @@ def _time_estimate(settings_values, mesh, context):
             solves = ((5.0 if lossy else 3.0) if complex_pencil else 2.0 if lossy else 1.0) * float(context.count('resonances') or resonances)
             stretching = (te.TimeEstimate((te.TimeItem(
                 'Duffing coefficients: in-plane factor and solves of the stretched film', 'solve', 1.0, 'exact',
-                (te.HostLU(2.0 * unknowns, dimensions=2, scale=host_factor),
-                 te.HostSolve(2.0 * unknowns, dimensions=2, scale=solves * host_fill))),)),)
+                (te.HostLU(2.0 * film_unknowns, dimensions=2, scale=film_factor),
+                 te.HostSolve(2.0 * film_unknowns, dimensions=2, scale=solves * film_fill))),)),)
         if triangles and _rise_known(context):   # MembraneBase._judge_frequencies: one form after the solve
             blocks = 36.0 * _film_fraction(mesh, context) * float(mesh.n_elements)
             stretching += (te.TimeEstimate((te.TimeItem(
@@ -2958,9 +2996,11 @@ _FEATURES = (
                             '1/2 v^H M v + 1/2 w^H K w of the selected elements, their forms assembled alone) and drops '
                             'resonances below min_region_fraction like PML modes (the search widens). One '
                             'resonance_table with a selection per physics; with ports a selection is refused (the '
-                            'port refinement does not evaluate region energies). With sheet_youngs_modulus set it appends '
+                            'port refinement does not evaluate region energies). With sheet_youngs_modulus set, or under an electrode with a bias, it appends '
                             'modal_mass [kg], duffing_k3 [N/m^3] (m q\'\' + k q + k3 q^3 = 0, q the displacement at the '
-                            'peak of the mode) and amplitude_frequency_coefficient [1/m^2] (see that material property). '
+                            'peak of the mode) and amplitude_frequency_coefficient [1/m^2] (see that material property); about a film that rests '
+                            'deflected (electrode, static_pressure) duffing_k3 holds the quadratic terms too: the k3 of an even '
+                            'spring with the same shift of frequency. '
                             'modal_mass and duffing_k3 are those of the whole film, as the port powers: the drawn part x '
                             '2 per outer face with symmetry or antisymmetry that the film of the mode reaches (a note '
                             'names them; every parity_sectors run too; two opposite faces count x 4 although the film '
@@ -2986,7 +3026,8 @@ _FEATURES = (
                             'included; without the PML ring). It says how many times the tension dilutes the loss: Q of '
                             f'the bending loss alone = {DILUTION_COLUMN} / bending_loss_factor (several values: their mean '
                             f'weighted by the bending energy), and 1 / Q = loss_factor + bending_loss_factor / '
-                            f'{DILUTION_COLUMN} + the share of the ports. '
+                            f'{DILUTION_COLUMN} + the share of the ports (+ stretching_loss_factor x the share of the stretching, of '
+                            'a film that rests deflected). '
                             f'With a stretching_loss_factor follows {AMPLITUDE_LOSS_COLUMN} [1/m^2]: at peak amplitude a '
                             f'1 / Q = 1 / q_factor + {AMPLITUDE_LOSS_COLUMN} a^2 (see that material property). '
                             f"With a mobility on clamped features follow <clamp>{CLAMP_FORCE}, <clamp>{CLAMP_Q} of each and "
@@ -3139,7 +3180,7 @@ _FEATURES = (
                             'half to each side; a port or PML ring outside the domain takes no share). Extras '
                             'total_energy, time.',
                 apply=_apply_domain_energy, result=_domain_energy_result, grids=_GRIDS),
-) + TRANSIENT_FEATURES + (SPARAMETERS_FEATURE, STEADY_STATES_FEATURE)
+) + TRANSIENT_FEATURES + (SPARAMETERS_FEATURE, STEADY_STATES_FEATURE) + ELECTRODE_FEATURES
 
 _FIELD_INFOS = tuple(MEMBRANE_FIELD_INFOS.values())
 _STATE_FIELD_INFOS = tuple(MEMBRANE_FIELD_INFOS[name] for name in STATE_FIELD_NAMES)
@@ -3163,7 +3204,10 @@ _DESCRIPTION = (
     'pardiso on the cpu backend with pydiso from 1e5 unknowns, else host SuperLU; ~1e6 unknowns practical, 2e6 '
     'refused, also for MUMPS / PARDISO); one snapshot per '
     'frequency (study setting snapshots). nonlinear_vibration: every steady state of a film that stretches '
-    '(sheet_youngs_modulus) over the drive or the frequency, table feature steady_states. '
+    '(sheet_youngs_modulus) over the drive or the frequency, table feature steady_states. An electrode (capacitive drive, '
+    'gate voltage, tuning, pull-in of a conducting film) or a static_pressure deflects the film: eigenfrequency and '
+    'frequency_response are then those of small motion about the shape at rest; electrostatic_pull_in: voltage over '
+    'deflection. '
     'Fields nodal on triangles, at cell centres in 1D; state() holds w_re / w_im '
     '/ w_abs per element (1D: per cell).')
 
@@ -3205,7 +3249,7 @@ MEMBRANE = PhysicsType(
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
     supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY,
-                       NONLINEAR_VIBRATION_STUDY),
+                       NONLINEAR_VIBRATION_STUDY, ELECTROSTATIC_PULL_IN_STUDY),
     default_study={'type': EIGENFREQUENCY_STUDY},
     steps_in_time=steps_in_time,   # time_dependent: dt_limit = time_step
     scalar_outputs=lambda settings_values, physics_spec: MEMBRANE_SCALARS,
@@ -3239,6 +3283,7 @@ def _selftest_cases():
     """The membrane SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests import MEMBRANE_SELFTEST_CASES
     from .selftests_beam_spot import MEMBRANE_BEAM_SPOT_CASES
+    from .selftests_electrode import MEMBRANE_ELECTRODE_CASES
     from .selftests_parity_sectors import MEMBRANE_PARITY_SECTOR_CASES
     from .selftests_plate_pml import MEMBRANE_PLATE_PML_CASES
     from .selftests_plate_ports import MEMBRANE_PLATE_PORT_CASES
@@ -3248,7 +3293,8 @@ def _selftest_cases():
     from .selftests_transient import MEMBRANE_TRANSIENT_CASES
     return (MEMBRANE_SELFTEST_CASES + MEMBRANE_SQUEEZE_FILM_CASES + MEMBRANE_REDUCED_SWEEP_CASES
             + MEMBRANE_PARITY_SECTOR_CASES + MEMBRANE_PLATE_PML_CASES + MEMBRANE_PLATE_PORT_CASES
-            + MEMBRANE_PORT_NUMERIC_CASES + MEMBRANE_BEAM_SPOT_CASES + MEMBRANE_TRANSIENT_CASES)
+            + MEMBRANE_PORT_NUMERIC_CASES + MEMBRANE_BEAM_SPOT_CASES + MEMBRANE_TRANSIENT_CASES
+            + MEMBRANE_ELECTRODE_CASES)
 
 
 def register(registry):

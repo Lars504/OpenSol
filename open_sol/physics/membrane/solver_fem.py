@@ -44,6 +44,7 @@ from .plate_ports import PlatePort
 from .port_sparameters import PortScattering, beside_mirror_texts
 from .ports import (HELD_PORT_ADVICE, HELD_PORT_CONSEQUENCE, PORT_UNIFORM_RTOL, MembranePort, ProjectionRecord,
                     folded_mode, guide_tolerance, mode_projector, port_edges, unfolded_modes)
+from .rest_shape import ExtendedSystem
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, shown_label
 from .materials import BENDING_LOSS_ARRAY, COUPLED_TENSION_SLOTS
 from .solver_common import (RESONANCE_LABEL, SEAM_JUMP, MembraneBase, _modes_text, complex_amplitude,
@@ -52,6 +53,7 @@ from .tension_field import tension_field
 from .squeeze_film import BLOCH_FILM_CONSEQUENCE
 from .transient import PLATE_PORT_CONSEQUENCE
 
+_ELECTRODE_DEGREE = 4   # triangle rule of 1 / gap^2 x a shape function
 _CENTROID = np.array([[1.0 / 3.0, 1.0 / 3.0]])
 _CLAMPED = HarmonicCondition('dirichlet', 0.0)
 SIDE_PULL = 0.1       # tension across a free edge / largest tension there: less is a slanted edge or the mesh
@@ -59,7 +61,7 @@ SIDE_SHARE = 0.1      # of the length of the free edges: pulled on less, a small
 _SHAPE_BLOCK = 8192   # elements whose quadrature points _shape_samples holds at a time
 
 
-class MembraneTriangleSystem(ScalarHarmonicSystem):
+class MembraneTriangleSystem(ExtendedSystem, ScalarHarmonicSystem):
     """ScalarHarmonicSystem with the plate bending form (bending_fem: rigidity D (1 + j eta), Poisson ratio, slope-held
     edges) in K and port DtN terms added per frequency (module header)."""
 
@@ -146,7 +148,17 @@ class MembraneTriangleSystem(ScalarHarmonicSystem):
             link_twin_guides(self.ports)   # ports of equal guides share their per-frequency strip modes
             size = self.dofs.n_dofs
             terms['stiffness'].append(_to_csr(rows, cols, [np.zeros(len(part)) for part in rows], (size, size)))
-        return terms
+        return self._extended(terms)
+
+    def _source_load(self) -> np.ndarray:
+        return self._padded(super()._source_load())
+
+    def _element_rows(self, element_mask) -> np.ndarray:
+        return self._padded(super()._element_rows(element_mask))
+
+    def expect_order(self, runtime) -> None:
+        if not self.extra_count:   # the counted order knows the dofs of w alone
+            super().expect_order(runtime)
 
     def _port_terms(self, omega) -> tuple:
         """(system CSR of every port's DtN block, system load of the incident modes) at omega [rad/s]: the blocks summed
@@ -336,13 +348,26 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
             yield (values.reshape(len(fields), -1), (geometry.determinant * rule.weights).ravel(),
                    np.repeat(density[block], rule.weights.size), geometry.points.reshape(-1, 2))
 
-    def _new_stretching(self, system, elements, modulus, poisson):
+    def _electrode_points(self, system, elements) -> tuple:
+        import scipy.sparse
+        rule = triangle_rule(_ELECTRODE_DEGREE)
+        basis = lagrange_basis(self.order, rule.points)[0]                             # (q, n)
+        ids, dofs = np.flatnonzero(elements), system.dofs
+        weights = element_geometry(self.domain.mesh, ids, rule.points, order=self.order).determinant * rule.weights
+        columns = np.repeat(dofs.element_dofs[dofs.element_position[ids]][:, None], rule.weights.size, axis=1)
+        values = np.broadcast_to(basis, columns.shape)
+        matrix = scipy.sparse.csr_matrix((values.ravel(), columns.ravel(), np.arange(0, values.size + 1, basis.shape[1])),
+                                         shape=(weights.size, dofs.n_dofs))
+        return matrix, weights.ravel(), np.repeat(ids, rule.weights.size)
+
+    def _new_stretching(self, system, elements, modulus, poisson, condense=True):
         """FilmStretching with the in-plane conditions of the film's edges: held where w is held, at port cuts and on the
         outer side of an absorbing ring; a mirror face or outline (even or odd: the strain is even for both) holds the
         normal component only; other edges are free of traction."""
         from .stretching import FilmStretching
         held = [system.face_entities(face) for face in self.pml_faces]
-        held += [port.edges for port in system.ports]
+        active = self._default_elements() & ~self._read_coefficients().hole
+        held += [self._port_span(port, active)[0] for port in self._ports]   # a static system is built without them
         mirrors = []
         for face in FACES:
             if face in self.pml_faces:
@@ -355,12 +380,15 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         held += [edges for edges, condition in self._edge_conditions
                  if condition.kind == 'dirichlet' and id(edges) not in odd]
         mirrors += self._odd_edge_sets + self._symmetry_edge_sets
-        solver = self.eigen_solver if self.linear_solver is None and not self._owns_eigen_solver else system.linear_solver
         return FilmStretching(
-            system.dofs, system.pencil.free, elements, modulus, poisson, self._window,
+            system.dofs, system.film_free, elements, modulus, poisson, self._window,
             np.concatenate(held) if held else np.zeros(0, dtype=np.int64), mirrors,
-            lambda matrix: solver.factorize_host(matrix, real=True, symmetric=True),
-            self._read_coefficients().density, self._stretching_loss(), label=self._label())
+            self._static_factorizer(system), self._read_coefficients().density, self._stretching_loss(),
+            label=self._label(), condense=condense)
+
+    def _static_factorizer(self, system):
+        solver = self.eigen_solver if self.linear_solver is None and not self._owns_eigen_solver else system.linear_solver
+        return lambda matrix: solver.factorize_host(matrix, real=True, symmetric=True)
 
     def _default_elements(self) -> np.ndarray:
         """Bool per element of the solved region before holes: every element with a PML, else the window ones."""
@@ -370,9 +398,9 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
 
     def _new_system(self, pml, ports=True):
         """The MembraneTriangleSystem of the conditions and loads (ports False: without the ports, a region copy);
-        time domain: the PML faces absorbing (their rings damping layers, outer sides held), no stretch."""
+        pml None (time domain, rest shape): the PML faces absorbing (rings of film, outer sides held), no stretch."""
         system = MembraneTriangleSystem(self.domain.mesh, self.order, self.linear_solver, pml=pml, label=self._label)
-        absorbing = self.pml_faces if self.dynamics is not None else ()
+        absorbing = self.pml_faces if pml is None else ()
         if absorbing:
             system.set_absorbing_faces(absorbing)
         for face in FACES:
@@ -602,12 +630,12 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
             system.set_bending_damping(coefficients.beta * coefficients.bending if coefficients.viscous else None)
         self._apply_bending_loss(system, coefficients)
         for port in system.ports:
-            self._set_port_medium(port, coefficients)
+            self._set_port_medium(port, self._guide_coefficients(coefficients))
         if self.bending and system is self.system:   # not of a masked copy: the projections are those of the film
             for name, (projector, _) in self._projections.items():
                 self._set_plate_projection(name, projector, coefficients)
 
-    def _tension_field(self, material, coupled, hole):
+    def _tension_field(self, material, coupled, hole, raised=None):
         mesh = self.domain.mesh
         origins = mesh.centroids()
         regions = np.where(self._window, self._material_regions(hole), -1)   # the ring keeps one value per element
@@ -615,13 +643,15 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         inner = self._inner_edges()
         ends = mesh.points[mesh.edges[inner].astype(np.int64)]
         parts, balanced = [(origins, material)], None
-        if self._coupled_points is None:
+        points = self._coupled_points
+        if points is None:
             parts.append((curved, coupled))
-        else:
+        if raised is not None:   # the stretching at rest, in equilibrium too
+            points = raised[:, :6] if points is None else points + raised[:, :6]
+        if points is not None:
             along = ends[:, 1] - ends[:, 0]
             balanced = (element_geometry(mesh, np.arange(mesh.n_elements), local_dof_points(2), 2).points,
-                        self._coupled_points,
-                        np.stack([along[:, 1], -along[:, 0]], axis=1) / np.linalg.norm(along, axis=1)[:, None])
+                        points, np.stack([along[:, 1], -along[:, 0]], axis=1) / np.linalg.norm(along, axis=1)[:, None])
         return tension_field(mesh.triangles.astype(np.int64), regions, origins, parts, mesh.edge_elements[inner],
                              ends.mean(axis=1), balanced)
 
@@ -1251,10 +1281,11 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         shapes, omegas, masses = [], [], []
         for resonance in solve.resonances:
             field = np.array(resonance.field, dtype=np.complex128)
-            peak = field[int(np.argmax(np.abs(field)))] if field.size else 0.0
+            film = field[:self._n_full()]
+            peak = film[int(np.argmax(np.abs(film)))] if film.size else 0.0
             shape = field / peak if peak != 0.0 else field
             free_shape = shape[free_ids]
-            shapes.append(shape)
+            shapes.append(shape[:film.size])
             omegas.append(float(resonance.omega.real))
             masses.append(float(np.real(np.vdot(free_shape, mass @ free_shape))))
         sealed, holds = self._film_seals()
@@ -1268,7 +1299,8 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
     def _record_frequency(self, frequency) -> None:
         for name, (projector, record) in self._projections.items():   # A4: from L V after a fields-free reduced solve
             projector.set_frequency(2.0 * math.pi * float(frequency))  # plate profiles (the samples: any frequency)
-            samples = self.system.linear_output(('mode_projection', name), projector.samples)
+            samples = self.system.linear_output(('mode_projection', name),
+                                                lambda values: projector.samples(values[:self._n_full()]))
             record.record(frequency, projector.project(samples))
         system = self.system
         if system is None or not system.ports:
@@ -1601,7 +1633,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
             else:
                 raise ValueError(f"{self._label()}: mode_projection '{name}': no solution shown yet")
             projector.set_frequency(omega)
-        return projector.apply(self.values)
+        return projector.apply(self.film_values)
 
     # --- display ----------------------------------------------------------------------
     def renderer(self):
@@ -1618,7 +1650,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
 
     def outline_shown(self):
         self._sync_shown()
-        return self.values
+        return self.film_values
 
     def fem_field(self, component) -> tuple:
         """(DofMap, host coefficients): the w phasor parts (time domain: w(t)) and w_velocity on the full P1 / P2 map,
@@ -1627,7 +1659,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         if component == 'w_velocity':
             return self.full_dofs, self.velocity_values()
         if component in PHASOR_FIELD_NAMES:
-            values = self.values
+            values = self.film_values
             parts = {'w_re': values.real, 'w_im': values.imag, 'w_abs': np.abs(values), 'w_phase': np.angle(values)}
             return self.full_dofs, parts[component]
         if component in MEMBRANE_FIELD_INFOS:

@@ -9,7 +9,7 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
 - Solvers are host numpy (scipy in fem), the state arrays are on the Domain's xp. The package imports no other physics
   package.
 - `definition_transient.py` holds the model layer of the time domain, `definition_steady_states.py` that of the
-  nonlinear_vibration study; `definition.py` wires them in.
+  nonlinear_vibration study, `definition_electrode.py` that of electrodes and static pressures; `definition.py` wires them in.
 
 ## Systems (`solver_common.py`, `solver_fem.py`, `solver_line.py`)
 - Plate switch = the PRESENCE of the bending_stiffness array: any material sets it, 0 included. Three places test it
@@ -51,7 +51,8 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   (`_ribbon`), the stretching modulus follows in `_stretching_moduli`. A new coefficient of the line joins them, a new
   load is multiplied by `_load_width`, and what is shown as a film value is divided again (`_display_values`).
 - Stretching is not a linear coefficient: only `MembraneBase.stretching` reads sheet_youngs_modulus, for the Duffing
-  columns, the time-domain fixed point and the nonlinear_vibration study. frequency_response stays linear. All of it goes through the interface of
+  columns, the time-domain fixed point, the nonlinear_vibration study and the rest shape under an electrode. Without
+  one frequency_response does not read it. All of it goes through the interface of
   `stretching.py` (free-dof system vectors, N at the quadrature points): `evaluate` for a real deflection,
   `first_harmonic` for a complex amplitude, `tension_stiffness` for the matrix of a given N. Its loss
   (`stretching_loss_factor`) is a tension in quadrature (`loss_tension`, `loss_tensor` in the reduction), not part of N:
@@ -70,6 +71,27 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   dt, else the energy balance opens.
 - `scalars()` reports the fixed names `transient.MEMBRANE_SCALARS` in every study, NaN where undefined: the type's
   `scalar_outputs` cannot see the study.
+
+## Film at rest deflected (`rest_shape.py`, `electrode.py`, `biased_film.py`)
+- Only electrodes and static_pressure deflect the film for the linear studies; `_bring_to_rest` solves the shape before a
+  harmonic system is used and keeps it until coefficients, conditions or loads change. A pressure_load is a drive.
+- The raised tension T + N0 goes into the coefficients (`_read_coefficients`), the rest into the matrices as a
+  `RestExtension`, with massless in-plane unknowns behind those of w. So system vectors are longer than `_n_full()`: a new
+  reader of a solution takes `film_values` (or cuts at `n_dofs`), and a new per-element energy form takes
+  `RestExtension.masked`.
+- The guide beyond a port stays flat: ports and mode projections take `_flat_coefficients`, never the raised tension.
+- At a given deflection (pull-in) the tangent carries `control_spring`, which keeps it regular at the fold; the slope dV / dq is
+  corrected for it. A Newton in voltage alone cannot pass or reach the fold.
+- The field has no loss: an electrode lowers Q by taking stiffness only. loss_factor turns T + N0, stretching_loss_factor the
+  nonlocal part.
+- `RestShape.duffing` holds the quadratic terms (static part and second harmonic). Anything that takes k3 from
+  `stretching.harmonic_terms` alone is wrong about a deflected film, by sign even. nonlinear_vibration (even part of
+  the force only) is refused for that reason.
+- Electrical values count the mirror images (whole film), deflection and energies as everywhere.
+- Time runs: the pull belongs to the fixed point (`MembraneStepper._film_force`), its work to work_done. source_work = int V dQ
+  = change of 1/2 C V^2 + that work, to O(dt^2).
+- A film on triangles that stretches and rests deflected has 9 x the matrix entries: `_discretisation` counts them,
+  `_film_discretisation` is the film alone.
 
 ## Ports and mode projections (`ports.py`, `plate_ports.py`, `guide_modes.py`, `port_resonances.py`)
 - A port lives as long as its system. Its strip is built at the first assembly, everything else at every assembly from
@@ -150,7 +172,9 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
 ## Not built
 - nonlinear_vibration: the third harmonic of w (only estimated), a start from a given field or a time-domain end state
   (the search over sums of known states and random mixtures stands in for it), Bloch cells, parity_sectors.
-- Plate modes in time-domain ports, a nonlinear static start (static_equilibrium with stretching) and periodic vents of
-  a squeeze film in a Bloch cell. When model_check overrides the refusal they run as a film port, the linear start and
-  a film that ends at the cell edge.
+- Plate modes in time-domain ports and periodic vents of a squeeze film in a Bloch cell. When model_check overrides the
+  refusal they run as a film port and a film that ends at the cell edge.
+- Electrodes: contact after the snap, charge control or a series capacitor, an electrode in Bloch cells, in
+  antisymmetry / parity_sectors and in nonlinear_vibration, a squeeze film that follows the deflected gap, a dielectric film
+  without metal.
 - The error indicator on plates.

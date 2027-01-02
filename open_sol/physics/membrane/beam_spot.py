@@ -165,7 +165,7 @@ class BeamSpotCoupling:
         n_dofs = int(solver.full_dofs.n_dofs)
         rows = []
         for number, resonance in enumerate(solve.resonances, start=1):
-            field = np.asarray(resonance.field).reshape(-1)
+            field = np.asarray(resonance.field).reshape(-1)[:n_dofs]   # a stretched rest shape has unknowns behind
             if field.size != n_dofs:
                 raise ValueError(f'{label}: resonance {number} has {field.size} values, not the {n_dofs} membrane '
                                  'dofs')

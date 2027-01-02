@@ -1,0 +1,63 @@
+{
+  "title": "Drum tuned by a gate voltage (electrode under a membrane, analytic)",
+  "description": "A voltage between a stretched drum and an electrode below it pulls the drum down and lowers its pitch. At the pull-in voltage the drum snaps to the electrode.\n\n### Model\n- A round silicon nitride drum, 50 nm thick and 100 um wide, stretched at 1 GPa and held at its rim. A thin metal coat makes it conduct; without one the electrode would hardly act on it.\n- `gate` (electrode): covers the whole drum, 1 um below it, at the bias voltage `V_bias`.\n- Each run first finds the shape at rest under the bias, stretching included, then the vibrations about that shape.\n- Sweep of `V_bias` over 0-55 V. 6 s on the cpu.\n\n### Analytic\n- 0 V: `f = 2.4048 / (2 pi R) sqrt(T / rho_s)` = 4.145 MHz, with T the tension and rho_s the mass per area.\n- The electric force grows as the drum comes closer, like a spring of the wrong sign: `omega^2 = omega_0^2 - eps0 V^2 / (rho_s g^3)`. This is exact for a flat drum, so it holds at low voltage.\n- Pull-in of a film that does not stretch: `V = sqrt(2 * 0.7892 g^3 T / (eps0 R^2))` = 59.71 V, when the centre has moved by 0.444 of the gap.\n\n### Derived values over the sweep\n| Bias | `f_drum` | flat-drum formula | deflection of the centre |\n|---|---|---|---|\n| 0 V | 4.1453 MHz | 4.1453 MHz | 0 |\n| 20 V | 4.0780 MHz | 4.0813 MHz | 23 nm |\n| 40 V | 3.8090 MHz | 3.8832 MHz | 104 nm |\n| 55 V | 3.1075 MHz | 3.6338 MHz | 255 nm |\n\n`kerr` tells how the frequency changes with the size of the vibration. Stretching raises it, the electrode lowers it. The two cancel near 24 V, where the drum stays in tune even for large vibrations.\n\n### Curves & tables tab\n- `gate`: per vibration the force per volt (`transduction`) and the electrical equivalent circuit (`motional_capacitance`, `motional_inductance`). Its extras hold voltage, deflection and capacitance at rest.\n- `modes`: frequency, Q factor and nonlinearity. Q falls with the bias, because the electrode takes away stiffness but no loss.\n\n### Pull-in voltage\nChange the study to `electrostatic_pull_in` and remove the sweep: `pull_in_voltage` of `gate` is 60.10 V at a deflection of 451 nm. Without `sheet_youngs_modulus` (no stretching) it is 59.711 V at 444 nm, as the formula says.\n\n### Notes\n- A `frequency_response` study drives the drum with `V_ac` and gives the current and the admittance of the electrode.\n- The electrode acts as parallel plates at every point of the drum. Its rim field, below 1 % here, is left out.",
+  "version": 2,
+  "parameters": [
+    {"name": "radius", "expression": "50*um", "description": "radius of the drum [m]"},
+    {"name": "thickness", "expression": "50*nm", "description": "thickness of the silicon nitride film [m]"},
+    {"name": "film_stress", "expression": "1e9", "description": "built-in tensile stress [Pa]; assumed, typical of stoichiometric films"},
+    {"name": "film_density", "expression": 3100.0, "description": "density of silicon nitride [kg/m^3]"},
+    {"name": "film_modulus", "expression": "250e9", "description": "Young's modulus of silicon nitride [Pa]"},
+    {"name": "film_poisson", "expression": 0.23, "description": "Poisson's ratio of silicon nitride"},
+    {"name": "coat_mass", "expression": "0.1*film_density*thickness", "description": "mass per area of the thin metal coat that makes the film conduct [kg/m^2]; assumed"},
+    {"name": "gap", "expression": "1*um", "description": "distance between the flat film and the electrode [m]"},
+    {"name": "V_bias", "expression": 20.0, "description": "bias voltage [V]; swept 0 to 55 V"},
+    {"name": "V_ac", "expression": "1e-3", "description": "alternating voltage that shakes the drum [V]; read by a frequency_response study"},
+    {"name": "h_mesh", "expression": "radius/8", "description": "triangle size [m]"},
+    {"name": "film_tension", "expression": "film_stress*thickness", "description": "pulling force per width [N/m]"},
+    {"name": "film_mass", "expression": "film_density*thickness + coat_mass", "description": "mass per area [kg/m^2]"},
+    {"name": "omega_flat", "expression": "2.404825558/radius*sqrt(film_tension/film_mass)", "description": "analytic angular frequency at 0 V [rad/s]"},
+    {"name": "f_first_order", "expression": "sqrt(omega_flat**2 - eps0_const*V_bias**2/(film_mass*gap**3))/(2*pi)", "description": "analytic frequency with the softening of the flat film alone [Hz]"},
+    {"name": "V_pull_in", "expression": "sqrt(2*0.78923*gap**3*film_tension/(eps0_const*radius**2))", "description": "analytic pull-in voltage of a film that does not stretch [V]"}
+  ],
+  "domain": {"size_x": "2.2*radius", "size_y": "2.2*radius"},
+  "geometry": [
+    {"name": "drum", "kind": "circle", "params": {"cx": "1.1*radius", "cy": "1.1*radius", "r": "radius"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "coated_silicon_nitride", "library": null,
+     "properties": {"tension": "film_tension", "areal_density": "film_mass", "loss_factor": 1e-4,
+                    "sheet_youngs_modulus": "film_modulus*thickness", "plate_poisson_ratio": "film_poisson"},
+     "dispersion": null, "selection": ["drum"]}
+  ],
+  "physics": [
+    {
+      "name": "film",
+      "type": "membrane",
+      "settings": {"target_frequency": "0.8*omega_flat/(2*pi)"},
+      "features": [
+        {"name": "rim", "type": "clamped", "selection": ["drum"], "params": {}, "enabled": true},
+        {"name": "gate", "type": "electrode", "selection": ["drum"],
+         "params": {"gap": "gap", "side": "below", "bias_voltage": "V_bias", "ac_voltage": "V_ac"}, "enabled": true},
+        {"name": "modes", "type": "resonance_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 1}, "stored_fields": [],
+            "sweep": {"parameter": "V_bias", "values": [0, 10, 20, 30, 40, 50, 55]}},
+  "derived_values": [
+    {"name": "f_drum", "expression": "frequency", "selection": [], "operation": "at", "source": "film.modes", "at": 0},
+    {"name": "kerr", "expression": "amplitude_frequency_coefficient", "selection": [], "operation": "at",
+     "source": "film.modes", "at": 0}
+  ],
+  "analytic_curves": [
+    {"name": "flat_film_softening", "target": "sweep", "series": "f_drum", "expression": "f_first_order"}
+  ]
+}

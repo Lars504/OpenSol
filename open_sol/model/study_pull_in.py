@@ -10,7 +10,7 @@ from .study import (LogEvent, _background_fixed_point_params, _background_stage,
 STUDY_NAME = ELECTROSTATIC_PULL_IN_STUDY
 _STAGE = 'Pull-in curve'
 _SOLVED_TYPES_TEXT = ('solid_mechanics (triangles) or solid_mechanics_3d (tetrahedra) with an electrostatic_transducer '
-                      'feature')
+                      'feature, or membrane with an electrode feature')
 
 
 def _run_pull_in(session, values, emit, control, service):
