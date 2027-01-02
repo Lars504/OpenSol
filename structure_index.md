@@ -20,35 +20,35 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/photonic_circuit/: lines 738-757
 - open_sol/photonic_link/: lines 759-773
 - open_sol/physics/: lines 775-779
-- open_sol/physics/acoustics/: lines 781-834
-- open_sol/physics/ale/: lines 836-842
-- open_sol/physics/em/: lines 844-1008
-- open_sol/physics/em/solvers/: lines 1010-1034
-- open_sol/physics/em3d/: lines 1036-1135
-- open_sol/physics/eme/: lines 1137-1158
-- open_sol/physics/fluid/: lines 1160-1191
-- open_sol/physics/heat/: lines 1193-1244
-- open_sol/physics/magnetic/: lines 1246-1419
-- open_sol/physics/mechanics/: lines 1421-1722
-- open_sol/physics/membrane/: lines 1724-1762
-- open_sol/physics/migration/: lines 1764-1772
-- open_sol/physics/moisture/: lines 1774-1782
-- open_sol/physics/nlfd/: lines 1784-1820
-- open_sol/physics/particles/: lines 1822-1830
-- open_sol/physics/pde/: lines 1832-1844
-- open_sol/physics/potential/: lines 1846-1945
-- open_sol/physics/semiconductor/: lines 1947-2022
-- open_sol/physics/species/: lines 2024-2033
-- open_sol/physics/superfluid/: lines 2035-2165
-- open_sol/plane_wave/: lines 2167-2173
-- open_sol/quantum/: lines 2175-2192
-- open_sol/quantum_well/: lines 2194-2201
-- open_sol/rcwa/: lines 2203-2212
-- open_sol/solvers/: lines 2214-2244
-- open_sol/thin_film/: lines 2246-2252
-- open_sol/times_report/: lines 2254-2262
-- open_sol/viz/: lines 2264-2284
-- open_sol/web/: lines 2286-2325
+- open_sol/physics/acoustics/: lines 781-838
+- open_sol/physics/ale/: lines 840-846
+- open_sol/physics/em/: lines 848-1012
+- open_sol/physics/em/solvers/: lines 1014-1038
+- open_sol/physics/em3d/: lines 1040-1139
+- open_sol/physics/eme/: lines 1141-1162
+- open_sol/physics/fluid/: lines 1164-1195
+- open_sol/physics/heat/: lines 1197-1248
+- open_sol/physics/magnetic/: lines 1250-1423
+- open_sol/physics/mechanics/: lines 1425-1726
+- open_sol/physics/membrane/: lines 1728-1766
+- open_sol/physics/migration/: lines 1768-1776
+- open_sol/physics/moisture/: lines 1778-1786
+- open_sol/physics/nlfd/: lines 1788-1824
+- open_sol/physics/particles/: lines 1826-1834
+- open_sol/physics/pde/: lines 1836-1848
+- open_sol/physics/potential/: lines 1850-1949
+- open_sol/physics/semiconductor/: lines 1951-2026
+- open_sol/physics/species/: lines 2028-2037
+- open_sol/physics/superfluid/: lines 2039-2169
+- open_sol/plane_wave/: lines 2171-2177
+- open_sol/quantum/: lines 2179-2196
+- open_sol/quantum_well/: lines 2198-2205
+- open_sol/rcwa/: lines 2207-2216
+- open_sol/solvers/: lines 2218-2248
+- open_sol/thin_film/: lines 2250-2256
+- open_sol/times_report/: lines 2258-2266
+- open_sol/viz/: lines 2268-2288
+- open_sol/web/: lines 2290-2329
 
 ## open_sol/
 
@@ -791,10 +791,12 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_bem3d.py`: Model-layer definition of the 'pressure_acoustics_bem_3d' physics type (3D exterior radiation and scattering by boundary elements on the surfaces of selected bodies of a tetrahedron mesh: settings, body / incident / probe / far-field ...
 - `definition_coupling.py`: Model-layer definition of the pressure_acoustics feature structure_coupling (two-way acoustic-structure interaction with a solid_mechanics physics in the frequency_response study): param, validation, apply and the bounded memory / run-time ...
 - `definition_harmonic.py`: Model-layer definition of the 'pressure_acoustics' physics type (frequency-domain pressure acoustics on triangle and tetrahedron meshes: settings, PML, features, the elastic_waves rho / sound_speed Params, validation, estimates) plus its ...
+- `definition_ports.py`: Model-layer definition of the pressure_acoustics sound port (feature sound_port) and of its periodic faces (settings periodic_x / _y / _z, bloch_kx / _ky / _kz): params, validation, apply, result and the sizes the estimates need; joined to ...
 - `definition_rays.py`: Model-layer definition of the 'ray_acoustics' physics type (2D geometrical room acoustics by energy ray tracing on a triangle mesh: settings, obstacle / wall / open boundary / source / receiver features, validation, estimates) and its ...
 - `definition_rays3d.py`: Model-layer definition of the 'ray_acoustics_3d' physics type (3D geometrical room acoustics by energy ray tracing on a tetrahedron mesh: settings, obstacle / wall / open boundary / source / receiver / energy decay features, validation, ...
 - `definition_thermoviscous.py`: Model-layer definition of the 'thermoviscous_acoustics' physics type (the linearised Navier-Stokes, continuity and energy equations of a fluid in the frequency domain on triangle meshes, planar or axisymmetric: settings, wall / port / ...
 - `definition_transient.py`: Model-layer definition of the 'pressure_acoustics_transient' physics type (time-domain pressure acoustics on triangle and tetrahedron meshes: settings, time-signal features, validation, estimates) and its selftest loader; registered by ...
+- `joined_solve.py`: Joined solves of the frequency-domain pressure acoustics: the periodic (Bloch) ties of a unit cell and the bordered rows of the sound ports put onto the matrix of a frequency, of the fluid alone (JoinedSystem, mixed into the acoustic ...
 - `kernels.py`: Fused GPU kernels of the 2D velocity-stress staggered-grid FDTD (plane strain, in-plane motion, or axisymmetric (r, z)): velocity and stress updates with the CPML memory variables, coefficient rebuild, source scatters, the thermoelastic / ...
 - `ray_trace.py`: 2D geometrical (ray) acoustics of ray_acoustics: wall segments from a triangle mesh, and a vectorised energy ray trace (numpy or cupy) with specular and diffuse (Lambert) reflection, wall absorption, air attenuation, circular receivers ...
 - `ray_trace3d.py`: 3D geometrical (ray) acoustics of ray_acoustics_3d: wall triangles from a tetrahedron mesh, a uniform-grid acceleration structure, and a vectorised energy ray trace (numpy or cupy) with specular and diffuse (Lambert) reflection, wall ...
@@ -811,6 +813,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_rays.py`: Self-test of ray_acoustics against the image-source solution of a rectangular room (specular walls): every isolated arrival of image order <= 3 at three receivers carries E0 prod_w (1 - alpha_w)^(hits_w) / (2 pi c) x the receiver disc mean ...
 - `selftests_rays3d.py`: Self-tests of ray_acoustics_3d: a shoebox room with specular walls against its image sources (Allen-Berkley), every cluster of overlapping arrivals at three spherical receivers carrying sum E0 prod_w (1 - alpha_w)^(hits_w) / (4 pi c) x the ...
 - `selftests_reduced_sweep.py`: Self-tests of pressure_acoustics frequency sweeps with sweep_method adaptive: the plane-wave duct of selftests_harmonic driven by a vibrating end ((j omega) loads: moment matching) and by a held pressure under a background plane wave ...
+- `selftests_sound_ports.py`: Self-test of the sound ports and periodic faces of pressure_acoustics where no example reaches: Bloch orders of two axes on tetrahedra, several diffracted orders of a rigid grating and the section modes of a round pipe (the coupled panel ...
 - `selftests_thermoviscous.py`: Self-tests of the pressure_acoustics thermoviscous losses (narrow_region, thermoviscous_boundary_layer, fluid_attenuation): a closed duct driven by a held pressure against p0 cos(k_eff (L - x)) / cos(k_eff L) with k_eff from closed forms ...
 - `selftests_thermoviscous_full.py`: Self-tests of thermoviscous_acoustics (the full linearised Navier-Stokes, continuity and energy solve): narrow ducts against the low-reduced-frequency closed forms (slits: Stinson F = tan(k h / 2) / (k h / 2); tube: F = 2 J1(k a) / (k a ...
 - `selftests_transient.py`: Self-tests of pressure_acoustics_transient: a 1D duct with rho c absorbing ends (an initial Gaussian splitting into d'Alembert halves, Newmark P2 and explicit P1; a piston pulse p = rho c v(t - x / c)) and an axisymmetric monopole against ...
@@ -826,6 +829,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `solver_thermoviscous.py`: thermoviscous_acoustics on triangle meshes (ThermoviscousAcousticsPhysics): the linearised Navier-Stokes, continuity and energy equations of a fluid at rest in the frequency domain, velocity v, pressure p and temperature T solved together ...
 - `solver_transient_fem.py`: pressure_acoustics_transient on triangle meshes (PressureAcousticsTransientPhysics): the second-order acoustic wave equation of a fluid by real Lagrange P1 / P2 (planar or axisymmetric (r, z)), stepped by the implicit Newmark ...
 - `solver_transient_fem3d.py`: pressure_acoustics_transient on tetrahedron meshes (PressureAcousticsTransientPhysics3D): solver_transient_fem's schemes, sources, held values, probes and energy balance on real Lagrange P1 / P2 tetrahedra (affine), outer faces on their ...
+- `sound_ports.py`: Sound ports of pressure_acoustics (feature sound_port, frequency_response study): one outer face sends in a plane wave and lets every wave of the guide or the periodic cell leave without reflection, with the power and the complex amplitude ...
 - `sources.py`: Acoustic sources (point force, point volume injection, traction sheet on a grid line, thermoelastic heating pulse), the heating envelope and the field probe; injection weights are built once on the host, the kernels scale them; arrays live ...
 - `structure_coupling.py`: Two-way acoustic-structure interaction of pressure_acoustics (triangles) with a solid_mechanics FEM solid in the frequency_response study (feature structure_coupling): one monolithic complex symmetric system per frequency of the solid's ...
 - `structure_coupling3d.py`: Two-way acoustic-structure interaction on tetrahedron meshes: pressure_acoustics / pressure_acoustics_transient with a solid_mechanics_3d FEM solid (feature structure_coupling): the face interface of the solid and fluid Lagrange traces ...
