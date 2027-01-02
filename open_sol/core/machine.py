@@ -1,5 +1,6 @@
 """What a run ran on: the processor, the graphics card, the threads and the versions of the libraries it used (the
 'machine' of core.run_times). Standard library and gpu_memory only; imports nothing the run did not."""
+import ctypes
 import functools
 import os
 import platform
@@ -29,6 +30,49 @@ def thread_limit() -> int:
     if hasattr(os, 'sched_getaffinity'):
         return len(os.sched_getaffinity(0))
     return os.cpu_count() or 1
+
+
+@functools.lru_cache(maxsize=1)
+def physical_cores() -> int:
+    """Processor cores this process may use, two threads of one core counted once; the processors where the system does
+    not tell them apart."""
+    usable = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1
+    try:
+        cores = (_windows_cores if sys.platform == 'win32' else _mac_cores if sys.platform == 'darwin'
+                 else _linux_cores)()
+    except (OSError, ValueError, AttributeError):
+        cores = 0
+    return max(1, min(cores or usable, usable))
+
+
+def _linux_cores() -> int:
+    """Different cores among the processors this process may use."""
+    cores = set()
+    for processor in os.sched_getaffinity(0):
+        with open(f'/sys/devices/system/cpu/cpu{processor}/topology/thread_siblings_list', encoding='ascii') as handle:
+            cores.add(handle.read().strip())
+    return len(cores)
+
+
+def _mac_cores() -> int:
+    size, count = ctypes.c_size_t(ctypes.sizeof(ctypes.c_int)), ctypes.c_int()
+    failed = ctypes.CDLL(None).sysctlbyname(b'hw.physicalcpu', ctypes.byref(count), ctypes.byref(size), None, 0)
+    return 0 if failed else count.value
+
+
+class _ProcessorInformation(ctypes.Structure):
+    """SYSTEM_LOGICAL_PROCESSOR_INFORMATION; relationship 0: a core."""
+    _fields_ = [('mask', ctypes.c_size_t), ('relationship', ctypes.c_uint32), ('details', ctypes.c_uint64 * 2)]
+
+
+def _windows_cores() -> int:
+    size = ctypes.c_uint32(0)
+    ask = ctypes.WinDLL('kernel32').GetLogicalProcessorInformation
+    ask(None, ctypes.byref(size))   # the size it needs
+    entries = (_ProcessorInformation * (size.value // ctypes.sizeof(_ProcessorInformation)))()
+    if not ask(ctypes.byref(entries), ctypes.byref(size)):
+        return 0
+    return sum(entry.relationship == 0 for entry in entries)
 
 
 @functools.lru_cache(maxsize=1)

@@ -69,7 +69,7 @@ from ...solvers.host_direct import host_library_remedy
 from ...solvers.sparse_direct import SparseDirectSolver
 from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_source, check_settings,
                            effective_curves, effective_iteration, loss_factor, run_effective_loop)
-from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values, tune_circuit
+from .circuit import COIL_RESULT_KEYS, RecycledFactor, add_to_cells, coil_result_values, tune_circuit
 from .coils_general3d import coil_per_ampere, open_terminal
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
 from .displacement import (BREAKDOWN_LIMIT, BREAKDOWN_WARNING, CONDUCTORS_ONLY, DISPLACEMENT_REGIONS, EVERYWHERE,
@@ -214,7 +214,7 @@ class ACCoil3D:
     winding_model 'uniform' / 'litz' (homogenization.py; litz: fill_factor computed from the strands), strand_radius
     [m], directions (k, 3) the unit strand direction (curl T) per winding element in flatnonzero order (zero rows where
     curl T = 0), impedance_factor the litz skin factor sigma rho_litz(omega) on R_dc of the last host build (1
-    uniform)."""
+    uniform), loss_density (k,) R_dc's integrand per winding element (_bind_coil_resistance)."""
     name: str
     axis_index: int
     turns: int
@@ -232,6 +232,7 @@ class ACCoil3D:
     strand_radius: float = 0.0
     directions: np.ndarray | None = None
     impedance_factor: complex = 1.0
+    loss_density: np.ndarray | None = None
 
     @property
     def solved_current(self) -> complex:
@@ -638,8 +639,9 @@ class MagneticACFEMPhysics3D(WindingList, NedelecMagnetics3D):
         motion3d.harmonic_scalars; per coil and solid conductor COIL_RESULT_KEYS (unfolded), per conductor <name>_loss;
         per winding_capacitance CAPACITANCE_RESULT_KEYS and per winding_capacitance_matrix its matrix_value_names; per
         core_loss region and per impedance_boundary / thin_layer <name>_loss (the surface energies and the thin gaps'
-        (1/4) Re a^H K a join energy); per TUNED_AT capacitor of the circuit its value and inductance; {} before a
-        solve."""
+        (1/4) Re a^H K a join energy); with coils winding_loss [W] (their Re R |I|^2 / 2, x window_mirror_factor; a litz
+        winding's proximity loss is in magnetic_loss); per TUNED_AT
+        capacitor of the circuit its value and inductance; {} before a solve."""
         if self._n_harmonic_solves == 0:
             return {}
         factor = self.window_mirror_factor
@@ -666,6 +668,9 @@ class MagneticACFEMPhysics3D(WindingList, NedelecMagnetics3D):
         for item in self.winding_capacitance_matrices:
             values.update({f'{item.name}_{key}': value for key, value in item.values().items()})
         values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
+        if self.coils:
+            values['winding_loss'] = factor * sum(0.5 * abs(coil.solved_current) ** 2 * coil.series_resistance.real
+                                                  for coil in self.coils)
         if self.circuit is not None:
             values.update(self.circuit.tuned_scalars())
         return values
@@ -909,6 +914,13 @@ class MagneticACFEMPhysics3D(WindingList, NedelecMagnetics3D):
         loss, energy = self._surface_values[term.name]
         factor = self.window_mirror_factor
         return {'loss': factor * loss, 'energy': factor * energy}
+
+    def add_winding_loss(self, out) -> None:
+        """Add the coils' resistive loss density Re R |I|^2 / 2 [W/m^3] (time average, spread over the winding elements
+        as J^2 / sigma_dc) to out ((n_elements,) on the backend)."""
+        for coil in self.coils:
+            scale = 0.5 * abs(coil.solved_current) ** 2 * complex(coil.impedance_factor).real
+            add_to_cells(out, np.flatnonzero(coil.winding), scale * coil.loss_density)
 
     def surface_loss_density(self):
         """Per-element float32 [W/m^3] on the backend (time average of the last solve, 0 before one): the loss of the
@@ -2131,7 +2143,7 @@ class MagneticACFEMPhysics3D(WindingList, NedelecMagnetics3D):
                 incident = self._external_dofs()
             loads['exterior_load'] = exterior.load(incident)
         for coil in self.coils:
-            coil.resistance = self._coil_resistance(coil, sigma)
+            self._bind_coil_resistance(coil, sigma)
         self._host = _HostSystem3D(free, fixed, fixed_values, matrix, lift, face_load, nu, nu_cross, sigma,
                                    sigma_eddy, bordered, permittivity, london, **loads)
         self._operator_revision += 1

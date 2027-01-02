@@ -1,49 +1,56 @@
-"""Networks of coupled Kerr resonators, ports and delay lines on plain numbers (host numpy): the linear S matrix at a
-frequency array, the nonlinear steady state (Newton) and its pseudo-arclength continuation along drive power or
-frequency with fold points and stability, and a fixed-step time-domain integrator with delayed channel history."""
+"""Networks of coupled Kerr resonators, ports, junctions (splitter, coupler, diode) and delay lines on plain numbers
+(host numpy), such as phononic circuits of vibrating membranes: the linear S matrix at a frequency array, the nonlinear
+steady state (Newton) and its pseudo-arclength continuation along drive power or frequency with fold points and
+stability; runs in time are network_dynamics."""
 # Convention exp(+j omega t), rates and frequencies in rad/s, |a|^2 = stored energy [J], |s|^2 = power [W] (resonators
 # header). Modes m = 0..N-1 (temporal coupled-mode theory, Haus / Fan, Suh & Joannopoulos 2004):
 #   da/dt = j (H + diag(X |a|^2)) a - (Gamma / 2) a + D^T x,   y = C x + D a
 # H = diag(omega_m) + G, G Hermitian (beam-splitter couplings g_mn [rad/s]: da_m/dt += j g_mn a_n), X [rad/s per J] the
 # Kerr matrix (X_mm self-Kerr, X_mn the shift of m per energy in n; resonators.kerr_from_coefficient), Gamma =
-# diag(kappa_i,m + sum_c |D_cm|^2). x / y are the incoming / outgoing waves of the channels; couplers fix C and D with
-# D^dag D = the external rates and C D^* = -D (energy conservation and time reversal; input coupling = D^T):
+# diag(kappa_i,m + sum_c |D_cm|^2). x / y are the incoming / outgoing waves of the channels. Couplers fix C and D of
+# their channels with D^dag D = the external rates and C D^* = -D (energy conservation and time reversal, which also
+# make D^T the input coupling):
 #   port (one channel, reflection):           C = [-1],               D = sqrt(kappa_e)
 #   bus, even (standing-wave mode beside a guide, channels left / right):
 #                                             C = [[0, 1], [1, 0]],   D = -j sqrt(kappa_e / 2) [1, 1]
 #   bus, odd:                                 C = [[0, 1], [1, 0]],   D = sqrt(kappa_e / 2) [1, -1]
 # (two ports on one mode = the in-line two-port of resonators). A one-mode port / even bus reproduces
 # resonators.KerrResonator 'reflection' / 'side' exactly (the phase of D is a gauge of a).
+# Junctions have no mode (rows of D zero) and any passive S of sparameter_network as their block of C: a one-way one
+# breaks the time reversal of the circuit, not that of the couplers. So the whole is reciprocal only without such
+# junctions, and nothing below takes S, C or the matrices after an elimination as symmetric: the coupling in is B, the
+# one out is another matrix.
 # Delay lines join two channels both ways: x_b = t y_a, x_a = t y_b, t(omega) = sqrt(T) exp(-j (phi + tau (omega -
 # omega_ref) + gdd (omega - omega_ref)^2 / 2)): phase phi = k(omega_ref) L, group delay tau = L / v_g, gdd = beta2 L
-# [s^2], T = exp(-alpha L) the power transmission (alpha [1/m] the power attenuation). Unjoined channels are the network
-# ports (in creation order).
+# [s^2], T = exp(-alpha L) the power transmission (alpha [1/m] the power attenuation); delay 0 is a direct join.
+# Unjoined channels are the network ports (in creation order).
 # Frequency domain: S_loc = C + D M^-1 D^T with M = j (omega - H) + Gamma / 2 (all channels), then the internal
 # channels i (joined) are eliminated: S = S_ee + S_ei (1 - T S_ii)^-1 T S_ie. Steady state at drive s (port waves at
 # omega): with W T = (1 - T C_ii)^-1 T,
 #   R(a) = M0 a - j (X |a|^2) a - B s = 0,  M0 = j (omega - H) + Gamma / 2 - D_i^T W T D_i,  B = D_e^T + D_i^T W T C_ie
 #   outputs y_e = (C_ee + C_ei W T C_ie) s + (D_e + C_ei W T D_i) a
-# solved by Newton on (Re a, Im a) (d(|a|^2) = a^* da + a da^*). Without delay lines the dynamics in the frame of the
-# drive are db/dt = -R(b): a state is stable iff every eigenvalue of the real Jacobian J of R has a positive real part;
-# with delay lines the linearisation is a delay equation and 'stable' is None (integrate in time to decide).
+# solved by Newton on (Re a, Im a) (d(|a|^2) = a^* da + a da^*). Where no wave takes time between the modes (every line
+# without delay and dispersion, tabulated junctions constant to _JUNCTION_VARIATION over the lines of the modes) the
+# dynamics in the frame of the drive are db/dt = -R(b): a state is stable iff every eigenvalue of the real Jacobian J
+# of R has a positive real part. Else the linearisation is a delay equation and 'stable' is None (integrate in time to
+# decide).
 # Continuation: pseudo-arclength (Keller) in scaled variables (a / a_scale, mu = (lambda - lambda_0) / (lambda_1 -
 # lambda_0)), tangent from [J, dR/dmu] with orientation kept; a fold is where the tangent's mu component changes sign,
 # located by bisection of the arclength step (lambda then exact to the corrector's tolerance: lambda is quadratic in
 # the arclength there). 'segment' counts the folds passed (branch label: 0 = the starting branch).
-# Time domain (frame rotating at the carrier omega): RK4 on the modes; a joined channel receives t(omega) y(t - tau) of
-# its partner (envelope delayed by the group delay, carrier phase and loss from t at omega; no dispersion: gdd must be
-# 0), y taken from a ring buffer and linearly interpolated at the RK4 stage times (second order in dt unless tau is a
-# multiple of dt / 2; a constant steady state is exact). tau >= dt (no algebraic loops); the history before t = 0 is 0.
 # Solid result tables that feed these: stage 2 band_dispersion (group_velocity [m/s],
 # phase_velocity or the wavenumber at the carrier, gvd_beta2 [s^2/m]) -> guide_line; stage 1 frequency_response S of a
-# waveguide_port feature (a guide section's S21 per (port:mode) channel) -> line_from_s21; resonator rows ->
-# CircuitNetwork mode frequencies / kappa_i / Kerr (resonators header), couplers' kappa_e from resonators.fit_resonance.
+# waveguide_port feature (a guide section's S21 per (port:mode) channel) -> line_from_s21, a whole junction (sparameters
+# feature) -> add_junction; resonator rows -> CircuitNetwork mode frequencies / kappa_i / Kerr (resonators header),
+# couplers' kappa_e from resonators.fit_resonance.
 import math
 from dataclasses import InitVar, dataclass
 
 import numpy as np
 
 from ..core.model_check import SCRIPT_STRICT, reported_elsewhere
+from ..core.sparameters import SParameters, passivity_excess
+from .sparameter_network import Component, tabulated
 
 PORT = 'port'
 BUS = 'bus'
@@ -53,6 +60,9 @@ _CONDITION_LIMIT = 1e12   # cond(1 - T C_ii) above this: an undamped loop of dir
 _GAIN_CONSEQUENCE = ('the line amplifies by a fixed factor, without saturation or noise; in a loop whose gain exceeds '
                      'its loss the steady states are not stable and a run in time grows without limit')
 _FD_STEP = 1e-6           # frequency continuation with delay lines: central difference step / |lambda_1 - lambda_0|
+_ROUND_OFF_GAIN, _TABLE_GAIN = 1e-9, 1e-3   # power a typed / a solved junction may give out above what it receives
+_JUNCTION_VARIATION = 0.02   # largest change of an S entry over the band up to which a junction counts as constant
+_BAND_SAMPLES = 9
 
 
 def _finite(name, value) -> float:
@@ -150,9 +160,15 @@ def line_from_s21(omega, s21, dispersion=False, model_check=SCRIPT_STRICT) -> De
 
 # ---- the network ----
 class CircuitNetwork:
-    """N Kerr modes (frequencies omega_m [rad/s], intrinsic rates kappa_i [rad/s], Kerr X: None, (N,) self-Kerr or (N,
-    N) [rad/s per J]) with beam-splitter couplings, couplers (add_port, add_bus) and delay lines (add_line) between
-    their channels; the unjoined channels are the ports (module header)."""
+    """Phononic circuit: vibrating membranes (or any Kerr / Duffing resonators) joined by guides, splitters and diodes,
+    for mechanical logic, memories and majority votes. Its S matrix, steady states, folds, and runs in time with
+    thermal noise, many at once.
+
+    N Kerr modes (frequencies omega_m [rad/s], intrinsic rates kappa_i [rad/s], Kerr X: None, (N,) self-Kerr or (N, N)
+    [rad/s per J]; the fields omega0, kappa_i, kerr of KerrResonator.from_duffing / from_resonance_row) with
+    beam-splitter couplings (add_coupling), couplers to guides (add_port, add_bus), junctions of guides (add_junction:
+    splitter, combiner, directional coupler, isolator = phonon diode, a solved S matrix) and lines or direct joins
+    between the channels (add_line). The channels left unjoined are the ports (module header)."""
 
     def __init__(self, frequencies, kappa_i=0.0, kerr=None, couplings=()):
         omega = np.asarray(frequencies, dtype=np.float64).reshape(-1)
@@ -175,7 +191,8 @@ class CircuitNetwork:
             self.kerr = values.copy()
         self.coupling = np.zeros((n, n), dtype=np.complex128)
         self._channels = []      # names in creation order
-        self._couplers = []      # (channel indices, C block, D rows (n_channels, N))
+        self._couplers = []      # (channel indices, C block, D rows (n_channels, N) or None for a junction)
+        self._tables = []        # (channel indices, Component) of junctions whose S depends on the frequency
         self._lines = []         # (channel a, channel b, DelayLine)
         for i, j, rate in couplings:
             self.add_coupling(i, j, rate)
@@ -234,8 +251,53 @@ class CircuitNetwork:
         rows[:, mode] = (-1j * amplitude, -1j * amplitude) if parity == 'even' else (amplitude, -amplitude)
         self._couplers.append((indices, np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.complex128), rows))
 
-    def add_line(self, channel_a, channel_b, line) -> None:
-        """Join two channels by a DelayLine (both directions)."""
+    def add_junction(self, names, scattering, model_check=SCRIPT_STRICT) -> None:
+        """A junction of guides without a vibration of its own, its channels called `names`. scattering: one of the
+        components of open_sol.circuit, whose ports the names stand for in order: y_splitter() as splitter (the wave
+        enters at its first port) or combiner (leaves there: the sum / sqrt(2) of two waves in step; the part out of
+        step is absorbed), directional_coupler(0.5), partial_reflector(R), termination(), isolator() = a one-way link
+        or phonon diode (first port to second); an (n, n) matrix S_ij = wave out of channel i per wave into channel j
+        (exp(+j omega t), |wave|^2 = power); or the SParameters of a solved structure (Results.sparameters of a model
+        with the sparameters feature).
+
+        A table is taken at each frequency in s_matrix and at the drive frequency in steady states; in time it stays at
+        the value of the carrier, with a warning where it changes over the lines of the modes. S need not be symmetric.
+        More power out than in goes to model_check.refuse."""
+        names = list(names)
+        gain_limit = _ROUND_OFF_GAIN
+        if isinstance(scattering, SParameters):
+            scattering, gain_limit = tabulated(scattering, model_check=model_check), _TABLE_GAIN
+        if isinstance(scattering, Component):
+            component, matrix = scattering, scattering.matrix
+            if len(names) != len(component.ports):
+                raise ValueError(f'CircuitNetwork.add_junction: {component.label!r} needs {len(component.ports)} '
+                                 f'channel names, for its ports {", ".join(component.ports)}, got {names!r}')
+            if component.band is not None:
+                gain_limit = _TABLE_GAIN
+        else:
+            component, matrix = None, np.array(scattering, dtype=np.complex128)
+            if matrix.shape != (len(names), len(names)) or not np.all(np.isfinite(matrix)) or not names:
+                raise ValueError(f'CircuitNetwork.add_junction: {len(names)} channels need a finite '
+                                 f'({len(names)}, {len(names)}) matrix, a Component or SParameters, got shape '
+                                 f'{matrix.shape}')
+        sampled = (matrix if matrix is not None else None if component.band is None
+                   else component.s(np.linspace(*component.band, _BAND_SAMPLES)))
+        excess = 0.0 if sampled is None else passivity_excess(sampled)
+        if excess > gain_limit:
+            model_check.refuse(f'CircuitNetwork.add_junction: the junction {names} gives out up to {1.0 + excess:.6g} '
+                               'x the power that enters (a passive one: every singular value of S <= 1)',
+                               _GAIN_CONSEQUENCE)
+        indices = self._new_channels(names)
+        if matrix is None:
+            self._tables.append((indices, component))
+            matrix = np.zeros((len(names), len(names)))
+        self._couplers.append((indices, matrix, None))
+
+    def add_line(self, channel_a, channel_b, line=None) -> None:
+        """Join two channels by a DelayLine, both directions; None: directly, without delay or loss (for one direction
+        put an isolator between: add_junction)."""
+        if line is None:
+            line = DelayLine(0.0, 0.0, 0.0)
         if not isinstance(line, DelayLine):
             raise ValueError('CircuitNetwork.add_line: line must be a DelayLine (guide_line, line_from_s21)')
         indices = []
@@ -256,36 +318,78 @@ class CircuitNetwork:
         joined = {index for a, b, _ in self._lines for index in (a, b)}
         return [name for index, name in enumerate(self._channels) if index not in joined]
 
-    def _system(self) -> dict:
-        """H, Gamma (N,), C, D over all channels and the external / internal channel indices."""
+    def _system(self, variation=None) -> dict:
+        """H (N, N), Gamma (N,), C without tables and D over all channels, the external / joined channel indices.
+        variation: the values of network_dynamics that differ per run, which give H, Gamma and D a leading run axis."""
         if not self._channels:
             raise ValueError('CircuitNetwork: no channels (add_port / add_bus)')
+        variation = variation or {}
         n_channels = len(self._channels)
         c_matrix = np.zeros((n_channels, n_channels), dtype=np.complex128)
-        d_matrix = np.zeros((n_channels, self.n_modes), dtype=np.complex128)
+        rates = variation.get('kappa_e')
+        d_matrix = np.zeros(((rates.shape[0],) if rates is not None else ()) + (n_channels, self.n_modes),
+                            dtype=np.complex128)
+        position = 0
         for indices, block, rows in self._couplers:
             c_matrix[np.ix_(indices, indices)] = block
-            d_matrix[indices] = rows
+            if rows is None:
+                continue
+            if rates is not None:
+                rows = rows * np.sqrt(rates[:, position] / np.sum(np.abs(rows) ** 2))[:, None, None]
+            d_matrix[..., indices, :] = rows
+            position += 1
         joined = [index for a, b, _ in self._lines for index in (a, b)]
         joined_set = set(joined)
         external = [index for index in range(n_channels) if index not in joined_set]
         if not external:
             raise ValueError('CircuitNetwork: every channel is joined by a line: no ports')
-        gamma = self.kappa_i + np.sum(np.abs(d_matrix) ** 2, axis=0)
+        gamma = variation.get('kappa_i', self.kappa_i) + np.sum(np.abs(d_matrix) ** 2, axis=-2)
         if np.any(gamma <= 0.0):
             raise ValueError('CircuitNetwork: a mode without any loss or port (Gamma = 0) has no steady state')
-        return {'H': np.diag(self.frequencies).astype(np.complex128) + self.coupling, 'gamma': gamma, 'C': c_matrix,
-                'D': d_matrix, 'external': external, 'internal': joined}
+        frequencies = variation.get('frequencies', self.frequencies)
+        h_matrix = frequencies[..., None] * np.eye(self.n_modes) + variation.get('coupling', self.coupling)
+        return {'H': h_matrix, 'gamma': gamma, 'C': c_matrix, 'D': d_matrix, 'external': external, 'joined': joined}
 
-    def _transfer(self, system, omega):
-        """(n_f, n_i, n_i) line transfer matrix over the internal channels (in system['internal'] order)."""
+    def coupler_rates(self) -> np.ndarray:
+        """kappa_e [rad/s] of every add_port / add_bus, in the order of the calls."""
+        return np.array([float(np.sum(np.abs(rows) ** 2)) for _, _, rows in self._couplers if rows is not None])
+
+    def _scattering(self, system, omega) -> np.ndarray:
+        """C (c, c) at one omega or (n_f, c, c) at several: with the tabulated junctions at that frequency."""
+        if not self._tables:
+            return system['C']
+        frequency = np.atleast_1d(np.asarray(omega, dtype=np.float64)) / (2.0 * math.pi)
+        matrix = np.broadcast_to(system['C'], frequency.shape + system['C'].shape).copy()
+        for indices, component in self._tables:
+            matrix[:, np.array(indices)[:, None], indices] = component.s(frequency)
+        return matrix[0] if np.ndim(omega) == 0 else matrix
+
+    def _table_variation(self, system, omega) -> float:
+        """Largest change of an entry of a tabulated junction over the lines of the modes around omega: as far as the
+        farthest mode and its width, within the data."""
+        reach = float(np.max(np.abs(np.diagonal(system['H'], axis1=-2, axis2=-1).real - omega) + system['gamma']))
+        largest = 0.0
+        for _, component in self._tables:
+            low, high = (omega - reach) / (2.0 * math.pi), (omega + reach) / (2.0 * math.pi)
+            if component.band is not None:
+                low, high = max(low, component.band[0]), min(high, component.band[1])
+            if not 0.0 < low < high:
+                continue
+            values = component.s(np.append(np.linspace(low, high, _BAND_SAMPLES), omega / (2.0 * math.pi)))
+            largest = max(largest, float(np.max(np.abs(values[:-1] - values[-1]))))
+        return largest
+
+    def _has_memory(self, system, omega) -> bool:
+        """Whether waves take time between the modes (module header)."""
+        return (any(line.delay > 0.0 or line.dispersion != 0.0 for _, _, line in self._lines)
+                or self._table_variation(system, omega) > _JUNCTION_VARIATION)
+
+    def _transfer(self, lines, omega):
+        """(n_f, n_i, n_i) line transfer matrix over the channels of the lines (a, b of each in turn)."""
         omega = np.atleast_1d(np.asarray(omega, dtype=np.float64))
-        position = {index: k for k, index in enumerate(system['internal'])}
-        transfer = np.zeros((omega.size, len(position), len(position)), dtype=np.complex128)
-        for a, b, line in self._lines:
-            t = line.transfer(omega)
-            transfer[:, position[b], position[a]] = t     # x_b = t y_a
-            transfer[:, position[a], position[b]] = t
+        transfer = np.zeros((omega.size, 2 * len(lines), 2 * len(lines)), dtype=np.complex128)
+        for k, (_, _, line) in enumerate(lines):
+            transfer[:, 2 * k + 1, 2 * k] = transfer[:, 2 * k, 2 * k + 1] = line.transfer(omega)   # x_b = t y_a
         return transfer
 
     def s_matrix(self, omega) -> np.ndarray:
@@ -297,42 +401,46 @@ class CircuitNetwork:
         m = 1j * (omega[:, None, None] * np.eye(n) - system['H']) + np.diag(0.5 * system['gamma'])
         d_matrix = system['D']
         columns = np.broadcast_to(d_matrix.T, (omega.size,) + d_matrix.T.shape)
-        local = system['C'] + d_matrix @ np.linalg.solve(m, columns)
-        external, internal = system['external'], system['internal']
+        local = self._scattering(system, omega) + d_matrix @ np.linalg.solve(m, columns)
+        external, internal = system['external'], system['joined']
         s_ee = local[:, external][:, :, external]
         if not internal:
             return s_ee
-        transfer = self._transfer(system, omega)
+        transfer = self._transfer(self._lines, omega)
         s_ii = local[:, internal][:, :, internal]
         loop = np.eye(len(internal)) - transfer @ s_ii
         _check_loop(loop, omega)
         return s_ee + local[:, external][:, :, internal] @ np.linalg.solve(loop, transfer @ local[:, internal][:, :,
                                                                                                           external])
 
-    def _reduced(self, system, omega, offset=None) -> tuple:
+    def _joins(self, system, omega, lines=None) -> tuple:
+        """(joined channels, W T = (1 - T C_ii)^-1 T, T, C) at one omega of the lines given (None: all)."""
+        lines = self._lines if lines is None else lines
+        joined = [index for a, b, _ in lines for index in (a, b)]
+        transfer, c_matrix = self._transfer(lines, omega)[0], self._scattering(system, omega)
+        loop = np.eye(len(joined)) - transfer @ c_matrix[np.ix_(joined, joined)]
+        if joined:
+            _check_loop(loop[None], np.atleast_1d(omega))
+        return joined, np.linalg.solve(loop, transfer), transfer, c_matrix
+
+    def _reduced(self, system, omega, offset=None, joins=None, channels=None) -> tuple:
         """(M0, B, direct, through) of the steady state at one omega (module header): R(a) = M0 a - j (X |a|^2) a - B
         s, outputs = direct s + through a. With `offset` the frequency is omega + offset and M0 is formed in the frame
         of omega (offset - (H - omega)): a frequency continuation steps offsets of ~kappa on a carrier ~1e4 kappa,
-        where omega + offset alone rounds to eps omega (above its corrector tolerance at high Q)."""
-        n = self.n_modes
-        if offset is None:
-            m0 = 1j * (omega * np.eye(n) - system['H']) + np.diag(0.5 * system['gamma'])
-        else:
-            m0 = 1j * (offset * np.eye(n) - (system['H'] - omega * np.eye(n))) + np.diag(0.5 * system['gamma'])
-            omega = omega + offset
-        c_matrix, d_matrix = system['C'], system['D']
-        external, internal = system['external'], system['internal']
-        d_e = d_matrix[external]
-        c_ee = c_matrix[np.ix_(external, external)]
-        if not internal:
-            return m0, d_e.T.copy(), c_ee, d_e
-        transfer = self._transfer(system, omega)[0]
-        loop = np.eye(len(internal)) - transfer @ c_matrix[np.ix_(internal, internal)]
-        _check_loop(loop[None], np.atleast_1d(omega))
-        wt = np.linalg.solve(loop, transfer)
-        d_i = d_matrix[internal]
-        c_ie, c_ei = c_matrix[np.ix_(internal, external)], c_matrix[np.ix_(external, internal)]
-        return (m0 - d_i.T @ wt @ d_i, d_e.T + d_i.T @ wt @ c_ie, c_ee + c_ei @ wt @ c_ie, d_e + c_ei @ wt @ d_i)
+        where omega + offset alone rounds to eps omega (above its corrector tolerance at high Q). joins, channels:
+        _joins of some of the lines only, with s and the outputs over the channels given instead of the ports."""
+        eye = np.eye(self.n_modes)
+        detuned = omega * eye - system['H'] if offset is None else offset * eye - (system['H'] - omega * eye)
+        m0 = 1j * detuned + 0.5 * system['gamma'][..., None] * eye
+        internal, wt, _, c_matrix = self._joins(system, omega if offset is None else omega + offset) if (
+            joins is None) else joins
+        outer = system['external'] if channels is None else channels
+        d_matrix = system['D']
+        d_e, d_i = d_matrix[..., outer, :], d_matrix[..., internal, :]
+        into = np.swapaxes(d_i, -1, -2) @ wt                            # D_i^T W T
+        out = c_matrix[np.ix_(outer, internal)] @ wt                    # C_ei W T
+        return (m0 - into @ d_i, np.swapaxes(d_e, -1, -2) + into @ c_matrix[np.ix_(internal, outer)],
+                c_matrix[np.ix_(outer, outer)] + out @ c_matrix[np.ix_(internal, outer)], d_e + out @ d_i)
 
     def _drive(self, drive) -> np.ndarray:
         values = np.asarray(drive, dtype=np.complex128).reshape(-1)
@@ -353,16 +461,17 @@ class CircuitNetwork:
         plus, minus = holomorphic + conjugate, holomorphic - conjugate
         return np.block([[plus.real, -minus.imag], [plus.imag, minus.real]])
 
-    def _stability(self, a, m0, has_lines):
-        if has_lines:
+    def _stability(self, a, m0, has_memory):
+        if has_memory:
             return None
         return bool(np.min(np.linalg.eigvals(self._jacobian(a, m0)).real) > 0.0)
 
     def steady_state(self, drive, omega, initial=None, tolerance=1e-12, max_iterations=60) -> dict:
         """One steady state at drive frequency omega [rad/s] with port waves `drive` (n_ports,) [sqrt(W)]: Newton from
         `initial` (default the linear solution); {'amplitudes' (N,), 'energies' (N,) [J], 'outputs' (n_ports,),
-        'iterations', 'stable' (None with delay lines)}. Which branch a bistable drive lands on depends on the start:
-        use continuation for branches. RuntimeError when Newton does not reach |R| <= tolerance |B s|."""
+        'iterations', 'stable' (None where a line has a delay: module header)}. Which branch a bistable drive lands on
+        depends on the start: use continuation for branches. RuntimeError when Newton does not reach |R| <= tolerance |B
+        s|."""
         system = self._system()
         s = self._drive(drive)
         omega = _finite('omega', omega)
@@ -384,7 +493,7 @@ class CircuitNetwork:
             step = np.linalg.solve(self._jacobian(a, m0), -np.concatenate([residual.real, residual.imag]))
             a = a + step[:n] + 1j * step[n:]
         return {'amplitudes': a, 'energies': np.abs(a) ** 2, 'outputs': direct @ s + through @ a,
-                'iterations': iteration, 'stable': self._stability(a, m0, bool(self._lines))}
+                'iterations': iteration, 'stable': self._stability(a, m0, self._has_memory(system, omega))}
 
     def continuation(self, drive, omega, vary='power', stop=None, max_step=0.02, min_step=1e-9, tolerance=1e-12,
                      max_points=20000) -> dict:
@@ -400,7 +509,8 @@ class CircuitNetwork:
         system = self._system()
         s = self._drive(drive)
         omega = _finite('omega', omega)
-        has_lines = bool(self._lines)
+        has_memory = self._has_memory(system, omega)
+        constant = not self._tables and not has_memory   # waves between the modes the same at every frequency
         n = self.n_modes
         if vary == 'power':
             start = float(np.sum(np.abs(s) ** 2))
@@ -436,7 +546,7 @@ class CircuitNetwork:
             step = _FD_STEP * abs(span)
 
             def derivative(a, lam):
-                if not has_lines:
+                if constant:
                     return 1j * a
                 upper, lower = parts(lam + step), parts(lam - step)
                 return ((upper[0] - lower[0]) @ a - (upper[1] - lower[1])) / (2.0 * step)
@@ -554,108 +664,59 @@ class CircuitNetwork:
             parameters.append(report + lam)
             amplitudes.append(a)
             outputs.append(reduced[2] @ s_here + reduced[3] @ a)
-            stable.append(self._stability(a, m0, has_lines))
+            stable.append(self._stability(a, m0, has_memory))
         amplitudes = np.array(amplitudes)
         result = {'parameter': np.array(parameters), 'amplitudes': amplitudes, 'energies': np.abs(amplitudes) ** 2,
-                  'outputs': np.array(outputs), 'stable': None if has_lines else np.array(stable, dtype=bool),
+                  'outputs': np.array(outputs), 'stable': None if has_memory else np.array(stable, dtype=bool),
                   'segment': np.array(segments), 'fold': np.array(folds_at), 'ended': ended}
         result['folds'] = [{'parameter': result['parameter'][index], 'amplitudes': amplitudes[index],
                             'energies': result['energies'][index], 'index': index} for index in folds]
         return result
 
     # ---- time domain ----
-    def integrate(self, drive, omega, duration, dt, initial=None, record_every=1) -> dict:
-        """Fixed-step RK4 in the frame rotating at the carrier omega [rad/s] (module header): drive = port envelopes
-        (n_ports,) [sqrt(W)] constant or a callable t -> (n_ports,); modes from `initial` (default 0); records every
-        `record_every` steps. {'time' (n_rec,) [s], 'amplitudes' (n_rec, N), 'outputs' (n_rec, n_ports) envelopes,
-        'final' (N,)}. ValueError for a line with dispersion or a delay below dt."""
-        system = self._system()
-        omega = _finite('omega', omega)
-        steps = max(1, int(math.ceil(_positive('duration', duration) / _positive('dt', dt) - 1e-9)))
-        dt = float(duration) / steps
-        record_every = int(record_every)
-        if record_every < 1:
-            raise ValueError(f'integrate: record_every must be >= 1, got {record_every!r}')
-        if callable(drive):
-            def drive_at(t):
-                return self._drive(drive(t))
-        else:
-            constant = self._drive(drive)
+    def integrate(self, drive, omega, duration, dt=None, initial=None, record_every=1, runs=None, variation=None,
+                  shifts=None, temperature=0.0, temperatures=None, seed=0, settle=0.0,
+                  model_check=SCRIPT_STRICT) -> dict:
+        """The circuit in time, in the frame rotating at the carrier omega [rad/s], from the amplitudes `initial`
+        ((N,) or (runs, N); default 0): one run, or many at once with drives, resonators and noise of their own.
 
-            def drive_at(t):
-                return constant
-        n_channels = len(self._channels)
-        external = system['external']
-        receivers, sources, transfers, delays = [], [], [], []
-        for a, b, line in self._lines:
-            if line.dispersion != 0.0:
-                raise ValueError('integrate: a delay line with dispersion (gdd != 0) is frequency-domain only: '
-                                 'build the time-domain line without beta2 (the envelope would need its own solver)')
-            if line.delay < dt * (1.0 - 1e-12):
-                raise ValueError(f'integrate: a line delay {line.delay:.4g} s below dt = {dt:.4g} s (an algebraic '
-                                 'loop): lower dt')
-            t_carrier = complex(line.transfer(omega))
-            for receiver, source in ((b, a), (a, b)):
-                receivers.append(receiver)
-                sources.append(source)
-                transfers.append(t_carrier)
-                delays.append(line.delay)
-        receivers, sources = np.array(receivers, dtype=int), np.array(sources, dtype=int)
-        transfers, delays = np.array(transfers, dtype=np.complex128), np.array(delays)
-        buffer_length = (int(math.ceil(float(np.max(delays)) / dt)) + 3) if delays.size else 1
-        history = np.zeros((buffer_length, n_channels), dtype=np.complex128)
-        stages = []   # (whole steps back k, fraction f) per stage offset c of the step: y(n + c - tau / dt)
-        for offset in (0.0, 0.5, 1.0):
-            back = np.maximum(delays / dt - offset, 0.0)
-            whole = np.floor(back).astype(int)
-            stages.append((whole, back - whole))
-        matrix = 1j * (system['H'] - omega * np.eye(self.n_modes)) - np.diag(0.5 * system['gamma'])
-        c_matrix, d_matrix = system['C'], system['D']
-        d_t = d_matrix.T
-        kerr_j = 1j * self.kerr
+        drive: waves into the ports [sqrt(W)], envelopes at the carrier: (n_ports,), (runs, n_ports), a function of the
+        time t that returns either, or {port name: wave} (ports left out: 0) with each wave a number, samples at the
+        times 0, dt, .. duration ((n,) or (n, runs); (1, runs) one constant per run) or a function of an array of m
+        times that returns (m,) or (m, runs). shifts: {mode: shift of its frequency [rad/s] in time}, the same kinds.
 
-        def incoming(step_index, stage, t):
-            x = np.zeros(n_channels, dtype=np.complex128)
-            x[external] = drive_at(t)
-            if receivers.size:
-                whole, fraction = stages[stage]
-                newer = history[(step_index - whole) % buffer_length, sources]
-                older = history[(step_index - whole - 1) % buffer_length, sources]
-                x[receivers] = transfers * ((1.0 - fraction) * newer + fraction * older)
-            return x
+        duration, dt [s]: dt (default duration / 200, made to divide the duration) is the largest step; it is halved
+        until the Kerr shift per step is small, two steps fit into every delay and functions of time are followed.
+        Every record_every-th dt is kept: 16 bytes x records x runs x (modes + ports). Lines are empty before t = 0,
+        or, with a steady_state result as `initial`, filled with the waves of this state.
 
-        def rate(b, x):
-            return matrix @ b + (kerr_j @ (b.real * b.real + b.imag * b.imag)) * b + d_t @ x
+        runs: number of runs (else what the arrays say). variation: values that differ per run, as `spread` draws
+        them: {'frequencies', 'kappa_i' (runs, N), 'kappa_e' (runs, one per add_port / add_bus), 'kerr' (runs, N) or
+        (runs, N, N), 'coupling' (runs, N, N), 'drive' (runs, n_ports): factors on the waves of the ports}.
 
-        b = np.zeros(self.n_modes, dtype=np.complex128) if initial is None else np.asarray(
-            initial, dtype=np.complex128).reshape(-1).copy()
-        if b.size != self.n_modes:
-            raise ValueError(f'integrate: initial needs {self.n_modes} amplitudes')
-        x_now = incoming(0, 0, 0.0)
-        history[0] = c_matrix @ x_now + d_matrix @ b
-        n_records = steps // record_every + 1
-        times = np.empty(n_records)
-        amplitudes = np.empty((n_records, self.n_modes), dtype=np.complex128)
-        outputs = np.empty((n_records, len(external)), dtype=np.complex128)
-        times[0], amplitudes[0], outputs[0] = 0.0, b, history[0, external]
-        record = 1
-        half_dt, sixth = 0.5 * dt, dt / 6.0
-        for index in range(steps):
-            t = index * dt
-            x_half = incoming(index, 1, t + half_dt)
-            x_next = incoming(index, 2, t + dt)
-            k1 = rate(b, x_now)
-            k2 = rate(b + half_dt * k1, x_half)
-            k3 = rate(b + half_dt * k2, x_half)
-            k4 = rate(b + dt * k3, x_next)
-            b = b + sixth * (k1 + 2.0 * (k2 + k3) + k4)
-            y = c_matrix @ x_next + d_matrix @ b
-            history[(index + 1) % buffer_length] = y
-            x_now = x_next
-            if (index + 1) % record_every == 0:
-                times[record], amplitudes[record], outputs[record] = t + dt, b, y[external]
-                record += 1
-        return {'time': times[:record], 'amplitudes': amplitudes[:record], 'outputs': outputs[:record], 'final': b}
+        temperature [K]: thermal noise with every loss at this temperature: of the modes, lines, junctions and the
+        waves that enter at the ports (<|a|^2> = k_B T of every mode, whatever the circuit). temperatures: others for
+        single modes and ports, {mode or port name: K}. seed: int or numpy Generator.
+
+        settle [s]: run on without noise for this long after the end, the drive held: 'settled' tells the state a run
+        belongs to (end_states counts them).
+
+        {'time' (n_rec,) [s], 'amplitudes' (n_rec[, runs], N), 'outputs' (n_rec[, runs], n_ports) envelopes, without
+        the white noise reflected at the ports, 'final' ([runs,] N)[, 'settled']}. Equations and steps:
+        network_dynamics."""
+        from .network_dynamics import integrate
+        return integrate(self, drive, omega, duration, dt, initial, record_every, runs, variation, shifts, temperature,
+                         temperatures, seed, settle, model_check)
+
+    def spread(self, runs, seed=0, frequencies=0.0, kappa_i=0.0, kappa_e=0.0, kerr=0.0, coupling=0.0,
+               drive_amplitude=0.0, drive_phase=0.0) -> dict:
+        """Random errors of fabrication and drive for integrate(variation=...): every argument is a standard deviation,
+        relative to the nominal value (frequencies: Q x spread is in linewidths), drive_phase in rad; a number, or one
+        per mode, add_port / add_bus or port (e.g. 0 for a trimmed resonator). Frequencies are normal, the rates, Kerr
+        coefficients and drive amplitudes log-normal (they keep their sign). One seed gives each quantity the same
+        draws whatever the others are."""
+        from .network_dynamics import spread
+        return spread(self, runs, seed, frequencies, kappa_i, kappa_e, kerr, coupling, drive_amplitude, drive_phase)
 
 
 def _finite_array(name, value) -> np.ndarray:

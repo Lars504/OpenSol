@@ -116,7 +116,7 @@ from ...fem.sampling3d import evaluate_nedelec_3d
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, runtime_superlu_sized
 from ...solvers.host_direct import host_library_remedy
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
-from .circuit import RecycledFactor, newton_reuse_tolerance
+from .circuit import RecycledFactor, add_to_cells, newton_reuse_tolerance
 from .coils_general3d import coil_per_ampere, open_terminal
 from .core_loss import CoreLossRegion, CoreLossSet, TimeDomainCoreLoss
 from .displacement import absolute_permittivity, acceleration, displacement_load, electric_energy, rate_history
@@ -167,6 +167,7 @@ DISPERSIVE = -5             # curve index of a laminated core / litz winding ele
 ENERGY_NAMES = ('energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'mechanical_power', 'mechanical_energy',
                 'input_energy', 'numerical_dissipation', 'surface_loss_energy',   # surface terms
                 'homogenized_loss_energy',   # laminated cores (sheet eddy currents) and litz proximity loss
+                'winding_loss', 'winding_energy',   # stranded coils (R_dc I^2, litz skin effect; not in the balance)
                 'electric_energy')   # displacement_current: (1/2) int eps |dA/dt|^2 dV (stored, a term of the balance)
 RESIDUAL_DECREASE = 1e-4    # sufficient decrease of the residual-norm line search (hysteretic models)
 FIELD_ROUNDING = 1e-12      # round-off of a JA field H = B / mu0 - M relative to B / mu0 (the Newton residual floor)
@@ -262,6 +263,8 @@ class TransientCoil3D:
     proximity: object = None
     proximity_error: float = math.nan
     skin: object = None
+    heat: float = 0.0   # its resistive loss [J] in the heat port's window
+    loss_density: np.ndarray = None   # R_dc's integrand per winding element (_bind_coil_resistance)
 
     def prescribed(self, time) -> float:
         """The drive at `time` on the drawn winding (a voltage drive: the unfolded value / mirror_factor)."""
@@ -283,6 +286,11 @@ class TransientCoil3D:
     @property
     def terminal_resistance(self) -> float:
         return self.mirror_factor * self.resistance
+
+    @property
+    def loss(self) -> float:
+        """Resistive loss rate [W] of the drawn winding at the latest step (a litz winding: its strand ladder's)."""
+        return self.resistance * self.current ** 2 if self.skin is None else self.skin.loss
 
 
 @dataclass(eq=False)
@@ -719,7 +727,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         if self._core_time is not None:   # windows from B at rest (A = 0), densities and totals 0
             self._core_time.reset(np.zeros((self._core_time.items.size, 3)))
         for coil in self.coils:
-            coil.current = coil.voltage = coil.flux_linkage = 0.0
+            coil.current = coil.voltage = coil.flux_linkage = coil.heat = 0.0
             coil.circuit_current = 0j
             if coil.skin is not None:
                 coil.skin.reset()
@@ -877,19 +885,23 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
     def inject_source(self, name: str, array) -> None:
         raise ValueError(f"{self.type_label} '{self.name}' has no source slots; got '{name}'")
 
-    def take_loss_power(self, out) -> bool:
+    def take_loss_power(self, out, windings=False) -> bool:
         """Heat-coupling port (magnetic_transient_3d_heat_loss): write the mean ohmic loss density plus the hysteretic
         work rate (trapezoid int H . dB per step on the ja_ms elements: the loop loss over whole cycles) plus the
         surface terms' loss (per face into the elements beside it: an impedance conductor's own element, the solved
         element beside an outer face, half into each side of an interior sheet; over the element volume) plus the
-        laminated cores' sheet eddy-current and the litz windings' proximity loss (a coil's R_dc / skin loss is not
-        heat here) [W/m^3] per
+        laminated cores' sheet eddy-current and the litz windings' proximity loss, with windings also the resistive
+        loss of the stranded coils (R_dc I^2, a litz winding with its skin effect; spread as J^2 / sigma_dc) [W/m^3] per
         element since the last call into out ((n_elements,) on the backend), then restart the window; False (out
-        untouched)
-        when no step ran since. Each call restarts the window: one reader per physics."""
+        untouched) when no step ran since. Each call restarts the window: one reader per physics."""
         if not self._loss_time > 0.0:
             return False
         out[...] = self.xp.asarray(self._loss_energy / self._loss_time, dtype=DTYPE)
+        for coil in self.coils:
+            if windings and coil.heat > 0.0:   # so R_dc > 0
+                add_to_cells(out, np.flatnonzero(coil.winding),
+                             coil.heat / (self._loss_time * coil.resistance) * coil.loss_density)
+            coil.heat = 0.0
         self._loss_energy[...] = 0.0
         self._loss_time = 0.0
         return True
@@ -989,6 +1001,9 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                 values[f'{term.name}_loss'] = factor * self._surfaces.feature_values(term)[0]
         if not self._dispersive:
             values.pop('homogenized_loss_energy')
+        if not self.coils:
+            values.pop('winding_loss')
+            values.pop('winding_energy')
         if not self.displacement:
             values.pop('electric_energy')
         values['energy_balance_error'] = (values['input_energy'] - values['energy'] - values['hysteresis_energy']
@@ -1871,7 +1886,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'energies': dict(self._energies), 'loss_window': (self._loss_energy.copy(), self._loss_time),
                  'coil_density': self._coil_current_density.copy(),
-                 'coils': [(coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current)
+                 'coils': [(coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current, coil.heat)
                            for coil in self.coils],
                  'conductors': [(conductor.current, conductor.voltage, conductor.circuit_current)
                                 for conductor in self.conductors],
@@ -1947,7 +1962,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._loss_energy = loss_energy.copy()
         self._coil_current_density = state['coil_density'].copy()
         for coil, values in zip(self.coils, state['coils']):
-            coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current = values
+            coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current, coil.heat = values
         for conductor, values in zip(self.conductors, state['conductors']):
             conductor.current, conductor.voltage, conductor.circuit_current = values
         lorentz, totals = state['lorentz']
@@ -2372,7 +2387,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             rows = np.flatnonzero((self._face_group == group) & (self._face_kind == 2))
             boundary.load = self._field_face_load(rows, boundary.field) if rows.size else None
         for coil in self.coils:
-            coil.resistance = self._coil_resistance(coil, sigma)
+            self._bind_coil_resistance(coil, sigma)
             if coil.skin is not None:   # a litz coil's ladder: R_dc of the drawn winding
                 coil.skin.resistance = coil.resistance
         self._conductor_of = np.full(self.window.size, -1, dtype=np.int64)
@@ -3935,6 +3950,10 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
                 resistive = coil.skin.voltage(coil.current)
                 coil.skin.accept(coil.current)
             coil.voltage = resistive + float(coil.load @ rate)
+            coil.heat += dt * coil.loss
+        losses = sum(coil.loss for coil in self.coils)   # drawn windings [W]
+        self._energies['winding_loss'] = losses
+        self._energies['winding_energy'] += dt * losses
         slide_work = (0.0, 0.0) if self._sliding is None else self._slide_work(values, time)
         if self._sliding is not None:   # the rotor's position, angle and speed (its frame for the lab totals)
             if self._slide_pending is None:

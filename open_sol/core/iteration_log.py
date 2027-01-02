@@ -121,6 +121,17 @@ class _StreamRecord:
         self.current.add((x, value))
         self.version += 1
 
+    def extend(self, later) -> None:
+        """The solves of `later`, a record of the same stream, after those of this one."""
+        self.per_solve.add((self.solves, *self.current.latest))
+        for solve, x, value in later.per_solve.rows():
+            self.per_solve.add((self.solves + solve, x, value))
+        self.stream = later.stream
+        self.previous = self.current if later.previous is None else later.previous
+        self.current = later.current
+        self.solves += later.solves
+        self.version += later.version
+
     def snapshot(self, max_points=None) -> dict:
         record = self.stream.metadata()
         record['version'] = self.version
@@ -180,6 +191,24 @@ class IterationLog:
             elif record.stream != stream:   # e.g. a tolerance changed between solves: the newest metadata
                 record.stream = stream
             record.add(x, value)
+            self.version += 1
+
+    def records(self) -> list:
+        """The streams as `extend` of another log takes them, also from another process; this log must be done."""
+        with self._lock:
+            return list(self._streams.values())
+
+    def extend(self, records) -> None:
+        """Add the `records` of another log as if its loops had run after those of this one."""
+        with self._lock:
+            for record in records:
+                mine = self._streams.get(record.stream.key)
+                if mine is not None:
+                    mine.extend(record)
+                elif len(self._streams) < MAX_STREAMS:
+                    self._streams[record.stream.key] = record
+                else:
+                    raise RuntimeError(f'iteration log: more than {MAX_STREAMS} streams ({record.stream.key!r})')
             self.version += 1
 
     def empty(self) -> bool:

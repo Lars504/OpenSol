@@ -115,6 +115,8 @@ class Progress:
     wall time (None: fraction / wall_elapsed). Wall times and rates are run_clock seconds: a pause does not count.
     counted: (done, total, plural noun) of equal pieces of the whole run whose number is known beforehand (frequencies,
     runs, steps), () for any other progress: what a time left may be measured from (api.time_left).
+    at_once: so many cases of the study run beside each other (model.parallel_cases): fraction, message and counted are
+    those of the whole study, sweep or not; 0: one after another.
     building: a build's progress (build_session), kept when an outer study renames the stage (refinement levels,
     estimation evaluations: dataclasses.replace), so the run status still knows a build is running."""
     fraction: float
@@ -131,6 +133,7 @@ class Progress:
     stage_elapsed: float | None = None
     building: bool = False
     counted: tuple = ()
+    at_once: int = 0
 
     def __str__(self):
         """'  42% t = ... / ... s, 1234 steps/s' (time-dependent; slow steps: '2.4 s per step') or '  42% <message>'
@@ -209,9 +212,11 @@ class SweepValueDone:
 @dataclass
 class Built:
     """A build succeeded; summary is the session.BuildSummary; session_serial: BackendWorker's number of the new
-    session (0 outside the worker), which app_state.worker_jobs passes with each call."""
+    session (0 outside the worker), which app_state.worker_jobs passes with each call; elsewhere: the session was one of
+    another process (model.parallel_cases) and is closed."""
     summary: object
     session_serial: int = 0
+    elsewhere: bool = False
 
     def __str__(self):
         summary = self.summary
@@ -363,14 +368,25 @@ def checked_timing_runs(count) -> int:
     return int(count)
 
 
+def checked_jobs(jobs):
+    """RunControl.jobs: None, 'auto' or a whole number >= 1."""
+    if jobs is None or jobs == 'auto':
+        return jobs
+    if isinstance(jobs, (bool, str)) or int(jobs) != jobs or jobs < 1:
+        raise ValueError(f"jobs must be a whole number >= 1, 'auto' or None, got {jobs!r}")
+    return int(jobs)
+
+
 class RunControl:
     """Thread-safe pause / cancel flags and the live-field request shared by the GUI side and the running study;
     live_results=False (headless) skips building LiveResults; keep_solutions (GUI default; headless off): snapshots
     keep the solutions every field and cut renders from (Snapshot.solutions); timing: level of the run's times
     (core.run_times.LEVELS; the results are the same at each); timing_runs: how often run_study runs the model, one
-    after the other, to compare their times (the results and events are those of the last)."""
+    after the other, to compare their times (the results and events are those of the last); jobs: how many cases of a
+    parameter study or sweep may run beside each other on the cpu (model.parallel_cases): a number, 'auto' (as many as
+    cores and memory allow) or None (one after another, and a line in the log where more would save much time)."""
 
-    def __init__(self, live_results=True, keep_solutions=True, timing='basic', timing_runs=1):
+    def __init__(self, live_results=True, keep_solutions=True, timing='basic', timing_runs=1, jobs=None):
         self._lock = threading.Lock()
         self._paused = False
         self._cancelled = False
@@ -379,6 +395,12 @@ class RunControl:
         self.keep_solutions = bool(keep_solutions)
         self.timing = run_times.checked_level(timing)
         self.timing_runs = checked_timing_runs(timing_runs)
+        self.jobs = checked_jobs(jobs)
+
+    @property
+    def paused(self) -> bool:
+        with self._lock:
+            return self._paused
 
     def pause(self):
         with self._lock:
@@ -491,30 +513,14 @@ def _run_study(spec, emit, control, build, service, on_session, times):
     """run_study on the clock `times`."""
     wall_start = time.perf_counter()
     emit = warning_log = _WarningLog(emit, times)
-    latest_session = None
-    build_seconds_total = 0.0   # every build of the study (sweep values, refinement levels, parity sectors)
-    build_stage_seconds_total = {}   # build ledger stage -> wall seconds summed over every build
-    builds = 0
-    followed_modes = {}   # physics -> the resonance a frequency window followed in the runs so far (resonance_window)
-
-    def track_session(session):
-        nonlocal latest_session, build_seconds_total, builds
-        latest_session = session
-        if session is not None:
-            session.warning_log, session.followed_modes = warning_log, followed_modes
-            warning_log.next_run()
-            _share_followed_modes(session, followed_modes)
-            build_seconds_total += session.build_seconds
-            builds += 1
-            for owner, seconds in (session.build_memory or {}).get('seconds', ()):
-                build_stage_seconds_total[owner] = build_stage_seconds_total.get(owner, 0.0) + float(seconds)
-        if on_session is not None:
-            on_session(session)
-
+    track_session = _SessionTrack(warning_log, on_session)
     failure = None   # _RunFailure (text): the exception itself is not kept
     try:
         with run_times.span(run_times.MODEL_STEP, run_times.LOADING_PHASE):   # the first run of a process imports
             registry = get_registry()
+        if control.jobs not in (None, 1):
+            from .parallel_cases import tell_serial   # it imports this module's helpers
+            tell_serial(spec, registry, build, emit)
         # a cuDSS re-plan of a pattern planned in this study skips the reordering; a MUMPS / PARDISO factor of a
         # pattern analysed by an earlier session of the study refactors on that parked analysis; the solvers' iteration
         # values go to the active log (the GUI worker's) or one of this run (summary iteration_history)
@@ -544,32 +550,64 @@ def _run_study(spec, emit, control, build, service, on_session, times):
         failure = _record_failure(exc)
     if failure is not None:
         if failure.out_of_memory:   # OOM is a normal failure: close the session that ran out and return its memory
-            build_memory = getattr(latest_session, 'build_memory', None)
+            build_memory = getattr(track_session.latest, 'build_memory', None)
             if build_memory is not None:
                 emit(LogEvent('info', f'session that ran out: {gpu_memory.ledger_text(build_memory)}'))
             failure = failure._replace(build_memory=build_memory)
             try:
-                release_session(track_session, latest_session, emit)   # resets latest_session to None
+                release_session(track_session, track_session.latest, emit)   # resets latest to None
             except Exception as exc:   # logged, not raised: StudyFailed stays the run's final event
                 emit(LogEvent('error', f'freeing GPU memory after the failed run: {_failure_message(exc)}'))
         warning_log.tell_repeated()
-        _emit_study_failed(emit, failure, latest_session)
-        return latest_session
+        _emit_study_failed(emit, failure, track_session.latest)
+        return track_session.latest
     warning_log.tell_repeated()
     if summary is not None:
         summary['wall_time'] = time.perf_counter() - wall_start
-        summary['build_seconds_total'] = build_seconds_total
-        summary['build_stage_seconds_total'] = [[owner, seconds] for owner, seconds in build_stage_seconds_total.items()]
-        summary['builds'] = builds
-        summary['session_live'] = latest_session is not None   # False: a sweep's last value failed, nothing to query
+        summary['build_seconds_total'] = track_session.build_seconds
+        summary['build_stage_seconds_total'] = [[owner, seconds] for owner, seconds in track_session.stages.items()]
+        summary['builds'] = track_session.builds
+        summary['session_live'] = track_session.latest is not None   # False: a sweep's last value failed, nothing to query
         summary['iteration_history'] = iteration_log.saved()
         summary['run_times'] = times.record()
         if summary.get('time_check'):
             emit(LogEvent('info', time_check_text(summary['time_check'])))
         if control.live_results:   # the GUI: a headless run compares in its summary (api.run_pipeline)
-            _tell_missed_tolerance(spec, latest_session, summary, emit)
+            _tell_missed_tolerance(spec, track_session.latest, summary, emit)
         emit(StudyFinished(summary))
-    return latest_session
+    return track_session.latest
+
+
+class _SessionTrack:
+    """on_session callback of one run_study: the latest session, and the sums over every build of the study (sweep
+    values, refinement levels, parity sectors)."""
+
+    def __init__(self, warning_log, on_session):
+        self._log, self._on_session = warning_log, on_session
+        self._followed_modes = {}   # physics -> the resonance a frequency window followed so far (resonance_window)
+        self.latest = None
+        self.build_seconds, self.builds, self.stages = 0.0, 0, {}   # stages: build ledger stage -> wall seconds
+
+    def __call__(self, session):
+        self.latest = session
+        if session is not None:
+            session.warning_log, session.followed_modes = self._log, self._followed_modes
+            self._log.next_run()
+            _share_followed_modes(session, self._followed_modes)
+            self.add_build(*build_times(session))
+        if self._on_session is not None:
+            self._on_session(session)
+
+    def add_build(self, build_seconds, stages):
+        self.build_seconds += build_seconds
+        self.builds += 1
+        for owner, seconds in stages:
+            self.stages[owner] = self.stages.get(owner, 0.0) + float(seconds)
+
+
+def build_times(session) -> tuple:
+    """(seconds of its build, [(ledger stage, seconds)]) of a session."""
+    return session.build_seconds, list((session.build_memory or {}).get('seconds', ()))
 
 
 def _tell_missed_tolerance(spec, session, summary, emit) -> None:
@@ -736,7 +774,6 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
     if goes_on:
         sweep.table['continued'] = True
     search = _SweepPeak(spec.study.sweep, sweep_values, sweep) if spec.study.sweep.peak_value else None
-    unavailable_results = set()   # result keys already reported as not available (warned once per sweep)
     started, status = False, 'completed'
     session = None          # the previous value's session (on_session holds it too), closed before the next build
     carried = None          # sweep_continue.carried_state of the last value (continue_previous only)
@@ -750,13 +787,29 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
         else:
             reuse_build, live_parameters = False, frozenset()
 
-    with _collect_baseline(on_session):
+    from .parallel_cases import opened_cases   # it imports this module's helpers
+    with (_collect_baseline(on_session),
+          opened_cases(spec, registry, build, emit, control, service, on_session) as cases):
         for index, value in enumerate(sweep_values if search is None else search.values()):
-            if index > 0 and control.checkpoint_cancelled(service):
+            taken, session = cases.take(index, session)   # computed in another process, or ahead of its turn
+            if taken is None and index > 0 and control.checkpoint_cancelled(service):
                 status = 'cancelled'
                 break
             emit(SweepStep(index, sweep.count, parameter, value, searching=search is not None))
             value_spec = sweep_value_spec(spec, parameter, value)
+            if taken is not None:
+                started = True
+                taken.replay()
+                sweep.table['builds'] += taken.builds
+                if taken.failure is not None:
+                    sweep.fail(index, value, taken.failure, ran=taken.ran)
+                    sweep.append(index, value, value_spec)
+                elif sweep.computed(index, value, taken.summary, live=taken.live):
+                    status = 'cancelled'
+                    break
+                else:
+                    sweep.append(index, value, value_spec, taken.summary, taken.results, taken.snapshots)
+                continue
             kept = reused_session   # a run failure drops reused_session, so this is a computed value's session
 
             def prepare(run_session, index=index):   # called within this iteration (kept, value, warm_state of it)
@@ -774,14 +827,14 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
                 nonlocal carried
                 if summary['status'] == 'cancelled':
                     return {}, warm_state
-                results = _feature_results(run_session, emit, unavailable_results, summary)
+                results = _feature_results(run_session, emit, summary)
                 if goes_on:
                     from .sweep_continue import carried_state
                     carried = carried_state(run_session, value, _mesh_key(run_session))
                 return results, _warm_start_state(run_session, value, warm_state) if warm_start else warm_state
 
             with run_times.pass_(f'{parameter} = {value:g}', reused_build=kept is not None):
-                outcome = _build_and_run(value_spec, registry, build, emit, control, service, on_session,
+                outcome = _build_and_run(value_spec, registry, cases.build, cases.emit, control, service, on_session,
                                          previous=session, started=started, kept=kept, live_parameters=live_parameters,
                                          on_built=check_reuse if reuse_build else None, prepare=prepare, finish=finish)
             started, session = outcome.started, outcome.session
@@ -798,7 +851,7 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
                 status = 'cancelled'
                 break
             results, warm_state = outcome.extra
-            sweep.append(index, value, value_spec, outcome.summary, results, session)
+            sweep.append(index, value, value_spec, outcome.summary, results, session.snapshots)
         return sweep.finish(status, session, on_session)
 
 
@@ -946,9 +999,10 @@ class _SweepTable:
         self.shortages = []               # MemoryShortage or None of every failed value
         self.picks = {}                   # result key -> (sweep value, 'picked' text) of the last computed value
 
-    def computed(self, index, value, summary) -> bool:
-        """Record a computed value's run summary (a cancelled one too) -> True when it was cancelled (no row)."""
-        self.last_summary, self.last_index, self.last_live = summary, index, True
+    def computed(self, index, value, summary, live=True) -> bool:
+        """Record a computed value's run summary (a cancelled one too) -> True when it was cancelled (no row); live: its
+        session is the open one."""
+        self.last_summary, self.last_index, self.last_live = summary, index, live
         self.value_runs.append((f'{self.parameter} = {value:g}', summary))
         return summary['status'] == 'cancelled'
 
@@ -965,9 +1019,9 @@ class _SweepTable:
         elif not ran and self.first_build_failure is None:
             self.first_build_failure = failure
 
-    def append(self, index, value, value_spec, summary=None, results=None, session=None, **columns):
-        """Append a value's row (summary None: a failed value, NaN / {} entries; session: the computed value's, whose
-        snapshots keep_fields takes; columns: the extra columns' entries), then emit SweepValueDone."""
+    def append(self, index, value, value_spec, summary=None, results=None, snapshots=(), **columns):
+        """Append a value's row (summary None: a failed value, NaN / {} entries; snapshots: the computed value's, for
+        keep_fields; columns: the extra columns' entries), then emit SweepValueDone."""
         table = self.table
         table['values'].append(value)
         table['converged'].append(None if summary is None else run_convergence(summary)[0])
@@ -982,7 +1036,7 @@ class _SweepTable:
         for name, entry in columns.items():
             table[name].append(entry)
         if self.kept_fields is not None:
-            table['snapshots'].append([] if summary is None else self.kept_fields.take(session.snapshots))
+            table['snapshots'].append([] if summary is None else self.kept_fields.take(snapshots))
         self.emit(SweepValueDone(index, self.count, self.parameter, value, sweep_table_copy(table)))
 
     def _tell_new_pick(self, value, results):
@@ -1032,7 +1086,7 @@ def _drop_live_results(summary, session, on_session, emit):
     session is closed) and close `session` (the failed run's still open one, or None)."""
     summary.update(snapshot_times=[], snapshot_labels=[], live_snapshot=None, snapshot_solutions=[])
     if session is not None:   # its half-run session (non-OOM run failure) must not pose as the results
-        release_session(on_session, session, emit)   # resets run_study's latest_session
+        release_session(on_session, session, emit)   # resets run_study's latest session
 
 
 def _append_derived_row(table, derived_names, reference_names, spec, value_spec, derived):
@@ -1334,16 +1388,16 @@ def _solver_records(session):
     return records
 
 
-def _feature_results(session, emit, reported, summary=None):
+def _feature_results(session, emit, summary=None):
     """'physics.feature' -> result dict of every result feature (dft_fields: metadata only, no freq_index); a result
-    that cannot be produced (an FDFD probe in an eigenfrequency sweep) is left out with a warning (once per key in
-    `reported`), one that this study does not solve for (ResultNotSolved: the reactions of a support in an
+    that cannot be produced (an FDFD probe in an eigenfrequency sweep) is left out with a warning (once per key in the
+    study), one that this study does not solve for (ResultNotSolved: the reactions of a support in an
     eigenfrequency study) with an info; a GPU OOM still raises. The wall seconds are added to the run summary's
     'results_seconds' (output time, not study time)."""
     results_start = time.perf_counter()
     try:
         with run_times.span(run_times.OUTPUT_STEP, 'feature results'):
-            return _collected_feature_results(session, emit, reported)
+            return _collected_feature_results(session, emit)
     finally:
         if summary is not None:
             summary['results_seconds'] = (float(summary.get('results_seconds') or 0.0)
@@ -1355,7 +1409,7 @@ def not_solved_text(key, exc) -> str:
     return f'this study gives no result {key} ({exc})'
 
 
-def _collected_feature_results(session, emit, reported):
+def _collected_feature_results(session, emit):
     """_feature_results without the timing."""
     results = {}
     tables = [(physics, name) for physics, name, kind in session.automatic_results() if kind == 'table']
@@ -1366,14 +1420,12 @@ def _collected_feature_results(session, emit, reported):
             if 'export_bytes' in results[key]:     # the file of the last value alone is written
                 results[key] = {name: item for name, item in results[key].items() if name != 'export_bytes'}
         except ResultNotSolved as exc:
-            if (key, 'not solved') not in reported:            # apart from key: a failure at a later value still warns
-                reported.add((key, 'not solved'))
+            if session.warning_log.first(('not solved', key)):   # apart from the next: a later failure still warns
                 emit(LogEvent('info', f'sweep: {not_solved_text(key, exc)}; it is left out of the sweep table'))
         except Exception as exc:   # text only: one result must not fail the sweep value
             if gpu_memory.is_out_of_memory(exc):
                 raise
-            if key not in reported:
-                reported.add(key)
+            if session.warning_log.first(('not available', key)):
                 emit(LogEvent('warning', f'sweep: result {key} is not available ({_failure_message(exc)}); it is left '
                                          'out of the sweep table (further values not reported)'))
     tell_result_warnings(session, results)
@@ -2596,6 +2648,19 @@ LIVE_UPDATE_PARAM = Param(
     help='Maximum rate of the GUI live field frames; 0 disables them. Never changes results (headless api.run sets 0).',
     tip='How often per second the field view refreshes while the study runs; 0 turns it off.\n\n'
         'Does not change the results.')
+
+
+def no_live_output(spec) -> None:
+    """LIVE_UPDATE_PARAM = 0 when the study type of spec has that param (nobody watches live frames headless)."""
+    try:
+        study_type = get_registry().study_type(spec.study.type)
+    except KeyError:   # run_study reports the unknown study type
+        return
+    if isinstance(spec.study.settings, dict) and any(param.name == LIVE_UPDATE_PARAM.name
+                                                     for param in study_type.params):
+        spec.study.settings[LIVE_UPDATE_PARAM.name] = 0.0
+
+
 _RELAXATION_PARAM = Param(
     'relaxation', 'float', 1.0, label='Coupling relaxation', unit='1', min=0.0, min_exclusive=True,
     tip='Fraction of each coupling update that is applied: 1 applies it fully.\n\n'
@@ -2704,7 +2769,7 @@ def _log_eigen_solve(session, name, eigen_solve, emit):
     from .growing_modes import growing_line
     _log_modes(name, eigen_solve, emit)
     line = growing_line(session, name, eigen_solve.resonances, _is_decay)
-    if line is not None and (session.warning_log is None or session.warning_log.first_growing(line[0])):
+    if line is not None and (session.warning_log is None or session.warning_log.first(('growing', line[0]), ('growing', 'warning'))):
         emit(LogEvent(line[0], f"physics '{name}': {line[1]}"))
     quality = rounding.high_quality(_computed_qualities(eigen_solve.resonances))
     if quality and _ran_default_superlu(session, name, 'eigen'):
@@ -2745,10 +2810,8 @@ def _ran_default_superlu(session, name, role) -> bool:
 def _tell_rounding(session, name, text, emit) -> None:
     """A warning of solvers.rounding, one per run_study."""
     log = session.warning_log
-    if log is not None:
-        if log.rounding_told:
-            return
-        log.rounding_told = True
+    if log is not None and not log.first('rounding'):
+        return
     emit(LogEvent('warning', f"physics '{name}': {text}"))
 
 
@@ -3584,8 +3647,7 @@ class _WarningLog:
         self._times = times
         self._messages = {}       # message -> level, but for those of tell()
         self._build_lines = set()    # (level, message) of the builds
-        self.rounding_told = False   # _tell_rounding: one of its warnings per run
-        self._growing_told = set()   # levels of growing_modes.growing_line in the log
+        self._told_once = set()      # keys of first()
         self._repeated, self._held_back = RepeatedWarnings(), set()
         self._told = {}           # lines of tell() -> level: equal texts of two results are two lines
 
@@ -3619,10 +3681,11 @@ class _WarningLog:
             self._messages[text] = 'warning'
             self._emit(LogEvent('warning', text, replaces=replaced))
 
-    def first_growing(self, level) -> bool:
-        """Whether a line of growing_modes at this level is the first of the run (no info after a warning)."""
-        first = not self._growing_told & {level, 'warning'}
-        self._growing_told.add(level)
+    def first(self, key, *others) -> bool:
+        """Whether to emit the line `key` now (at once): True the first time in the run, and not after one of `others`
+        (growing_modes: no info after a warning)."""
+        first = self._told_once.isdisjoint((key, *others))
+        self._told_once.add(key)
         return first
 
     @property

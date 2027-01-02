@@ -114,6 +114,7 @@ from ..app_state.tree import select_geometry_range
 from ..core.run_times import checked_level
 from ..model.expressions import error_message
 from ..model.schema import ISSUE_LEVELS, get_registry, with_gui_run_features
+from ..model.study import checked_jobs
 from . import model_view
 from ..core.gpu_memory import format_bytes
 from .app_settings import AppSettings
@@ -679,17 +680,19 @@ class WebApp:
             self.pump.build(self.document.spec)
             self.job_request = (self.document.revision, self.document.path)
 
-    def _cmd_compute(self, timing='basic'):
+    def _cmd_compute(self, timing='basic', jobs=None):
         """Validate first (errors: refused), then run the study with the GUI-only run features; timing: how closely the
-        run is timed (core.run_times.LEVELS; the results are the same at each)."""
-        timing = checked_level(timing)
+        run is timed (core.run_times.LEVELS; the results are the same at each); jobs: cases of a parameter study or
+        sweep beside each other (model.study.RunControl)."""
+        timing, jobs = checked_level(timing), checked_jobs(jobs)
         with self.doc_lock:
             errors = [issue for issue in self.document.issues() if issue.level == 'error']
             if errors:
                 raise ValueError(f'{len(errors)} validation error{"s" if len(errors) != 1 else ""}: fix them before '
                                  'computing')
             self.job_log.clear()
-            self.pump.run(with_gui_run_features(self.document.spec, self.registry), timing, self.document.run_origin())
+            self.pump.run(with_gui_run_features(self.document.spec, self.registry), timing, self.document.run_origin(),
+                          jobs)
             self.job_request = (self.document.revision, self.document.path)
 
     def _cmd_stop(self):

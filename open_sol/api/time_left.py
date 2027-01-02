@@ -90,15 +90,28 @@ class _Pace:
 
 class TimeLeft:
     """Called with every event of a run: the line about the time left that is due now, or None. A sweep is measured by
-    its values; until the first one is done, the pieces inside it give the time left of that value."""
+    its values; until the first one is done, the pieces inside it give the time left of that value. Cases beside each
+    other (Progress.at_once) are measured by as many as run at once: they end in bursts."""
 
     def __init__(self, clock=run_clock):
         self._clock = clock
         self._sweep = None      # _Pace of the sweep's values
         self._inner = None      # (total, noun, _Pace) of the pieces of the run or sweep value
         self._sweep_done = 0
+        self._beside = None     # _Pace of cases beside each other
+        self._beside_done = 0
 
     def __call__(self, event) -> str | None:
+        if isinstance(event, Progress) and event.at_once:
+            done, total, noun = event.counted
+            if self._beside is None:
+                self._beside = _Pace()
+            elif done < self._beside_done + event.at_once:
+                return None
+            self._beside_done = done
+            return self._beside.line(done, total, noun, event.wall_elapsed)
+        if self._beside is not None:
+            return None
         if isinstance(event, SweepStep):
             self._inner, self._sweep_done = None, event.index
             if self._sweep is None:

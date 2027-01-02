@@ -1,9 +1,9 @@
 """Self-test checks of the circuit package (CPU, no model run) against closed forms: Kerr resonator bistability (onset
 and hysteresis turning points from root counting, network continuation and time-domain sweeps; the Duffing-table
 conversion against physics.mechanics.duffing), linear networks (coupler S-parameters, unitarity and reciprocity, a
-delay-line cascade, line fits, time domain vs frequency domain, a Kerr network with a delay line) and envelopes (CW
-signs, loss, the fundamental and second-order solitons, split-step order), and the resonator in time (table rows, two
-ports, varying drives, thermal noise, lost states). The SelfTestCases that run them live in
+delay-line cascade, line fits, time domain vs frequency domain, a Kerr network with a delay line, junctions, a diode,
+noise) and envelopes (CW signs, loss, the fundamental and second-order solitons, split-step order), and the resonator in
+time (table rows, two ports, varying drives, thermal noise, lost states). The SelfTestCases that run them live in
 model.selftests_analytic, which passes its SubChecks.add."""
 import math
 
@@ -36,6 +36,7 @@ _SPLIT_ORDER = (1.6, 2.4)   # observed order of the split step between h = L_D /
 _LINEAR_TIME = 1e-12    # a linear mode under straight-line drives: exact at any step
 _KERR_TIME = 1e-4       # Kerr runs in time: step of resonator_dynamics.STEP (1e-6 to 1e-5) and margin
 _EQUIPARTITION = 0.02   # mean energy / k_B T of 8e4 nearly independent samples (standard error 4e-3)
+_NETWORK_EQUIPARTITION = 0.05   # the same of a network, 2e4 samples (standard error 7e-3, the largest of nine entries)
 _LOST_FRACTION, _LOST_ERROR = 0.244, 0.003   # of state_loss's case: 2 x 1e4 runs of the stochastic Heun scheme
 _SECOND_ORDER = 2e-3    # N = 2 soliton back at z0 with h = z0 / 2000 (compressed 4x mid-period), of its peak power
 
@@ -397,7 +398,7 @@ def check_circuit_resonator_time(add):
 def check_circuit_network(add):
     """Linear networks: couplers vs resonators.scattering, unitarity / reciprocity, Newton outputs vs S, a two-
     resonator delay-line cascade vs its closed form, guide and S21 line fits, resonance fits, time domain vs S, and a
-    Kerr mode behind a delay line in time vs Newton."""
+    Kerr mode behind a delay line in time vs Newton, junctions, many runs at once, noise."""
     from .network import CircuitNetwork, DelayLine, guide_line, line_from_s21
     from .resonators import KerrResonator
     omega0 = 2.0 * math.pi * _NETWORK_FREQUENCY
@@ -495,6 +496,95 @@ def check_circuit_network(add):
     _close(add, 'time_domain_kerr', run['final'], steady['amplitudes'], _TIME_DOMAIN)
     add('kerr_stability_undecided_with_lines', steady['stable'] is None)
     _raises(add, 'time_domain_refuses_dispersion', lambda: _dispersive_run(dispersive, omega0))
+    _check_junctions(add, omega0)
+
+
+def _check_junctions(add, omega0):
+    """Junctions: a Mach-Zehnder interferometer from two splitters, unitarity with direct joins, a diode, in time
+    without delays; runs at once against KerrResonator.evolve; noise against the theorem of fluctuation and
+    dissipation, and its mean energy with a diode, a lossy line and couplings."""
+    from .network import CircuitNetwork, DelayLine
+    from .network_dynamics import _Setup, _accumulated, _matrix_phi, end_states
+    from .resonators import KerrResonator
+    from .sparameter_network import directional_coupler, isolator, partial_reflector, y_splitter
+    omegas = omega0 + np.linspace(-3.0, 3.0, 7) * _KAPPA
+
+    def interferometer(phase):
+        network = CircuitNetwork([omega0], 0.1 * _KAPPA)
+        network.add_port(0, _KAPPA, 'mode')
+        network.add_junction(('in', 'upper', 'lower'), y_splitter())
+        network.add_junction(('out', 'up', 'low'), y_splitter())
+        network.add_line('upper', 'up')
+        network.add_line('lower', 'low', DelayLine(phase, 0.0, omega0))
+        return network.s_matrix(omega0)[0, 2, 1]
+
+    phases = np.linspace(0.0, 3.0, 4)
+    _close(add, 'interferometer', [interferometer(phase) for phase in phases],
+           np.cos(0.5 * phases) * np.exp(-0.5j * phases), _EXACT)
+
+    lossless = CircuitNetwork(omega0 + np.array([0.0, 0.4]) * _KAPPA, couplings=[(0, 1, 0.3 * _KAPPA)])
+    lossless.add_bus(0, _KAPPA, ('a', 'b'))
+    lossless.add_bus(1, 0.7 * _KAPPA, ('c', 'd'), 'odd')
+    lossless.add_junction(('j1', 'j2', 'j3', 'j4'), directional_coupler(0.3))
+    lossless.add_junction(('r1', 'r2'), partial_reflector(0.2))
+    for pair in (('b', 'j1'), ('j3', 'r1'), ('r2', 'c')):
+        lossless.add_line(*pair)
+    matrix = lossless.s_matrix(omegas)
+    _close(add, 'junctions_unitary', np.conj(np.swapaxes(matrix, 1, 2)) @ matrix, np.eye(4), _ROUND_OFF_Q, scale=1.0)
+
+    # two modes behind each other, the second unheard by the first; lossy, without and with a delay
+    def chain(delay):
+        network = CircuitNetwork(omega0 + np.array([0.0, 0.3, -0.2]) * _KAPPA, np.array([0.1, 0.0, 0.2]) * _KAPPA,
+                                 couplings=[(1, 2, 0.4 * _KAPPA)])
+        network.add_port(0, _KAPPA, 'in')
+        network.add_port(0, 0.8 * _KAPPA, 'behind')
+        network.add_port(1, 0.6 * _KAPPA, 'next')
+        network.add_port(2, 0.5 * _KAPPA, 'out')
+        network.add_junction(('d1', 'd2'), isolator(loss=0.1))
+        network.add_line('behind', 'd1', DelayLine(0.4, delay, omega0, 0.5))
+        network.add_line('d2', 'next')
+        return network
+
+    one_way = chain(0.0)
+    matrix = one_way.s_matrix(omega0)[0]
+    add('diode_one_way', matrix[0, 1] == 0.0 and abs(matrix[1, 0]) > 0.1, value=abs(matrix[1, 0]))
+    drive = np.array([1e-3, 0.5e-3j])
+    steady = one_way.steady_state(drive, omega0)
+    add('stability_without_delays', steady['stable'] is True)
+    run = one_way.integrate(drive, omega0, 80.0 / _KAPPA, runs=2)
+    _close(add, 'direct_joins_in_time', run['outputs'][-1], np.stack([matrix @ drive] * 2), _TIME_DOMAIN)
+
+    # noise: S_aa = M + M^dag, and steps of any size that keep <a a^dag> = k_B T
+    shares = (1.0, np.ones(3), np.ones(2))
+    setup = _Setup(one_way, omega0, {}, shares)
+    _close(add, 'fluctuation_dissipation', setup.s_aa, setup.m + np.conj(setup.m.T), _ROUND_OFF_Q)
+    span = 3.0 / _KAPPA
+    decay = _matrix_phi(-setup.m * span)[0]
+    _close(add, 'thermal_state_kept', decay @ np.conj(decay.T) + _accumulated(setup.m, setup.s_aa, span), np.eye(3),
+           _ROUND_OFF_Q)
+    warm = chain(0.5 / _KAPPA).integrate([0.0, 0.0], omega0, 40.0 / _KAPPA, 2.0 / _KAPPA, runs=4000,
+                                         temperature=300.0)['amplitudes'][-5:].reshape(-1, 3)
+    _close(add, 'equipartition_with_diode', warm.T @ np.conj(warm) / (len(warm) * 300.0 * 1.380649e-23), np.eye(3),
+           _NETWORK_EQUIPARTITION)
+
+    # a bistable mode with a drive per run: the pulse of evolve, and the count of the states
+    mode = KerrResonator(omega0, 0.2 * _KAPPA, 0.8 * _KAPPA, kerr=1e20)
+    folds = mode.fold_powers(1.5 * _KAPPA)
+    held = 0.5 * (folds['up'] + folds['down'])
+    states = mode.steady_state(1.5 * _KAPPA, held)['amplitude']
+    single = CircuitNetwork([omega0], mode.kappa_i, [mode.kerr])
+    single.add_port(0, mode.kappa_e, 'p')
+
+    def pulse(t):
+        return np.sqrt(held + np.array([0.0, 6.0]) * folds['up'] * np.exp(-(t[:, None] * _KAPPA - 6.0) ** 2 / 2.0))
+
+    times = np.linspace(0.0, 40.0, 41) / _KAPPA
+    found = single.integrate({'p': pulse}, omega0 + 1.5 * _KAPPA, times[-1], times[1], [states[0]])
+    _close(add, 'pulse_in_network', found['amplitudes'][:, :, 0], mode.evolve(
+        times, wave=pulse, detuning=1.5 * _KAPPA, initial=states[0])['amplitude'], _KERR_TIME)
+    counted = end_states(found['final'], {'lower': states[:1], 'upper': states[2:]})
+    add('end_states', counted['state'].tolist() == [0, 1] and counted['undecided'] == 0, value=str(counted['counts']))
+    _raises(add, 'refuses_gain', lambda: single.add_junction(('x',), [[1.1]]))
 
 
 def _dispersive_run(line, omega0):

@@ -1,5 +1,6 @@
-"""Transforms of the magnetic couplings (coupling/definitions_magnetic.py): induction heating q_eddy + q_magnetic into
-heat volumetric_power, and the Lorentz force J x B (planar) into solid_mechanics body_force_x / _y; full grid float32
+"""Transforms of the magnetic couplings (coupling/definitions_magnetic.py): induction heating q_eddy + q_magnetic + the
+coils' winding loss into heat volumetric_power, and the Lorentz force J x B (planar) into solid_mechanics
+body_force_x / _y; full grid float32
 on the magnetic fields' backend (array_module_of)."""
 from ...core.backend import array_module_of
 
@@ -11,11 +12,12 @@ FORCE_SLOTS = ('body_force_x', 'body_force_y')
 
 class InductionHeatSource:
     """CouplingTerm transform (q_eddy, magnetic_fields_ac, heat) -> q_eddy + q_magnetic + the thin-layer /
-    impedance-boundary loss density (magnetic.surface_loss_density(), triangles) [W/m^3] in a persistent buffer (time
-    averages of the last AC solve)."""
+    impedance-boundary loss density (magnetic.surface_loss_density(), triangles) + with windings the resistive loss of
+    the stranded coils (magnetic.add_winding_loss) [W/m^3] in a persistent buffer (time averages of the last AC
+    solve)."""
 
-    def __init__(self):
-        self.buffer = None
+    def __init__(self, windings=True):
+        self.buffer, self.windings = None, bool(windings)
 
     def __call__(self, q_eddy, magnetic, heat):
         xp = array_module_of(q_eddy)
@@ -25,6 +27,8 @@ class InductionHeatSource:
         surface = magnetic.surface_loss_density()
         if surface is not None:
             xp.add(self.buffer, surface, out=self.buffer)
+        if self.windings:
+            magnetic.add_winding_loss(self.buffer)
         return self.buffer
 
 

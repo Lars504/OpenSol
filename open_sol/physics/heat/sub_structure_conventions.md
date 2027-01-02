@@ -84,6 +84,15 @@ structure_conventions.md.
   `step`, and it may be solved several times: what it records or warns once is cleared in `reset_records`, not in
   `_clear_probes`.
 
+## Moving heat source (moving_source.py, definition_moving_source.py)
+- Its heat is the mean over the step that is being taken, unlike every other value of t (taken at the start of a step).
+  `_move_sources` puts it in before the solve; it stays until the next step takes it out again (last written first).
+- On tensor meshes it is part of the source of the cells; on element meshes the heat of a surface is a nodal load
+  (`_spot_load`), which a new solve path has to add as `_solve_load` does.
+- Every step that can be undone (`step_state` / `restore_step`) carries the record counts of the sources, else a step
+  taken again counts its heat twice.
+- The share of the spot that misses the body is not scaled back in: absorbed + missed = the asked energy.
+
 ## Radiation between surfaces and surface laws (surface_radiation.py, surface_law.py)
 - The build of an `Enclosure` holds at most two n^2 matrices beside temporaries of a fixed size (`_BLOCK_PAIRS`,
   `_LEAF_TESTS`, `_LEAF_HITS`). `enclosure_memory` counts both, `_check_memory` refuses on the real patches before the

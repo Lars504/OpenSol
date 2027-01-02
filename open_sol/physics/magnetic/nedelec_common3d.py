@@ -410,19 +410,22 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
             scatter_add(load, dofs.element_dofs[chunk], np.einsum('mqnc,mqc,mq->mn', curls, field, weights))
         return load
 
-    def _coil_resistance(self, coil, sigma):
-        """R_dc [Ohm] = int sum_c J_c^2 / (fill sigma_c) per ampere^2 over the winding elements conducting on every
-        axis (0 elsewhere: an ideal winding)."""
+    def _bind_coil_resistance(self, coil, sigma):
+        """Set coil.resistance = R_dc [Ohm] = int sum_c J_c^2 / (fill sigma_c) per ampere^2 over the winding elements
+        conducting on every axis (0 elsewhere: an ideal winding), and coil.loss_density (k,) float32 [W/(m^3 A^2)],
+        that integrand per winding element in flatnonzero order (what heats them per R I^2)."""
         elements = np.flatnonzero(coil.winding)
+        coil.loss_density = np.zeros(elements.size, dtype=np.float32)
         total = 0.0
         for start in range(0, elements.size, POST_CHUNK):
             chunk = elements[start:start + POST_CHUNK]
             _, curls, weights = rule_values_3d(self.edge_map, coil.per_ampere, chunk, 1)
             conducting = (sigma[chunk] > 0.0).all(axis=1)
             safe = np.where(sigma[chunk] > 0.0, sigma[chunk], 1.0)
-            density = np.einsum('mc,mc->m', curls[:, 0, :] ** 2, 1.0 / safe) * weights[:, 0]
-            total += float(density[conducting].sum())
-        return total / coil.fill_factor
+            density = np.einsum('mc,mc->m', curls[:, 0, :] ** 2, 1.0 / safe) * conducting
+            coil.loss_density[start:start + chunk.size] = density / coil.fill_factor
+            total += float(density @ weights[:, 0])
+        coil.resistance = total / coil.fill_factor
 
     def _held_dofs(self) -> np.ndarray:
         """Sorted dofs held by the constraints: the insulation faces' tangential dofs, the outer surface of an

@@ -265,7 +265,7 @@ class RunStatus:
         stage_fraction = fraction if progress.stage_fraction is None else unit_interval(progress.stage_fraction)
         stage_elapsed = progress.wall_elapsed if progress.stage_elapsed is None else progress.stage_elapsed
         several_stages = len(stages) > 1 and stage_index is not None   # 'Stage i/n' texts need a valid index
-        if self.sweep_position is not None:
+        if self.sweep_position is not None and not progress.at_once:   # at_once: it is the whole sweep's already
             index, count = self.sweep_position
             overall = unit_interval((index + fraction) / max(count, 1))
             elapsed = self._running_seconds()
