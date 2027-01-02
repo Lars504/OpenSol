@@ -11,6 +11,7 @@ from ..model.derived_units import derived_temperatures, derived_units
 from ..model.expressions import error_message
 from ..model.field_data import display_data
 from ..model.kept_fields import KEPT_RUNS
+from ..model.shape_starts import starts_table
 from ..model.parameter_study import CORNERS, GRID, result_verdicts, run_label, scatter_xy
 from ..viz.common import ZERO_CELSIUS
 from ..viz.curve_viewer import CurvePlot, curve_page_data, write_curve_viewer
@@ -51,8 +52,9 @@ def write_results_page(results, path, title=None, geometry=True, max_bytes=None,
     units, temperatures = derived_units(spec, summary), derived_temperatures(spec, summary)
     _add_curves(results, page, parts, told, units, temperatures)
     _add_values(results, page, units, temperatures)
+    _add_search_tables(summary, page)
     page.footer = _footer(results, shown)
-    if not (parts.parts or page.rows or page.errors):
+    if not (parts.parts or page.rows or page.tables or page.errors):
         page.footer.append('This run stored no field, no curve and no derived value.')
     return write_run_page(path, page, parts), told
 
@@ -371,6 +373,30 @@ def _add_values(results, page, units, temperatures):
                 cells = {'Value': name, '': Number(digest.get('final'), '', temperature),
                          'Unit': _unit(digest.get('unit') or '', temperature)}
                 page.rows.append([cells.get(column.name, '') for column in page.columns])
+
+
+def _add_search_tables(summary, page):
+    """The fitted parameters of a parameter estimation, the starts of a shape search."""
+    fit = summary.get('estimation')
+    if fit:
+        errors, shares = fit.get('standard_errors') or {}, fit.get('own_shares') or {}
+        columns = [Column('Parameter', text=True), Column('Fitted'), *([Column('Standard error')] if errors else []),
+                   *([Column('Own share', '1 = independent of the others')] if shares else []), Column('Start'),
+                   Column('Lower bound'), Column('Upper bound')]
+        bounds = [[Number(fit[side][name]) if fit[side][name] is not None else 'none' for side in ('lower', 'upper')]
+                  for name in fit['fitted']]
+        rows = [[name, Number(value), *([Number(errors.get(name))] if errors else []),
+                 *([Number(shares.get(name))] if shares else []), Number(fit['initial'][name]), *limits]
+                for (name, value), limits in zip(fit['fitted'].items(), bounds)]
+        page.tables.append(('Fitted parameters', columns, rows,
+                            [fit['message'], *([fit['statistics_note']] if fit.get('statistics_note') else [])]))
+    table = starts_table(summary.get('optimization'))
+    if table:
+        heading, names, rows = table
+        if summary.get('sweep'):
+            heading += ', last sweep value'
+        page.tables.append((heading, [Column(name, text=name in ('Start', 'Stopped')) for name in names],
+                            [[cell if isinstance(cell, str) else Number(cell) for cell in row] for row in rows], []))
 
 
 def _value_table(derived, references, errors, extremes, units, temperatures) -> tuple:

@@ -19,6 +19,7 @@ from ..core.iteration_log import IterationStream, record as iteration_record
 from ..core.length_scale import LengthScaleConstraint
 from ..core.mirror import unfold_faces
 from .schema import OPTIMIZATION_STUDY, Issue, Param, StudyType, feature_path
+from .shape_starts import ShapeStarts
 from .solver_hooks import (AdjointSolver, ArtificialLossSolver, DesignAdjointSolver, DesignFollowingSolver,
                            HarmonicAdjointSolver, PulsedDesignSolver, ResonanceTunedSolver)
 from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _LiveFeed, _log_solve_summaries,
@@ -97,7 +98,7 @@ class _DesignProblem:
 
     def __init__(self, session, solvers, max_iterations, recorder, live, emit, control, service, robust='none',
                  eta_shift=0.0, robust_sharpness=20.0, edge_shift=0.0, method='L-BFGS-B', retune_range=0.0,
-                 objective_scale='linear'):
+                 objective_scale='linear', n_starts=1):
         self.runner = session.runner
         self.solvers = solvers
         # each FDFD physics' wavelength setting; a DesignAdjointSolver (em_fdfd_nonlinear) solves its own channels
@@ -168,7 +169,10 @@ class _DesignProblem:
         self.solver_warnings = _SolverWarnings(solvers, emit)
         self.unit_text = _objective_unit_text(solvers)   # ' W/m' or '' after J in labels and log lines
         self.scale = 1.0              # 1 / |J| of the initial design (L-BFGS-B sees an O(1) objective)
-        self.iteration = 0            # accepted L-BFGS-B iterations
+        self.iteration = 0            # accepted L-BFGS-B iterations (of the present start)
+        self.n_starts, self.start = n_starts, 0    # shape_starts.ShapeStarts; start: index of the present one
+        self.solved_start = 0         # the start of `last`
+        self.earlier_iterations = 0   # of the starts before
         self.n_evaluations = 0
         self.last = None              # (densities, J, dJ/d densities) of the state the solvers hold
         self.snapshot_current = False   # the last snapshot shows the state the solvers hold
@@ -183,6 +187,29 @@ class _DesignProblem:
         """Design variables of every region (densities: one per design cell, one per column of an extruded region; the
         parameters of a shape region)."""
         return int(self.offsets[-1])
+
+    @property
+    def total_iterations(self):
+        return self.earlier_iterations + self.iteration
+
+    def begin_start(self, index) -> list:
+        """Forget what the start before set (iterations, objective scale, peak followed, histories): this one runs as
+        it would alone. Returns per region its (history, position_history or None), which the run fills."""
+        if index:
+            self.start = index
+            self.earlier_iterations, self.iteration = self.total_iterations, 0
+            self.scale, self.log_start = 1.0, 0.0
+            self.peaks, self.accepted = {}, None
+            for region in self.regions:
+                region.history = []
+                if region.has_outline:
+                    region.position_history = []
+        return [(region.history, region.position_history if region.has_outline else None) for region in self.regions]
+
+    @property
+    def start_text(self) -> str:
+        """'' or 'start 2, ' before the iteration in labels and log lines."""
+        return f'start {self.start + 1}, ' if self.n_starts > 1 else ''
 
     def region_slices(self):
         """[(region, slice of its densities)]."""
@@ -229,6 +256,7 @@ class _DesignProblem:
                                else self._combined(objectives, gradients))
         self.n_evaluations += 1
         self.last = (np.array(densities, dtype=np.float64), objective, gradient)
+        self.solved_start = self.start
         if self.windows:
             self.design_peaks[_design_key(densities)] = dict(self.peaks)
         self.snapshot_current = False
@@ -421,14 +449,18 @@ class _DesignProblem:
         for region in self.regions:
             region.record(self.iteration, objective)
         iteration_record(self.iteration_stream, self.iteration, objective)
-        self.recorder.record(label=f'iteration {self.iteration}: J = {objective:.6g}{self.unit_text}')
+        self.recorder.record(label=f'{self.start_text}iteration {self.iteration}: J = {objective:.6g}{self.unit_text}')
         self.snapshot_current = not self.recorder.full
-        self.emit(LogEvent('info', f'optimization iteration {self.iteration}: J = {objective:.6g}{self.unit_text}'
-                                   f'{self.scenario_text()}{detail} ({self.n_evaluations} evaluations)'))
+        self.emit(LogEvent('info', f'optimization {self.start_text}iteration {self.iteration}: J = {objective:.6g}'
+                                   f'{self.unit_text}{self.scenario_text()}{detail} '
+                                   f'({self.n_evaluations} evaluations)'))
 
     def _progress(self, message):
-        self.emit(_count_progress(self.runner, min(self.iteration / self.max_iterations, 1.0), self.iteration,
-                                  self.wall_start, message, 'iteration'))
+        fraction = min(self.iteration / self.max_iterations, 1.0)
+        if self.n_starts > 1:
+            fraction = (self.start + fraction) / self.n_starts
+            message = f'Start {self.start + 1} of {self.n_starts}, {message[0].lower()}{message[1:]}'
+        self.emit(_count_progress(self.runner, fraction, self.total_iterations, self.wall_start, message, 'iteration'))
 
 
 def _design_solvers(runner):
@@ -614,7 +646,7 @@ def _run_optimization(session, values, emit, control, service):
     problem = _DesignProblem(session, solvers, planned_iterations, recorder, live, stage_emit, control, service,
                              robust=values['robust'], eta_shift=values['robust_eta_shift'],
                              robust_sharpness=values['robust_sharpness'], edge_shift=values['robust_edge_shift'],
-                             method=method, objective_scale=values['objective_scale'],
+                             method=method, objective_scale=values['objective_scale'], n_starts=values['starts'],
                              retune_range=values['retune_range'] if values['retune'] != 'none' else 0.0)
     volume = VolumeLimit(problem, values['volume_limit']) if values['volume_limit'] > 0.0 else None
     lengths = _LengthScalePhase(session, problem, values, emit, volume) if limits_length else None
@@ -628,12 +660,15 @@ def _run_optimization(session, values, emit, control, service):
         [f'edges +/- {problem.edge_shift:g} m'] if any(outlines) else [])
     robust_text = (f"; robust '{problem.robust}' over {' and '.join(shifts)} (3 solves per evaluation)"
                    if problem.robust != 'none' else '')
+    starts = ShapeStarts(problem, values['starts'], values['start_seed'], emit)
+    starts_text = f" from each of {starts.count} starts" if starts.count > 1 else ''
     length_text = (f"; then up to {values['length_scale_iterations']} MMA iterations for minimum width "
                    f"{values['minimum_width']:g} m, gap {values['minimum_gap']:g} m" if limits_length else '')
     volume_text = f", filling at most {volume.limit:g} of each region" if volume is not None else ''
     emit(LogEvent('info', f"Optimization study: {problem.n_cells} design "
                           f"{'variables' if any(outlines) else 'cells'} in {len(problem.regions)} design "
-                          f'region(s), {method} up to {max_iterations} iterations{stage_text}{volume_text}{robust_text}'
+                          f'region(s), {method} up to {max_iterations} iterations{stage_text}{starts_text}{volume_text}'
+                          f'{robust_text}'
                           f"{length_text}; "
                           f"physics {', '.join(solvers)}"))
     q_limit, q_summary = values['q_limit'], None
@@ -642,12 +677,10 @@ def _run_optimization(session, values, emit, control, service):
             if not isinstance(solver, ArtificialLossSolver):
                 raise ValueError(f"q_limit needs {' / '.join(_RETUNED_PHYSICS)} physics; '{name}' cannot carry the "
                                  'artificial loss')
-    status, stage_messages = 'completed', []
-    initial_objective = final_objective = float('nan')
-    try:
-        for solver in solvers.values() if q_limit > 0.0 else ():
-            solver.set_loss_tangent(1.0 / q_limit)
-        densities = problem.initial_densities()
+
+    def climb(densities, record):
+        """Every stage from one start (for shape_starts.ShapeStarts.run)."""
+        stage_messages = []
         for stage in range(stages):
             if stages > 1:
                 beta_factor = values['beta_growth'] ** (stage + 1 - stages)   # the last stage = the feature beta
@@ -658,8 +691,9 @@ def _run_optimization(session, values, emit, control, service):
                                       'x the design_region projection_beta'))
             if stage == 0:
                 initial_value, _ = problem.evaluate(densities)
-                initial_objective = problem.reported(initial_value)
-                _log_solve_summaries(solvers, emit, ' (initial design)')
+                record['objective_initial'] = initial_objective = problem.reported(initial_value)
+                if problem.start == 0:
+                    _log_solve_summaries(solvers, emit, ' (initial design)')
                 if not problem.set_scale(initial_value):
                     emit(LogEvent('warning', f'J of the initial design is {initial_objective:.3g}{problem.unit_text}: '
                                              'the objective is not scaled, and a zero gradient leaves the design '
@@ -670,6 +704,7 @@ def _run_optimization(session, values, emit, control, service):
             if volume is not None:
                 densities, stopped = volume.optimise(densities, max_iterations, values['tolerance'])
                 stage_messages.append(f'stage {stage + 1}: {stopped}' if stages > 1 else stopped)
+                record['stopped'] = '; '.join(stage_messages)
                 continue
             result = scipy.optimize.minimize(
                 problem.scaled, densities, jac=True, method='L-BFGS-B',
@@ -679,10 +714,20 @@ def _run_optimization(session, values, emit, control, service):
                          'ftol': values['tolerance'], 'gtol': 0.0})
             densities = np.asarray(result.x, dtype=np.float64)
             stage_messages.append(f'stage {stage + 1}: {result.message}' if stages > 1 else str(result.message))
+            record['stopped'] = '; '.join(stage_messages)
+        reached = problem.reported(problem.evaluate(densities)[0])   # no solve when current
+        emit(LogEvent('info', f'{problem.start_text}{method} stopped after {problem.iteration} iteration(s), '
+                              f"{problem.n_evaluations} evaluations: {record['stopped']}; J "
+                              f"{record['objective_initial']:.6g} -> {reached:.6g}{problem.unit_text}"))
+        return densities
+
+    status = 'completed'
+    final_objective = float('nan')
+    try:
+        for solver in solvers.values() if q_limit > 0.0 else ():
+            solver.set_loss_tangent(1.0 / q_limit)
+        densities = starts.run(climb)
         final_objective = problem.reported(problem.evaluate(densities)[0])   # no solve when current
-        emit(LogEvent('info', f'{method} stopped after {problem.iteration} iteration(s), {problem.n_evaluations} '
-                              f"evaluations: {'; '.join(stage_messages)}; J {initial_objective:.6g} -> "
-                              f'{final_objective:.6g}{problem.unit_text}'))
         if lengths is not None:
             densities = lengths.optimise(densities)
         if q_limit > 0.0:
@@ -692,6 +737,7 @@ def _run_optimization(session, values, emit, control, service):
     except Cancelled:
         status = 'cancelled'
         problem.restore_last()
+        starts.cancelled()
         if problem.last is not None:
             final_objective = problem.reported(problem.last[1])
         if q_limit > 0.0 and q_summary is None:
@@ -704,11 +750,13 @@ def _run_optimization(session, values, emit, control, service):
     finally:
         for solver in pulsed:   # the solvers outlive this run's control
             solver.configure_design_pulses(values['auto_shutoff'], values['max_duration'])
-    message = '; '.join(stage_messages)
+    message = '; '.join(filter(None, [
+        '' if starts.count == 1 or starts.best is None else f'best of {starts.count} starts: start {starts.best + 1}',
+        starts.records[problem.start]['stopped']]))
     if status == 'completed':
         tell_depletion(solvers, emit)
     if not problem.snapshot_current and problem.last is not None:   # the state differs from the last snapshot
-        recorder.record(final=True, label=f'final: J = {problem.reported(problem.last[1]):.6g}'
+        recorder.record(final=True, label=f'{problem.start_text}final: J = {problem.reported(problem.last[1]):.6g}'
                                           f'{problem.unit_text}')
     live.update(final=True)
     _remove_artificial_loss(solvers, q_limit)   # still in after a cancel only
@@ -729,9 +777,11 @@ def _run_optimization(session, values, emit, control, service):
     if any(outlines):
         length_summary['edge_sensitivities'] = [region.edge_sensitivity if region.has_outline else math.nan
                                                 for region in problem.regions]
-    return {'status': status, 'ticks': problem.iteration, 'tick_unit': 'iteration', 't_end': runner.t,
-            'optimization': {'iterations': problem.iteration, 'evaluations': problem.n_evaluations,
-                             'design_cells': problem.n_cells, 'objective_initial': initial_objective,
+        length_summary.update(starts.finish(problem.last[0], status == 'completed') if problem.last is not None else {})
+    return {'status': status, 'ticks': problem.total_iterations, 'tick_unit': 'iteration', 't_end': runner.t,
+            'optimization': {'iterations': problem.total_iterations, 'evaluations': problem.n_evaluations,
+                             'design_cells': problem.n_cells,
+                             'objective_initial': starts.records[0]['objective_initial'],
                              'objective_final': final_objective, 'continuation_stages': stages,
                              'robust': problem.robust, 'scenario_objectives': dict(problem.scenario_objectives),
                              'eta_sensitivities': [region.eta_sensitivity for region in problem.regions],
@@ -782,6 +832,9 @@ def _validate_optimization(vctx, values):
         issues += _length_issues(vctx, values)
     if values['volume_limit'] > 0.0:
         issues += volume_issues(vctx, _SHAPE_FEATURE)
+    if values['starts'] > 1 and _SHAPE_FEATURE not in enabled_types:
+        issues.append(Issue('error', ('study',), f'starts > 1 needs a {_SHAPE_FEATURE}: a {_DESIGN_FEATURE} starts '
+                                                 'from its initial_density (run a parameter sweep over that instead)'))
     return issues
 
 
@@ -1049,6 +1102,24 @@ _OPTIMIZATION_PARAMS = (
                '100 to 1e4. Without retune the sharper final resonance may sit beside the wavelength.',
           tip='Keeps the optimiser from building extremely sharp resonances: it works as if the materials absorbed a '
               'little. The extra absorption is removed at the end. 0 switches it off.'),
+    Param('starts', 'int', 1, label='Starts of a shape search', unit='1', min=1, max=1000,
+          help='shape_region only: number of searches from different start shapes; the best one is the result. The '
+               'first start is the present values of the shape parameters, the others are spread over their bounds '
+               '(Latin hypercube of start_seed: each parameter takes starts - 1 values, one in each of as many equal '
+               'parts of its range), density design regions in the model begin each time from their initial density. '
+               'Each start runs as it would alone, with up to max_iterations, one after the other, so the run takes '
+               'starts times as long and needs no more memory. A start that fails (a self-crossing outline, J <= 0 with'
+               ' the log scale) is left out with a warning. History, snapshots at the end and results are those of the '
+               'best; snapshot labels name their start. Summary optimization: starts (one record each: initial, final, '
+               'objective_initial, objective, iterations, evaluations, stopped, at_bounds, status), best_start, '
+               'start_seed. In a parameter sweep every value runs all its starts. Typical 4-20: a gradient search ends '
+               'in the nearest local optimum.',
+          tip='How many different start shapes the search tries. It always ends at the best shape near its start, so '
+              'several starts make it more likely to find the best one of all. The run takes as many times longer. 1 '
+              'only improves the present shape.'),
+    Param('start_seed', 'int', 0, label='Random seed of the starts', unit='1', min=0, max=2 ** 31 - 1,
+          help='Seed of the start shapes after the first (used with starts > 1): the same seed gives the same starts.',
+          tip='Another number gives other random start shapes. Used with more than one start only.'),
 )
 _DESCRIPTION = (
     'Density-based topology optimisation over the design_region features and shape optimisation over the parameters of '
@@ -1065,7 +1136,10 @@ _DESCRIPTION = (
     'preconditioner while the design changes little) and takes dJ/d eps from one transposed solve (eps_sensitivity). '
     'The variables of a shape_region are its parameters scaled to [0, 1] between their bounds; dJ/d eps is chained '
     'through the area shares of the cells its outline crosses, and stages, projection and minimum lengths do not '
-    'apply. Stops at max_iterations, the tolerance or 5 x max_iterations evaluations, per continuation stage '
+    'apply. starts > 1 repeats the search from several shapes spread over the bounds and keeps the best; summary '
+    "optimization then gives starts, best_start and start_seed, and at_bounds {parameter: 'lower' | 'upper'} names the "
+    'shape parameters that end on a bound (also a warning). Stops at max_iterations, the tolerance or '
+    '5 x max_iterations evaluations, per continuation stage '
     '(iterations count on across stages, objective_initial is J at the first stage beta). Snapshots: the initial '
     'design (iteration 0) and every accepted iteration, labelled "iteration k: J = <value> W/m" (em_eme, em_eme_3d: no '
     'unit, a power fraction), plus "final: J = ..." when the last evaluated state differs; default stored fields '
@@ -1126,14 +1200,16 @@ def _time_counts(values):
     (the initial design + maxfun per stage; each a forward and an adjoint solve, line-search trials included) and the
     scenarios (designs solved) per evaluation: 3 in a robust run. A minimum width / gap adds its iterations and the
     solves of the best and the cleaned design; a volume limit takes one evaluation per iteration (MMA) and
-    the return to the best one per stage. The solves that tune a design (retune) are counted by the physics
-    (em.resonance_tuning.driven_solves). max_duration: the longest simulated time of a pulse (em_fdtd_3d)."""
+    the return to the best one per stage. Several starts multiply all of this, and the best is solved again. The solves
+    that tune a design (retune) are counted by the physics (em.resonance_tuning.driven_solves). max_duration: the
+    longest simulated time of a pulse (em_fdtd_3d)."""
     iterations, stages = int(values['max_iterations']), int(values['continuation_stages'])
+    starts = int(values['starts'])
     limited = values['minimum_width'] > 0.0 or values['minimum_gap'] > 0.0
     extra = int(values['length_scale_iterations']) + 2 if limited else 0
     per_stage = iterations + 2 if values['volume_limit'] > 0.0 else _EVALUATIONS_PER_ITERATION * iterations
-    return {'iterations': iterations * stages + extra,
-            'evaluations': 1 + stages * per_stage + extra,
+    return {'iterations': starts * iterations * stages + extra, 'starts': starts,
+            'evaluations': starts * (1 + stages * per_stage) + (starts > 1) + extra,
             'scenarios': len(_ROBUST_SHIFT_SIGNS[values['robust']]),
             'max_duration': float(values['max_duration'])}
 

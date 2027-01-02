@@ -1600,7 +1600,11 @@ _RESULTS_NOTES = (
         'that top-level derived, fields and results belong to, or null.',
         'Study-specific keys, present only when that study ran: optimization {iterations, evaluations, design_cells, '
         'objective_initial, objective_final, continuation_stages, robust, scenario_objectives, eta_sensitivities, '
-        'message; edge_sensitivities with a shape_region; with a minimum width / gap length_scale; with retune '
+        'message; with a shape_region edge_sensitivities and at_bounds {parameter: lower | upper} (ended on that '
+        'bound), with several starts of it best_start, start_seed and starts [{start, status (completed | failed | '
+        'cancelled), initial, final {parameter: value}, objective_initial, objective, iterations, evaluations, '
+        'stopped, at_bounds}], where objective_initial is that of start 1 and iterations, evaluations count all; with '
+        'a minimum width / gap length_scale; with retune '
         'scenario_wavelengths and scenario_linewidths {scenario: {physics: m}}; with q_limit q_limit {limit, '
         'objective_with_loss, objective_without_loss}: see that study} (optimization); noise_frequencies [Hz] '
         '(thermal_noise; quantum_noise: the analysis frequencies; empty unless completed); quantum {features '
@@ -1630,7 +1634,10 @@ _RESULTS_NOTES = (
         "last computed level's, ticks and study_seconds sum the levels; StudySpec.adaptation keep_levels adds the "
         "earlier levels' snapshots labelled 'level k: ...'.",
         'estimation (StudySpec.estimation) {method, parameters [names], initial / lower / upper (null = unbounded) / '
-        'fitted {name: value}, standard_errors {name: value} or null, correlation [[...]] or null, rank, '
+        'fitted {name: value}, standard_errors {name: value} or null, correlation [[...]] or null, own_shares {name: '
+        '0 .. 1} or null (the part of the effect of a parameter on the compared values that no combination of the '
+        'others can copy: 1 / sqrt(cov_ii (J^T J)_ii); two parameters of correlation 0.999: 0.045, and below that a '
+        'warning), trade_offs [[names that such a fit does not tell apart]], rank, '
         'reduced_chi_square, statistics_note, absolute_sigma, cost (0.5 sum r^2 at the best point), cost_initial, '
         'best_evaluation, evaluations, max_evaluations, targets [{derived, measured, sigma, model, residual}], curves '
         '[{source, n_points, rms_residual, max_abs_residual}], history {evaluation [k], cost [per evaluation], '
