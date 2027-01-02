@@ -37,18 +37,18 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/particles/: lines 1847-1855
 - open_sol/physics/pde/: lines 1857-1869
 - open_sol/physics/potential/: lines 1871-1970
-- open_sol/physics/semiconductor/: lines 1972-2053
-- open_sol/physics/species/: lines 2055-2064
-- open_sol/physics/superfluid/: lines 2066-2196
-- open_sol/plane_wave/: lines 2198-2204
-- open_sol/quantum/: lines 2206-2223
-- open_sol/quantum_well/: lines 2225-2232
-- open_sol/rcwa/: lines 2234-2243
-- open_sol/solvers/: lines 2245-2275
-- open_sol/thin_film/: lines 2277-2283
-- open_sol/times_report/: lines 2285-2293
-- open_sol/viz/: lines 2295-2315
-- open_sol/web/: lines 2317-2356
+- open_sol/physics/semiconductor/: lines 1972-2054
+- open_sol/physics/species/: lines 2056-2065
+- open_sol/physics/superfluid/: lines 2067-2197
+- open_sol/plane_wave/: lines 2199-2205
+- open_sol/quantum/: lines 2207-2224
+- open_sol/quantum_well/: lines 2226-2233
+- open_sol/rcwa/: lines 2235-2244
+- open_sol/solvers/: lines 2246-2276
+- open_sol/thin_film/: lines 2278-2284
+- open_sol/times_report/: lines 2286-2294
+- open_sol/viz/: lines 2296-2316
+- open_sol/web/: lines 2318-2357
 
 ## open_sol/
 
@@ -2047,6 +2047,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `solver_tet.py`: drift_diffusion on a tetrahedron mesh: TetDriftDiffusionPhysics, the FEMDriftDiffusionPhysics API over the box-method TetDriftDiffusionSystem (P1 nodes of the window elements, circumcentric dual)
 - `stress_effects.py`: Stress effects in transistors: the shifts of the band edges, the mobility tensor and the polarisation that a solid's stress state gives drift_diffusion on the same triangle mesh (laws and the transforms of coupling ...
 - `surface_states.py`: Surfaces and traps of a drift-diffusion problem (host numpy float64): fixed interface charge, surface recombination and interface traps with their own occupation, on the sites next to an insulator or the outer boundary, and bulk traps in ...
+- `terminal_currents.py`: Terminal currents of drift_diffusion as sums over every face of the device (Ramo-Shockley weights), which the round-off of the drift and diffusion parts at a contact does not reach: the weight functions of a state (ContactWeights), the ...
 - `thermal_models.py`: Lattice-temperature laws of drift_diffusion (host numpy float64, no state): the material values given at 300 K scaled to a lattice temperature (Varshni band gap, N_c, N_v ~ T^1.5, n_i(T), power-law mobility) and the reciprocal logarithmic ...
 - `transient.py`: Transient drift-diffusion on the Newton core (host numpy float64): the input waveforms of contacts, gates and generation (Waveform), and TransientIntegrator, carrier continuity dS/dt + F = 0 (S = DriftDiffusionCore.carrier_storage, the ...
 - `travelling_light.py`: Light that changes along a 3D drift-diffusion device: TravellingLight, a light_emission.LightEmission whose guided mode is a forward and a backward wave over the cell planes across the light axis (optical amplifier with an input power, ...
