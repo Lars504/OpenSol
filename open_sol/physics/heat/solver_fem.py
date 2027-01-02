@@ -137,8 +137,6 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
             if self._surface_law is not None or self.awaits_surface_law:
                 raise RuntimeError(f"heat '{self.name}': a coupled surface heat law holds for a steady state only, not "
                                    'in a time-dependent run')
-            for term in self._contact_terms():   # R(T): the temperatures of the step start
-                term.evaluate()
         previous = (self.system.values.min(), self.system.values.max()) if transient else None
         self._solve_rounds(t + time_step if transient else t, time_step, transient)
         if transient:
@@ -192,9 +190,9 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         self._solve_phase_change(time_step)
         return True
 
-    def _steady_terms(self) -> list:
+    def _further_terms(self, transient) -> list:
         if self._surface_law is None:
-            if self.awaits_surface_law:
+            if not transient and self.awaits_surface_law:
                 raise RuntimeError(f"heat '{self.name}': the coupling that takes heat from its surface is "
                                    'not there yet')
             return self._contact_terms()

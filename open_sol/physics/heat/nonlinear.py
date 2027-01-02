@@ -12,6 +12,13 @@ contact resistance R(T) (contact_layers.ContactTerm), heat that a coupled physic
 # sigma(T) have a range. Radiation goes to the temperature whose true T^4 is the linearised one (radiated_point), which
 # for the whole enclosure keeps the heat of the linear solve, a contact layer does the same with its flux; the other
 # laws move by at most POINT_FACTOR.
+#
+# A transient step is one round where that is exact enough. The error of a round must be of second order in the step's
+# temperature change: what is left out of the tangent (an exchange taken from the step start, say) is an error of the
+# first order, which adds up over the steps to more than that of implicit Euler, the worse the shorter the steps look.
+# So the exchange z is solved in every round, and a step is accepted by the heat that its linearisation misses of the
+# laws at the solved temperature, not by the temperature change alone: some tangents are not complete (a falling loss, a
+# conductivity that rises with T).
 import math
 
 import numpy as np
@@ -26,7 +33,11 @@ ROUNDING_CHANGE = 1e-5        # a loop left at a change below this (or the resid
 #                               at the rounding of its linear solver: a warning
 STALLED_ROUNDS = 10           # ... and ends after so many rounds that did not halve the change
 WORST_ROUNDING = 1e-3         # the largest change that may pass as rounding, whatever the residual
-STEP_TOLERANCE = 5e-3         # the same of a transient step: the error of T^4 there is 6 x its square, 1.5e-4
+STEP_TOLERANCE = 5e-3         # the same of a transient step, and ...
+MISSED_SHARE = 0.02           # ... the heat a round misses of the laws, as a share of its change in the step: implicit
+#                               Euler itself is off by half that change. T^4 stays below it at STEP_TOLERANCE
+STEP_ROUNDS = 6               # rounds after which the temperature alone decides: an h or a sigma that jumps within the
+#                               step has no tangent there
 POINT_FACTOR = 1.5            # h(T), sigma(T): most a linearisation point moves per round (factor)
 UNSETTLED_SOLVES = 10          # steady solves in a row that find no state: a coupling loop around them does not help
 RUNAWAY_TEMPERATURE = 1e4     # K: a loop that grows past this has no steady state (every conductor has boiled)
@@ -87,6 +98,13 @@ class RadiationLaw:
     advance = staticmethod(radiated_point)
 
 
+def largest_share(part, whole) -> float:
+    """max |part| / max |whole|, 0 for a part of 0."""
+    xp = array_module_of(part)
+    part, whole = (float(value) for value in to_host(xp.stack((xp.max(xp.abs(part)), xp.max(xp.abs(whole))))))
+    return part / max(whole, 1e-300)
+
+
 # ---- terms ----
 class StateTerm:
     """A loss per area q(T) on a site of the solver (state_sites): `law` has linearise(T) -> (slope, loss), advance(
@@ -102,10 +120,13 @@ class StateTerm:
         self.site, self.law = site, law
         self.point = None                      # T of the linearisation in the system
         self.solved = None                     # T of the last read
+        self._linear = None                    # (slope, loss) at the point
+        self._started = None                   # (loss, T) at the first point of the loop
+        self._inflow = 0.0                     # heat per area from the others in the last solve
 
     def restart(self) -> None:
         """A new loop: its first point is the present temperature."""
-        self.point = None
+        self.point = self._started = None
 
     def read(self) -> tuple:
         """(largest |T - point| over the largest temperature, inf without a point; coldest, hottest T) now."""
@@ -122,8 +143,21 @@ class StateTerm:
         self._write(self.point)
 
     def _write(self, point) -> None:
-        slope, loss = self.law.linearise(point)
+        slope, loss = self._linear = self.law.linearise(point)
+        if self._started is None:
+            self._started = loss, point
+        self._inflow = 0.0
         self.site.write(point, slope, loss)
+
+    def missed(self) -> float:
+        """The heat that the last solve misses of the law at the temperatures it gave (the last read), as a share of
+        the change of that heat since the loop began, or of what the change of T alone makes of it where that is more
+        (two surfaces that warm up together): the largest of each over the site."""
+        slope, loss = self._linear
+        first, start = self._started
+        actual = self.law.linearise(self.solved)[1]
+        return largest_share(actual - (loss + slope * (self.solved - self.point) - self._inflow),
+                             abs(actual - first) + abs(slope * (self.solved - start)))
 
     def settle(self) -> None:
         """The last read is the solution."""
@@ -146,7 +180,8 @@ class ExchangeTerm(StateTerm):
         return self.site.temperature() - self.point
 
     def add_inflow(self, z, load) -> None:
-        self.site.add_inflow(self.law.exchange(self.point, z), load)
+        self._inflow = self.law.exchange(self.point, z)
+        self.site.add_inflow(self._inflow, load)
 
 
 class ConvectionTerm(StateTerm):
@@ -172,11 +207,11 @@ def state_stream(name) -> IterationStream:
 
 
 class StateSolveMixin:
-    """The Newton loop over `state_terms`, in steady solves also those of _steady_terms(). A solver has
+    """The Newton loop over `state_terms`, and those of _further_terms(transient). A solver has
     _prepare_round(time_step, transient) (assemble what is stale), _step_start(), _new_load(), _solve_load(load, start,
     guess) with load None for none and start the unknown at the step start (None: the present values, which are those),
     _last_solution(), _solve_alone(time_step, transient, start) -> bool (True: a solve of its own, phase change, was
-    done instead), starts_steady, _steady_terms() and `radiating_places`."""
+    done instead), starts_steady, _further_terms(transient) and `radiating_places`."""
 
     radiating_places = 'cells'
     # solver_hooks.SettlingSolver: a coupling loop solves again with newer fields, so a steady state that was not found
@@ -230,9 +265,8 @@ class StateSolveMixin:
     def _solve_rounds(self, time, time_step, transient) -> None:
         """Steady: rounds until no term's temperature changes by more than STATE_TOLERANCE, else RuntimeError
         (check_settled where the solve is repeated). Transient: every round solves the step from its start; the first,
-        linearised at the start with the exchange of the start, is the step when the temperatures change by at most
-        STEP_TOLERANCE in it. The last linearisation is not written again: the system stays the solved one."""
-        terms = self.state_terms + ([] if transient else self._steady_terms())
+        linearised at the start, is the step when _step_settled. The last linearisation is not written again: the system stays the solved one."""
+        terms = self.state_terms + self._further_terms(transient)
         self._unsettled = ''
         for term in terms:
             term.restart()
@@ -246,7 +280,7 @@ class StateSolveMixin:
                 log.add(state_stream(self.name), solves, change)
             if solves:
                 runaway = hottest > RUNAWAY_TEMPERATURE and any(term.heats for term in terms)
-                if change <= tolerance:
+                if change <= tolerance and (not transient or self._step_settled(terms, change, solves)):
                     check_radiating_temperature(self.name, coldest, self.radiating_places)
                     if transient and runaway:
                         raise RuntimeError(self._runaway_text(time, transient))
@@ -271,17 +305,23 @@ class StateSolveMixin:
                 start = self._step_start()
             if self._solve_alone(time_step, transient, start):
                 continue
-            growth = self._solve_coupled(terms, start, lagged=transient and solves == 0)
+            growth = self._solve_coupled(terms, start)
 
-    def _solve_coupled(self, terms, start, lagged) -> float:
-        """The linearised problem with the terms' z (module header) by GMRES on z = F(z); lagged: z = 0, the exchange
-        of the linearisation point. Returns the growth of the terms that heat: the largest eigenvalue of F, >= 1 where
+    @staticmethod
+    def _step_settled(terms, change, solves) -> bool:
+        """Whether a round of a transient step that changes the temperatures by `change` <= STEP_TOLERANCE carries the
+        heat of the laws (MISSED_SHARE); without looking where the change is at the rounding of T."""
+        return (change <= ROUNDING_CHANGE or solves >= STEP_ROUNDS
+                or all(term.missed() <= MISSED_SHARE for term in terms))
+
+    def _solve_coupled(self, terms, start) -> float:
+        """The linearised problem with the terms' z (module header) by GMRES on z = F(z). Returns the growth of the terms that heat: the largest eigenvalue of F, >= 1 where
         the heat grows faster with the temperature than the cooling (then z = 0 is solved: the temperature rises and the
         next round judges the cooling there)."""
         terms = [term for term in terms if term.unknowns]
         self._solve_load(None, start, None)
         self.state_linear_solves += 1
-        if lagged or not terms:
+        if not terms:
             return 0.0
         bounds = np.cumsum([0] + [term.unknowns for term in terms])
 
@@ -369,7 +409,7 @@ class StateSolveMixin:
             self.check_settled()
 
     def _runaway_text(self, time, transient) -> str:
-        heating = [term for term in self.state_terms + ([] if transient else self._steady_terms()) if term.heats]
+        heating = [term for term in self.state_terms + self._further_terms(transient) if term.heats]
         names = '; '.join(term.label for term in heating)
         return (f'{names}: thermal runaway, '
                 + (f'the temperature passes {RUNAWAY_TEMPERATURE:g} K in the step to t = {time:.6g} s' if transient else
@@ -381,8 +421,8 @@ class StateSolveMixin:
                    '. A transient run (time_mode transient) shows how fast it heats up'))
 
     # ---- hooks with a default ----
-    def _steady_terms(self) -> list:
-        """Terms of steady solves only."""
+    def _further_terms(self, transient) -> list:
+        """Terms that are not registered: contact layers with R(T), in steady solves a coupled surface law."""
         return []
 
     def _clear_state_records(self) -> None:
