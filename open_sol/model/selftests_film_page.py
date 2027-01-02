@@ -169,9 +169,40 @@ def _check_curves(_results):
         checks.add('unknown setting', 'colorbar' in str(exc), str(exc))
     else:
         checks.add('unknown setting', False, 'accepted')
+    _check_field_line(checks)
     _check_run_page(checks, plots, data)
     _check_derived_units(checks)
     return checks.result()
+
+
+def _check_field_line(checks):
+    """viz.common.field_line, drawn_cuts and the curve page of a field one cell wide: a row along x, a column along y
+    on graded cells, a map (no line), the cuts of a 3D window one cell thick."""
+    from types import SimpleNamespace
+    from ..api.curve_pages import write_line_field_page
+    from ..core.renderer import FieldInfo
+    from ..viz.common import drawn_cuts, field_line
+    from .field_data import FieldData
+    heights = np.array([1e-6, 2e-6, 4e-6])
+
+    def cut(shape, **given):
+        return FieldData('heat', 'T', np.arange(np.prod(shape), dtype=np.float32).reshape(shape), (0.0, 4e-6, 0.0, 6e-6),
+                         FieldInfo('T', 'Temperature', 'K'), 0.0, None, **given)
+
+    row, column = field_line(cut((4, 1))), field_line(cut((1, 3), y_centers=heights, axes=('x', 'z')))
+    checks.add('field line: axis, cells, ends', row.axis == 'x' and np.allclose(row.centres, [5e-7, 1.5e-6, 2.5e-6, 3.5e-6])
+               and column.axis == 'z' and np.array_equal(column.centres, heights) and column.ends == (0.0, 6e-6),
+               f'{row}, {column}')
+    checks.add('field line: none for a map', field_line(cut((4, 3))) is None)
+    checks.add('cuts drawn: the maps, else the longest line', drawn_cuts([cut((4, 1)), cut((4, 3))]) == [1]
+               and drawn_cuts([cut((1, 1)), cut((1, 3))]) == [1])
+    with tempfile.TemporaryDirectory() as folder:
+        text = Path(write_line_field_page(SimpleNamespace(_page_title=lambda _: ''), Path(folder) / 'line', 'heat.T',
+                                          [('1 s', column), ('2 s', column)], 'Temperature', 'K')).read_text('utf-8')
+    drawn, = json.loads(re.search(r'type="application/json"[^>]*>(.*?)</script>', text, re.S).group(1))['plots']
+    checks.add('field line: a curve per state', [item['name'] for item in drawn['columns']] == ['z', '1 s', '2 s']
+               and np.array_equal(np.frombuffer(base64.b64decode(drawn['columns'][1]['data']), dtype='<f8'), [0, 1, 2]),
+               str(drawn)[:300])
 
 
 def _check_run_page(checks, plots, data):
@@ -262,7 +293,8 @@ FILM_PAGE_SELFTEST_CASES = (
         label='Page of curves and tables, page of a run: numbers, names and gaps arrive unchanged',
         description='CPU checks of viz.curve_viewer on a made-up xy and a table result (no model run, no picture): one '
                     'file without outside addresses that holds every number, NaN, inf, empty and text cell and the '
-                    'parts of complex curves; an unknown setting is refused. viz.run_page round it: texts escaped, parts '
+                    'parts of complex curves; an unknown setting is refused. A field one cell wide is a curve '
+                    '(viz.common.field_line). viz.run_page round it: texts escaped, parts '
                     'unchanged, limits met and missed, temperatures in K and degrees C, fewer cases above the size '
                     'limit. Units of derived values and their sweep plots by unit. error = number of failed '
                     'sub-checks, tolerance 0.',

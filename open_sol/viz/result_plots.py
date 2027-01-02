@@ -6,9 +6,9 @@ from pathlib import Path
 import numpy as np
 
 from ..core.wavelengths import wavelength_label
-from .common import color_limits, length_unit, nearly_uniform, normalised_db, plane_text, time_unit
+from .common import color_limits, field_line, grid_line, length_unit, nearly_uniform, normalised_db, plane_text, time_unit
 from .visualization import (_STYLE, WAVELENGTH_UNIT, _ascii_unit, _blank, _contour_color, _draw_far_field_panel,
-                            _draw_flux_panel, _draw_map, _draw_timeseries, _extent_length_unit, _new_figure, _with_unit,
+                            _draw_field_line, _draw_flux_panel, _draw_map, _draw_timeseries, _extent_length_unit, _new_figure, _with_unit,
                             dft_map_edges, field_data_axes, field_data_edges)
 
 # result kind -> figure size (inches); xy: one unit panel (+3 inches per further panel); table: minimum (rows add height)
@@ -77,8 +77,8 @@ def save_field_figure(field_data, path, title='', show_mesh=False, contours=0, v
     lines; show_mesh: the default title names the field's mesh (models with several meshes). vectors: an in-plane
     field_viewer.ViewerVectors over the same extent drawn as `vector_style` ('streamlines' or 'arrows', see
     _draw_vectors), vector_label naming it in the title. Creates the parent directory; returns str(path)."""
-    info = field_data.info
-    axes = field_data_axes(field_data)
+    info, line = field_data.info, field_line(field_data)
+    axes = field_data_axes(field_data) if line is None else ()
     extent = tuple(float(edge) for edge in field_data.extent)
     mesh = getattr(field_data, 'mesh', '')
     named = f'mesh {mesh}' if show_mesh and mesh else ''
@@ -87,8 +87,8 @@ def save_field_figure(field_data, path, title='', show_mesh=False, contours=0, v
                'nearly uniform: no contour lines' if contours and nearly_uniform(*color_limits(
                    field_data.values, info.signed)) and getattr(field_data, 'triangulation', None) is not None else '')
     parts = [info.label] + [text for text in further if text]
-    if np.ndim(field_data.values) == 2 and np.shape(field_data.values)[1] == 1:   # a 1D model: a curve, not a sliver
-        return _save_field_curve(field_data, path, title or '  |  '.join(parts))
+    if line is not None:   # a curve, not a sliver
+        return _save_field_curve(line, info, path, title or '  |  '.join(parts))
     fig, (value_scale, unit) = _new_figure(_STYLE['figsize_single']), (1.0, _figure_unit(info))
     limits = color_limits(field_data.values, info.signed)
     if unit == 'm' and 0.0 < np.abs(limits).max() < 1e-3:                      # a film in nm
@@ -130,26 +130,13 @@ def _time_text(label):
     return f't = {float(found[1]) / scale:.6g} {unit}'
 
 
-def _save_field_curve(field_data, path, title):
-    """Image of a field with one row of cells: its values over the first axis."""
-    info = field_data.info
-    values = np.asarray(field_data.values, dtype=np.float64)[:, 0]
-    x0, x1 = (float(edge) for edge in field_data.extent[:2])
-    centres = getattr(field_data, 'x_centers', None)
-    if centres is None:
-        centres = x0 + (np.arange(len(values)) + 0.5) * (x1 - x0) / len(values)
-    scale, unit = _ascii_unit(length_unit(x1 - x0))
-    value_scale, value_unit = _ascii_unit(length_unit(float(np.nanmax(np.abs(values))))) \
-        if _figure_unit(info) == 'm' and np.any(np.abs(values) > 0.0) else (1.0, _figure_unit(info))
+def _save_field_curve(line, info, path, title):
+    """Image of a field on one row of cells (common.FieldLine)."""
+    values = np.abs(line.values.astype(np.float64))
+    value_scale, value_unit = _ascii_unit(length_unit(float(np.nanmax(values)))) \
+        if _figure_unit(info) == 'm' and np.any(values > 0.0) else (1.0, _figure_unit(info))
     fig = _new_figure((9, 4))
-    ax = fig.add_subplot()
-    ax.plot(np.asarray(centres) / scale, values / value_scale, '-', linewidth=1.4, color='#2166AC')
-    ax.set_xlim(x0 / scale, x1 / scale)
-    ax.set_xlabel(f'x ({unit})')
-    ax.set_ylabel(_with_unit(info.label, value_unit))
-    ax.set_title(title)
-    ax.ticklabel_format(axis='y', useOffset=False)
-    ax.grid(True, alpha=0.2)
+    _draw_field_line(fig.add_subplot(), line, _with_unit(info.label, value_unit), title, value_scale)
     return _save_png(fig, path)
 
 
@@ -323,9 +310,13 @@ def _draw_dft_fields(ax, result, title, freq_index):
     heading = title or 'DFT field intensity'
     if index is not None:
         heading = f"{heading}  |  {wavelength_label(float(np.atleast_1d(result['wavelength'])[index]))}"
+    label = f"{result.get('quantity', DFT_QUANTITY['ez'])} (a.u.)"
+    line = grid_line(intensity, extent, (result['x_centers'], result['y_centers']))
+    if line is not None:
+        _draw_field_line(ax, line, label, heading)
+        return
     _draw_map(ax, intensity, extent, _ascii_unit(_extent_length_unit(extent)), _STYLE['intensity_cmap'],
-              color_limits(intensity, signed=False), f"{result.get('quantity', DFT_QUANTITY['ez'])} (a.u.)", heading,
-              *dft_map_edges(result))
+              color_limits(intensity, signed=False), label, heading, *dft_map_edges(result))
 
 
 def _draw_xy(fig, result, title, curves=()):

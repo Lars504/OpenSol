@@ -9,6 +9,7 @@ import numpy as np
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.memory_estimate import FLOAT32_BYTES
 from .definition_helpers import SNAPSHOT_BYTE_LIMIT, SNAPSHOT_PIXELS, TRIANGLE_FIELD_PIXELS, element_order
+from .field_data import layer_axis
 from .schema import known_physics
 
 KEPT_RUNS = 40   # runs of a parameter study whose fields are kept; of more, this many evenly chosen ones
@@ -136,6 +137,10 @@ def _field_bytes(spec, parameters, mesh, order) -> int:
         return FLOAT32_BYTES * (raster + _display_nodes(mesh, order) + elements)
     normals = ['z', *(cut[0] for cut in spec.study.stored_cuts if isinstance(cut, (list, tuple)) and cut)]
 
+    def with_layer(counts):   # study.stored_cut_planes
+        layer = layer_axis(tuple(counts.values()))
+        return normals if layer is None or layer in normals else [*normals, layer]
+
     def cut_cells(counts, normal):
         return math.prod(count for axis, count in counts.items() if axis != normal)
     if mesh.kind == TENSOR_MESH:
@@ -145,7 +150,7 @@ def _field_bytes(spec, parameters, mesh, order) -> int:
             cells = [cut_cells(counts, normal) for normal in normals]
             return FLOAT32_BYTES * sum(count if count <= STORED_MAPPED_CELLS else 2 * SNAPSHOT_PIXELS
                                        for count in cells)
-        return sum(_plane_bytes(cut_cells(counts, normal)) for normal in normals)
+        return sum(_plane_bytes(cut_cells(counts, normal)) for normal in with_layer(counts))
     if mesh.kind != TETRAHEDRON_MESH:
         raise ValueError(f'mesh kind {mesh.kind!r}: count here what a snapshot stores on it')
     from ..fem.domain3d import SAMPLES_PER_LONGEST_SIDE, cut_sample_counts
@@ -154,5 +159,5 @@ def _field_bytes(spec, parameters, mesh, order) -> int:
     lattices = [SAMPLES_PER_LONGEST_SIDE]
     if isinstance(finer, int) and finer > SAMPLES_PER_LONGEST_SIDE:
         lattices.append(finer)   # the picture beside the values
-    return FLOAT32_BYTES * sum(cut_cells(dict(zip('xyz', cut_sample_counts(sizes, samples))), normal)
-                               for samples in lattices for normal in normals)
+    counts = [dict(zip('xyz', cut_sample_counts(sizes, samples))) for samples in lattices]
+    return FLOAT32_BYTES * sum(cut_cells(lattice, normal) for lattice in counts for normal in with_layer(counts[0]))

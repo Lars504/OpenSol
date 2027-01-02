@@ -685,7 +685,7 @@
 
   /* ================================================================================================= Field */
   const F = { shown: null, symmetric: null, frames: null, playing: null, follow: true, pausedByView: false,
-              cutCentres: null, dft: null, liveSent: null };   // liveSent: 'physics.component' of set_live_field
+              startAxis: '', cutCentres: null, dft: null, liveSent: null };   // liveSent: 'physics.component' of set_live_field
   // the model canvas draws the chosen field: a user's field choice brings it to the front and selects the tree's Results
   // node, which is what switches the canvas to the field view (canvas.js 'canvas_show'; automatic reads never do)
   const showCanvas = () => OS.emit('canvas_show', { mode: 'field' });
@@ -763,7 +763,9 @@
     const planes = planeChoices();
     F.planeLabel.hidden = F.planeRow.hidden = F.exportVolume.hidden = !planes;
     if (planes) {
-      fillSelect(F.axis, planes.axes.map((a) => [a.axis, a.text]), F.axis.value || 'z');
+      const kept = F.startAxis === planes.start && F.axis.value;   // another start: a model of another shape
+      F.startAxis = planes.start;
+      fillSelect(F.axis, planes.axes.map((a) => [a.axis, a.text]), kept || planes.start);
       fillPositions(true);
     }
     fillSelect(F.keptSel, keptItems(), newResults ? '' : F.keptSel.value);   // new results: their current state

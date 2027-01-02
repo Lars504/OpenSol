@@ -866,9 +866,10 @@
 
   function applyFit(fit) {
     // when the view refits is decided by the server's keys (canvas_model.fit_state): another sweep value keeps the
-    // zoom; the same plane refits only when the geometry / mesh view's detail (PML cells, element ring) moved
+    // zoom (unless another view plane comes with it); the same plane refits only when the geometry / mesh view's detail (PML cells, element ring) moved
     if (!fit || !fit.box) return;
-    if (fitted && view && fit.sweep !== fitted.sweep) {
+    const viewPlane = (key) => JSON.parse(key)[0];
+    if (fitted && view && fit.sweep !== fitted.sweep && viewPlane(fit.plane) === viewPlane(fitted.plane)) {
       fitted = { plane: fit.plane, detail: fit.detail === 'null' ? fitted.detail : fit.detail, sweep: fit.sweep };
       return;
     }

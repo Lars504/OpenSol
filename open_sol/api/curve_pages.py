@@ -124,40 +124,24 @@ def sweep_derived_plots(sweep, units, temperatures) -> list:
     return plots
 
 
-def write_line_field_page(results, path, key, title='', figure=None) -> str:
-    """Write the page of a field of a 1D model: its values over the line, one curve per stored state."""
-    stored = [snapshot for snapshot in results._stored_snapshots() if key in snapshot.fields]
-    states = [(snapshot.label or snapshot.fields[key].time_label, snapshot.fields[key]) for snapshot in stored]
-    if len(states) < 2:
-        states = [('', results.field(key))]
+def write_line_field_page(results, path, key, states, label, unit, temperature=False, title='', figure=None) -> str:
+    """Write the page of a field on one row of cells: states [(label, viz.common.FieldLine)], one curve each."""
     kept = sorted({round(index) for index in np.linspace(0, len(states) - 1, min(len(states), _MAX_STATES))})
     notes = [f'{len(kept)} of {len(states)} stored states, evenly chosen.'] if len(kept) < len(states) else []
-    info, series, series_x, x = states[0][1].info, {}, {}, None
+    first, series, series_x = states[0][1], {}, {}
     for index in kept:
-        label, field_data = states[index]
-        name = label or info.label
+        name, line = states[index]
+        name = name or label
         if name in series:
             name = f'{name} ({len(series) + 1})'
-        centres = _line_centres(field_data)
-        if x is None:
-            x = centres
-        elif not np.array_equal(x, centres):
-            series_x[name] = centres
-        series[name] = np.asarray(field_data.values)[:, 0]
-    axes = getattr(states[0][1], 'axes', ('x', 'y'))
-    xy = {'kind': 'xy', 'x': x, 'x_label': axes[0], 'x_unit': 'm', 'y_label': info.label, 'series': series,
-          'series_units': dict.fromkeys(series, info.shown_unit), 'series_x': series_x,
-          'temperature': info.temperature}
-    return write_curve_viewer(path, [CurvePlot(info.label, xy, notes=notes)], title=title or results._page_title('') or info.label,
+        if not np.array_equal(first.centres, line.centres):
+            series_x[name] = line.centres
+        series[name] = line.values
+    xy = {'kind': 'xy', 'x': first.centres, 'x_label': first.axis, 'x_unit': first.unit, 'y_label': label,
+          'series': series, 'series_units': dict.fromkeys(series, unit), 'series_x': series_x,
+          'temperature': temperature}
+    return write_curve_viewer(path, [CurvePlot(label, xy, notes=notes)], title=title or results._page_title('') or label,
                               subtitle=f'{key} (open_sol)', figure=figure)
-
-
-def _line_centres(field_data):
-    if field_data.x_centers is not None:
-        return np.asarray(field_data.x_centers, dtype=np.float64).reshape(-1)
-    low, high = (float(edge) for edge in field_data.extent[:2])
-    count = len(field_data.values)
-    return low + (np.arange(count) + 0.5) * (high - low) / count
 
 
 # ---- the plots of one page ----

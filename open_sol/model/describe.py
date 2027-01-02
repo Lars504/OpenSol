@@ -525,7 +525,8 @@ _SPEC_FIELD_HELP = {
                              'containing the position; same fields and 1 GB limit), e.g. [["y", 1e-6]] for an xz cut. '
                              'Read with Results.snapshot_field(index, name, plane=(axis, position) or the cut index); '
                              'summary.json stored_cuts lists them. The figures, web pages and the summary show the '
-                             'field on these planes; [] = none: on a z plane through the structure.',
+                             'field on these planes; [] = none: on a z plane through the structure. A window one '
+                             'cell thick along x or y always stores the cut of that layer too.',
     'StudySpec.cut_samples': '3D tetrahedron meshes only: points along the longest window side of the pictures of cut '
                              'planes (whole number above 96; null = the 96 every cut has). Pictures only: '
                              'FieldData.display of stored fields, web pages, figures, the GUI; field values keep '
@@ -2457,7 +2458,8 @@ _RESULTS_NOTES = (
         'with CSV in the units of the result. Of a sweep every swept value together, a curve each. Whole-run curves go '
         "by the names of their figures: 'sweep_derived', 'sweep_series_<name>', 'derived_series', 'derived_<plot>', "
         "'spread_<name>', 'study_<name>_vs_<parameter>' (a grid, a line per value of the other parameters; the sweeps in "
-        "the runs of a study, a line per run), 'parameter_study'. A field of a 1D model is drawn as a curve per stored state. More than "
+        "the runs of a study, a line per run), 'parameter_study'. A field of a 1D model or "
+        'of a model one cell wide is drawn as a curve per stored state; a 3D model one cell thick as the map of that layer. More than '
         '20,000 rows of a table (or 2 million numbers a page) keep every k-th row, long curves their extremes: the '
         "page says so. figure keys of these pages: font_size, title_size, title, x_min, x_max, y_min, y_max (in the "
         'units of the result), background, export_scale.',

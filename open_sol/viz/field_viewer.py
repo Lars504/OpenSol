@@ -224,7 +224,7 @@ def layer_from_field(field_data, quadrature=None, quadrature_sign=1.0) -> Viewer
     values = np.asarray(field_data.values, dtype=np.float64)
     if values.ndim != 2 or min(values.shape) < 2:
         raise ValueError(f'field {field_data.physics}.{field_data.component}: a map needs at least 2 x 2 samples, '
-                         f'got shape {values.shape} (a 1D field is a curve: export a figure)')
+                         f'got shape {values.shape} (viz.common.field_line: a curve)')
     partner = None
     if quadrature is not None:
         partner = quadrature_sign * np.asarray(quadrature.values, dtype=np.float64)

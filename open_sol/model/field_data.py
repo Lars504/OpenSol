@@ -13,6 +13,15 @@ COORDINATE_AXES = ('x', 'y', 'z')
 PLANE_AXES = {'z': ('x', 'y'), 'y': ('x', 'z'), 'x': ('y', 'z')}   # in-plane (u, v) axes of a cut normal to axis
 
 
+def layer_axis(cells):
+    """'x' | 'y' across which a 3D window of `cells` (nx, ny, nz) is one cell thick, so that its z cut shows one row of
+    cells only and the cut normal to that axis the field (snapshots store it too: study.stored_cut_planes); None: the z
+    cut is a picture of its own."""
+    if len(cells) != 3 or cells[2] < 2:
+        return None
+    return 'y' if cells[1] == 1 else 'x' if cells[0] == 1 else None
+
+
 @dataclass(eq=False)
 class ElementValues:
     """A field on a triangle mesh as one number per element: values float32 (m,), its mean over each element of the

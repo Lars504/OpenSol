@@ -568,7 +568,8 @@ Masks and paint order:
   still lives reads as a leak (api `Results.close` skips the check then).
 - 3D field access: every read takes its planes from `TensorAccess._plane_source` (the renderer's `device_plane`, else
   one volume per read), never a `device_field` per plane. A closed or loaded Results has no `field(plane=)`, only
-  `snapshot_field(..., plane=)` on the nearest of `StudySpec.stored_cuts`.
+  `snapshot_field(..., plane=)` on the nearest of `study.stored_cut_planes(session)`: `StudySpec.stored_cuts` and the
+  cut of a window one cell thick (`field_data.layer_axis`, which the memory counts of the snapshots read too).
 - `FieldInfo.requires_study` fields stay in `output_fields`: code that lists readable fields takes
   `Session.available_fields`. The value may be a tuple of studies: test by `required_studies` / `available_in`.
 - Analysis values vs display images: a peak or mean image is an envelope, not values.

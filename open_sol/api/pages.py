@@ -20,6 +20,7 @@ from ..model.parameter_study import run_label
 from ..model.scene_3d import build_scene, plane_outlines
 from ..model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
                             NONLINEAR_VIBRATION_STUDY, OPTOMECHANICAL_STUDIES, get_registry, with_gui_run_features)
+from ..viz.common import drawn_cuts, field_line, grid_line
 from ..viz.field_viewer import (MAX_VOLUME_FRAMES, ViewerFlow, ViewerFrame, ViewerGeometry, ViewerLayer, ViewerMirror,
                                 ViewerMotion, ViewerQuantity, ViewerRevolution, ViewerVectors, ViewerVolume,
                                 layer_from_field, mirror_plane, plan_frames, reduced_volume, snap_to_mirrors,
@@ -330,7 +331,8 @@ class ResultsPages:
         swept value together. The other pages of that kind go by the names of their figures: 'sweep_derived',
         'sweep_series_<name>', 'derived_series', 'derived_<plot>', 'spread_<name>',
         'study_<name>_vs_<parameter>', 'parameter_study'
-        (curve_page_names). A field of a 1D model is a curve per stored state. More than 20,000 rows of a table (or
+        (curve_page_names). A field on one row of cells (a 1D model, a strip one cell wide) is a curve per stored state;
+        of a 3D window one cell thick the cuts through that layer are shown. More than 20,000 rows of a table (or
         2 million numbers a page): every k-th row, and long curves by their extremes, as the page then says
         (figure: curve_viewer.CURVE_FIGURE_KEYS).
         None: the page of the whole run (api.run_page): title and description, errors and warnings, the film_view
@@ -408,9 +410,6 @@ class ResultsPages:
             raise self._field_lookup_error(what, physics, field_keys)
         if fields is not None or max_bytes is not None:
             raise ValueError(f'fields= / max_bytes= choose the kept groups of a mode_shapes page; {what!r} is a field')
-        if self._is_line():
-            self._check_curve_options(what, planes)
-            return write_line_field_page(self, path, field_keys[0], title or '', figure)
         if planes is not None:
             if self.spec is None or self.spec.domain.size_z is None:
                 raise ValueError('planes= picks cut planes of a 3D model (needs the model spec)')
@@ -477,9 +476,6 @@ class ResultsPages:
             return again
         return f'python -m open_sol show {shlex.quote(str(self.out_dir))} --html'
 
-    def _is_line(self) -> bool:
-        return self.spec is not None and self.spec.dimensions == 1
-
     @staticmethod
     def _modes_lost_text() -> str:
         return f'The mode shapes of this run were not kept: {_MODES_ADVICE}.'
@@ -522,10 +518,16 @@ class ResultsPages:
                                              for field_data in fields]
 
     def _field_viewer(self, path, key, title, geometry, planes=None, figure=None, samples=None):
-        """export_html of the field key ('physics.component'); planes, samples: export_html's (3D, checked there)."""
+        """export_html of the field key ('physics.component'); planes, samples: export_html's (3D, checked there). On one
+        row of cells (1D models, strips one cell wide) a curve per stored state."""
+        def line_page(states):
+            info = states[0][1].info
+            return write_line_field_page(self, path, key, [(label, field_line(fields)) for label, fields in states],
+                                         info.label, info.shown_unit, info.temperature, title or '', figure)
+
         figure_settings(figure)   # a wrong setting raises before any field is read
         stored = [snapshot for snapshot in self._stored_snapshots() if key in snapshot.fields]
-        note = ''
+        note, one_layer = '', False   # one_layer: some of the cuts are edge views of a window one cell thick
         if len(stored) > 1 and planes is not None:
             missing = sorted({axis for axis, _ in planes} - {field_data.plane[0] for snapshot in stored
                                                              for field_data in _held_cuts(snapshot, key)})
@@ -557,9 +559,16 @@ class ResultsPages:
                     fields = [cuts[index][name] for index in filled if index < len(cuts) and key in cuts[index]]
                 else:
                     fields = [snapshot.fields[name]]
-                return self._refined_cuts(snapshot, name, fields)
+                nonlocal one_layer
+                fields = self._refined_cuts(snapshot, name, fields)
+                shown = drawn_cuts(fields)
+                one_layer |= len(shown) < len(fields)
+                return [fields[index] for index in shown]
 
             held_fields = [held(snapshot, key) for snapshot in stored]
+            if field_line(held_fields[0][0]) is not None:
+                return line_page([(snapshot.label or fields[0].time_label, fields[0])
+                                  for snapshot, fields in zip(stored, held_fields)])
             partner_fields = (None if partner is None or frame_kind == 'time'
                               else self._snapshot_partners(key, stored, held_fields, partner, held))
             for index, (snapshot, fields) in enumerate(zip(stored, held_fields)):
@@ -576,7 +585,12 @@ class ResultsPages:
             source = f'{len(stored)} snapshots'
         else:
             fields = self._state_fields(key, planes)
+            shown = drawn_cuts(fields)
+            one_layer = len(shown) < len(fields)
+            if field_line(fields[shown[0]]) is not None:
+                return line_page([('', fields[shown[0]])])
             partners = [None] * len(fields) if partner is None else self._state_fields(partner, planes)
+            fields, partners = ([cuts[index] for index in shown] for cuts in (fields, partners))
             frames = [ViewerFrame(_viewer_layers(fields, partners, partner_sign, samples, longest),
                                   fields[0].time_label or '', float(fields[0].time))]
             frame_kind = 'labelled'
@@ -584,6 +598,8 @@ class ResultsPages:
             info = fields[0].info
             unfolded = bool(getattr(fields[0], 'unfolded', False))
             source = ('current state' if self.is_live else 'saved state') + note
+        if planes is not None and one_layer:
+            source += ', without the cuts one cell wide'
         quantity = ViewerQuantity(label=info.label, unit=info.shown_unit, signed=bool(info.signed),
                                   phase=str(info.parity or '').startswith('phase_'), temperature=info.temperature)
         if not phase_animates(info):   # a '_re' / '_im' name on a field the phase cannot animate
@@ -598,7 +614,7 @@ class ResultsPages:
                 for layer in frame.layers:
                     layer.quadrature = None
         flow, flow_infos = self._viewer_flow(key, frames, stored if len(stored) > 1 else None)
-        if not quantity.phase and not unfolded:   # a phase wraps at +-pi; unfolded sectors are no session volume
+        if not quantity.phase and not unfolded and not one_layer:   # a phase wraps at +-pi; unfolded sectors are no session volume
             volumes = self._viewer_volumes(key, stored if len(stored) > 1 else None)
             if volumes is not None:
                 for frame, volume in zip(frames, volumes):
@@ -918,6 +934,12 @@ class ResultsPages:
         wavelengths = np.atleast_1d(np.asarray(meta['wavelength'], dtype=np.float64))
         x_centres = np.asarray(meta['x_centers'], dtype=np.float64)
         y_centres = np.asarray(meta['y_centers'], dtype=np.float64)
+        quantity = f"{meta.get('quantity', 'intensity')} (DFT)"
+        if min(x_centres.size, y_centres.size) < 2:
+            return write_line_field_page(self, path, key, [
+                (wavelength_label(wavelength), grid_line(self.result(key, freq_index=index)['intensity'],
+                                                         meta['extent'], (x_centres, y_centres)))
+                for index, wavelength in enumerate(wavelengths)], quantity, 'a.u.', False, title or '', figure)
         template = ViewerLayer(values=np.empty((x_centres.size, y_centres.size), dtype=np.float32),
                                u_centres=x_centres, v_centres=y_centres)
         plan = plan_frames([template], wavelengths.size)
@@ -926,7 +948,7 @@ class ResultsPages:
             intensity = np.asarray(self.result(key, freq_index=index)['intensity'], dtype=np.float64)
             layer = ViewerLayer(values=intensity, u_centres=x_centres, v_centres=y_centres)
             frames.append(ViewerFrame([strided_layer(layer, plan.stride)], wavelength_label(wavelengths[index])))
-        quantity = ViewerQuantity(label=f"{meta.get('quantity', 'intensity')} (DFT)", unit='a.u.', signed=False)
+        quantity = ViewerQuantity(label=quantity, unit='a.u.', signed=False)
         flat = self.spec is None or self.spec.domain.size_z is None   # a 3D DFT map has no placed plane
         objects = self._viewer_geometry([None]) if geometry and flat else None
         return write_field_viewer(path, frames, quantity, title=self._page_title(title) or f'DFT {key}',
