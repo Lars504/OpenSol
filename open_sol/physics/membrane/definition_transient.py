@@ -62,7 +62,7 @@ TRANSIENT_PARAMS = (
           help='time_dependent study only. rest: w = 0, v = 0. initial_values: w0 and v0 from the initial_values '
                'features (0 elsewhere; held dofs stay 0). static_equilibrium: w0 = K^-1 f(t0) (a release from the '
                'loaded state, e.g. a pressure with time_function where(t > 0, 0, 1)), v0 from the features; with '
-               'sheet_youngs_modulus it is not the equilibrium and needs model_check. The start '
+               'sheet_youngs_modulus or an electrode the stretched equilibrium at V(t0). The start '
                'acceleration solves M a0 = f(t0) - K w0 - C v0.',
           tip='How the membrane starts: at rest, from given displacement and velocity, or from its loaded '
               'equilibrium.'),
@@ -365,7 +365,7 @@ def transient_issues(vctx, physics_spec, settings_values, path, pml_faces, perio
     if initial and state == 'rest':
         issues.append(Issue('error', path, "initial_values features need initial_state 'initial_values' (or "
                                            "'static_equilibrium' for velocities)"))
-    loads = _enabled(physics_spec, *LOAD_FEATURES)
+    loads = _enabled(physics_spec, *LOAD_FEATURES, 'electrode', 'static_pressure')
     driven = [port for port in ports if port.params.get('incident_mode', 1)]
     if not (loads or initial or driven) and state != 'static_equilibrium':
         issues.append(Issue('warning', path, 'nothing drives the membrane in the time domain (no load, initial values '
@@ -452,7 +452,8 @@ def transient_time(build, settings_values, context, dofs, entries, scales, trian
     per dof, factored once)."""
     cudss = resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
     stretches = context.material_sets(SHEET_MODULUS_ARRAY)
-    solves = STRETCH_SOLVES_GUESS if stretches else 1.0
+    electrodes = bool(_enabled(context.physics_spec, 'electrode'))
+    solves = STRETCH_SOLVES_GUESS if stretches or electrodes else 1.0
     if cudss:
         ops = (te.Spmv(float(dofs), float(entries) * _STEP_PRODUCTS),
                te.Elementwise(_STEP_VECTORS * FLOAT64_BYTES * dofs, 4 * FLOAT64_BYTES * dofs, launches=12))
@@ -465,13 +466,17 @@ def transient_time(build, settings_values, context, dofs, entries, scales, trian
         products = ((te.Spmv(3.0 * dofs, size / FLOAT64_CSR_ENTRY_BYTES),) if cudss else (te.HostStream(size),))
         items += (te.TimeItem('stretching force of the film: products', 'step', STRETCH_FORCES_GUESS, 'guess', products,
                               per_step=True),)
+    if electrodes:      # the deflection at the quadrature points and back: at most 18 entries per dof each
+        products = te.Spmv(float(dofs), 36.0 * dofs) if cudss else te.HostStream(36.0 * FLOAT64_CSR_ENTRY_BYTES * dofs)
+        items += (te.TimeItem('pull of the electrodes: products', 'step', STRETCH_FORCES_GUESS, 'guess', (products,),
+                              per_step=True),)
     factorizations = 3.0 if settings_values.get('initial_state') == 'static_equilibrium' else 2.0
 
     def solver_work(size, nonzeros, factorizations, solves):
         return context.solver_work('linear', unknowns=float(size), nnz=float(nonzeros), value_bytes=FLOAT64_BYTES,
                                    dimensions=2, solves=solves, per_step=True, factorizations=factorizations,
                                    factorizations_kind='bounded', factorizations_per_step=False, device_values=cudss,
-                                   **scales(cudss), **({'solves_kind': 'guess'} if stretches else {}))
+                                   **scales(cudss), **({'solves_kind': 'guess'} if stretches or electrodes else {}))
     parts = [build, te.TimeEstimate(items, dt_limit=float(settings_values['time_step'])),
              solver_work(dofs, entries, factorizations, solves)]
     if stretches and triangles:

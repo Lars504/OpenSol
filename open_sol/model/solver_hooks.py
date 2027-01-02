@@ -110,7 +110,7 @@ class PullInSolver(Protocol):
     """electrostatic_pull_in: solve_pull_in(options) (the study's param dict) -> a curve with labels() (one text per
     equilibrium), summary(), warnings and moved (names of the physics it solves along); then equilibrium k selected
     (None: the pull-in point, or the last one), here and in those physics -> its number. Solids without an
-    electrostatic_transducer feature raise."""
+    electrostatic_transducer feature and membranes without an electrode raise."""
     def solve_pull_in(self, options): ...
     def select_pull_in_point(self, number): ...
 

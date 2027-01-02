@@ -158,7 +158,8 @@ class BendingJudge:
     (tilt_forces), None: no tilt judged; cut_dofs: dofs where the film goes on beyond the mesh (left out of the tilt)."""
 
     def __init__(self, system, curvatures, layers, regions, held, loss, tensor=None, cut_dofs=None):
-        self.dofs, self.free = system.dofs, system.pencil.free
+        self.dofs, self.free = system.dofs, system.film_free   # a stretched rest shape has unknowns behind those of w
+        layers = None if layers is None else layers[:self.free.size][:, :self.free.size]
         self.curvatures, self.layers, self.regions, self.loss = curvatures, layers, regions, loss
         self.inner = ~held[curvatures.elements]
         self.tilt = None
@@ -172,6 +173,7 @@ class BendingJudge:
     def shares(self, omega, values) -> tuple:
         """(false share, its worst element, rough share, its worst element) of the free-dof values of a state at omega
         [rad/s]."""
+        values = values[:self.free.size]
         columns = _real_columns(self.free, self.dofs.n_dofs, values)
         bent = self.curvatures.of(columns)
         total = float(self.curvatures.losses(bent).sum())

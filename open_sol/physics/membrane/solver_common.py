@@ -35,6 +35,7 @@ from .bending_loss import (FINE_MESH, LAYER_CONSEQUENCE, LAYER_REFUSE, LAYER_WAR
 from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BENDING_LOSS_ARRAY, BETA_ARRAY, COEFFICIENT_ARRAYS, COUPLED_PRESSURE_SLOT,
                         COUPLED_TENSION_SLOTS, DENSITY_ARRAY, FILM_BENDING_ARRAY, LOSS_ARRAY, MEMBRANE_SCHEMA, POISSON_ARRAY, SHEET_MODULUS_ARRAY,
                         STRETCHING_LOSS_ARRAY, TENSION_ARRAYS, WIDTH_ARRAY)
+from .biased_film import DOUBLE_WARN, BiasedFilm
 from .renderer import STATE_FIELD_NAMES
 from .stretching import INERTIA_CONSEQUENCE, INERTIA_WARN, inertia_text
 
@@ -182,7 +183,7 @@ def tension_tensor(xx, yy, xy) -> np.ndarray:
     return tensor
 
 
-class MembraneBase(PhysicsSolver):
+class MembraneBase(BiasedFilm, PhysicsSolver):
     """Membrane solver shared part (module header); the studies drive it through solve_eigenfrequencies /
     select_resonance and reset_frequency_response / solve_frequency_response (step does nothing)."""
 
@@ -276,6 +277,12 @@ class MembraneBase(PhysicsSolver):
         self._region_systems = {}        # domain_energy: mask key -> (system, region stiffness, region mass)
         self._duffing = None             # (eigen solve, stretching, rows) of duffing_rows
         self._stretching = None          # (system, stretching.StretchingBase or None) of stretching()
+        # rest shape (rest_shape.py): electrodes, static pressures [(element mask, Pa)], the RestShape of the harmonic
+        # systems with its raised tension and RestExtension, the last electrostatic_pull_in curve
+        self.electrodes = []
+        self._static_pressure = None
+        self._rest = self._rest_tension = self._rest_extension = None
+        self.pull_in = None
         self._prepare_geometry()
         self._show_values(np.zeros(self._n_full(), dtype=np.complex128))
 
@@ -469,10 +476,14 @@ class MembraneBase(PhysicsSolver):
         bending, poisson = material(BENDING_ARRAY), material(POISSON_ARRAY)
         alpha, beta = material(ALPHA_ARRAY), material(BETA_ARRAY)
         bending_loss, film_bending = material(BENDING_LOSS_ARRAY), material(FILM_BENDING_ARRAY)
+        raised = self._rest_tension      # the stretching of a deflected rest shape (_bring_to_rest), None: a flat film
         if WIDTH_ARRAY in present:
             material_tension, density, bending, film_bending = self._ribbon(
                 material(WIDTH_ARRAY), material_tension, coupled_tension, density, bending, film_bending, poisson)
         tension = {name: first + second for name, first, second in zip(TENSION_ARRAYS, material_tension, coupled_tension)}
+        if raised is not None:
+            centre = raised[:, None] * [1.0, 0.0, 0.0] if raised.ndim == 1 else raised[:, 6]
+            tension = {name: values + centre[:, row] for row, (name, values) in enumerate(tension.items())}
         for name, values in (*tension.items(), (LOSS_ARRAY, loss), (DENSITY_ARRAY, density), (BENDING_ARRAY, bending),
                              (POISSON_ARRAY, poisson), (ALPHA_ARRAY, alpha), (BETA_ARRAY, beta),
                              (BENDING_LOSS_ARRAY, bending_loss), (FILM_BENDING_ARRAY, film_bending)):
@@ -504,9 +515,11 @@ class MembraneBase(PhysicsSolver):
                                                   tension['tension_xy'], loss, density, hole, bool(np.any(loss != 0.0)),
                                                   bending, poisson, alpha, beta, bending_loss, film_bending,
                                                   self._tension_field(np.stack(material_tension, axis=1),
-                                                                      np.stack(coupled_tension, axis=1), hole),
+                                                                      np.stack(coupled_tension, axis=1), hole,
+                                                                      centre if raised is not None and raised.ndim == 1
+                                                                      else raised),
                                                   typed=bool(np.any(material_tension)))
-        if self._coefficients.tension_field is not None and not self._coefficients.typed:
+        if self._coefficients.tension_field is not None and not self._coefficients.typed and raised is None:
             self._coefficients = replace(self._coefficients, at_rest=True)
         self._coefficients_dirty = False
         self._coefficients_applied = False
@@ -560,8 +573,9 @@ class MembraneBase(PhysicsSolver):
         """Number of the material per element, -1 on holes: the tension may jump across their borders."""
         return np.where(hole, -1, self._material_numbers())
 
-    def _tension_field(self, material, coupled, hole):
-        """tension_field.tension_field of the tensions (n_elements, 3) that the materials set and that a coupling wrote."""
+    def _tension_field(self, material, coupled, hole, raised=None):
+        """tension_field.tension_field of the tensions (n_elements, 3) that the materials set and that a coupling wrote, and
+        of the stretching at rest (a line: (n_elements, 3), triangles: RestShape.raised)."""
         raise NotImplementedError
 
     def _check_slack_film(self, coefficients) -> None:
@@ -697,6 +711,7 @@ class MembraneBase(PhysicsSolver):
         its coefficients brought up to date and assembled (timed: assembly_seconds, the seconds_counter of the
         estimate's build items, definition._build_items): callers do not wrap it in another timed group, and later work
         on the system (Bloch / per-frequency reduction, port DtN) stays in the study's untimed rest."""
+        self._bring_to_rest()
         started = time.perf_counter()
         coefficients = self._read_coefficients()
         cached, mesh = self._pml_of, getattr(self.domain, 'mesh', None)   # a sweep keeps one reference: build once
@@ -716,6 +731,8 @@ class MembraneBase(PhysicsSolver):
             self._check_periodic_tension(coefficients)
             self._check_pulled_sides(self.system, coefficients)
             self._apply_coefficients(self.system, coefficients)
+            if self._rest is not None:
+                self._extend_system(self.system)
             self._coefficients_applied = True
         self.system.ensure_assembled()   # here, not lazily inside the first solve: the build timer holds it
         self.assembly_seconds += time.perf_counter() - started
@@ -726,6 +743,8 @@ class MembraneBase(PhysicsSolver):
         self._release_factor()
         self.system = None
         self._system_key = None
+        if self._rest is not None:
+            self._forget_rest()
         self._drop_derived_operators()
 
     def _drop_derived_operators(self) -> None:
@@ -866,7 +885,8 @@ class MembraneBase(PhysicsSolver):
         return pencil_shift_solver(eigen.stiffness, eigen.mass, self.eigen_solver, in_window=eigen.in_window,
                                    energy_weights=eigen.energy_weights(), in_region=eigen.in_region,
                                    field_of=eigen.spread, damping=eigen.damping, buckling_cause=self.buckling_cause,
-                                   min_region_fraction=filters.get('min_region_fraction', 0.0))
+                                   min_region_fraction=filters.get('min_region_fraction', 0.0),
+                                   negative=0 if system.extension is None else system.extension.negative)
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based): w scaled to 1 m real at its peak displacement dof (Hermite slope dofs
@@ -891,7 +911,7 @@ class MembraneBase(PhysicsSolver):
     def mode_shape(self, resonance):
         """ModeShapeSolver hook: w at its dof points, the diagonal of the mass (0 on held dofs)."""
         dofs = self._displacement_dofs()
-        weights = np.zeros(self._n_full())
+        weights = np.zeros(self.system.values.size)
         weights[self.system.global_ids[self.system.pencil.free]] = np.abs(self.system.pencil.part('mass').diagonal())
         return self._dof_points()[dofs], np.asarray(resonance.field)[dofs][:, None], weights[dofs]
 
@@ -909,6 +929,7 @@ class MembraneBase(PhysicsSolver):
             self.system.clear_reduced()
         for probe in self.probes:
             probe.record.clear()
+        self._clear_electrode_records()
         self._reset_records()
 
     def plan_frequency_response(self, frequencies, options):
@@ -957,6 +978,7 @@ class MembraneBase(PhysicsSolver):
         for probe in self.probes:
             probe.record.record(frequency, complex(system.linear_output(
                 ('probe', probe.name), lambda values, probe=probe: self._probe_value(probe, values))))
+        self._record_electrodes(system, frequency)
         self._record_frequency(frequency)
         if fields:
             self._show_values(np.array(system.values, dtype=np.complex128), system.device_values())
@@ -1022,6 +1044,10 @@ class MembraneBase(PhysicsSolver):
     def solve_steady_states(self, options, progress=None):
         """SteadyStatesSolver hook: the SteadyStateReport of every steady state (options: the study's params)."""
         from .steady_state_report import solve_study
+        if self.has_rest_shape:
+            raise ValueError(f'{self._label()}: nonlinear_vibration solves a film that rests flat, without electrodes and '
+                             'static_pressure: run a time_dependent study, or an eigenfrequency study for duffing_k3 about the '
+                             'rest shape')
         self.steady_states = solve_study(self, options, progress)
         self._warn_film_loss([], None)
         return self.steady_states
@@ -1083,6 +1109,11 @@ class MembraneBase(PhysicsSolver):
         self.values = values
         self._device_values = device_values
 
+    @property
+    def film_values(self) -> np.ndarray:
+        """The shown full-numbering w without the unknowns of a stretched rest shape behind it."""
+        return self.values[:self._n_full()]
+
     def _new_probe(self, name, location) -> MembraneProbe:
         probe = MembraneProbe(str(name), location, HarmonicProbeRecord('w', unit='m', label=f'w at {name}'))
         self.probes.append(probe)
@@ -1131,7 +1162,8 @@ class MembraneBase(PhysicsSolver):
         state."""
         if self.stepper is not None:
             return self.stepper
-        from .transient import MembraneStepper
+        from .electrode import TimeElectrodes
+        from .transient import MembraneStepper, time_function_value
         if self.dynamics is None:
             raise RuntimeError(f'{self._label()}: no time-domain settings (dynamics)')
         if self.eigen_solve is not None or self.response_frequency is not None:
@@ -1173,12 +1205,22 @@ class MembraneBase(PhysicsSolver):
         outputs = scipy.sparse.vstack(rows).tocsr() if rows else None
         load_columns = np.column_stack(columns) if columns else np.zeros((free.size, 0))
         displacement, velocity = self._initial_state(system)
+        electrodes = None
+        if self.electrodes:
+            electrodes = TimeElectrodes(self._electrode_film(system), self._label())
         every = min((monitor.every for monitor in self.energy_monitors), default=0)
+        stretching = self.stretching(system)
+        if self.dynamics.initial_state == 'static_equilibrium' and (electrodes is not None or stretching is not None):
+            weights = [time_function_value(function, t) for function in functions]
+            loads = load_columns @ weights if weights else np.zeros(free.size)
+            if self._coupled_pressure is not None:
+                loads = loads + self._coupled_load(system)
+            displacement = self._start_shape(system, t, loads)
         stepper = MembraneStepper(self._label(), self.dynamics, pencil.part('stiffness'),
                                   pencil.part('damping') if pencil.has_damping else None, pencil.part('mass'),
                                   load_columns, functions, outputs, system.linear_solver, self.xp, energy_every=every,
-                                  stretching=self.stretching(system), fitted_omega=fitted_omega,
-                                  model_check=model_check_of(self.domain))
+                                  stretching=stretching, fitted_omega=fitted_omega,
+                                  model_check=model_check_of(self.domain), electrodes=electrodes)
         if self._coupled_pressure is not None:
             stepper.set_coupled_load(self._coupled_load(system))
         stepper.start(t, displacement, velocity, self.dynamics.initial_state)
@@ -1384,7 +1426,8 @@ class MembraneBase(PhysicsSolver):
             return cached[1:]
         coefficients = self._read_coefficients()
         weight = elements.astype(np.float64)
-        operators = self._operators_with(system, replace(coefficients, tension_xx=coefficients.tension_xx * weight,
+        operators = self._operators_with(system, weight=weight, coefficients=replace(
+                         coefficients, tension_xx=coefficients.tension_xx * weight,
                          tension_yy=coefficients.tension_yy * weight, tension_xy=coefficients.tension_xy * weight,
                          density=coefficients.density * weight, bending=coefficients.bending * weight,
                          alpha=coefficients.alpha * 0.0, beta=coefficients.beta * 0.0,
@@ -1394,11 +1437,14 @@ class MembraneBase(PhysicsSolver):
         self._region_systems[key] = (system, *operators)
         return operators
 
-    def _operators_with(self, system, coefficients) -> tuple:
-        """(K, M) free x free of a copy of the system without ports, built with other coefficients on the same elements."""
+    def _operators_with(self, system, coefficients, weight=None) -> tuple:
+        """(K, M) free x free of a copy of the system without ports, built with other coefficients on the same elements;
+        weight (per element): of the terms of a deflected rest shape too (None: without them)."""
         pml = self._pml_of[3] if self._pml_of is not None else None
         copy = self._new_system(pml, ports=False)
         self._apply_coefficients(copy, coefficients)
+        if system.extension is not None:
+            copy.set_extension(system.extension.masked(weight))
         copy.ensure_assembled()
         if not (np.array_equal(copy.global_ids, system.global_ids)
                 and np.array_equal(copy.pencil.free, system.pencil.free)):
@@ -1464,17 +1510,21 @@ class MembraneBase(PhysicsSolver):
 
     @staticmethod
     def _free_block(system, matrix):
-        free = system.pencil.free
-        return matrix.tocsr()[free][:, free]
+        free, matrix = system.pencil.free, matrix.tocsr()
+        if matrix.shape[0] < system.pencil.shape[0]:   # a form of w alone beside the unknowns of a rest shape
+            matrix = matrix.copy()
+            matrix.resize(system.pencil.shape)
+        return matrix[free][:, free]
 
     def _free_vector(self, system, field) -> np.ndarray:
         """Free-dof system-unit values of full-numbering physical ones."""
-        scale = np.real(np.asarray(system._physical_values(np.ones(self._n_full(), dtype=np.complex128))))
+        scale = np.real(np.asarray(system._physical_values(np.ones(system.values.size, dtype=np.complex128))))
         ids = system.global_ids[system.pencil.free]
         return np.asarray(field, dtype=np.complex128)[ids] / scale[ids]
 
     def _judge_resonances(self, solve) -> None:
         """Everything a film without bending may get wrong in the resonances of a solve, and the loss of a plate."""
+        self._judge_rest(solve)
         self._judge_low_tension(solve)
         self._judge_bending(solve)
         self._judge_frequencies(solve)
@@ -1735,6 +1785,8 @@ class MembraneBase(PhysicsSolver):
             return None
         if self._stretching is not None and self._stretching[0] is system:
             return self._stretching[1]
+        if self._rest is not None:   # of the static system, whose numbering is that of this one
+            return self._rest.stretch
         moduli = self._stretching_moduli()
         stretch = None
         if moduli is not None:
@@ -1756,40 +1808,61 @@ class MembraneBase(PhysicsSolver):
     def duffing_rows(self) -> list | None:
         """Per resonance of the last eigen solve [modal_mass [kg], duffing_k3 [N/m^3], amplitude_frequency_coefficient
         [1/m^2] and, with a stretching loss, amplitude_loss_coefficient [1/m^2]] of the mode at 1 m peak (as select_resonance; a complex mode: the average over one period,
-        stretching.py), None without sheet_youngs_modulus. Mass and k3 are those of the whole film: x 2 per mirror plane
+        stretching.py; about a rest shape RestShape.duffing), None without sheet_youngs_modulus and bias. Mass and k3 are those of the whole film: x 2 per mirror plane
         the film of the mode reaches (_mirror_images), as the port powers."""
         if self.eigen_solve is None or self.system is None or self.system.pencil is None:
             return None
         system = self.system
         stretch = self.stretching(system)
-        if stretch is None:
+        biased = self._rest is not None and (self._rest.deflected or any(electrode.bias for electrode in self.electrodes))
+        if stretch is None and not biased:
             return None
         if self._duffing is not None and self._duffing[0] is self.eigen_solve and self._duffing[1] is stretch:
             return [list(row) for row in self._duffing[2]]
         mass = system.pencil.part('mass')
         images = self._mirror_images(system)
-        rows, heavy = [], []
+        rows, heavy, doubled = [], [], []
+        lossy = stretch is not None and stretch.lossy
+        about_rest, release = self._rest_duffing(system) if biased else (None, None)
+        about = self._rest.free.size if biased else None
         try:
             for resonance in self.eigen_solve.resonances:
                 unit = self.unit_mode(system, resonance)
                 if unit is None:
-                    rows.append([math.nan] * (4 if stretch.lossy else 3))
+                    rows.append([math.nan] * (4 if lossy else 3))
                     continue
                 vector, top = unit
                 whole = 1.0 if images is None else float(images[self._displacement_dofs()][top])
                 modal_mass = whole * float(np.real(np.vdot(vector, mass @ vector)))
-                energy, lost, moved = stretch.harmonic_terms(vector)
-                k3 = whole * 32.0 / 3.0 * energy
                 omega = float(np.real(resonance.omega))
+                if biased:
+                    total, steady, double = about_rest(vector, omega)
+                    lost, k3 = 0.5 * total.imag, whole * 4.0 / 3.0 * total.real
+                    # only for the check of the in-plane inertia
+                    energy, _, moved = (0.0, 0.0, 0.0) if stretch is None else stretch.harmonic_terms(vector[:about])
+                    if abs(double) > DOUBLE_WARN * abs(steady) and abs(double) > 0.1 * abs(total):
+                        doubled.append((omega / (2.0 * math.pi), abs(double / total)))
+                else:
+                    energy, lost, moved = stretch.harmonic_terms(vector)
+                    k3 = whole * 32.0 / 3.0 * energy
                 modal_stiffness = omega * omega * modal_mass
                 held = modal_stiffness > 0.0
                 rows.append([modal_mass, k3, 3.0 * k3 / (8.0 * modal_stiffness) if held else math.nan])
-                if stretch.lossy:
+                if lossy:
                     rows[-1].append(2.0 * whole * lost / modal_stiffness if held else math.nan)
                 if energy > 0.0:
                     heavy.append((omega / (2.0 * math.pi), omega * omega * moved / energy))
         finally:
-            stretch.release()   # the in-plane factor: the rows are kept
+            if stretch is not None:
+                stretch.release()   # the in-plane factor: the rows are kept
+            if biased:
+                release()
+        if doubled:
+            model_check_of(self.domain).warn(
+                f'{self._label()}: the deflected film answers strongly at twice the frequency of {_modes_text(doubled)} (in '
+                'brackets the share of duffing_k3 from there)', 'another resonance lies near twice the frequency: duffing_k3 '
+                'holds for small motion only, and both resonances then exchange energy',
+                key=(self.name, 'double frequency', self._reruns))
         heavy = [(frequency, share) for frequency, share in heavy if share > INERTIA_WARN]
         if heavy:
             model_check_of(self.domain).warn(
@@ -1903,8 +1976,8 @@ class MembraneBase(PhysicsSolver):
         raise NotImplementedError
 
     def _displacement_dofs(self):
-        """Index of the full-numbering dofs that are displacements (every one; Hermite lines: the w dofs)."""
-        return slice(None)
+        """Index of the full-numbering dofs that are displacements (every one of w; Hermite lines: the w dofs)."""
+        return slice(0, self._n_full())
 
     def _dof_points(self) -> np.ndarray:
         """(n_full, d) positions [m] of the full numbering."""
@@ -1938,11 +2011,11 @@ def complex_amplitude(amplitude, phase_degrees):
     return np.asarray(amplitude, dtype=np.complex128) * complex(np.exp(1j * math.radians(float(phase_degrees))))
 
 
-def pencil_shift_solver(stiffness, mass, eigen_solver, pencil='auto', damping=None, **filters):
+def pencil_shift_solver(stiffness, mass, eigen_solver, pencil='auto', damping=None, negative=0, **filters):
     """(solve_at(target [Hz], n) -> HarmonicResonanceSolve, count_below(omega^2) -> eigenvalues below (an
     InertiaCounter: the caller releases it), or None for a complex or damped pencil) of a host K, M (and a viscous
     damping C: the quadratic pencil, solve_damped_resonances; pencil 'general' = not complex symmetric) on the free
-    unknowns (fem.resonance_search); filters as solve_harmonic_resonances."""
+    unknowns (fem.resonance_search); negative: InertiaCounter; filters as solve_harmonic_resonances."""
     if damping is not None:
         def solve_damped_at(target_frequency, n_resonances):
             return solve_damped_resonances(stiffness, damping, mass, target_frequency, n_resonances,
@@ -1955,15 +2028,17 @@ def pencil_shift_solver(stiffness, mass, eigen_solver, pencil='auto', damping=No
                                          pencil=pencil, label=RESONANCE_LABEL, **filters)
 
     real = not (np.iscomplexobj(stiffness.data) or np.iscomplexobj(mass.data))
-    return solve_at, (InertiaCounter(stiffness, mass, eigen_solver) if real else None)
+    return solve_at, (InertiaCounter(stiffness, mass, eigen_solver, negative) if real else None)
 
 
 class InertiaCounter:
     """count_below(omega^2) -> eigenvalues below of a real symmetric host K, M: one ShiftPencil of the eigen solver and
     its factor kept across counts (refactorised in place, a cuDSS plan reused, as mechanics.modal.ModalPencil);
-    release() frees the factor (a cuDSS factor lives outside the cupy pool)."""
+    release() frees the factor (a cuDSS factor lives outside the cupy pool). negative: negative eigenvalues that
+    massless unknowns (rest_shape.RestExtension) add at every shift, not counted."""
 
-    def __init__(self, stiffness, mass, eigen_solver):
+    def __init__(self, stiffness, mass, eigen_solver, negative=0):
+        self.negative = negative
         self.stiffness, self.mass = stiffness.tocsr(), mass.tocsr()
         self.eigen_solver = eigen_solver
         self.pencil = None
@@ -1978,7 +2053,7 @@ class InertiaCounter:
         except Exception:
             self.release()
             raise
-        return None if shift_inertia is None else shift_inertia.n_below
+        return None if shift_inertia is None else shift_inertia.n_below - self.negative
 
     def release(self) -> None:
         factor, self.factor = self.factor, None

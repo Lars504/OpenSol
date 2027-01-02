@@ -241,6 +241,7 @@ films' rows above.
 
 | File | Description |
 |---|---|
+| [membrane/drum_gate_voltage_tuning.json](membrane/drum_gate_voltage_tuning.json) | Round silicon nitride drum over an electrode (eigenfrequency about the shape at rest under the bias): frequency and amplitude-frequency coefficient over the gate voltage against the softening of a flat film, coefficient zero near 24 V; as electrostatic_pull_in study the pull-in voltage against the closed form. 6 s |
 | [membrane/membrane_drum_bistable_switch.json](membrane/membrane_drum_bistable_switch.json) | The drum of `analytic_membrane_drum_barriers_transmission` driven hard (nonlinear_vibration, steady_states): S-curve against the incoming power, switch-on and switch-off power next to the one-mode estimate of KerrResonator |
 
 ## Mechanics

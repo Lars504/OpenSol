@@ -51,6 +51,10 @@ demodulated modal powers in and out). Host numpy; cupy only through the Domain's
 # scaled with the amplitude squared too, and are measured again when older than STRETCH_RATIO_STEPS steps (r only when
 # (2) needs it: an old one still says that r < 1 / 2, so a change below the tolerance ends the step). g and U_4 of the
 # last iterate the force was taken at are kept: they are g(u0) of the next step, no force is evaluated twice.
+# Electrodes (electrode.TimeElectrodes): their pull at the deflection and V of the end of the step is taken with the
+# stretching, g(u, t) = g(u) - pull(u, t): never a change of K. Near pull-in the pull is a spring of the film's own size,
+# still small against M / (beta dt^2) at resolved steps. work_done holds the work of the pull on the film; what the
+# voltage sources give, int V dQ (source_work of an electrode), is that and the change of 1/2 C V^2.
 # The tolerance: errors of definite sign act like a damping. At 1e-9 they change the energy by at most 2e-10 per step
 # (film at its resonance with Q 3e4, 20 to 40 steps per period; free vibration up to 2 % shift: 2e-11), where Q 3e4 loses
 # 5e-6; the steady amplitude and phase at that Q are right to 2e-6. At 1e-8: 2e-9 and 4e-5.
@@ -412,9 +416,10 @@ class MembraneStepper:
     factor is a cuDSS one, else on the host."""
 
     def __init__(self, label, dynamics, stiffness, damping, mass, load_columns, load_functions, outputs,
-                 linear_solver, xp, energy_every=0, stretching=None, fitted_omega=None, model_check=STRICT):
+                 linear_solver, xp, energy_every=0, stretching=None, fitted_omega=None, model_check=STRICT,
+                 electrodes=None):
         self.label = label
-        self.model_check = model_check   # overrides: static_equilibrium with stretching, an unconverged fixed point
+        self.model_check = model_check   # overrides: an unconverged fixed point
         self.alpha_m, self.alpha_f, self.gamma, self.beta = time_parameters(dynamics.time_integration,
                                                                             dynamics.rho_infinity)
         self.fitted_omega = fitted_omega   # angular frequency the scheme is exact at (module header), None: h = dt
@@ -427,8 +432,11 @@ class MembraneStepper:
                                  'is frequency-domain only: use rayleigh_alpha / rayleigh_beta and absorbing rings)')
         self.n = int(stiffness.shape[0])
         self.stretching = stretching   # stretching.StretchingBase on the free dofs or None (linear)
+        self.electrodes = electrodes   # electrode.TimeElectrodes or None
+        self.nonlinear = stretching is not None or electrodes is not None
         self.stretch_iterations = 0    # fixed-point iterations of all steps
-        self._force = None             # (x, g(x), U_4(x)): the last iterate the stretching force was taken at
+        # (x, g(x, t), U_4(x), its force): the last iterate the force was taken at; g = that force - the pull of electrodes
+        self._force = None
         self._past = None              # (EXTRAPOLATION_VALUES, n) last values of g, one slot overwritten per step
         self._past_count = 0           # values since the start or the last change of dt
         self._past_dt = None
@@ -459,25 +467,23 @@ class MembraneStepper:
 
     # ---- set-up ----
     def start(self, t0, displacement, velocity, initial_state='initial_values') -> None:
-        """Start state at t0 [s] from host free-dof u0, v0 (static_equilibrium: u0 = K^-1 f(t0)); the mass factor of the
+        """Start state at t0 [s] from host free-dof u0, v0 (static_equilibrium: u0 = K^-1 f(t0) of a linear film, else the
+        given u0, the equilibrium of rest_shape); the mass factor of the
         start acceleration decides host or device (a cuDSS factor and a cupy Domain)."""
         stiffness, damping, mass = self._host
         loads0 = self._load_values_host(t0)
         u0 = np.asarray(displacement, dtype=np.float64).copy()
         v0 = np.asarray(velocity, dtype=np.float64).copy()
-        if initial_state == 'static_equilibrium':
-            if self.stretching is not None:
-                self.model_check.refuse(
-                    f'{self.label}: initial_state static_equilibrium with sheet_youngs_modulus: the start is the '
-                    'linear solve of a nonlinear membrane; start from rest or initial values',
-                    'the start deflection K^-1 f(t0) leaves out the stretching and is larger than the true '
-                    'equilibrium: the membrane starts off balance and rings about it')
+        if initial_state == 'static_equilibrium' and not self.nonlinear:
             u0 = self._host_solve(stiffness, loads0, 'stiffness (a free membrane has a rigid motion: hold it, or start '
                                                      'from rest)')
         rhs = loads0 - stiffness @ u0
         if self.stretching is not None:
             self.stretching.place(np)
-            rhs = rhs - self.stretching.force(u0)
+        if self.electrodes is not None:
+            self.electrodes.place(np)
+        if self.nonlinear:
+            rhs = rhs - self._film_force(u0, float(t0))[1]
         if damping is not None:
             rhs = rhs - damping @ v0
         # the mass factor of the start acceleration also tells whether the linear solver factors on the device
@@ -541,8 +547,19 @@ class MembraneStepper:
         self._ratios, self._answers = [], []
         if self.stretching is not None:
             self.stretching.place(xp)
-            self._force = (self.u, *self.stretching.force_energy(self.u))
+        if self.electrodes is not None:
+            self.electrodes.place(xp)
+        if self.nonlinear:
+            self._force = self._film_force(self.u, self.t)
         self.record()
+
+    def _film_force(self, x, t) -> tuple:
+        """_force at x and t [s]."""
+        if self.electrodes is None:
+            force, energy = self.stretching.force_energy(x)
+            return x, force, energy, force
+        force, energy = (0.0, self.xp.zeros(())) if self.stretching is None else self.stretching.force_energy(x)
+        return x, force - self.electrodes.pull(x, t), energy, force
 
     def release(self) -> None:
         for factor in self._factors.values():
@@ -626,11 +643,14 @@ class MembraneStepper:
             residual += self._c @ ((1.0 - alpha_f) * v_zero + alpha_f * v0)
         residual -= (1.0 - alpha_f) * f1 + alpha_f * f0 if alpha_f else f1
         factor = self._effective(h)
-        if self.stretching is None:
+        before = self._force
+        if not self.nonlinear:
             u1 = -self._solve(factor, residual)
         else:
             u1 = self._stretch_step(factor, residual, dt, h)
         self._work += 0.5 * ((f0 + f1) @ (u1 - u0))   # force x displacement (one dot, no sync)
+        if self.electrodes is not None:               # the pull works too
+            self._work += 0.5 * ((before[3] - before[1] + self._force[3] - self._force[1]) @ (u1 - u0))
         self.u = u1
         self.a = a_zero + c0 * u1
         self.v = v_zero + (gamma * h * c0) * u1
@@ -653,7 +673,7 @@ class MembraneStepper:
         self._past[self._past_count % EXTRAPOLATION_VALUES] = self._force[1]
         self._past_count += 1
         if self._past_count < EXTRAPOLATION_VALUES:
-            return self.stretching.force(self.u + h * self.v + (0.5 * h * h) * self.a)[None]
+            return self._film_force(self.u + h * self.v + (0.5 * h * h) * self.a, self.t + dt)[1][None]
         slots = (self._past_count - 1 - np.arange(EXTRAPOLATION_VALUES)) % EXTRAPOLATION_VALUES   # newest first
         weights = np.empty_like(self._weights)
         weights[:, slots] = self._weights
@@ -674,8 +694,8 @@ class MembraneStepper:
         self._answer_age += 1
         previous = measured = None
         for solves in range(1, STRETCH_ITERATIONS + 1):
-            force, energy = self.stretching.force_energy(x)
-            self._force = (x, force, energy)
+            self._force = self._film_force(x, self.t + dt)
+            force = self._force[1]
             if solves == 1:                            # (1) of the module header
                 misses = predictions - force
                 *misses, size = xp.concatenate(((misses * misses).sum(axis=1), (x @ x)[None])).tolist()
@@ -718,9 +738,10 @@ class MembraneStepper:
         return x
 
     def _report_unconverged(self, relative) -> None:
+        cause = ('the amplitude makes the stretching stiffer than the time step resolves' if self.electrodes is None else
+                 'the stretching, or the pull of an electrode close to pull-in, is stiffer than the time step resolves')
         text = (f'{self.label}: the stretching fixed point did not converge in {STRETCH_ITERATIONS} iterations at t = '
-                f'{self.t:.6g} s (last relative change {relative:.3g}): the amplitude makes the stretching stiffer '
-                'than the time step resolves; reduce time_step')
+                f'{self.t:.6g} s (last relative change {relative:.3g}): {cause}; reduce time_step')
         if not math.isfinite(relative):
             raise ValueError(text)
         self.model_check.refuse(text, 'this step takes the last iterate, so its displacement is off by at least that '
@@ -732,7 +753,7 @@ class MembraneStepper:
         remaining change) as a 0-d array (no sync)."""
         strain = 0.5 * (self.u @ (self._k @ self.u))
         if self.stretching is not None:
-            x, force, energy = self._force
+            x, _, energy, force = self._force
             strain = strain + energy + force @ (self.u - x)
         return strain
 
@@ -741,6 +762,8 @@ class MembraneStepper:
         reference of dissipated_energy)."""
         if self.outputs is not None:
             self.outputs.append(self.t, self._out @ self.u)
+        if self.electrodes is not None:
+            self.electrodes.record(self.t)
         if self._energy0 is not None and (self.energies is None or self.n_steps % self.energy_every):
             return
         kinetic = 0.5 * (self.v @ (self._m @ self.v))

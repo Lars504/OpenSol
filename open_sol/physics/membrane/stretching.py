@@ -211,7 +211,8 @@ class FilmStretching(StretchingBase):
     gradient_rows = 2
 
     def __init__(self, dofs, free, elements, modulus, poisson, source, held, mirrors, factorize, density, loss,
-                 label='membrane'):
+                 label='membrane', condense=True):
+        """condense False: the in-plane unknowns of film without source are kept (node_tension, deflected)."""
         from ...fem.dofs import lagrange_dofs
         from ...fem.elasticity import assemble_elastic_stiffness
         self.label = label
@@ -234,13 +235,14 @@ class FilmStretching(StretchingBase):
         loaded[2 * nodes] = loaded[2 * nodes + 1] = True
         loaded = np.asarray(abs(basis).T @ loaded.astype(np.float64)).ravel() > 0.0
         border = np.count_nonzero(np.diff(stiffness[~loaded][:, loaded].tocsc().indptr))
-        if border ** 2 > _CONDENSED_FILL * np.count_nonzero(~loaded):
+        if not condense or border ** 2 > _CONDENSED_FILL * np.count_nonzero(~loaded):
             loaded[:] = True
         self._whole = None if loaded.all() else (stiffness, loaded)
         self._stiffness = stiffness if loaded.all() else None
         self._elements = _Triangles(dofs, free, in_plane, basis[:, loaded], source,
                                     np.stack((c11, poisson * c11, shear)))
         self.n_in_plane = int(np.count_nonzero(loaded))
+        self._in_plane = (in_plane, basis, c11, poisson * c11, shear, bool(np.all(source[film]))) if loaded.all() else None
         super().__init__(self._elements.weights())
         self._material_host = self._elements.material()
         self._material = self._material_host
@@ -268,6 +270,40 @@ class FilmStretching(StretchingBase):
         if self._gradient_host is None:
             self._gradient_host = self._elements.gradient_matrix()
         return self._gradient_host
+
+    def point_elements(self) -> np.ndarray:
+        """Mesh element of every quadrature point."""
+        return np.concatenate([np.tile(group.elements, group.n_points) for group in self._elements.groups])
+
+    def deflected(self, w, scale) -> 'DeflectedFilm':
+        """The small-motion terms about the deflection w (DeflectedFilm): extra unknowns = the in-plane ones over
+        `scale` [1]."""
+        if self._in_plane is None:
+            raise RuntimeError(f'{self.label}: deflected needs condense=False')
+        return DeflectedFilm(self, np.asarray(self.gradient(w)), scale)
+
+    def node_tension(self, w) -> np.ndarray:
+        """(mesh elements, 7, 3) tension increase xx, yy, xy [N/m] of the deflection w at the P2 nodes of every film
+        element (the absorbing ring too) and at its centroid, 0 off the film."""
+        from ...fem.elasticity import local_dof_points
+        from ...fem.elements import element_geometry, lagrange_basis, physical_gradients
+        in_plane, basis, c11, c12, shear, _ = self._in_plane
+        load, _ = self._elements.stretch(np.asarray(w))
+        moved = -(basis @ np.asarray(self._solve(load))) if self.n_in_plane else np.zeros(basis.shape[0])
+        ids = in_plane.elements
+        places = np.vstack((local_dof_points(2), [[1.0 / 3.0, 1.0 / 3.0]]))
+        geometry = element_geometry(in_plane.mesh, ids, places, in_plane.geometry_order)
+        slopes = physical_gradients(lagrange_basis(in_plane.order, places)[1], geometry.inverse)       # (m, 7, n, 2)
+        nodes = in_plane.element_dofs
+        along, across = (np.einsum('mqnd,mn->mqd', slopes, moved[2 * nodes + row]) for row in (0, 1))
+        tilt = np.einsum('mqnd,mn->mqd', slopes, self._elements.film_values(w, ids))
+        xx = along[..., 0] + 0.5 * tilt[..., 0] ** 2
+        yy = across[..., 1] + 0.5 * tilt[..., 1] ** 2
+        xy = along[..., 1] + across[..., 0] + tilt[..., 0] * tilt[..., 1]
+        c11, c12, shear = (values[ids][:, None] for values in (c11, c12, shear))
+        tension = np.zeros((in_plane.mesh.n_elements, len(places), 3))
+        tension[ids] = np.stack((c11 * xx + c12 * yy, c12 * xx + c11 * yy, shear * xy), axis=-1)
+        return tension
 
     def force_energy(self, w) -> tuple:
         self.n_evaluations += 1
@@ -374,9 +410,10 @@ class LineStretching(StretchingBase):
         nodes, line_weights = gauss_line(_LINE_DEGREE)
         widths = np.asarray(dofs.widths, dtype=np.float64)[cells]
         points = (np.asarray(dofs.edges)[cells][:, None] + widths[:, None] * nodes[None, :]).ravel()
-        operator = line_evaluation_matrix(dofs, points, derivative=1).tocsr() @ scipy.sparse.diags(scale)
+        operator = (line_evaluation_matrix(dofs, points, derivative=1).tocsr() @ scipy.sparse.diags(scale)).tocsr()
+        self._operator, self.cells = operator, cells        # on every line dof; the cells of film
         super().__init__((widths[:, None] * line_weights[None, :]).ravel())
-        self._gradient_host = operator.tocsr()[:, free_full].tocsr()
+        self._gradient_host = operator[:, free_full].tocsr()
         self._gradient, self._gradient_t = self._gradient_host, self._gradient_host.T.tocsr()
         piece = np.concatenate([np.full(last - first, index) for index, (first, last, _) in enumerate(pieces)])
         with np.errstate(divide='ignore'):
@@ -414,6 +451,15 @@ class LineStretching(StretchingBase):
     def _gradient_matrix(self):
         return self._gradient_host
 
+    def point_elements(self) -> np.ndarray:
+        """Cell of every quadrature point."""
+        return np.repeat(self.cells, self._piece_host.size // self.cells.size)
+
+    def deflected(self, w, scale) -> 'DeflectedLine':
+        """The small-motion terms about the deflection w (DeflectedLine): an extra unknown per held piece = its tension
+        change x `scale` [m / N]."""
+        return DeflectedLine(self, np.asarray(self.gradient(w))[0], scale)
+
     def _relax(self, strain) -> tuple:
         self.n_evaluations += 1
         return (self._piece_stiffness * _product(self._sum, strain[0]))[self._piece][None], None
@@ -433,6 +479,81 @@ class LineStretching(StretchingBase):
         lower = upper - extra
         squares = (np.abs(lower) ** 2 + np.abs(upper) ** 2 + np.real(lower * np.conj(upper))) / 3.0
         return float(np.sum(squares * density * widths * held[piece]))
+
+
+# ---- small motion about a deflected film ----
+# Film at rest with the deflection w0 (slope a) and the tension increase N0: a small motion w stretches it in first order,
+# strain e = sym grad u + a x grad w, and the in-plane displacement u follows at once. The extra force is int N : (a x grad
+# v) with N = A : e in equilibrium; the other part, N0 in place of the tension, belongs to the coefficients of the film.
+# The relaxation makes it nonlocal. So that the pencil stays sparse, u (a line: the tension change n of a held piece, n = c int
+# w0' w' dx) is carried as extra unknowns behind those of w, without a mass. They follow from w, so the quadratic form
+# of a whole vector is the elastic energy of the motion with everything that the in-plane motion stores.
+class DeflectedFilm:
+    """Terms of a film on triangles: matrix() on the dofs of w (every one of the system's map) and the extra unknowns."""
+
+    negative = 0                       # negative eigenvalues of the block of the extra unknowns
+
+    def __init__(self, stretch, slope, scale):
+        import scipy.sparse
+        in_plane, _, _, _, _, self._everywhere = stretch._in_plane
+        along_x, along_y = stretch._elements.every_gradient()
+        x, y = (scipy.sparse.diags(row) for row in slope)
+        film = scipy.sparse.vstack((x @ along_x, y @ along_y, y @ along_x + x @ along_y))
+        self.count, self.n_film = stretch.n_in_plane, film.shape[1]
+        self._strain = scipy.sparse.hstack((film, stretch._elements.strain_matrix() * scale)).tocsr()
+        self._material, self._weights = stretch._material_host, stretch._weights_host
+        self._loss = stretch._loss_host if stretch.lossy else None
+        self._stiffness, self._scale = stretch._stiffness, scale
+        self.elements = stretch.point_elements()
+
+    def _form(self, factor):
+        import scipy.sparse
+        c11, c12, c33 = (scipy.sparse.diags(values * factor) for values in self._material)
+        material = scipy.sparse.bmat([[c11, c12, None], [c12, c11, None], [None, None, c33]]).tocsr()
+        return (self._strain.T @ (material @ self._strain)).tocsr()
+
+    def matrix(self, weight=None):
+        """Host CSR (w dofs + extras), complex with a loss of the stretching; weight (per mesh element): the real energy
+        form of film in the window alone."""
+        import scipy.sparse
+        factor = self._weights if weight is None else self._weights * weight[self.elements]
+        form = self._form(factor)
+        if weight is not None:
+            return form
+        if not self._everywhere:       # the ring that only carries the tension on
+            extra = slice(self.n_film, None)
+            ring = self._stiffness * self._scale ** 2 - form[extra][:, extra]
+            form = form + scipy.sparse.block_diag((scipy.sparse.csr_matrix((self.n_film,) * 2), ring)).tocsr()
+        return form if self._loss is None else form + 1j * self._form(factor * self._loss)
+
+
+class DeflectedLine:
+    """DeflectedFilm of a line: one extra unknown per held piece. Its block is negative, -1 / c."""
+
+    def __init__(self, stretch, slope, scale):
+        import scipy.sparse
+        piece, widths, compliances, _, _ = stretch._cells
+        stiffness = stretch._stiffness_host
+        held = np.flatnonzero(stiffness > 0.0)
+        self.count, self.negative, self.n_film = held.size, held.size, stretch._operator.shape[1]
+        slopes = scipy.sparse.diags(slope) @ stretch._operator
+        self._coupling = (stretch._sum_host[held] @ slopes).tocsr() / scale                     # n scale, int w0' w'
+        loss = stretch._loss_host[np.searchsorted(stretch._piece_host, held)] if stretch.lossy else 0.0
+        self._compliance = 1.0 / (stiffness[held] * scale ** 2 * (1.0 + 1j * loss if stretch.lossy else 1.0))
+        place = np.full(stiffness.size, -1)
+        place[held] = np.arange(held.size)
+        self._cells = (stretch.cells, place[piece], widths * compliances / scale ** 2)
+        self.elements = stretch.point_elements()
+
+    def matrix(self, weight=None):
+        import scipy.sparse
+        if weight is None:
+            return scipy.sparse.bmat([[None, self._coupling.T], [self._coupling, scipy.sparse.diags(-self._compliance)]],
+                                     format='csr') if self.count else scipy.sparse.csr_matrix((self.n_film,) * 2)
+        cells, place, compliance = self._cells
+        kept = place >= 0
+        energy = np.bincount(place[kept], (compliance * weight[cells])[kept], self.count)
+        return scipy.sparse.diags(np.concatenate((np.zeros(self.n_film), energy))).tocsr()
 
 
 # ---- products on triangles ----
@@ -476,6 +597,7 @@ class _Triangles:
             kept = np.flatnonzero(rows < n_rows)
             return scipy.sparse.csr_matrix((values[kept], (rows[kept], kept)), shape=(n_rows, rows.size))
         self._sums_host = (summed(w_rows, np.ones(w_rows.size), self.n_free), summed(u_rows, u_values, self.n_unknowns))
+        self._film = (dofs, place)
         self.place(np)
 
     def place(self, xp) -> None:
@@ -494,6 +616,44 @@ class _Triangles:
     def at_points(self, values) -> np.ndarray:
         """Values per mesh element at the points."""
         return np.concatenate([np.tile(values[group.elements], group.n_points) for group in self.groups])
+
+    def film_values(self, w, elements) -> np.ndarray:
+        """(mesh elements, nodes) values of free-dof values w on some elements (held dofs 0)."""
+        dofs, place = self._film
+        return np.append(w, 0.0)[place[dofs.element_dofs[dofs.element_position[elements]]]]
+
+    def every_gradient(self) -> list:
+        """Two host CSR (points, dofs of the system's w map, held ones too): d / dx and d / dy at the points."""
+        import scipy.sparse
+        dofs, _ = self._film
+        slopes = [group.point_slopes() for group in self.groups]                    # (2, q, m, n)
+        columns = [np.broadcast_to(dofs.element_dofs[dofs.element_position[group.elements]], slope.shape[1:]).ravel()
+                   for group, slope in zip(self.groups, slopes)]
+        columns, size = np.concatenate(columns), slopes[0].shape[-1]
+        rows = np.arange(0, columns.size + 1, size)
+        return [scipy.sparse.csr_matrix((np.concatenate([slope[row].ravel() for slope in slopes]), columns, rows),
+                                        shape=(rows.size - 1, dofs.n_dofs)) for row in range(2)]
+
+    def strain_matrix(self):
+        """Host CSR (3 points, in-plane unknowns) of in_plane_strain()."""
+        import scipy.sparse
+        points = sum(group.n_points * group.n_elements for group in self.groups)
+        rows, columns, values, start = [], [], [], 0
+        for group in self.groups:
+            slopes, count = group.point_slopes(), group.n_points * group.n_elements        # (2, q, m, n)
+            unknown, share = group._host['u_at'], group._host['u_share']                   # (2, n, m)
+            row = np.broadcast_to((start + np.arange(count)).reshape(*slopes.shape[1:3], 1), slopes.shape[1:])
+            # strain row, component of u, direction of its derivative
+            for strain, component, direction in ((0, 0, 0), (1, 1, 1), (2, 0, 1), (2, 1, 0)):
+                column = np.broadcast_to(unknown[component].T, slopes.shape[1:])
+                value = slopes[direction] if share is None else slopes[direction] * share[component].T
+                kept = column < self.n_unknowns
+                rows.append((row + strain * points)[kept])
+                columns.append(column[kept])
+                values.append(value[kept])
+            start += count
+        return scipy.sparse.csr_matrix((np.concatenate(values), (np.concatenate(rows), np.concatenate(columns))),
+                                       shape=(3 * points, self.n_unknowns))
 
     def gradient_matrix(self):
         """Host CSR (2 points, free dofs) of gradient()."""
