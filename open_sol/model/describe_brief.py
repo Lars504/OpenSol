@@ -58,8 +58,10 @@ WISHES = (
     ('a check against a formula or measured values', 'reference, tolerance; analytic_curves',
      'spec.AnalyticCurveSpec'),
     ('a curve computed from results', 'derived_curves', 'spec.DerivedCurveSpec'),
-    ('the best design', 'study type optimization', 'optimization'),
-    ('parameters fitted to measured values', 'study.estimation', 'spec.EstimationSpec'),
+    ('the best shape or material layout', 'study type optimization', 'optimization'),
+    ('the best values of a few parameters', 'Python: optimize_parameters', 'results.python_api.optimize_parameters'),
+    ('parameters fitted to measured values, or tuned until a result has the value wanted',
+     'study.estimation, that value as the target', 'spec.EstimationSpec'),
     ('an interactive page with menus and sliders', 'app, then python -m open_sol app MODEL.json --html',
      'spec.AppSpec'))
 

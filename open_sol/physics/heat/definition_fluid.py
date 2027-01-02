@@ -210,7 +210,7 @@ def _validate(vctx, physics_spec, settings_values):
                                            'tensor-mesh convection is planar): assign the physics a mesh of kind '
                                            'triangles'))
     issues.extend(heat._cadence_issues(vctx, physics_spec, settings_values or {}, steady, path))
-    issues.extend(face_conflicts(vctx, physics_spec, heat._BOUNDARY_FEATURES, path))
+    issues.extend(face_conflicts(vctx, physics_spec, heat._BOUNDARY_FEATURES, path, both=heat.BOTH_ON_A_FACE))
     own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)
     issues.extend(own_mirror_face_conflicts(vctx, physics_spec, heat._FACE_FEATURES, own_mirrors))
     planes = mirror_faces(vctx.spec)

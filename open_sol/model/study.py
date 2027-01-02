@@ -111,6 +111,8 @@ class Progress:
     tick_unit names a tick ('step', 'iteration', 'wavelength', 'mode solve', 'eigen solve', 'factorisation', 'channel
     solve'). stages: the run's stage names in order, stages[stage_index] the current one with its own fraction and
     wall time (None: fraction / wall_elapsed). Wall times and rates are run_clock seconds: a pause does not count.
+    counted: (done, total, plural noun) of equal pieces of the whole run whose number is known beforehand (frequencies,
+    runs, steps), () for any other progress: what a time left may be measured from (api.time_left).
     building: a build's progress (build_session), kept when an outer study renames the stage (refinement levels,
     estimation evaluations: dataclasses.replace), so the run status still knows a build is running."""
     fraction: float
@@ -126,6 +128,7 @@ class Progress:
     stage_fraction: float | None = None
     stage_elapsed: float | None = None
     building: bool = False
+    counted: tuple = ()
 
     def __str__(self):
         """'  42% t = ... / ... s, 1234 steps/s' (time-dependent) or '  42% <message>' (build, stationary); a run of
@@ -173,11 +176,12 @@ class LogEvent:
 
 @dataclass
 class SweepStep:
-    """A sweep value is about to be built; index is 0-based."""
+    """A sweep value is about to be built; index is 0-based. searching: a peak search adds values to the count."""
     index: int
     count: int
     parameter: str
     value: float
+    searching: bool = False
 
     def __str__(self):
         """'sweep 1/3: P = 2' (the GUI's wording)."""
@@ -749,7 +753,7 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
             if index > 0 and control.checkpoint_cancelled(service):
                 status = 'cancelled'
                 break
-            emit(SweepStep(index, sweep.count, parameter, value))
+            emit(SweepStep(index, sweep.count, parameter, value, searching=search is not None))
             value_spec = sweep_value_spec(spec, parameter, value)
             kept = reused_session   # a run failure drops reused_session, so this is a computed value's session
 
@@ -1565,8 +1569,11 @@ def _run_time_dependent(session, values, emit, control, service):
     stepping_text = f"Stepping {', '.join(_physics_text(session, name) for name in runner.physics)}"
 
     def report(message):
-        progress_emit(_time_progress(runner, t_start, t_final, tick_start, wall_start, message,
-                                     total_ticks if staged else None))
+        progress = _time_progress(runner, t_start, t_final, tick_start, wall_start, message,
+                                  total_ticks if staged else None)
+        if steady_state is None:   # else the run may end early
+            progress.counted = (runner.tick - tick_start, total_ticks, 'steps')
+        progress_emit(progress)
 
     def run_stage(stage, t_end):
         """The stage that starts now and ends at t_end; True when a steady state ends the whole run."""
@@ -2137,7 +2144,7 @@ def _fraction_share(emit, start, share, prefix=''):
         if isinstance(event, Progress):
             fraction = _clamped_fraction(event)
             message = f'{prefix}: {event.message}' if prefix else event.message
-            event = replace(event, fraction=start + share * fraction, message=message)
+            event = replace(event, fraction=start + share * fraction, message=message, counted=())
         emit(event)
     return scaled
 
@@ -2262,7 +2269,8 @@ def _solve_wavelength_list(session, harmonic, wavelengths, recorder, live, emit,
         # Before the solve too: one factorisation can take minutes, and cancel acts only between wavelengths.
         emit(_count_progress(runner, index / n_wavelengths, index, wall_start,
                              f"Solving {', '.join(harmonic + list(pulsed))} at {label} ({index + 1}/{n_wavelengths}); "
-                             'stopping waits for this solve', 'wavelength'))
+                             'stopping waits for this solve', 'wavelength',
+                             counted=(index, n_wavelengths, 'wavelengths')))
         for name, solver in pulsed_solvers.items():
             _select(session, name, solver, _select_harmonic_frequency, index)
         for name, solver in solvers.items():
@@ -2279,7 +2287,8 @@ def _solve_wavelength_list(session, harmonic, wavelengths, recorder, live, emit,
             _log_solve_summaries(solvers, emit, f'; first wavelength {_duration_text(wall)}, all {n_wavelengths} '
                                                 f'about {_duration_text(wall * n_wavelengths)}')
         emit(_count_progress(runner, (index + 1) / n_wavelengths, index + 1, wall_start,
-                             f'{label} ({index + 1}/{n_wavelengths})', 'wavelength'))
+                             f'{label} ({index + 1}/{n_wavelengths})', 'wavelength',
+                             counted=(index + 1, n_wavelengths, 'wavelengths')))
     return n_wavelengths, 'completed'
 
 
@@ -3495,7 +3504,8 @@ class _StageProgress:
                 stage_fraction = _clamped_fraction(event)
                 event = replace(event, fraction=(index + stage_fraction) / len(self.names),
                                 wall_elapsed=run_clock() - self._wall_start, stages=self.names,
-                                stage_index=index, stage_fraction=stage_fraction, stage_elapsed=event.wall_elapsed)
+                                stage_index=index, stage_fraction=stage_fraction, stage_elapsed=event.wall_elapsed,
+                                counted=event.counted if index == len(self.names) - 1 else ())   # else not all
             self._emit(event)
         return emit
 
@@ -4138,12 +4148,12 @@ def _time_progress(runner, t_start, t_final, tick_start, wall_start, message='',
     return Progress(fraction, runner.t, t_final, runner.tick, wall, ticks / wall if wall > 0.0 else 0.0, message)
 
 
-def _count_progress(runner, fraction, ticks, wall_start, message, tick_unit):
+def _count_progress(runner, fraction, ticks, wall_start, message, tick_unit, counted=()):
     """Progress of a stage counting solves (iterations, wavelengths, mode / eigen solves, factorisations): ticks done
     at their mean rate since wall_start, at the runner's current t."""
     wall = run_clock() - wall_start
     return Progress(fraction, runner.t, runner.t, ticks, wall, ticks / wall if wall > 0.0 else 0.0, message,
-                    tick_unit=tick_unit)
+                    tick_unit=tick_unit, counted=counted)
 
 
 def _fixed_point_fraction(iteration, max_iterations, first_change, relative_change, tolerance):

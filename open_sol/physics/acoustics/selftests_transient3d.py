@@ -13,10 +13,10 @@ from ...model.selftest_helpers import normalized_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 from .selftests_transient import (_BALANCE_TOLERANCE, _C, _DUCT_LENGTH, _DUCT_TOLERANCE, _EXPLICIT_STEP_BOUND,
-                                  _NEWMARK_ELEMENT, _NEWMARK_STEP, _PISTON_DELAY, _PISTON_DURATION, _PISTON_PROBES,
-                                  _PISTON_VELOCITY, _PISTON_WIDTH, _PULSE_CENTRE, _PULSE_DURATION, _PULSE_PROBES,
-                                  _PULSE_SIGMA, _RHO, PHYSICS, TYPE_NAME, _balance_residual, _duct_expected, _gaussian,
-                                  _probe_error, _series)
+                                  _NEWMARK_ELEMENT, _NEWMARK_STEP, _PISTON_DELAY, _PISTON_DURATION, _PISTON_PLUG,
+                                  _PISTON_PROBES, _PISTON_VELOCITY, _PISTON_WIDTH, _PULSE_CENTRE, _PULSE_DURATION,
+                                  _PULSE_PROBES, _PULSE_SIGMA, _RHO, PHYSICS, TYPE_NAME, _balance_residual,
+                                  _duct_expected, _gaussian, _probe_error, _series)
 
 _DUCT_RUNS = ('pulse_newmark', 'piston_newmark')   # the explicit P1 scheme runs in the octant monopole
 
@@ -65,9 +65,12 @@ def _duct_spec(run):
     absorbing = [FeatureSpec('absorbing', 'impedance', ['x_lo', 'x_hi'] if run != 'piston_newmark' else ['x_hi'])]
     if run == 'piston_newmark':
         geometry, probes = _probe_geometry([(x, middle, middle) for x in _PISTON_PROBES])
-        drive = [FeatureSpec('piston', 'vibrating_boundary', ['x_lo'], {
-            'quantity': 'velocity', 'signal': 'gaussian_pulse', 'amplitude': _PISTON_VELOCITY,
-            'width': _PISTON_WIDTH, 'delay': _PISTON_DELAY})]
+        geometry.append(GeometrySpec('plug', 'box', {'x0': 0.0, 'y0': 0.0, 'z0': 0.0, 'x1': _PISTON_PLUG, 'y1': width,
+                                                     'z1': width}))
+        drive = [FeatureSpec('rigid', 'rigid_obstacle', ['plug']),
+                 FeatureSpec('piston', 'vibrating_boundary', ['plug'], {
+                     'quantity': 'velocity', 'signal': 'gaussian_pulse', 'amplitude': _PISTON_VELOCITY,
+                     'width': _PISTON_WIDTH, 'delay': _PISTON_DELAY})]
         duration = _PISTON_DURATION
     else:
         geometry, probes = _probe_geometry([(x, middle, middle) for x in _PULSE_PROBES])
@@ -139,8 +142,8 @@ _DUCT_DESCRIPTION = (
     f'{_RHO:g}, c {_C:g}) one element wide in y and z (sound-hard sides, rho c impedance ends): the Newmark runs of '
     f"pressure_acoustics_transient_duct (P2 at {_NEWMARK_ELEMENT:g} m, dt {_NEWMARK_STEP:g} s). pulse_newmark: "
     f"initial_pressure exp(-((x - {_PULSE_CENTRE:g}) / {_PULSE_SIGMA:g})^2) at rest against d'Alembert at x = "
-    f"{', '.join(f'{x:g}' for x in _PULSE_PROBES)} m; piston_newmark: x_lo vibrating_boundary velocity "
-    f'{_PISTON_VELOCITY:g} m/s x gaussian, p = rho c v(t - x / c) at x = '
+    f"{', '.join(f'{x:g}' for x in _PULSE_PROBES)} m; piston_newmark: the outline of a rigid plug "
+    f'(x < {_PISTON_PLUG:g} m), velocity {_PISTON_VELOCITY:g} m/s x gaussian, p = rho c v(t - (x - plug) / c) at x = '
     f"{', '.join(f'{x:g}' for x in _PISTON_PROBES)} m. Max |p - p_exact| within "
     f"{_DUCT_TOLERANCE['pulse_newmark']:g} of the peak, "
     f'and each run\'s acoustic_energy_balance residual within {_BALANCE_TOLERANCE:g}. measured = error = the worst item '

@@ -67,7 +67,9 @@ def _graded(errors, tolerances, details):
 
 # ---- 1. / 2. plane-wave duct (triangles, tetrahedra) ----
 # x in [0, L], cross-section W (x W in 3D), sound-hard side walls: a 1D field. Drive on x_lo: prescribed pressure p0
-# (runs impedance / pml / soft) or an inward normal velocity v0 (run velocity); x_hi: impedance rho c (exact
+# (runs impedance / pml / soft), or the outline of a rigid plug of length _DUCT_PLUG there with the velocity v0 into the
+# fluid and a wall impedance Z (run velocity: v0 / (1 + rho c / Z) enters; the plug's pieces along the duct walls border
+# no fluid and carry nothing); x_hi: impedance rho c (exact
 # absorber at normal incidence: p0 exp(-j k x)), a PML (two-wave fit: |backward / forward|), sound soft (p0 sin(k (L -
 # x)) / sin(k L)). P2 at ~23 elements per wavelength: dispersion ~(k h)^4 / 1440 ~ 4e-6 per radian.
 _DUCT_LENGTH = 0.5           # m
@@ -76,6 +78,8 @@ _DUCT_FREQUENCY = 600.0      # Hz: lambda 0.572 m, k L = 5.50 (sin(k L) = -0.71:
 _DUCT_ELEMENT = 0.025        # m
 _DUCT_PRESSURE = 1.0         # Pa
 _DUCT_VELOCITY = 1e-3        # m/s
+_DUCT_PLUG = _DUCT_ELEMENT    # m
+_DUCT_PLUG_IMPEDANCE = 800.0 # Pa s/m (about 2 rho c)
 _DUCT_PROBE_X = tuple(0.05 * index for index in range(1, 10))   # m
 _DUCT_PML_CELLS = 12         # x the element size: 0.3 m = 0.52 lambda
 _DUCT_PML_LAYERS = 16        # structured ring layers (triangles)
@@ -90,7 +94,9 @@ _DUCT_FORWARD_TOLERANCE = 2e-3     # |forward / p0 - 1| of the PML run (x 3 on t
 def _duct_spec(run, three_d):
     settings = {'discretization': 'quadratic'}
     if run == 'velocity':
-        features = [FeatureSpec('drive', 'vibrating_boundary', ['x_lo'], {'quantity': 'velocity',
+        features = [FeatureSpec('rigid', 'rigid_obstacle', ['plug']),
+                    FeatureSpec('lining', 'impedance', ['plug'], {'impedance': _DUCT_PLUG_IMPEDANCE}),
+                    FeatureSpec('drive', 'vibrating_boundary', ['plug'], {'quantity': 'velocity',
                                                                           'velocity': _DUCT_VELOCITY})]
     else:
         features = [FeatureSpec('drive', 'prescribed_pressure', ['x_lo'], {'pressure': _DUCT_PRESSURE})]
@@ -102,6 +108,10 @@ def _duct_spec(run, three_d):
         settings.update(pml_x_hi=True, pml_cells=_DUCT_PML_CELLS, pml_reflection=_DUCT_PML_REFLECTION)
     middle = 0.5 * _DUCT_WIDTH
     geometry, probes = _probes([(x, middle, middle) if three_d else (x, middle) for x in _DUCT_PROBE_X])
+    if run == 'velocity':
+        plug = {'x0': 0.0, 'y0': 0.0, 'x1': _DUCT_PLUG, 'y1': _DUCT_WIDTH}
+        geometry.append(GeometrySpec('plug', 'box', {**plug, 'z0': 0.0, 'z1': _DUCT_WIDTH}) if three_d
+                        else GeometrySpec('plug', 'rectangle', plug))
     if three_d:
         mesh = MeshSpec(name='fluid', kind=TETRAHEDRON_MESH, mode='uniform', dx=_DUCT_ELEMENT, mesher='builtin')
     else:
@@ -120,8 +130,11 @@ def _duct_expected(run, positions):
     positions = np.asarray(positions, dtype=np.float64)
     if run == 'soft':
         return _DUCT_PRESSURE * np.sin(k * (_DUCT_LENGTH - positions)) / math.sin(k * _DUCT_LENGTH)
-    amplitude = _AIR_DENSITY * _AIR_SPEED * _DUCT_VELOCITY if run == 'velocity' else _DUCT_PRESSURE
-    return amplitude * np.exp(-1j * k * positions)
+    if run == 'velocity':
+        impedance = _AIR_DENSITY * _AIR_SPEED
+        return (impedance * _DUCT_VELOCITY / (1.0 + impedance / _DUCT_PLUG_IMPEDANCE)
+                * np.exp(-1j * k * (positions - _DUCT_PLUG)))
+    return _DUCT_PRESSURE * np.exp(-1j * k * positions)
 
 
 def _check_duct(results_by_name, three_d=False):
@@ -150,8 +163,10 @@ _DUCT_DESCRIPTION = (
     f'frequency_response at {_DUCT_FREQUENCY:g} Hz of air (rho {_AIR_DENSITY:g}, c {_AIR_SPEED:g}) in a '
     f'{_DUCT_LENGTH:g} m duct of width {_DUCT_WIDTH:g} m (sound-hard sides), P2 at {_DUCT_ELEMENT:g} m; runs: '
     f'prescribed pressure {_DUCT_PRESSURE:g} Pa on x_lo with x_hi impedance rho c (p0 exp(-j k x)), sound soft (p0 sin(k '
-    f'(L - x)) / sin(k L)) or a PML of {_DUCT_PML_CELLS} element sizes (R {_DUCT_PML_REFLECTION:g}); an inward normal '
-    f'velocity {_DUCT_VELOCITY:g} m/s on x_lo with the impedance end (rho c v0 exp(-j k x)). Probes at x = 0.05 .. 0.45 '
+    f'(L - x)) / sin(k L)) or a PML of {_DUCT_PML_CELLS} element sizes (R {_DUCT_PML_REFLECTION:g}); a rigid plug '
+    f'of {_DUCT_PLUG:g} m at x_lo, its outline with vibrating_boundary {_DUCT_VELOCITY:g} m/s and impedance '
+    f'{_DUCT_PLUG_IMPEDANCE:g} Pa s/m, and the impedance end (rho c v0 / (1 + rho c / Z) exp(-j k (x - plug)); its '
+    'pieces along the duct walls must carry nothing). Probes at x = 0.05 .. 0.45 '
     f'm: the field runs within {_DUCT_FIELD_TOLERANCE:g} of the peak; the PML run fitted to forward + backward waves, '
     f'|backward / forward| <= {_DUCT_REFLECTION_TOLERANCE:g} and |forward / p0 - 1| <= {_DUCT_FORWARD_TOLERANCE:g}; a '
     'gpu variant repeats it. '

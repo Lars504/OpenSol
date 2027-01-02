@@ -89,7 +89,7 @@ def _run_frequency_response(session, values, emit, control, service):
             label = frequency_label(frequency)
             emit_stage(_count_progress(runner, index / len(frequencies), index, wall_start,
                                        f"Solving {', '.join(solved)} at {label} ({index + 1}/{len(frequencies)})",
-                                       'frequency'))
+                                       'frequency', counted=(index, len(frequencies), 'frequencies')))
             for name, solver in solvers.items():
                 with run_times.work(name):
                     solver.solve_frequency_response(frequency)

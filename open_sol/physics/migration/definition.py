@@ -356,7 +356,7 @@ def _validate(vctx, physics_spec, settings_values):
             and settings_values['initial_stress_source'] == UNIFORM and not voids):
         issues.append(Issue('error', path, 'nothing moves the atoms: no current, no temperature differences, a uniform '
                                            f'start stress and no {VOID_FEATURE}. Add one of them'))
-    issues += face_conflicts(vctx, physics_spec, (VOID_FEATURE,), path)
+    issues += face_conflicts(vctx, physics_spec, (VOID_FEATURE,), path, holds=lambda feature: True)
     issues += cg_solver_issues(vctx, physics_spec, path)
     if not vctx.spec.is_3d and is_axisymmetric(settings_values):
         issues += axisymmetric_issues(vctx, physics_spec, path, 'electromigration')

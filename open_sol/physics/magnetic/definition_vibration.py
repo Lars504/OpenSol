@@ -15,7 +15,8 @@ from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_LINEAR_ROLE, element_order, geometry_param, is_axisymmetric,
                                          mirror_feature_issues, optional_material_param, reports_model_checks,
-                                         selected_material_data, validate_points_inside, held_face_issues)
+                                         selected_material_data, validate_points_inside,
+                                         face_conflicts, held_face_issues)
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue,
                              Param, PhysicsType, feature_path)
 from ...solvers.direct_estimates import mesh_superlu_bytes
@@ -413,6 +414,9 @@ def _validate(vctx, physics_spec, settings_values):
     issues = []
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     issues.extend(held_face_issues(vctx, physics_spec, ('fixed',), ('boundary_load',), 'the displacement'))
+    # of two tones too: a second hold of A clears the first one's small signal (solver_vibration._hold)
+    issues.extend(face_conflicts(vctx, physics_spec, ('magnetic_insulation', 'magnetic_potential'), path,
+                                 holds=lambda feature: True))
     issues.extend(held_face_issues(vctx, physics_spec, ('magnetic_insulation', 'magnetic_potential'),
                                    ('magnetic_field',), 'the vector potential'))
     if not any(feature.type in _MECHANICAL_HOLDS for feature in enabled):
