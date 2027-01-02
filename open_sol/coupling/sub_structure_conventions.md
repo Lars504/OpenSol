@@ -113,6 +113,8 @@ rules".
 - AC induction heat (magnetic_heat_induction, magnetic_3d_heat_induction) is q_eddy + q_magnetic plus the source's
   `surface_loss_density()`: thin-layer and impedance-boundary loss put into the elements beside the faces, not in
   eddy_loss. A new AC source type must have this port (the tensor grid returns None).
+- The loss couplings of types with stranded coils take `definitions_magnetic.WINDING_LOSS_PARAM` (default on) and
+  `winding_loss_issues`, which warns of a heat_source on the same coil: its loss would count twice.
 - Surface losses of the electric-currents sources (contact_layer films, current_shells) reach the Joule couplings only
   through q_joule and the loss window. The source puts half into each element beside a facet (potential sub file
   "Contact layers"), so a Joule coupling adds no surface term of its own.

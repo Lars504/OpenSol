@@ -1,0 +1,81 @@
+{
+  "title": "Moving laser: welding a thin steel sheet, with melting (Rosenthal, analytic)",
+  "description": "A welding laser runs along a thin steel sheet and melts a seam: a moving laser spot, a melt pool that travels with it, and the metal that freezes behind it. The same model stands for a laser scan over metal, one track of metal 3D printing, or an arc or electron beam weld.\n\n### Model\n- Stainless steel sheet of thickness `h_sheet`, seen from above (2D, nothing changes through the thickness). Only the half y > 0 is drawn: `seam_plane` is the mirror plane the beam runs in.\n- `laser` (moving_heat_source, beam 'through'): absorbed power `P_abs` / `h_sheet` per metre of depth, Gaussian spot of 1/e^2 radius `w_spot`, from `x_start` with speed `v_weld` along the seam.\n- `melting` (phase_change): latent heat `L_f` between the solidus and the liquidus temperature, released again when the metal freezes.\n- Edges insulated: all the heat stays in the sheet. Evaporation, flow in the pool and losses to the air are left out.\n- Implicit Euler, half a spot radius per step. The heat of every step is its mean along the path, so the heat put in does not depend on the step.\n\n### Analytic\n- Rosenthal's moving line source, without latent heat, in the frame of the spot (xi = x - x_spot, r the distance from it): T - T_0 = P / (2 pi k h) exp(-v xi / (2 a)) K_0(v r / (2 a)).\n- Latent heat taken up at the front of the pool comes back behind it, so the temperatures away from the pool follow the formula; near the pool they do not.\n\n### Derived values\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `heat_in` | heat absorbed from the beam since the start, per metre of depth, vs power x time | exact |\n| `heat_stored` | sensible and latent heat of the sheet vs power x time | 1e-5 |\n| `T_wake`, `T_side` | temperature in the seam `d_wake` behind the spot and `d_side` beside it vs Rosenthal | 1 %, 2 % |\n| `pool_area` | area of the melt pool (both halves) | - |\n\n### Try\nChange `v_weld` or `P_abs` and watch the pool grow or vanish, or set `L_f` to 1 for the case without melting.",
+  "version": 2,
+  "parameters": [
+    {"name": "P_abs", "expression": 300.0, "description": "laser power absorbed by the sheet [W]"},
+    {"name": "h_sheet", "expression": "1*mm", "description": "sheet thickness [m]"},
+    {"name": "w_spot", "expression": "1*mm", "description": "spot radius, 1/e^2 of the intensity [m]"},
+    {"name": "v_weld", "expression": "10*mm", "description": "welding speed [m/s]"},
+    {"name": "x_start", "expression": "6*mm", "description": "where the beam starts [m]"},
+    {"name": "T_0", "expression": 293.15, "description": "start temperature [K]"},
+    {"name": "k_st", "expression": 25.0,
+     "description": "thermal conductivity of hot stainless steel, held constant [W/(m K)]"},
+    {"name": "rho_st", "expression": 7500.0, "description": "density [kg/m^3]"},
+    {"name": "cp_st", "expression": 650.0, "description": "specific heat [J/(kg K)]"},
+    {"name": "a_st", "expression": "k_st/(rho_st*cp_st)", "description": "thermal diffusivity [m^2/s]; 5.1e-6"},
+    {"name": "T_solidus", "expression": 1673.0, "description": "melting begins [K]"},
+    {"name": "T_liquidus", "expression": 1727.0, "description": "melting ends [K]"},
+    {"name": "L_f", "expression": 260000.0, "description": "latent heat of melting [J/kg]"},
+    {"name": "t_end", "expression": 2.4, "description": "duration [s]: the beam goes 24 mm"},
+    {"name": "x_spot", "expression": "x_start + v_weld*t_end", "description": "spot centre at the end [m]"},
+    {"name": "d_wake", "expression": "12*mm - dx_mesh/2",
+     "description": "distance of the wake point behind the spot [m]"},
+    {"name": "d_side", "expression": "4*mm + dx_mesh/2", "description": "distance of the side point from the seam [m]"},
+    {"name": "d_back", "expression": "6*mm - dx_mesh/2",
+     "description": "distance of the side point behind the spot [m]"},
+    {"name": "dx_mesh", "expression": "0.25*mm", "description": "cell size [m]: four per spot radius"},
+    {"name": "dt_step", "expression": "0.5*w_spot/v_weld", "description": "time step [s]: half a spot radius"}
+  ],
+  "domain": {"size_x": "36*mm", "size_y": "16*mm"},
+  "geometry": [
+    {"name": "wake_point", "kind": "point", "params": {"x": "x_spot - d_wake", "y": "dx_mesh/2"}},
+    {"name": "side_point", "kind": "point", "params": {"x": "x_spot - d_back", "y": "d_side"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null, "properties": {"k": "k_st", "rho": "rho_st", "cp": "cp_st"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"time_mode": "transient", "time_step": "dt_step", "T0": "T_0"},
+      "features": [
+        {"name": "laser", "type": "moving_heat_source", "selection": ["all"],
+         "params": {"power": "P_abs/h_sheet", "beam": "through", "spot_radius": "w_spot", "start_x": "x_start",
+           "start_y": 0.0, "speed_x": "v_weld"},
+         "enabled": true},
+        {"name": "seam_plane", "type": "symmetry", "selection": ["y_lo"], "params": {}, "enabled": true},
+        {"name": "melting", "type": "phase_change", "selection": ["all"],
+         "params": {"T_pc": "(T_solidus + T_liquidus)/2", "dT": "T_liquidus - T_solidus", "L": "L_f"}, "enabled": true},
+        {"name": "wake", "type": "temperature_probe", "selection": ["wake_point"], "params": {}, "enabled": true},
+        {"name": "side", "type": "temperature_probe", "selection": ["side_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "mesh", "kind": "tensor", "mode": "uniform", "dx": "dx_mesh"}],
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": "t_end/12"},
+    "stored_fields": ["heat.T", "heat.phase_indicator"], "sweep": null},
+  "derived_values": [
+    {"name": "heat_in", "expression": "heat_laser_absorbed_energy", "selection": [], "operation": "expression",
+     "reference": "P_abs/h_sheet*t_end", "tolerance": 1e-06},
+    {"name": "heat_stored", "expression": "rho_st*(cp_st*(T - T_0) + L_f*phase_indicator)", "selection": [],
+     "operation": "integral", "reference": "P_abs/h_sheet*t_end", "tolerance": 1e-05},
+    {"name": "T_wake", "expression": "values", "selection": [], "operation": "last", "source": "heat.wake",
+     "reference": "T_0 + P_abs/h_sheet/(2*pi*k_st)*exp(-v_weld*(-d_wake)/(2*a_st))*k0(v_weld*d_wake/(2*a_st))",
+     "tolerance": 0.02},
+    {"name": "T_side", "expression": "values", "selection": [], "operation": "last", "source": "heat.side",
+     "reference": "T_0 + P_abs/h_sheet/(2*pi*k_st)*exp(-v_weld*(-d_back)/(2*a_st))*k0(v_weld*hypot(d_back, d_side)/(2*a_st))",
+     "tolerance": 0.02},
+    {"name": "pool_area", "expression": "phase_indicator", "selection": [], "operation": "integral"}
+  ],
+  "analytic_curves": [
+    {"name": "T_seam", "target": "line",
+     "expression": "min(T_0 + P_abs/h_sheet/(2*pi*k_st)*exp(-v_weld*(x - x_spot)/(2*a_st))*k0(v_weld*max(abs(x - x_spot), w_spot)/(2*a_st)), 3000)",
+     "line": ["x_start + 2*mm", "dx_mesh/2", "x_spot + 4*mm", "dx_mesh/2"], "field": "heat.T"}
+  ]
+}

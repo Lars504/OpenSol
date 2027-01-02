@@ -226,6 +226,10 @@ Per type:
   adds the off-diagonal part too (`nu_xy` on triangles, `nu_cross` in 3D; None without a bias or a litz winding).
 - Losses use the real `sigma_eddy`; currents use `admittivity(omega)` / `conduction`, which also hold the displacement
   and the London term. A new eddy reader must pick the right one.
+- The resistive loss of stranded coils is in no loss field: scalar winding_loss, and `add_winding_loss(out)` adds its
+  density for the heat couplings. With harmonic_losses q_eddy and eddy_loss hold it: the method then adds nothing and
+  the scalar is absent. The transients keep it per coil (`coil.heat`) beside the loss window, so that a coupling can
+  leave it out; R_dc and `loss_density` are bound together at every build (sigma_dc of T).
 - Circuit ports on triangles go through a mutable `CircuitDevice`, since the coil region stays frozen; in 3D the coil
   and conductor objects are the ports themselves. The tensor grid refuses drive 'circuit'.
 - Real kept-factor reuse (`circuit.RecycledFactor(real=True, reuse_tolerance=...)`; opt-in, used by the H solvers, the
@@ -734,8 +738,8 @@ Tetrahedra, Nedelec A types:
 Formulas, and what is exact or approximated: the module headers.
 - AC: the coil's `series_resistance` holds the complex skin factor: read it, never `resistance` alone.
 - Laminated elements have sigma_eddy 0. In AC their loss is in magnetic_loss, not eddy_loss; in the transient in
-  homogenized_loss_energy, q_eddy and the heat port. A litz coil's skin and R_dc loss is `<coil>_ohmic_loss` only, no
-  heat.
+  homogenized_loss_energy, q_eddy and the heat port. A litz coil's skin and R_dc loss is `<coil>_ohmic_loss`, part of
+  winding_loss.
 - AC 3D full-tensor elements (bias and litz) go through one `_TensorElements`: nedelec_curl_tangent_blocks_3d is
   float64, so complex pairs take two calls.
 - Transient: these elements have curve index DISPERSIVE (-5), not LINEAR: whatever walks curve indices must handle it.

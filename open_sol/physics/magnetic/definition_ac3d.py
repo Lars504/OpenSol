@@ -52,7 +52,7 @@ from .definition_magnetostatics import external_field_mirror_issues, mirror_plan
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_unset import AC_UNSET_VALUES
-from .definition_windings import winding_feature
+from .definition_windings import winding_feature, winding_loss_scalar_names
 from .definition_winding_capacitance import (WINDING_CAPACITANCE, WINDING_CAPACITANCE_FEATURE,
                                              WINDING_CAPACITANCE_MATRIX, WINDING_CAPACITANCE_MATRIX_FEATURE,
                                              WINDING_CAPACITANCE_SCALARS_HELP, winding_capacitance_scalar_names)
@@ -597,6 +597,7 @@ def coil_memory_3d(values, n_selected_cells, mesh):
         host_items=(('coil T per ampere and its load (float64 edge / solve dofs, host)',
                      FLOAT64_BYTES * (int(mesh.n_edges) + _unknowns(mesh, None, order=2))),
                     ('coil winding mask (host)', int(mesh.n_elements)),
+                    ('coil loss density per winding element (float32, host)', FLOAT32_BYTES * int(n_selected_cells)),
                     ('coil winding lattice and point location (host, transient; the lattice at its cap)',
                      LATTICE_MAX_POINTS * _LATTICE_POINT_BYTES + LOCATE_CHUNK * _LOCATE_POINT_BYTES), *litz))
 
@@ -1063,7 +1064,7 @@ def _scalar_outputs(settings_values, physics_spec):
     """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current; KINETIC_SCALARS with
     superconductivity), then <coil>_<key> per enabled coil feature, <conductor>_<key> and <conductor>_loss per enabled
     solid_conductor, <feature>_loss per impedance_boundary / thin_layer and core_loss, the winding capacitances', their
-    matrices' and the moving conductors' (moving_scalar_names_3d)."""
+    matrices' and the moving conductors' (moving_scalar_names_3d), then with coils winding_loss."""
     names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values),
              *kinetic_scalar_names(settings_values)]
     for feature in physics_spec.features:
@@ -1074,7 +1075,7 @@ def _scalar_outputs(settings_values, physics_spec):
         elif feature.enabled and feature.type in ('impedance_boundary', 'thin_layer'):
             names.append(f'{feature.name}_loss')
     return tuple(names + winding_capacitance_scalar_names(physics_spec) + core_loss_scalar_names(physics_spec)
-                 + moving_scalar_names_3d(physics_spec))
+                 + moving_scalar_names_3d(physics_spec) + winding_loss_scalar_names(physics_spec))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1187,7 +1188,10 @@ _SCALARS_HELP = (
     'energy [J]: time-averaged magnetic energy (1/4) Re int B* . nu B dV plus that of the thin_gap features '
     'and of the open space beyond a bem_exterior (with an external_field: of the scattered field there); '
     'eddy_loss [W]: time-averaged ohmic loss int sigma_dc |E|^2 / 2 dV of the eddy currents and solid conductors '
-    '(windings excluded; E + v x B in moving conductors); magnetic_loss [W]: (omega / 2) Im int B* . nu B dV '
+    '(windings excluded; E + v x B in moving conductors); winding_loss [W] (with coils): resistive loss of the '
+    'windings, the sum of Re R |I|^2 / 2 (R_dc with a litz winding\'s skin effect; its proximity loss is in '
+    'magnetic_loss; 0 for windings of sigma_dc 0), which magnetic_3d_heat_induction hands to the heat; '
+    'magnetic_loss [W]: (omega / 2) Im int B* . nu B dV '
     '(mu_dc_loss); with displacement_current electric_energy [J]: (1/4) int eps0 eps_dc |E|^2 dV over the conducting '
     "elements, or every element with displacement_region 'everywhere' (not in energy); with superconductivity "
     "kinetic_energy [J]: the supercurrent carriers' time-averaged energy, int mu0 lambda^2 |J_s|^2 / 4 dV (not in "

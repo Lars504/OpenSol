@@ -2,7 +2,8 @@
 solves or steps: currents_ac_heat_joule (electric_currents_ac q_joule), currents_transient_heat_joule
 (electric_currents_transient Joule loss averaged over the transfer window), magnetic_3d_heat_induction
 (magnetic_fields_ac_3d q_eddy + q_magnetic + its surface-term loss) and magnetic_transient_heat_loss
-(magnetic_fields_transient eddy + hysteresis loss averaged over the transfer window), magnetic_transient_3d_heat_loss,
+(magnetic_fields_transient eddy + hysteresis loss averaged over the transfer window), magnetic_transient_3d_heat_loss
+(these three with the coils' winding loss: definitions_magnetic.WINDING_LOSS_PARAM),
 magnetic_h_transient_heat_loss / magnetic_h_transient_3d_heat_loss (the E . J loss of the H-formulation types plus the
 Jiles-Atherton hysteresis loss, averaged over the transfer window), magnetic_h_ac_heat_loss / magnetic_h_ac_3d_heat_loss
 (the period-averaged q_loss of magnetic_fields_h_ac / _h_ac_3d), magnetic_heat_core_loss
@@ -13,6 +14,7 @@ from ..model.schema import CouplingType, Issue
 from ..physics.magnetic.loss_couplings import StateLossHeatSource, TransientLossHeatSource
 from .coupling_term import CouplingTerm
 from .definitions import HEAT_SOURCE_SUM_TEXT, HEAT_TYPE_NAME, writes_heat_source
+from .definitions_magnetic import WINDING_LOSS_PARAM, WINDING_LOSS_TEXT, WINDING_PARAM, winding_loss_issues
 from .index_terms import after_source_step, physics_and_type
 
 # = physics.potential.definition_ac / physics.magnetic.definition_ac3d / definition_transient type names (not imported)
@@ -69,17 +71,18 @@ def _create_currents_transient_joule(ctx, coupling_spec, values, every):
 
 
 def _create_magnetic_3d_induction(ctx, coupling_spec, values, every):
-    return _term(ctx, coupling_spec, every, 'q_eddy', StateLossHeatSource(('q_magnetic',), surface_losses=True))
+    return _term(ctx, coupling_spec, every, 'q_eddy', StateLossHeatSource(
+        ('q_magnetic',), surface_losses=True, windings=values[WINDING_PARAM]))
 
 
-def _transient_loss_source(ctx, coupling_spec):
+def _transient_loss_source(ctx, coupling_spec, windings=None):
     """TransientLossHeatSource that also watches the temperature of superconductors whose law ignores it."""
     from ..physics.magnetic.definition_superconductor import TemperatureWatch
-    return TransientLossHeatSource(TemperatureWatch(ctx, coupling_spec.source, coupling_spec.target))
+    return TransientLossHeatSource(TemperatureWatch(ctx, coupling_spec.source, coupling_spec.target), windings)
 
 
 def _create_transient_loss(ctx, coupling_spec, values, every):
-    return _term(ctx, coupling_spec, every, 'q_eddy', _transient_loss_source(ctx, coupling_spec))
+    return _term(ctx, coupling_spec, every, 'q_eddy', _transient_loss_source(ctx, coupling_spec, values[WINDING_PARAM]))
 
 
 def _create_h_loss(ctx, coupling_spec, values, every):
@@ -135,6 +138,11 @@ def _transient_loss_issues(vctx, coupling_spec, values):
     return issues + _geometry_issues(vctx, coupling_spec, values)
 
 
+def _transient_winding_issues(vctx, coupling_spec, values):
+    """_transient_loss_issues and the checks of include_winding_loss."""
+    return _transient_loss_issues(vctx, coupling_spec, values) + winding_loss_issues(vctx, coupling_spec, values)
+
+
 def _core_loss_issues(vctx, coupling_spec, values):
     """Warning when the source has no enabled core_loss feature (q_core stays 0), plus the geometry check."""
     physics_spec, physics_type = physics_and_type(vctx, coupling_spec.source)
@@ -151,8 +159,8 @@ def _core_loss_issues(vctx, coupling_spec, values):
 MAGNETIC_TRANSIENT_3D_HEAT_LOSS = CouplingType(
     TRANSIENT_3D_LOSS_NAME, 'Eddy-current loss (magnetic fields transient 3D -> heat)', MAGNETIC_TRANSIENT_3D_TYPE_NAME,
     HEAT_TYPE_NAME,
-    summary='Turns the eddy-current, solid-conductor and hysteresis losses of the 3D transient magnetic field, averaged '
-            'over the time since the previous transfer, into a heat source of the heat physics.',
+    summary='Turns the eddy-current, solid-conductor, hysteresis and coil losses of the 3D transient magnetic field, '
+            'averaged over the time since the previous transfer, into a heat source of the heat physics.',
     description='Per tetrahedron the mean of sigma |E|^2 (eddy currents and solid conductors, the q_eddy of each step) '
                 'plus the hysteretic work rate (the trapezoid int H . dB of each step on Jiles-Atherton elements: the '
                 'loop loss over whole cycles, the reversible part averaging out) over the steps since the previous '
@@ -160,10 +168,11 @@ MAGNETIC_TRANSIENT_3D_HEAT_LOSS = CouplingType(
                 + HEAT_SOURCE_SUM_TEXT + ' Its window integral is the eddy_energy plus hysteresis_energy gained over '
                 'the window / its length. Each transfer restarts the window: one such coupling per magnetic physics '
                 '(validation '
-                'error). No step since the last transfer: the heat keeps its last source. Stranded coils carry no eddy '
-                'current, and their resistive loss is not transferred.',
+                'error). No step since the last transfer: the heat keeps its last source. ' + WINDING_LOSS_TEXT
+                + 'Its time sum is winding_energy.',
+    params=(WINDING_LOSS_PARAM,),
     create=_create_transient_loss,
-    validate=_transient_loss_issues,
+    validate=_transient_winding_issues,
     writes=writes_heat_source,
     mesh_transfer='value')
 
@@ -220,8 +229,8 @@ MAGNETIC_3D_HEAT_INDUCTION = CouplingType(
     MAGNETIC_3D_INDUCTION_NAME, 'Induction heating (magnetic fields AC 3D -> heat)', MAGNETIC_AC_3D_TYPE_NAME,
     HEAT_TYPE_NAME,
     summary='Turns the eddy-current and magnetic losses of the 3D alternating magnetic field, and those of its '
-            'impedance boundaries and thin layers, into a heat source of the heat physics. It adds up with the other '
-            'heating couplings of that heat physics.',
+            'impedance boundaries and thin layers, into a heat source of the heat physics, together with the heat of '
+            'the coil wires. It adds up with the other heating couplings of that heat physics.',
     description='q_eddy + q_magnetic [W/m^3] of the last magnetic_fields_ac_3d solve (period averages per tetrahedron) '
                 'plus the loss of its impedance_boundary / thin_layer faces become the heat source; a face loss goes '
                 'into the element beside the face as a volume density: an impedance conductor object into its own '
@@ -229,29 +238,31 @@ MAGNETIC_3D_HEAT_INDUCTION = CouplingType(
                 'interior thin-layer face half into each element beside it. '
                 + HEAT_SOURCE_SUM_TEXT + ' Its integral over the drawn window is eddy_loss + magnetic_loss + the '
                 '<feature>_loss of those faces (those scalars count the mirror images too; the face losses are not '
-                'in eddy_loss). Solid conductors are part of q_eddy; stranded '
-                'coils carry no eddy current, and their resistive loss is not transferred. Transfers right '
+                'in eddy_loss). Solid conductors are part of q_eddy. ' + WINDING_LOSS_TEXT + 'Transfers right '
                 'after each magnetic solve, which repeats only when a material or source changed.',
+    params=(WINDING_LOSS_PARAM,),
     create=_create_magnetic_3d_induction,
+    validate=winding_loss_issues,
     writes=writes_heat_source,
     mesh_transfer='value')
 
 MAGNETIC_TRANSIENT_HEAT_LOSS = CouplingType(
     TRANSIENT_LOSS_NAME, 'Eddy and hysteresis loss (magnetic fields transient -> heat)', MAGNETIC_TRANSIENT_TYPE_NAME,
     HEAT_TYPE_NAME,
-    summary='Turns the eddy-current and hysteresis losses of the transient magnetic field, averaged over the time '
-            'since the previous transfer, into a heat source of the heat physics.',
+    summary='Turns the eddy-current, hysteresis and coil losses of the transient magnetic field, averaged over the '
+            'time since the previous transfer, into a heat source of the heat physics.',
     description='Per element the mean of sigma (dA/dt)^2 (exact P1 element integral) plus, on Jiles-Atherton '
                 'elements, the step work int H . dB, over the steps since the previous transfer (take_loss_power), '
                 'becomes the heat source; ' + HEAT_SOURCE_SUM_TEXT + ' Choose the every (here, or through the heat '
                 'every) so a window spans whole periods of the drive: the step work is the hysteresis loss only over '
                 'whole periods, other windows also carry the change of stored magnetic energy (either sign). Each '
                 'transfer restarts the window: one such coupling per magnetic physics (validation error). No step '
-                'since the last transfer: the heat keeps its last source. Stranded coils carry no eddy current, and '
-                'their resistive loss is not transferred; a moving band (air) has no loss, rotor losses stay on the '
+                'since the last transfer: the heat keeps its last source. ' + WINDING_LOSS_TEXT + 'Its time sum is '
+                'winding_energy. A moving band (air) has no loss, rotor losses stay on the '
                 'rotor elements as meshed (rotor frame).',
+    params=(WINDING_LOSS_PARAM,),
     create=_create_transient_loss,
-    validate=_transient_loss_issues,
+    validate=_transient_winding_issues,
     writes=writes_heat_source,
     mesh_transfer='value')
 

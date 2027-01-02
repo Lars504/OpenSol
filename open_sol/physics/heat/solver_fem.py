@@ -18,6 +18,7 @@ from .contact_layers import ContactLaw, ContactTerm, constant_conductance
 from .current_heating import CurrentTerm
 from .fields import heat_state
 from .materials import THERMAL_SCHEMA
+from .moving_source import MovingSourceMixin
 from .nonlinear import (ConvectionTerm, ExchangeTerm, RadiationLaw, StateSolveMixin, StateTerm,
                         check_radiation)
 from .phase_change import PhaseRecord, PhaseRows, check_phase_change, phase_fraction, settle_phase_step
@@ -49,7 +50,7 @@ class _ElementStep:
         return self.system.solve_change(residual, diagonal)
 
 
-class FEMHeatMixin(SteadyStart, StateSolveMixin):
+class FEMHeatMixin(SteadyStart, MovingSourceMixin, StateSolveMixin):
     """Heat physics over a FEMDiffusionPhysicsBase[3D] (FEMHeatPhysics, FEMHeatPhysics3D): T0 handling, steps, state,
     sources, radiation and per-element fields; a subclass gives _operator_materials, _coefficient_tensor(materials) and
     the boundary-entity hooks of radiation (_entity_count, _add_entity_condition, _set_entity_condition,
@@ -77,6 +78,7 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         self._flux_stale = False   # heat_flux_abs is computed on read (_refresh_flux), not after every step
         self._flux_tensor = None
         self._init_state_terms()        # radiation, h(T), a current's heat: nonlinear.StateTerm (StateSolveMixin)
+        self._init_moving_sources()
         self.runtime_warnings = []      # append-only study log (an unconverged phase loop, a range left)
         self.runtime_notes = []         # the largest temperature error of a step that leaves the range (_check_range)
         self._range_error = RANGE_ERROR_SHARE
@@ -147,6 +149,7 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         if not time_step > 0.0:
             raise ValueError(f"heat '{self.name}': transient step needs dt > 0, got {dt}")
         self._begin_step(t, transient)
+        self._move_sources(t, time_step)
         if transient:
             if self._surface_law is not None or self.awaits_surface_law:
                 raise RuntimeError(f"heat '{self.name}': a coupled surface heat law holds for a steady state only, not "
@@ -163,6 +166,9 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         self._record_probes(record_time)
 
     # --- nonlinear.StateSolveMixin ---
+    def _source_array(self):
+        return self.Q_ext
+
     def _prepare_round(self, time_step, transient) -> None:
         if (self.system.operator_dirty or time_step != self._assembled_time_step
                 or (transient and self._capacity_stale)):
@@ -186,6 +192,9 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
 
     def _solve_load(self, load, start, guess) -> None:
         system = self.system
+        if self._spot_load is not None:   # a beam on the surface
+            load = self._new_load() if load is None else load
+            load.nodal += self._spot_load
         if self._melts():
             if guess is not None:
                 system.set_free_values(guess)
@@ -224,6 +233,8 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
             return
         values = self.system.values
         low, high = self.system.drive_range(self._source())
+        if self._spot_load is not None:
+            high = math.inf
         span = values.max() - values.min()
         below, above = min(previous[0], low) - values.min(), values.max() - max(previous[1], high)
         error = max(below, above)
@@ -270,6 +281,7 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         self._axis_warned = False
         self._phase_record = PhaseRecord()
         self._clear_state_records()
+        self._clear_moving_sources()
 
     def _clear_probes(self) -> None:
         for probe, *_ in self.probes:
@@ -285,15 +297,18 @@ class FEMHeatMixin(SteadyStart, StateSolveMixin):
         return ''
 
     def step_state(self):
-        """(nodal rise, T, time, probe sample counts): radiation, contact layers and phase change restart from it."""
-        return self.system.values.copy(), self.T.copy(), self.time, probe_counts(self.probes)
+        """(nodal rise, T, time, probe and moving source counts): radiation, contact layers and phase change restart
+        from it."""
+        return (self.system.values.copy(), self.T.copy(), self.time, probe_counts(self.probes),
+                self._moving_source_counts())
 
     def restore_step(self, state) -> None:
-        values, temperature, self.time, samples = state
+        values, temperature, self.time, samples, moving = state
         self.system.values[...] = values
         self.xp.copyto(self.T, temperature)
         self._flux_stale = True
         rewind_probes(self.probes, samples)
+        self._rewind_moving_sources(moving)
 
     def state(self) -> dict:
         return heat_state(self.T, self._T0_device, self.Q, self.Q_ext, self.domain.materials)
@@ -950,15 +965,15 @@ class FEMHeatPhysics(FEMHeatMixin, FEMDiffusionPhysicsBase):
         self.add_state_term(term)
         return term
 
-    def _entity_weights(self, edges) -> tuple:
-        """(dof ids (k, n), weights (k, n) int phi dS) of the traces on mesh edges, beside a contact layer on the
-        conducting element's side."""
+    def _entity_weights(self, edges, density=None) -> tuple:
+        """(dof ids (k, n), weights (k, n) int q phi dS) of the traces on mesh edges, beside a contact layer on the
+        conducting element's side; q = density(points (k, q, 2), edges), None: 1."""
         from ...fem.interface_layers import facet_trace_dofs, facet_trace_weights, split_side_elements
         mesh, system = self.domain.mesh, self.system
         full, split = system.full, system.interface_split
         beside = mesh.edge_elements[edges].max(axis=1) if split is None else split_side_elements(split, mesh, edges)
         return (full.global_ids[facet_trace_dofs(full, edges, beside)],
-                facet_trace_weights(full, edges, axisymmetric=system.axisymmetric))
+                facet_trace_weights(full, edges, density, axisymmetric=system.axisymmetric))
 
     def _entity_rise(self, edges) -> np.ndarray:
         """Rise at the edge midpoints (P2: the midside dof, never split off a contact layer; P1: the mean of the end

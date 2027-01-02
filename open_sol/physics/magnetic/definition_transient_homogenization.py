@@ -127,9 +127,10 @@ LITZ_COIL_DESCRIPTION = (
     "bundle's dispersive reluctivity: low-order or fitted; scalar <feature>_proximity_loss [W], in "
     'homogenized_loss_energy, q_eddy and the heat port) and the skin effect to the voltage (an RL ladder: voltage = R_dc '
     'z(d/dt) I + d(flux linkage)/dt, the ladder a series impedance of an external circuit; scalar <feature>_ohmic_loss '
-    '[W] = R_dc (I^2 + the ladder branches); not in the energy balance or the heat, as R_dc I^2). Exact: the strand '
-    'internal impedance modes kept and the low-frequency limits (R_dc, the proximity loss phi sigma a^2 omega^2 B^2 / '
-    '8 per volume); approximated: the strand modes above the band by their inductance, the proximity response by the '
+    '[W] = R_dc (I^2 + the ladder branches); not in the energy balance, as R_dc I^2; in winding_loss). Exact: the '
+    'strand internal impedance modes kept and the low-frequency limits (R_dc, the proximity loss '
+    'phi sigma a^2 omega^2 B^2 / 8 per volume); approximated: the strand modes above the band by their '
+    'inductance, the proximity response by the '
     'fit (error reported) or by its low-order term. resistance in the result is R_dc. In a periodic_steady_state '
     'study (harmonic balance) both are the exact frequency-domain models of magnetic_fields_ac per harmonic (the '
     'proximity permeability, the strand skin impedance R_dc z(j omega_k) in the voltage and an external circuit\'s '
@@ -142,10 +143,10 @@ LITZ_COIL_DESCRIPTION_3D = (
     'scalar <feature>_proximity_loss [W], in homogenized_loss_energy, q_eddy and the heat port) and the skin effect '
     'to the voltage (an RL ladder: voltage = R_dc z(d/dt) I + d(flux linkage)/dt, inside the voltage drive and an '
     "external circuit's series impedance; scalar <feature>_ohmic_loss [W] = R_dc (I^2 + the ladder branches); not in "
-    'the energy balance or the heat, as R_dc I^2). The fill factor follows from the mean winding cross-section turns '
-    'V / int |curl T| dV. Exact: the strand internal impedance modes kept and the low-frequency limits (R_dc, the '
-    'proximity loss phi sigma a^2 omega^2 B^2 / 8 per volume); approximated: the strand modes above the band by their '
-    'inductance, the proximity response by the fit (error reported) or by its low-order term. resistance in the '
+    'the energy balance, as R_dc I^2; in winding_loss). The fill factor follows from the mean winding cross-section '
+    'turns V / int |curl T| dV. Exact: the strand internal impedance modes kept and the low-frequency limits (R_dc, '
+    'the proximity loss phi sigma a^2 omega^2 B^2 / 8 per volume); approximated: the strand modes above the band by '
+    'their inductance, the proximity response by the fit (error reported) or by its low-order term. resistance in the '
     'result is R_dc. Refused beside a periodic / sector condition (the strand directions need not repeat; the '
     "solver setting model_check 'warning' runs it with the strands repeating under the periodic map).")
 HOMOGENIZATION_SCALARS_HELP = (
