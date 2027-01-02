@@ -21,8 +21,16 @@ A term left out of one of these places gives a wrong result or a broken balance,
 - Never divide a face term by its coefficient: on triangles it is 0 at right angles. Use `_unit_fluxes`.
 - `carrier_n` / `_p` hold the `surface_mobility` factor already, `bulk_carrier_n` / `_p` do not. A share per element
   divides by the bulk value and multiplies `surface_factor_n` / `_p` in.
-- `contact_currents` and `gate_charge` are exact sums over faces because field-driven generation, surfaces and traps put
-  nothing into held sites. A source that does must be added there, as the non-local tunnelling is.
+- Contact currents come from `terminal_currents.py`: face fluxes over the whole device under Ramo-Shockley weights, never
+  the faces at the contact (their majority carrier is round-off at low current). It reads `_carrier_fluxes` and
+  `_gross_fluxes`, so a new flux belongs in both, and the electron and hole rows of a site must get the same source: one
+  that puts electrons and holes at different sites needs a site term there, as the non-local tunnelling has. The same
+  three ways exist for a steady state, a transient step and a small signal (`LinearCurrents`: the face blocks of J, listed
+  by `flux_blocks`; a face block of a pair source must not be in them).
+- The weights add up to 1, so the terminal currents add up to 0 by construction (without gates). The check is
+  `TerminalCurrents.error`, never the sum.
+- Field-driven generation, surfaces and traps put nothing into held sites: the minority current at a contact
+  (`contact_sums`) and `gate_charge` are exact sums over faces because of it.
 - `core` holds the drawn part of a mirrored device. A new result that sums over a contact or gate multiplies by
   `mirror_factor` of its held sites, as `contact_currents` and `gate_charge` of the physics do.
 - Every flux and carrier source joins `heat_power`, else the balance warning of `heat_density` fires. The energy a
@@ -116,8 +124,9 @@ A term left out of one of these places gives a wrong result or a broken balance,
 
 ## Transient and external circuit (`transient.py`, `circuit_drive.py`)
 - `core.time_term` and `core.trap_time` are None outside a stage: whoever sets them resets them in a finally.
-- Terminal currents are the reactions of the held rows; the displacement current takes the stage's own discrete time
-  derivative. A finite difference of `gate_charge` instead breaks Kirchhoff by the time error.
+- The displacement current takes the stage's own discrete time derivative D(y) = c y + h, of the held Poisson reactions at
+  a terminal and of the potential inside (`_Point.potential_rate`). A finite difference of `gate_charge` instead breaks
+  Kirchhoff by the time error.
 - A term that reaches a held row must be in J too, else the terminal conductance Y of a circuit is wrong and its loop
   slows down.
 - `contact_voltages` / `gate_voltages` of circuit-driven terminals are results (`publish`), never inputs.
@@ -185,9 +194,9 @@ A term left out of one of these places gives a wrong result or a broken balance,
 - The small-signal factor books only its bytes beyond the Newton factor, which is freed before it.
 
 ## Traps of test models
-- Contact currents have a round-off floor of about 1e-16 of q D N / h, whatever the Newton tolerance: 1e-12 A/m at N_D
-  1e24 and 2 nm cells. Judge a current sum by `current_gross`. AC contact currents have the same floor at low frequency,
-  displacement currents of gates have none.
+- Face sums at a contact (the reactions of its held rows, `heat_power` against sum(I V)) have a round-off floor of about
+  1e-16 of q D N / h, whatever the Newton tolerance: 1e-12 A/m at N_D 1e24 and 2 nm cells; scale them by
+  `contact_current_gross`. `contact_currents` has not: judge it by `TerminalCurrents.error`.
 - Gated stacks in strong inversion without current: with a lifetime of 1e-6 s Newton stalls near psi_s = 0.8 V, because
   only that generation ties the surface electrons to the body. Use 1e-10 s, which does not change the equilibrium. A fix
   in the solver (an equilibrium shortcut, quasi-Fermi variables) is open.

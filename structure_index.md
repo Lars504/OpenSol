@@ -16,39 +16,39 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/materials/: lines 467-536
 - open_sol/mesh_study/: lines 538-548
 - open_sol/method_compare/: lines 550-559
-- open_sol/model/: lines 561-744
-- open_sol/photonic_circuit/: lines 746-765
-- open_sol/photonic_link/: lines 767-781
-- open_sol/physics/: lines 783-787
-- open_sol/physics/acoustics/: lines 789-846
-- open_sol/physics/ale/: lines 848-854
-- open_sol/physics/em/: lines 856-1020
-- open_sol/physics/em/solvers/: lines 1022-1046
-- open_sol/physics/em3d/: lines 1048-1147
-- open_sol/physics/eme/: lines 1149-1170
-- open_sol/physics/fluid/: lines 1172-1204
-- open_sol/physics/heat/: lines 1206-1261
-- open_sol/physics/magnetic/: lines 1263-1437
-- open_sol/physics/mechanics/: lines 1439-1740
-- open_sol/physics/membrane/: lines 1742-1786
-- open_sol/physics/migration/: lines 1788-1796
-- open_sol/physics/moisture/: lines 1798-1806
-- open_sol/physics/nlfd/: lines 1808-1844
-- open_sol/physics/particles/: lines 1846-1854
-- open_sol/physics/pde/: lines 1856-1868
-- open_sol/physics/potential/: lines 1870-1969
-- open_sol/physics/semiconductor/: lines 1971-2052
-- open_sol/physics/species/: lines 2054-2063
-- open_sol/physics/superfluid/: lines 2065-2195
-- open_sol/plane_wave/: lines 2197-2203
-- open_sol/quantum/: lines 2205-2222
-- open_sol/quantum_well/: lines 2224-2231
-- open_sol/rcwa/: lines 2233-2242
-- open_sol/solvers/: lines 2244-2274
-- open_sol/thin_film/: lines 2276-2282
-- open_sol/times_report/: lines 2284-2292
-- open_sol/viz/: lines 2294-2314
-- open_sol/web/: lines 2316-2355
+- open_sol/model/: lines 561-745
+- open_sol/photonic_circuit/: lines 747-766
+- open_sol/photonic_link/: lines 768-782
+- open_sol/physics/: lines 784-788
+- open_sol/physics/acoustics/: lines 790-847
+- open_sol/physics/ale/: lines 849-855
+- open_sol/physics/em/: lines 857-1021
+- open_sol/physics/em/solvers/: lines 1023-1047
+- open_sol/physics/em3d/: lines 1049-1148
+- open_sol/physics/eme/: lines 1150-1171
+- open_sol/physics/fluid/: lines 1173-1205
+- open_sol/physics/heat/: lines 1207-1262
+- open_sol/physics/magnetic/: lines 1264-1438
+- open_sol/physics/mechanics/: lines 1440-1741
+- open_sol/physics/membrane/: lines 1743-1787
+- open_sol/physics/migration/: lines 1789-1797
+- open_sol/physics/moisture/: lines 1799-1807
+- open_sol/physics/nlfd/: lines 1809-1845
+- open_sol/physics/particles/: lines 1847-1855
+- open_sol/physics/pde/: lines 1857-1869
+- open_sol/physics/potential/: lines 1871-1970
+- open_sol/physics/semiconductor/: lines 1972-2054
+- open_sol/physics/species/: lines 2056-2065
+- open_sol/physics/superfluid/: lines 2067-2197
+- open_sol/plane_wave/: lines 2199-2205
+- open_sol/quantum/: lines 2207-2224
+- open_sol/quantum_well/: lines 2226-2233
+- open_sol/rcwa/: lines 2235-2244
+- open_sol/solvers/: lines 2246-2276
+- open_sol/thin_film/: lines 2278-2284
+- open_sol/times_report/: lines 2286-2294
+- open_sol/viz/: lines 2296-2316
+- open_sol/web/: lines 2318-2357
 
 ## open_sol/
 
@@ -561,6 +561,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/model/
 
 - `__init__.py`: Model layer: a declarative, JSON-serialisable model spec built into GPU solvers through a physics registry
+- `across_sweep.py`: Derived values and curves across a parameter sweep (source SWEEP_SOURCE, curve inputs 'sweep:<name>'): computed once from the table of the finished sweep, kept apart from the values of its points (summary 'across_sweep').
 - `analytic.py`: Analytic comparison and post-processing on the CPU (numpy only, GUI-thread safe): derived-value references, derived values of 1D results (windows, fits, far field), analytic and derived curves (calculus, references), curve errors.
 - `app.py`: App over a model (ModelSpec.app, an AppSpec): validation of its inputs and outputs, the input values of one run (defaults, range checks), the spec of that run and the input grid of an HTML app page
 - `app_layout.py`: App layout (AppSpec.layout) and input controls (AppInputSpec.widget / choices): the one parse of the layout JSON into a tree of LayoutNodes, which the app page draws (layout_plain -> viz.app_page), its problems (model.app.app_issues ...
@@ -2046,6 +2047,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `solver_tet.py`: drift_diffusion on a tetrahedron mesh: TetDriftDiffusionPhysics, the FEMDriftDiffusionPhysics API over the box-method TetDriftDiffusionSystem (P1 nodes of the window elements, circumcentric dual)
 - `stress_effects.py`: Stress effects in transistors: the shifts of the band edges, the mobility tensor and the polarisation that a solid's stress state gives drift_diffusion on the same triangle mesh (laws and the transforms of coupling ...
 - `surface_states.py`: Surfaces and traps of a drift-diffusion problem (host numpy float64): fixed interface charge, surface recombination and interface traps with their own occupation, on the sites next to an insulator or the outer boundary, and bulk traps in ...
+- `terminal_currents.py`: Terminal currents of drift_diffusion as sums over every face of the device (Ramo-Shockley weights), which the round-off of the drift and diffusion parts at a contact does not reach: the weight functions of a state (ContactWeights), the ...
 - `thermal_models.py`: Lattice-temperature laws of drift_diffusion (host numpy float64, no state): the material values given at 300 K scaled to a lattice temperature (Varshni band gap, N_c, N_v ~ T^1.5, n_i(T), power-law mobility) and the reciprocal logarithmic ...
 - `transient.py`: Transient drift-diffusion on the Newton core (host numpy float64): the input waveforms of contacts, gates and generation (Waveform), and TransientIntegrator, carrier continuity dS/dt + F = 0 (S = DriftDiffusionCore.carrier_storage, the ...
 - `travelling_light.py`: Light that changes along a 3D drift-diffusion device: TravellingLight, a light_emission.LightEmission whose guided mode is a forward and a backward wave over the cell planes across the light axis (optical amplifier with an input power, ...

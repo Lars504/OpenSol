@@ -111,6 +111,11 @@ class HallTransport:
         return [np.bincount(self.faces.ravel(), np.einsum('mke,me->mk', facet_map, shape[self.faces]).ravel(),
                             self.n_faces) for facet_map, shape in zip(self.facet_maps, shapes)]
 
+    def gross_fluxes(self, shapes):
+        """face_fluxes of the magnitudes: the scale of their round-off."""
+        return [np.bincount(self.faces.ravel(), np.einsum('mke,me->mk', np.abs(facet_map), shape[self.faces]).ravel(),
+                            self.n_faces) for facet_map, shape in zip(self.facet_maps, shapes)]
+
     def add_blocks(self, blocks, unit_fluxes):
         """The _COUPLED_LAYOUT values `blocks` plus the exact derivatives of face_fluxes' site sums; unit_fluxes
         DriftDiffusionCore._unit_fluxes. No new pattern entry: every node pair of an element is a face."""

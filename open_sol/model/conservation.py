@@ -84,6 +84,7 @@ _POTENTIAL_TERMINAL_FEATURES = frozenset({'voltage', 'terminal', 'electrode_reac
 _CONTACT_FEATURES = frozenset({'ohmic_contact', 'schottky_contact'})   # drift_diffusion: gates carry no steady current
 _TERMINAL_COLUMNS = ('current', 'charge')
 _CARRIER_COLUMNS = ('electron_current', 'hole_current')   # drift_diffusion contact parts of 'current'
+_UNRESOLVED = 1e-2   # estimated error / contact currents above which drift_diffusion warns (terminal_currents.UNRESOLVED)
 _RAISED_REASON = 'check raised '   # start of the skipped reason of a check that raised (conservation_messages warns)
 _BROKEN_REASON = 'broken record: '   # the same of a record that cannot be judged (an error: a bug of the program)
 
@@ -401,9 +402,11 @@ def _float_cell(value):
 
 
 def _terminal_record(spec, physics_spec, features):
-    """terminal_current_sum of one physics: |sum of the terminal currents (charges)| / their gross (a result's
-    current_gross, else electron + hole parts, else |value|), or None / skipped where it does not apply: stationary
-    studies, no mirror planes, electric_currents / electrostatics without injecting features or couplings."""
+    """terminal_current_sum of one physics: |sum of the terminal currents (charges)| / their gross (electron + hole
+    parts, else |value|), or None / skipped where it does not apply: stationary
+    studies, no mirror planes, electric_currents / electrostatics without injecting features or couplings.
+    drift_diffusion: its weighted sums add up to 0 by themselves, so the largest current_error counts as the sum; contacts
+    at one voltage: over current_gross (the currents are numerical error)."""
     if physics_spec.type in _POTENTIAL_TYPES:
         terminal_types = _POTENTIAL_TERMINAL_FEATURES
     elif physics_spec.type == 'drift_diffusion':
@@ -432,7 +435,7 @@ def _terminal_record(spec, physics_spec, features):
     if physics_spec.type in _POTENTIAL_TYPES and len(voltages) == 1 and None not in voltages and not reactions:
         # no injection and one potential: no current flows, and the roundoff currents would judge as a residual ~1
         return {'check': check, 'skipped': 'every terminal holds the same voltage: no current to balance'}
-    currents, gross_parts = [], []
+    currents, gross_parts, errors = [], [], []
     for name in terminal_names:
         result = features.get(name)
         if result is None:
@@ -446,9 +449,10 @@ def _terminal_record(spec, physics_spec, features):
         if value is None:
             return {'check': check, 'skipped': f"terminal {name!r} has no finite {column}"}
         currents.append(value)
-        # drift_diffusion: the SG drift + diffusion magnitudes the net current cancels from (near equilibrium the net
-        # is roundoff of them); else the carrier parts, else the value itself
-        gross = _float_cell(result.get('current_gross'))
+        error = _float_cell(result.get('current_error'))
+        if error is not None:
+            errors.append(error)
+        gross = _float_cell(result.get('current_gross')) if len(voltages) == 1 else None
         if gross is None:
             carriers = [_float_cell(row[columns.index(part)]) for part in _CARRIER_COLUMNS if part in columns]
             gross = sum(abs(part) for part in carriers if part is not None) or abs(value)
@@ -458,6 +462,10 @@ def _terminal_record(spec, physics_spec, features):
     terms = {f'{name}': value for name, value in zip(terminal_names, currents)}
     terms['sum'] = total
     terms['gross_current'] = gross
+    if errors:
+        terms['error'] = max(errors)
     if gross == 0.0:
         return {'check': check, 'skipped': 'every terminal current is 0'}
-    return {'check': check, 'residual': abs(total) / gross, 'terms': terms}
+    if errors and len(voltages) > 1 and max(errors) > _UNRESOLVED * gross:
+        return {'check': check, 'skipped': 'the currents are below their numerical error (a run warning says so)'}
+    return {'check': check, 'residual': max([abs(total), *errors]) / gross, 'terms': terms}
