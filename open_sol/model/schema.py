@@ -1450,8 +1450,8 @@ def reference_names(spec, ref_kind) -> list:
     if ref_kind == 'feature':
         return [f'{physics.name}.{feature.name}' for physics in spec.physics for feature in physics.features]
     nodes = {'material': spec.materials, 'geometry': spec.geometry, 'physics': spec.physics,
-             'parameter': spec.parameters, 'derived_value': spec.derived_values,
-             'derived_curve': spec.derived_curves}[ref_kind]
+             'parameter': spec.parameters, 'derived_value': spec.run_values(),
+             'derived_curve': spec.run_curves()}[ref_kind]
     return [node.name for node in nodes]
 
 

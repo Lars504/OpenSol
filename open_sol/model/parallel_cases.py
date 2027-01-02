@@ -40,7 +40,7 @@ from .schema import resolve_values, solver_backend
 from .definition_helpers import around_resonance
 from .study import (BuildFailed, Built, Cancelled, LogEvent, Progress, StudyStarted, _build_and_run, _clamped_fraction,
                     _feature_results, _parity_sectors_requested, _RunFailure, _RunOutcome, parameter_set_spec,
-                    run_clock, sweep_value_spec, sweep_values_of)
+                    run_clock, run_inner_sweep, sweep_value_spec, sweep_values_of)
 from .study_sampling import _STAGE, run_line
 
 START_SECONDS = 3.0        # a helper process needs about this long before its first case (imports)
@@ -60,7 +60,7 @@ def serial_reason(spec, registry, build) -> str:
         return 'an estimation chooses every step from the results of the one before'
     if study.adaptation is not None:
         return 'every refinement level starts from the one before'
-    varied = study.sweep or study.parameter_study
+    varied = study.parameter_study or study.sweep   # with both the runs are the cases, each with its own sweep
     if varied is None:
         return 'this study has one case'
     if solver_backend(spec) != 'cpu':
@@ -72,7 +72,8 @@ def serial_reason(spec, registry, build) -> str:
     if getattr(varied, 'peak_value', None):
         return 'the peak search chooses every value from the results before it'
     settings = resolve_values(registry.study_type(study.type).params, study.settings, model_parameters(spec))
-    if settings.get('warm_start'):
+    within = study.sweep is not None and study.parameter_study is not None
+    if settings.get('warm_start') and not within:
         return 'warm_start starts every case from the one before'
     if (around_resonance(settings) or settings.get('follow_resonance')
             or any(physics.settings.get('follow_mode') for physics in spec.physics)):
@@ -103,11 +104,12 @@ class IndependentCases:
     def __init__(self, spec, registry):
         self.spec, self.registry = spec, registry
         self._resolved = None
-        if spec.study.sweep is not None:
+        if spec.study.parameter_study is None:
             self._parameter, self._values = sweep_values_of(spec)
             self.count, self._kept = len(self._values), spec.study.sweep.keep_fields is True
         else:
             self._resolved = resolve_parameter_study(spec, model_parameters(spec))[0]
+            self._inner = spec.study.sweep is not None
             self._sectors = _parity_sectors_requested(spec, registry)
             self.count = len(self._resolved.labels)
             self._kept = spec.study.parameter_study.keep_fields is True and set(kept_run_indices(self.count))
@@ -137,7 +139,13 @@ class IndependentCases:
         else:
             emit(LogEvent('info', run_line(self._resolved, index)))
             run_spec = parameter_set_spec(self.spec, self._resolved.run_values(index))
-            if self._sectors:
+            if self._inner:
+                outcome = run_inner_sweep(run_spec, self.registry, build, emit, control, service, on_session, previous,
+                                          True)
+                if outcome.summary is not None:   # the study reads the table of the points, no result of them
+                    sweep = outcome.summary['sweep']
+                    sweep.update({name: [] for name in ('results', 'derived_series', 'derived_extremes')})
+            elif self._sectors:
                 from .study_sectors import _merge_runs, _run_sectors   # it imports study's helpers, as this module
                 outcome = _run_sectors(run_spec, self.registry, build, emit, control, service, on_session, previous,
                                        True)
@@ -147,7 +155,7 @@ class IndependentCases:
             else:
                 outcome = _build_and_run(run_spec, self.registry, build, emit, control, service, on_session,
                                          previous=previous, started=True)
-        snapshots = [] if outcome.failure is not None or not self._keeps_fields(index) else [
+        snapshots = [] if outcome.session is None or outcome.failure is not None or not self._keeps_fields(index) else [
             replace(snapshot, solutions={}) for snapshot in outcome.session.snapshots]
         return SentCase(index, outcome.summary, results, outcome.failure, outcome.ran,
                         int(outcome.built) if builds is None else builds, snapshots), outcome.session

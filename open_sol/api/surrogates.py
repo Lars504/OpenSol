@@ -46,7 +46,8 @@ def optimize_parameters(spec, bounds, result, out_dir, goal='minimize', limits=N
     parameter study report (Results.parameter_study()) or an earlier record (search.json, its path or dict) of the same
     model whose runs inside bounds count as done and are not repeated; they are no part of `evaluations`. A failed run
     is listed and avoided. The study settings of the model stay, its sweep, estimation, refinement levels and parameter
-    study are left out.
+    study are left out; only where result and limits are derived values across the sweep (source 'sweep') every run does
+    the sweep.
 
     out_dir/step_<k>: run directories (no arrays); out_dir/search.json, rewritten after every step: the returned record
     {'goal', 'result', 'limits', 'bounds', 'names', 'table' (as a parameter study's: label, kind 'start' | 'initial' |
@@ -56,16 +57,29 @@ def optimize_parameters(spec, bounds, result, out_dir, goal='minimize', limits=N
     model.surrogate_study.surrogate_from_report takes it too. out_dir/surrogate.json: the final surrogate.
     ValueError before any run for bad arguments, RunError when no run of the first step could be computed."""
     spec, out_dir = _as_spec(spec), Path(out_dir)
-    derived_names = [derived.name for derived in spec.derived_values]
     known = [parameter.name for parameter in spec.parameters]
     search = SurrogateSearch(bounds, result, goal, limits, initial, tolerance, kernel, log, seed)
+    across = [derived.name for derived in spec.across_values()]
+    swept = any(name in across for name in search.results)   # every run does the sweep of the model
+    derived_names = across if swept else [derived.name for derived in spec.run_values()]
+    if swept and spec.study.sweep is None:
+        raise ValueError(f"{', '.join(name for name in search.results if name in across)}: a value across a parameter "
+                         'sweep, and the model has none')
+    if swept and reuse_build:
+        raise ValueError('reuse_build is not available for values across a sweep: set reuse_build of the sweep in the '
+                         'model, which then builds once per run')
     for name in search.results:
+        if swept and name not in across and name in [derived.name for derived in spec.run_values()]:
+            raise ValueError(f"{name!r} has a value at every point of the sweep, and {', '.join(across)} one of the whole "
+                             "sweep: take a derived value with the source 'sweep' (operation last: its last point)")
         if name not in derived_names:
             raise ValueError(f"{name!r} is no derived value of the model; it has: {', '.join(derived_names) or 'none'}")
     for name in search.names:
         if name not in known:
             raise ValueError(f"{name!r} is no parameter of the model; it has: {', '.join(known) or 'none'}")
-    spec.study.sweep = spec.study.estimation = spec.study.adaptation = None
+    spec.study.estimation = spec.study.adaptation = None
+    if not swept:
+        spec.study.sweep = None
     return _optimize(search, lambda rows, step: _run_rows(spec, search.names, rows, derived_names,
                                                           out_dir / f'step_{step:03d}', reuse_build, backend, progress,
                                                           jobs),

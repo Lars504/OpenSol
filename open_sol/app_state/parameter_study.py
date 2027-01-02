@@ -3,6 +3,7 @@ edit, the settings as text tables (one line per parameter, correlation, corner o
 Parameter study result tab (summary 'parameter_study'): info line, tables and plots. Its form is web.forms_schema's."""
 import re
 
+from ..model.across_sweep import study_sweep_plots
 from ..model.kept_fields import KEPT_RUNS
 from ..model.parameter_study import CORNERS, GRID, LIST, histogram_xy, scatter_xy, study_conflicts, yield_text
 from ..model.result_views import count_text
@@ -366,8 +367,10 @@ def unused_run_rows(report) -> list:
     return rows
 
 
-def parameter_study_plots(report, units=None, temperatures=()) -> list:
-    """[(name, xy)] (units {derived value: unit} and temperatures of model.derived_units): the histogram of every derived value, then every derived value against every parameter."""
+def parameter_study_plots(report, units=None, temperatures=(), spec=None) -> list:
+    """[(name, xy)] (units {derived value: unit} and temperatures of model.derived_units): the histogram of every derived
+    value, then every derived value against every parameter; of the run's spec with a sweep in every run also the curves
+    over the sweep."""
     if not report:
         return []
     results, parameters = list(report['statistics']), list(report['names'])
@@ -381,4 +384,5 @@ def parameter_study_plots(report, units=None, temperatures=()) -> list:
             if xy is not None and name in temperatures:
                 xy['temperatures'] = tuple(xy['series'])
             plots.append((f'{name} over {parameter}', xy))
+    plots += [(f'{name} over {parameter}', xy) for name, parameter, xy in study_sweep_plots(spec, report, units)]
     return [(name, xy) for name, xy in plots if xy is not None]

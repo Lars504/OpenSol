@@ -14,7 +14,7 @@ from ..core.solver_base import ResultNotApplicable, ResultNotSolved, drop_attrib
 from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, derived_names, is_curve_source, result_value, split_key
 from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export
 from .exceeded_level import FEW_CELLS, AllowedPart, few_cells_text
-from .expressions import ExpressionError, compile_expression, evaluate_scalar
+from .expressions import SWEEP_SOURCE, ExpressionError, compile_expression, evaluate_scalar
 from .field_access import DISPLAY_MAX_PIXELS, cut_plane, sharp_corner_text
 from .field_access_tensor import LineAccess, MappedAccess, TensorAccess
 from .field_access_tetrahedra import TetrahedraAccess
@@ -894,6 +894,8 @@ class Session:
             if unbounded:
                 self.derived_warning(derived.name)(unbounded)
             return value
+        if derived.source == SWEEP_SOURCE:
+            raise ValueError('a value across the sweep is computed once after it, not from one state')
         if fetch is None:
             fetch = self._feature_result_of_key
         if is_curve_source(derived.source):
@@ -931,7 +933,7 @@ class Session:
                 fetched[key] = self._feature_result_of_key(key)
             return fetched[key]
         with self.shared_field_reads():
-            for derived in self.spec.derived_values:
+            for derived in self.spec.run_values():
                 try:
                     results[derived.name] = self.derived_value(derived, fetch, results)
                 except Exception as exc:   # any failure of user input -> NaN, by contract

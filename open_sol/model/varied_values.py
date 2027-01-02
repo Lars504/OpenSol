@@ -36,9 +36,10 @@ def varied_values(spec) -> VariedValues:
     chosen, listed = {getattr(item, 'name', None) for item in getattr(study.estimation, 'parameters', None) or ()}, []
     if study.sweep is not None:
         listed = [{study.sweep.parameter: value} for value in study.sweep.point_values()]
-    elif study.parameter_study is not None:
-        listed = _listed_runs(study.parameter_study)
-        chosen.update(() if listed else study.parameter_study.varied_names())
+    if study.parameter_study is not None:
+        runs = _listed_runs(study.parameter_study)
+        chosen.update(() if runs else study.parameter_study.varied_names())
+        listed += runs
     if study.type == OPTIMIZATION_STUDY:
         chosen.update(_shape_parameters(spec))
     if len(listed) > MAX_TRIED:

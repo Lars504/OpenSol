@@ -8,10 +8,10 @@ from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 from ..core.circuit_netlist import rename_control
 from ..core.constants import FACES, FACES_3D
 from .braced_text import rename_in_text
-from .expressions import (ExpressionError, compile_expression, is_identifier, is_reserved_name, renamable_names,
-                          rename_in_definitions, rename_in_expression, reserved_name_message)
-from .schema import (INTERFACE_VARIABLES, MESH_PARAMS, TIME_DEPENDENT_STUDY, get_registry, known_physics,
-                     output_field_names, scalar_output_names, state_field_names)
+from .expressions import (SWEEP_SOURCE, ExpressionError, compile_expression, is_identifier, is_reserved_name,
+                          renamable_names, rename_in_definitions, rename_in_expression, reserved_name_message)
+from .schema import (GLOBAL_DERIVED_OPERATION, INTERFACE_VARIABLES, MESH_PARAMS, TIME_DEPENDENT_STUDY, get_registry,
+                     known_physics, output_field_names, scalar_output_names, state_field_names)
 
 # version 2 adds DomainSpec.size_z and the geometry z params (3D); version 1 files load unchanged (read as version 2)
 SPEC_VERSION = 2
@@ -440,7 +440,8 @@ class StudySpec:
 @dataclass
 class DerivedValueSpec:
     """source None: expression of fields reduced over selection (operation 'expression': one number of parameters,
-    scalars, t and earlier derived values); source 'physics.feature': over that 1D result; '<curve name>': that curve."""
+    scalars, t and earlier derived values); source 'physics.feature': over that 1D result; '<curve name>': that curve;
+    SWEEP_SOURCE: over the points of the parameter sweep, once after it (ModelSpec.across_values)."""
     name: str
     expression: str
     selection: list = field(default_factory=list)
@@ -486,7 +487,8 @@ class DerivedCurveSpec:
     with the other curves of its plot."""
     name: str
     expression: str
-    inputs: dict = field(default_factory=dict)     # alias -> 'physics.feature:sample' (xy series, table column ...)
+    # alias -> 'physics.feature:sample' (xy series, table column ...) or 'sweep:<derived value or parameter>'
+    inputs: dict = field(default_factory=dict)
     plot: str = ''                                 # plot shared with other curves ('' = a plot of its own)
     label: str = ''                                # legend text ('' = name)
     unit: str = ''                                 # unit of the values
@@ -640,6 +642,48 @@ class ModelSpec:
     def derived_curve(self, name) -> DerivedCurveSpec:
         return _find(self.derived_curves, name, 'derived curve')
 
+    # ---- of every run, or across the sweep ----
+    def _across_sweep(self) -> tuple:
+        """(ids of the derived values, ids of the derived curves) computed once from the points of the sweep: with the
+        source SWEEP_SOURCE, from such a curve, or an 'expression' of such a value."""
+        curves = [curve for curve in self.derived_curves if reads_sweep(curve)]
+        sources = {SWEEP_SOURCE, *(curve.name for curve in curves)}
+        values, names = [], set()
+        if curves or any(derived.source == SWEEP_SOURCE for derived in self.derived_values):
+            for derived in self.derived_values:
+                if (derived.source in sources if isinstance(derived.source, str) else
+                        derived.operation == GLOBAL_DERIVED_OPERATION
+                        and not names.isdisjoint(_expression_names(derived.expression))):
+                    values.append(derived)
+                    names.add(derived.name)
+        return frozenset(map(id, values)), frozenset(map(id, curves))
+
+    def run_values(self) -> list:
+        """The derived values every run (every point of a sweep) has."""
+        across = self._across_sweep()[0]
+        return [derived for derived in self.derived_values if id(derived) not in across]
+
+    def across_values(self) -> list:
+        """The derived values across the sweep: computed once after it (model.across_sweep)."""
+        across = self._across_sweep()[0]
+        return [derived for derived in self.derived_values if id(derived) in across]
+
+    def study_values(self) -> list:
+        """The derived values of a run of the parameter study: with a parameter sweep within it those across the
+        sweep."""
+        return self.run_values() if self.study.sweep is None else self.across_values()
+
+    def run_curves(self) -> list:
+        return [curve for curve in self.derived_curves if not reads_sweep(curve)]
+
+    def across_curves(self) -> list:
+        return [curve for curve in self.derived_curves if reads_sweep(curve)]
+
+    def drop_across_sweep(self) -> None:
+        """Leave what one run has: no value or curve across the sweep, no analytic curve over it."""
+        self.derived_values, self.derived_curves = self.run_values(), self.run_curves()
+        self.analytic_curves = [curve for curve in self.analytic_curves if curve.target != 'sweep']
+
     def parameter(self, name) -> ParameterSpec:
         return _find(self.parameters, name, 'parameter')
 
@@ -755,11 +799,18 @@ class ModelSpec:
         for curve in self.analytic_curves:
             if curve.target == 'sweep' and curve.series == old:
                 curve.series = new
+        self._rename_sweep_input(old, new)
         for output in self._app_outputs('value'):
             if output.source == old:
                 output.source = new
         for values, params in self._typed_param_dicts(get_registry()):
             _map_refs(values, params, 'derived_value', old, new)
+
+    def _rename_sweep_input(self, old, new):
+        for curve in self.derived_curves:
+            if isinstance(curve.inputs, dict):
+                curve.inputs = {alias: f'{SWEEP_SOURCE}:{new}' if reference == f'{SWEEP_SOURCE}:{old}' else reference
+                                for alias, reference in curve.inputs.items()}
 
     def rename_derived_curve(self, old, new):
         """Rename a derived curve and its references: derived values sourced from it (the source and the curve name in
@@ -942,6 +993,7 @@ class ModelSpec:
                 sweep.parameter = new
             sweep.values = _rename_value(sweep.values, rename)
             sweep.lower, sweep.upper = _rename_value(sweep.lower, rename), _rename_value(sweep.upper, rename)
+        self._rename_sweep_input(old, new)
         self._rename_varied_parameter(old, new, rename)
         for estimated in self._estimation_items('parameters'):
             if estimated.name == old:
@@ -981,6 +1033,8 @@ class ModelSpec:
                 return None
         if item.source is None:
             return frozenset(INTERFACE_VARIABLES)
+        if item.source == SWEEP_SOURCE:   # its samples are named as the derived values and parameters are
+            return frozenset()
         if is_curve_source(item.source):
             return frozenset((item.source, 'x'))
         sample_names = RESULT_SAMPLE_NAMES.get(self._result_kind(item.source, registry), (None, None))[1]
@@ -1289,6 +1343,13 @@ def _rename_layout_inputs(layout, old, new):
     elif isinstance(layout, list):
         for item in layout:
             _rename_layout_inputs(item, old, new)
+
+
+def reads_sweep(curve) -> bool:
+    """Whether a DerivedCurveSpec has an input 'sweep:<name>': a curve over the points of the parameter sweep."""
+    return isinstance(curve.inputs, dict) and any(
+        isinstance(reference, str) and reference.partition(':')[0] == SWEEP_SOURCE
+        for reference in curve.inputs.values())
 
 
 def _rename_dotted(value, old, new):

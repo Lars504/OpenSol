@@ -27,9 +27,9 @@ def find_peak(spec, parameter, value, start, kind='max', shape='line', tolerance
     spec.study.estimation = spec.study.adaptation = spec.study.parameter_study = None
     spec.study.sweep = SweepSpec(parameter, _start_values(start, shape), keep_fields=False, peak_value=value,
                                  peak_kind=kind, peak_shape=shape, peak_tolerance=tolerance, peak_runs=max_runs)
-    if value not in [derived.name for derived in spec.derived_values]:
-        raise ValueError(f'{value!r} is no derived value of the model; it has: '
-                         f"{', '.join(derived.name for derived in spec.derived_values) or 'none'}")
+    known = [derived.name for derived in spec.run_values()]
+    if value not in known:
+        raise ValueError(f"{value!r} is no derived value of a run of the model; it has: {', '.join(known) or 'none'}")
     spec.study.sweep.reuse_build = _reusable(spec) if reuse_build is None else reuse_build
     results = run(spec, out_dir=out_dir, save_arrays=False, snapshots=False, backend=backend, progress=progress)
     try:

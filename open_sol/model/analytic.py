@@ -7,7 +7,7 @@ import warnings
 
 import numpy as np
 
-from .expressions import (PASSAGES, ExpressionError, compile_expression, error_message, evaluate_parameters, evaluate_scalar,
+from .expressions import (PASSAGES, SWEEP_SOURCE, ExpressionError, compile_expression, error_message, evaluate_parameters, evaluate_scalar,
                           referenced_names)
 
 DERIVED_RESULT_KINDS = ('timeseries', 'flux_spectrum', 'far_field', 'xy', 'table')   # DerivedValueSpec.source kinds
@@ -227,8 +227,9 @@ def table_xy(result, x_column=''):
 
 
 def is_curve_source(source):
-    """True when a DerivedValueSpec.source names a derived curve (no '.'), not a 'physics.feature' result."""
-    return isinstance(source, str) and '.' not in source
+    """True when a DerivedValueSpec.source names a derived curve (no '.'), not a 'physics.feature' result or the
+    sweep."""
+    return isinstance(source, str) and '.' not in source and source != SWEEP_SOURCE
 
 
 def _warn(text) -> None:
@@ -1783,11 +1784,14 @@ def curve_functions(axis):
 
 
 def split_curve_input(reference):
-    """('physics.feature', sample name) of a derived curve input 'physics.feature:sample'; ValueError otherwise."""
+    """('physics.feature', sample name) of a derived curve input 'physics.feature:sample', (SWEEP_SOURCE, name) of
+    'sweep:name'; ValueError otherwise."""
     key, separator, sample = reference.partition(':') if isinstance(reference, str) else ('', '', '')
     if not separator or not sample:
-        raise ValueError(f"expected 'physics.feature:sample', got {reference!r}")
-    split_key(key)
+        raise ValueError(f"expected 'physics.feature:sample' or '{SWEEP_SOURCE}:<derived value or parameter>', got "
+                         f'{reference!r}')
+    if key != SWEEP_SOURCE:
+        split_key(key)
     return key, sample
 
 

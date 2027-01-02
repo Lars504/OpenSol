@@ -448,14 +448,18 @@ _SPEC_FIELD_HELP = {
                                '(principal stresses, ...: name them to store them); snapshots past 1 GB keep only the '
                                'final state.',
     'StudySpec.sweep': 'Optional parameter sweep (SweepSpec): one build and run per value of one parameter; null = no '
-                       'sweep. For more than one parameter, or named cases, use parameter_study. run --jobs auto runs '
+                       "sweep. A number or curve over its points (slope, threshold, fit): derived values with the source "
+                       "'sweep', derived curves with 'sweep:NAME' inputs. "
+                       'For more than one parameter, or named cases, use parameter_study. run --jobs auto runs '
                        'the values in parallel on the CPU.',
     'StudySpec.parameter_study': 'Optional parameter study (ParameterStudySpec): one build and run per set of several '
                                  'parameters (named cases, a grid or a list of values, random samples of their '
                                  'tolerances); reports every run, the spread of every derived value and which runs '
                                  'pass its limits (summary parameter_study). null = one run. Any study type but '
-                                 'optimization; no sweep, adaptation or estimation; parity_sectors run every '
-                                 'sector per set. run --jobs auto runs the sets in parallel on the CPU.',
+                                 'optimization; no adaptation or estimation; parity_sectors run every '
+                                 'sector per set. With study.sweep too every set runs the whole sweep, and the '
+                                 "table has the derived values with the source 'sweep' (a threshold voltage per gate "
+                                 'length). run --jobs auto runs the sets in parallel on the CPU.',
     'ParameterStudySpec.parameters': 'Varied parameters (VariedParameterSpec, >= 1), every one that a case sets; for '
                                      'named cases [{"name": "t_ins"}, ...] is enough. A run sets them as numbers; '
                                      'parameters depending on them follow. Nominal = the value in the model.',
@@ -723,7 +727,20 @@ _SPEC_FIELD_HELP = {
                                f"feature (kinds {', '.join(DERIVED_RESULT_KINDS)}), reduced over its samples; the "
                                'name of a derived curve = that curve (sample names: the curve name and x), e.g. a '
                                'reduction or fit of a gradient / cumtrapz of results. Evaluated with the other '
-                               'derived values at the end of each run, so a sweep reports it per value.',
+                               'derived values at the end of each run, so a sweep reports it per value. '
+                               "'sweep' = all points of the finished parameter sweep: one number of the whole sweep, "
+                               'computed once after it. Sample names: x (the swept parameter), the derived values '
+                               'that every point has (of a result: add one with operation last) and the parameters '
+                               'that follow the swept one. Every source operation works (rises_to, at, max, '
+                               'polyfit, ...). Threshold voltage, where the current rises to a level (log10: '
+                               'interpolated on the decades): {"name": "V_th", "expression": "log10(I_drain)", '
+                               '"operation": "rises_to", "level": -7, "source": "sweep"}. A curve with "sweep:NAME" '
+                               'inputs (DerivedCurveSpec.inputs) gives slopes; a value with that curve as its source, '
+                               "or with operation 'expression' over such values, is one of the whole sweep too. They "
+                               'are in summary.json across_sweep (not in derived, which has the values of the last '
+                               'point), and no value of a point can read them. A point that failed or did not converge '
+                               'is left out, with a warning. With study.parameter_study every run does the sweep and '
+                               'the table of the runs has these values, e.g. V_th for every gate length.',
     'DerivedValueSpec.window': 'Source only: [lo, hi] (numbers or parameter expressions in the abscissa unit, e.g. '
                                '["1540*nm", "1560*nm"]) limiting the samples every operation but last / at reduces; '
                                '[] = every sample. No finite sample inside gives NaN plus a warning. far_field: '
@@ -902,7 +919,12 @@ _SPEC_FIELD_HELP = {
                                    'abscissa point, e.g. "eta*S*P_top/(h_const*c_const/lambda0)". Aliases shadow '
                                    'parameters of the same name. Besides the expression functions it may call (here '
                                    'only): ' + '; '.join(CURVE_FUNCTION_DESCRIPTIONS.values()) + '.',
-    'DerivedCurveSpec.inputs': "{alias: 'physics.feature:sample'}: an identifier (not a reserved name) per input, "
+    'DerivedCurveSpec.inputs': "{alias: 'physics.feature:sample'}, or {alias: 'sweep:NAME'} in every input for a curve "
+                               'over the points of the parameter sweep, drawn once after it: NAME = a derived value '
+                               'that every point has or a parameter that follows the swept one, x in the expression = '
+                               'the swept parameter. Ideality factor of a diode: inputs {"l": "sweep:ln_I"}, '
+                               'expression "1/(V_T*gradient(l))"; transconductance: {"I": "sweep:I_drain"}, '
+                               '"gradient(I)". Of results: an identifier (not a reserved name) per input, '
                                'the sample a sample name of that enabled 1D feature result as for derived values '
                                '(xy series, table column, timeseries values, flux power, or a numeric scalar such as '
                                'variance). The first array input sets the abscissa (sorted); later ones are '
@@ -1629,7 +1651,9 @@ _RESULTS_NOTES = (
         '{label, kind (nominal | sample | corner | grid | list), status (completed | not_converged | failed), message, '
         'memory_shortage [null or as in summary.json], '
         'parameters {name: [value per run]}, derived, reference, error {name: [value per run]}, within_limits}, '
-        'kept_fields [runs whose stored snapshots are kept: Results.run_results], message}. Failed and not converged runs are in no statistic; fraction counts them as outside the limits, '
+        'kept_fields [runs whose stored snapshots are kept: Results.run_results], with study.sweep too also sweeps [{run, '
+        'parameter, values, derived, failed, converged}] (the sweep table of the runs, of at most 40 evenly chosen '
+        'ones), message}. Failed and not converged runs are in no statistic; fraction counts them as outside the limits, '
         'computed leaves them out; the nominal run is in the table only.',
         'parity_sectors null or (study setting parity_sectors) {faces [mirror faces], labels [sector label per run, '
         "the model's own signs last], status [per sector], combined (derived holds the quadratic-total combination), "
@@ -1652,7 +1676,11 @@ _RESULTS_NOTES = (
         'reference has no value at these parameters, which misses no tolerance.',
         'derived_curves {name: {plot, label, unit, x_label, x_unit, x [abscissa values], y [values], with a '
         'reference also y_reference and curve_error {max, rms, n_points (, note)}} or {plot, error}} of every derived '
-        'curve over the final results (a sweep: its last value).',
+        'curve over the final results (a sweep: its last value) or, with "sweep:NAME" inputs, over the sweep.',
+        'across_sweep (derived values across a parameter sweep, source "sweep"; only with such values or curves; '
+        'Results.across_sweep()) {parameter, derived {name: value}, reference {name: value}, error {name: relative '
+        'error}, left_out [{index, value, reason}] (points that failed or did not converge)}; in a parameter study '
+        'they are the columns of its table instead.',
         'iteration_history [stream] (core.iteration_log, also the GUI\'s live Iterations tab): one record per '
         'recorded iterative loop of the run (CG / GMRES / LOBPCG residuals per solver role, nonlinear updates, the '
         'coupled fixed point, feedback rounds, harmonic pulse decay, optimization objective, estimation cost; not '
@@ -2331,7 +2359,8 @@ _RESULTS_NOTES = (
         'also (ResultNotSolved) for a physics it had not solved, whose state is only the starting value; what an '
         'unfinished solve left is returned with one RuntimeWarning; '
         'convergence() -> copy of the mesh refinement report of a '
-        'StudySpec.adaptation run (KeyError without one); parameter_study() -> copy of the report of a '
+        'StudySpec.adaptation run (KeyError without one); across_sweep() -> copy of summary.json across_sweep, the '
+        'derived values with the source sweep (KeyError without one); parameter_study() -> copy of the report of a '
         'StudySpec.parameter_study run (KeyError without one); surrogate(results=None, **options) -> '
         'Surrogate fitted to its runs (see fit_surrogate); sparameters(physics, feature) -> '
         'core.sparameters.SParameters (frequency [Hz], s (f, n, n) complex, ports, modes, reference_planes, normalization power | power_wave, '
@@ -2427,7 +2456,8 @@ _RESULTS_NOTES = (
         'zoom, PNG; a table: the columns to draw, S-parameters in dB and as phase) over the table of values, sortable, '
         'with CSV in the units of the result. Of a sweep every swept value together, a curve each. Whole-run curves go '
         "by the names of their figures: 'sweep_derived', 'sweep_series_<name>', 'derived_series', 'derived_<plot>', "
-        "'spread_<name>', 'parameter_study'. A field of a 1D model is drawn as a curve per stored state. More than "
+        "'spread_<name>', 'study_<name>_vs_<parameter>' (a grid, a line per value of the other parameters; the sweeps in "
+        "the runs of a study, a line per run), 'parameter_study'. A field of a 1D model is drawn as a curve per stored state. More than "
         '20,000 rows of a table (or 2 million numbers a page) keep every k-th row, long curves their extremes: the '
         "page says so. figure keys of these pages: font_size, title_size, title, x_min, x_max, y_min, y_max (in the "
         'units of the result), background, export_scale.',
@@ -2614,7 +2644,8 @@ _RESULTS_NOTES = (
         'gain; it stops when two steps in a row expect less than tolerance x the spread of the runs. jobs (as for run): '
         'the runs of the first design, and with batch > 1 those of a step, in parallel on the CPU. start: a '
         'Results.parameter_study() report or an earlier record whose runs count as done. Writes out_dir/step_<k> run '
-        'directories, search.json (the record: table, best {run, parameters, values}, evaluations, converged, '
+        "directories (result and limits with the source 'sweep': every run does the sweep of the model), "
+        'search.json (the record: table, best {run, parameters, values}, evaluations, converged, '
         'stop_reason, expected_gain) after every step and surrogate.json. Density or outline optimisation with '
         'gradients: the optimization study.',
         "optimize_function(function, bounds, out_dir, result='objective', goal='minimize', limits=None, "
@@ -3133,6 +3164,11 @@ def _spec_notes():
             '"per_cycle" = "e1 - e0" with operation expression.',
             'Bow (warpage) of an edge: u_y at three points of it (operation at), then "u_mid - (u_left + u_right)/2" '
             'with operation expression; over the run in derived_series.',
+            "Across a parameter sweep, one number of the whole sweep: source 'sweep' (threshold voltage, ideality "
+            'factor, subthreshold slope, open-circuit voltage, fill factor: spec.DerivedValueSpec.source). Fill factor '
+            'of a solar cell swept over V, with J the derived current density of each point, positive when it delivers: '
+            '"J_sc" = J, operation at, at 0; "V_oc" = J, operation falls_to, level 0; "P_max" = V*J, operation max; all '
+            'with source "sweep"; then "FF" = "P_max/(J_sc*V_oc)" with operation expression.',
             'Peak fields at sharp edges: the maximum there grows with every finer mesh. {"name": "E_hot", '
             '"expression": "em_e_abs", "selection": ["oxide"], "operation": "exceeded_level", "exceeded_size": '
             '"(10*nm)**2"} is the field that 100 nm^2 of the oxide exceed at most, which settles with the mesh.',

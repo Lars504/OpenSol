@@ -25,7 +25,6 @@ and the Viewer tab's field page. Session reads go to the worker through app.work
 For the other modules (register): app.read_results_field (scene_api's canvas field), app.read_results_frames /
 results_replay_count / results_session_refusal (animation_api's canvas animation), app.results_bridge (every view).
 """
-import copy
 import dataclasses
 import math
 import os
@@ -43,7 +42,8 @@ from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES, 
                                       mode_shape_keys, page_path, page_target)
 from ..app_state.canvas_field import shown_zero
 from ..app_state.results_field import (COLORMAPS, FIELD_DEFAULT_COLORMAP, colormap_table,
-                                       derived_export_table, derived_rows, evaluate_derived_with_definitions,
+                                       derived_export_table, derived_rows, evaluate_across_sweep,
+                                       evaluate_derived_with_definitions,
                                        field_color_levels, field_export_text,
                                        frames_range, kept_case_texts, kept_cases, kept_snapshot_list,
                                        kept_snapshots, labelled_field, last_case,
@@ -628,9 +628,9 @@ class _ResultsRoutes:
             raise _Refused('No results yet: build or compute first.')
         _refuse_session(bridge, self._state)
         with app.doc_lock:   # the document's current definitions (copies: evaluated outside the lock)
-            derived_specs = copy.deepcopy(app.document.spec.derived_values)
-            curves = copy.deepcopy(app.document.spec.derived_curves)
-        values = app.worker_call(evaluate_derived_with_definitions, derived_specs, curves)
+            spec = app.document.spec.copy()
+        values = app.worker_call(evaluate_derived_with_definitions, spec.run_values(), spec.run_curves())
+        values.update(evaluate_across_sweep(spec, bridge.results_spec, bridge.last_study_summary))
         with self._state.lock:
             self._state.derived_values = dict(values)
         return self._derived_reply(app)

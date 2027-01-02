@@ -139,6 +139,7 @@ def _check_analytic_calculus(results_by_name):
     _add_tolerance_checks(checks)
     _add_unavailable_checks(checks)
     _add_varied_checks(checks)
+    _add_across_checks(checks)
     return checks.result()
 
 
@@ -239,6 +240,34 @@ def _add_unavailable_checks(checks):
     checks.add('no_miss', single['flags'] == [NO_REFERENCE] and several['flags'] == [] and several['unavailable'] == [0]
                and several['error'] == 0.05 and missed_tolerance_warning(spec, summary) is None
                and missed_tolerance_warning(spec, runs) is None, [single, several])
+
+
+def _add_across_checks(checks):
+    """Values across a sweep of ln I = V / (n V_T), n = 1.6, V_T = 1/40: the voltage of a level, n from the slope and a
+    value of these two; then with the point at 0.5 V failed: the level stays, no slope reaches across the gap."""
+    from .across_sweep import across_sweep
+    voltages = [0.0, 0.25, 0.5, 0.75, 1.0]
+    spec = ModelSpec(
+        parameters=[ParameterSpec('V', 0.0), ParameterSpec('V_T', 0.025)],
+        derived_curves=[DerivedCurveSpec('slope', '1/(V_T*gradient(l))', {'l': 'sweep:ln_I'})],
+        derived_values=[DerivedValueSpec('ln_I', 'current', operation='last', source='p.contact'),
+                        DerivedValueSpec('V_on', 'ln_I', operation='rises_to', level=10.0, source='sweep'),
+                        DerivedValueSpec('n', 'slope', operation='at', at=0.5, source='slope', reference=1.6),
+                        DerivedValueSpec('both', 'n*V_on', operation='expression')],
+        study=StudySpec(type=STATIONARY_STUDY, sweep=SweepSpec('V', voltages)))
+    checks.add('across_which', [value.name for value in spec.across_values()] == ['V_on', 'n', 'both'])
+    table = {'parameter': 'V', 'values': voltages, 'derived': {'ln_I': [25.0 * value for value in voltages]},
+             'failed': [], 'converged': [True] * 5}
+    record, texts = across_sweep(spec, table, 5)
+    for name, expected in (('V_on', 0.4), ('n', 1.6), ('both', 0.64)):
+        checks.add_relative(f'across_{name}', record['derived'][name], expected, 1e-9)
+    checks.add('across_quiet', not texts and not record['left_out'] and record['error']['n'] < 1e-9, texts)
+    table['derived']['ln_I'][2] = math.nan
+    table.update(failed=[{'index': 2, 'message': 'no convergence'}], converged=[True, True, None, True, True])
+    record, texts = across_sweep(spec, table, 5)
+    checks.add_relative('across_gap_level', record['derived']['V_on'], 0.4, 1e-9)
+    checks.add('across_gap_told', math.isnan(record['derived']['n']) and [
+        point['index'] for point in record['left_out']] == [2] and 'leave out 1 of its 5' in ' '.join(texts), texts)
 
 
 def _add_varied_checks(checks):
@@ -1002,8 +1031,9 @@ ANALYTIC_SELFTEST_CASES = (
                     '(1e-6), fwhm and argmax of a Lorentzian line, and a Gaussian far-field beam centred on 0 rad: '
                     'argmax, fwhm (1 %), at a negative angle and a window across 0 (wrap-around); a table read in the '
                     'row where another column is largest or smallest; the bands of a sweep joined by number and their '
-                    'complete gaps; the warning of a run that misses the tolerance of its references. error = number '
-                    'of failed sub-checks, tolerance 0.',
+                    'complete gaps; the warning of a run that misses the tolerance of its references; level, slope '
+                    'and their product across a sweep, also with a failed point. error = number of failed '
+                    'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_analytic_calculus,
         max_wall_time=10.0),

@@ -171,7 +171,7 @@ def sweep_form_values(sweep) -> dict:
 def sweep_peak_params(spec) -> tuple:
     """Params of the peak search rows of a sweep: the switch, the derived value (its choices are the model's) and the
     search settings (shown while it is on)."""
-    names = tuple(derived.name for derived in spec.derived_values)
+    names = tuple(derived.name for derived in spec.run_values())
     chosen = spec.study.sweep.peak_value
     choices = names + ((chosen,) if chosen not in names + ('',) else ()) or ('',)
     value = Param('peak_value', 'choice', choices[0], label='Derived value', choices=choices, visible_if=_PEAK_ON,
@@ -209,14 +209,14 @@ def sweep_preview(sweep, parameters) -> str:
 
 
 def sweep_off_hint(spec) -> tuple:
-    """(hint, enabled) of the switched-off 'Parameter sweep' group: it needs a parameter, no estimation and no parameter
-    study."""
-    estimating, studying = spec.study.estimation is not None, spec.study.parameter_study is not None
+    """(hint, enabled) of the switched-off 'Parameter sweep' group: it needs a parameter and no estimation."""
+    estimating = spec.study.estimation is not None
     return ('Repeat the study for several values of one parameter.'
             + ('' if spec.parameters else ' Add a parameter first.')
             + (' Not available together with parameter estimation.' if estimating else '')
-            + (' Not available together with a parameter study.' if studying else ''),
-            bool(spec.parameters) and not estimating and not studying)
+            + (' The parameter study then does the whole sweep in every run.'
+               if spec.study.parameter_study is not None else ''),
+            bool(spec.parameters) and not estimating)
 
 
 def adaptation_blocker(spec, registry) -> str:
@@ -241,7 +241,7 @@ def adaptation_blocker(spec, registry) -> str:
 def adaptation_target_entries(spec, adaptation) -> list:
     """(value, label) of the 'Stop on derived value' choices: the derived values, and None ('') while the
     scattering-parameter stop is on (validation allows no target only with it)."""
-    entries = [(derived.name, derived.name) for derived in spec.derived_values]
+    entries = [(derived.name, derived.name) for derived in spec.run_values()]
     if adaptation.delta_s is not None:
         entries.append(('', ADAPTATION_NO_TARGET_LABEL))
     return entries
@@ -294,7 +294,7 @@ def study_type_edit(registry, type_name):
 
 def sweep_toggle(checked):
     """apply of 'Parameter sweep' on / off: on starts from the first parameter's value up to twice it (a 0 or
-    unresolved value: 1 .. 2); ValueError without a parameter or with a parameter estimation or study."""
+    unresolved value: 1 .. 2); ValueError without a parameter or with a parameter estimation."""
     def apply(spec):
         if not checked:
             spec.study.sweep = None
@@ -303,8 +303,6 @@ def sweep_toggle(checked):
                 raise ValueError('add a parameter first')
             if spec.study.estimation is not None:
                 raise ValueError('not available together with parameter estimation')
-            if spec.study.parameter_study is not None:
-                raise ValueError('not available together with a parameter study')
             first = spec.parameters[0]
             value = evaluate_parameters(spec.parameters, errors={}).get(first.name)
             lower, upper = ((first.expression, f'2*({first.expression})') if value   # 0 / unresolved: no 0..0 range
@@ -328,9 +326,9 @@ def sweep_attribute_edit(attribute, value):
                 and sweep.values:   # a custom list's ends and length become the range
             sweep.lower, sweep.upper, sweep.count = sweep.values[0], sweep.values[-1], len(sweep.values)
         elif attribute == 'peak_on':
-            if value and not spec.derived_values:
+            if value and not spec.run_values():
                 raise ValueError('add a derived value first (Results): the search looks for its largest value')
-            sweep.peak_value = (sweep.peak_value or spec.derived_values[0].name) if value else ''
+            sweep.peak_value = (sweep.peak_value or spec.run_values()[0].name) if value else ''
             return
         setattr(sweep, attribute, value)
     return apply
@@ -346,7 +344,7 @@ def adaptation_toggle(registry, checked):
             blocker = adaptation_blocker(spec, registry)
             if blocker:
                 raise ValueError(blocker)
-            spec.study.adaptation = (AdaptationSpec(target=spec.derived_values[0].name) if spec.derived_values
+            spec.study.adaptation = (AdaptationSpec(target=spec.run_values()[0].name) if spec.run_values()
                                      else AdaptationSpec(target='', delta_s=DEFAULT_DELTA_S))
     return apply
 
@@ -357,6 +355,6 @@ def adaptation_attribute_edit(attribute, value):
     def apply(spec):
         adaptation = study_adaptation(spec)
         setattr(adaptation, attribute, value)
-        if attribute == 'delta_s' and value is None and adaptation.target == '' and spec.derived_values:
-            adaptation.target = spec.derived_values[0].name   # no target is valid only with the S stop
+        if attribute == 'delta_s' and value is None and adaptation.target == '' and spec.run_values():
+            adaptation.target = spec.run_values()[0].name   # no target is valid only with the S stop
     return apply, f'Set mesh refinement {ADAPTATION_ROWS[attribute][0].lower()}'

@@ -1596,11 +1596,13 @@ def _summary_lines(summary):
                      f"{dt_text}built in {_number(build['build_seconds'])} s")
     references, errors = summary.get('derived_reference') or {}, summary.get('derived_error') or {}
     units = {name: f' {unit}' for name, unit in (summary.get('derived_units') or {}).items()}
-    for name, value in (summary.get('derived') or {}).items():
+
+    def value_line(name, value, references, errors):
         comparison = ('' if name not in references else ' (reference not available)'
                       if _number(references[name]) == 'nan' else
                       f' (reference {_number(references[name])}, relative error {_number(errors.get(name))})')
-        lines.append(f"{name} = {_number(value)}{units.get(name, '')}{comparison}")
+        return f"{name} = {_number(value)}{units.get(name, '')}{comparison}"
+    lines += [value_line(name, value, references, errors) for name, value in (summary.get('derived') or {}).items()]
     for name, record in (summary.get('curve_error') or {}).items():
         lines.append(f'curve {name}: {_curve_error_text(record)}')
     for name, record in (summary.get('derived_curves') or {}).items():
@@ -1618,6 +1620,11 @@ def _summary_lines(summary):
         for name, records in (sweep.get('curve_error') or {}).items():
             lines.append(f'  curve {name} max relative error: '
                          + ', '.join(_number(record.get('max')) for record in records))
+    across = summary.get('across_sweep')
+    if across and across['derived']:
+        lines.append(f"across the sweep of {across['parameter']}:")
+        lines += ['  ' + value_line(name, value, across.get('reference') or {}, across.get('error') or {})
+                  for name, value in across['derived'].items()]
     parameter_study = summary.get('parameter_study')
     if parameter_study:
         lines.append(f"parameter study ({parameter_study['method']}): {parameter_study['message']}")
@@ -1813,7 +1820,7 @@ def _outline_lines(outline):
                       f"{sweep['spacing']} values")
     if study.get('parameter_study'):
         varied = ', '.join(item['name'] for item in study['parameter_study']['parameters'])
-        sweep_text += f"; parameter study {study['parameter_study']['method']} over {varied}"
+        sweep_text += f"{' in every run of a' if sweep else ';'} parameter study {study['parameter_study']['method']} over {varied}"
     lines.append(f"study: {study['type']} {study['settings']}{sweep_text}")
     for derived in outline['derived_values']:
         over = (f"result {derived['source']}" if derived['source'] is not None

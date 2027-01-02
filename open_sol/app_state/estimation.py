@@ -79,13 +79,13 @@ def estimation_tree_label(estimation) -> str:
 def new_estimation(spec) -> EstimationSpec:
     """EstimationSpec of a newly switched-on estimation: the first parameter, and the first derived value as a measured
     value (its reference, else 0) when there is one."""
-    targets = [new_target(spec)] if spec.derived_values else []
+    targets = [new_target(spec)] if spec.run_values() else []
     return EstimationSpec(parameters=[EstimatedParameterSpec(name=spec.parameters[0].name)], targets=targets)
 
 
 def new_target(spec, taken=()):
     """Measured value of the first derived value not in taken (else the first), value = its reference or 0."""
-    derived = next((item for item in spec.derived_values if item.name not in taken), spec.derived_values[0])
+    derived = next((item for item in spec.run_values() if item.name not in taken), spec.run_values()[0])
     return EstimationTargetSpec(derived=derived.name, value=derived.reference if derived.reference is not None else 0.0)
 
 
@@ -155,7 +155,7 @@ CURVE_SIGMA = Param('sigma', 'float', None, label='Uncertainty (sigma)', optiona
 def curve_source_entries(document) -> list:
     """[(source, description)] a measured curve can be compared with: the derived curves, then the samples of the
     feature results ('physics.feature:' alone for xy / table results, whose sample names come from the result)."""
-    entries = [(curve.name, f'derived curve {curve.name}') for curve in document.spec.derived_curves]
+    entries = [(curve.name, f'derived curve {curve.name}') for curve in document.spec.run_curves()]
     for key, kind in document.result_features(CURVE_RESULT_KINDS):
         abscissa, sample_names = RESULT_SAMPLE_NAMES[kind]
         if sample_names is None:
@@ -177,7 +177,7 @@ def new_estimation_item(spec, kind, sources=()):
             raise ValueError('every model parameter is estimated already; add a parameter first')
         return EstimatedParameterSpec(name=free[0])
     if kind == 'targets':
-        if not spec.derived_values:
+        if not spec.run_values():
             raise ValueError('add a derived value first (Result settings > Derived values)')
         return new_target(spec, {item.derived for item in estimation_entries(estimation, 'targets')
                                   if isinstance(item, EstimationTargetSpec)})

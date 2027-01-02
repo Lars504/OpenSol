@@ -22,15 +22,16 @@ from ..core.wavelengths import wavelength_label
 from ..io.model_io import export_volume
 from ..io.results_io import ResultsData, arrays_hint, load_results, save_results
 from ..model.analytic import (CURVE_RESULT_KINDS, FFT_SERIES, RATIO_SERIES, band_rows, built_parameters,
-                              complete_band_gaps, derived_curve_plots, feature_curve, field_on_elements,
+                              complete_band_gaps, feature_curve, field_on_elements,
                               field_plane_height, is_segment_3d, line_curve, line_endpoints, line_plane,
                               snapshot_index, split_key, sweep_derived_xy, sweep_overlay_xy, sweep_quantities,
                               sweep_richardson, sweep_table_xy, table_xy)
+from ..model.across_sweep import curve_plots, study_sweep_plots
 from ..model.derived_units import derived_temperatures, derived_units
 from ..model.field_data import CUTS_ARE_SAMPLED, finer_picture
 from ..model.interface_sampling import interface_line_profile, line_curve_field_keys, projected_info
 from ..model.kept_fields import KEPT_RUNS
-from ..model.parameter_study import histogram_xy, table_rows
+from ..model.parameter_study import grid_plots, histogram_xy, table_rows
 from ..io.run_status import read_run_status, run_status_lines
 from ..model.reference_parameters import missing_parameters
 from ..model.scene_3d import build_scene, object_cut_targets
@@ -563,6 +564,16 @@ class Results(ResultsPages):
                 *(key for key in ('continued', 'peak') if key in sweep))
         return copy.deepcopy({key: sweep.get(key) for key in keys})
 
+    def across_sweep(self) -> dict:
+        """Copy of the summary's record of the derived values with the source 'sweep': parameter, derived {name: number},
+        reference, error, left_out [{index, value, reason}] (the points that failed or did not converge); KeyError
+        without one. In a parameter study: its table, and rows('parameter_study')."""
+        record = self._data.summary.get('across_sweep')
+        if not record:
+            raise KeyError("the run has no derived value with the source 'sweep' over a parameter sweep"
+                           + self._outcome_text())
+        return copy.deepcopy(record)
+
     def convergence(self) -> dict:
         """Copy of the mesh refinement report of a StudySpec.adaptation run (convergence.json: target, levels, Richardson
         estimate, converged, stop_reason, adapted meshes); KeyError without one."""
@@ -733,7 +744,8 @@ class Results(ResultsPages):
         """[(figure stem, render(path))] of every figure of a run (api.run figures=True, CLI show --figures): saved
         fields and feature results (a helium film: one per picture, which stand for the fields of a film on an
         outline or 3D faces and for the vortex energy where there are traps), derived_series, the sweep overlays,
-        spread_<derived value> per histogram of a parameter study, derived_<plot> per derived curve plot,
+        spread_<derived value> per histogram of a parameter study, study_<derived value or curve>_vs_<parameter> of a
+        grid and of the sweeps in the runs of a study, derived_<plot> per derived curve plot,
         <key>_vs_<x> per table curve, curve_<name> per line curve, a 3D run's scene_3d; series (CLI --series): only
         that series of the xy results and sweep overlays that have it; vectors (CLI --vectors): 'streamlines' /
         'arrows' over every field figure with an in-plane vector (api.pages.flow_plan), the others plain."""
@@ -772,6 +784,8 @@ class Results(ResultsPages):
                    for stem, quantity, sweep_series in self._sweep_figure_jobs(series)]
                 + [(f'spread_{name}', lambda path, name=name, xy=xy: save_result_figure(
                     xy, path, title=f'Spread of {name}')) for name, xy in self._spread_plots()]
+                + [(f'study_{name}_vs_{parameter}', lambda path, title=f'{name} vs {parameter}', xy=xy:
+                    save_result_figure(xy, path, title=title)) for name, parameter, xy in self._study_plots()]
                 + [(f'derived_{plot}', lambda path, plot=plot, xy=xy: save_result_figure(xy, path, title=plot))
                    for plot, xy in derived_plots]
                 + [(f"{key}_vs_{x_column or 'row'}",
@@ -810,6 +824,15 @@ class Results(ResultsPages):
         units = derived_units(self.spec, self._data.summary)
         plots = [(name, histogram_xy(report, name, units.get(name, ''))) for name in report['statistics']]
         return [(name, xy) for name, xy in plots if xy is not None]
+
+    def _study_plots(self):
+        """[(derived value or curve, parameter, 'xy')] of a parameter study: a grid's values over each of its parameters,
+        and those over the sweep in every run; [] of another study."""
+        report = self._data.summary.get('parameter_study')
+        if not report:
+            return []
+        units = derived_units(self.spec, self._data.summary)
+        return grid_plots(report, units) + study_sweep_plots(self.spec, report, units)
 
     def _sweep_figure_jobs(self, series=None):
         """[(figure stem, sweep_figure quantity, its series)] of a sweep run from analytic.sweep_quantities (its
@@ -852,10 +875,11 @@ class Results(ResultsPages):
 
     def derived_curves(self) -> list:
         """[(plot, 'xy' result or None, {curve name: error text})] of the spec's derived curves
-        (analytic.derived_curve_plots) over the final feature results and the last build's parameters."""
+        (analytic.derived_curve_plots) over the final feature results and the last build's parameters; those with
+        'sweep:<name>' inputs over the finished parameter sweep."""
         if self.spec is None or not self.spec.derived_curves:
             return []
-        return derived_curve_plots(self.spec.derived_curves, self._cached_result, self._built_parameters())
+        return curve_plots(self.spec, self._data.summary.get('sweep'), self._cached_result, self._built_parameters())
 
     def figure(self, what, path, title='', freq_index=None, series=None, vectors=None) -> str:
         """PNG (viz.result_plots) of a field ('physics.component' or a unique component; fields win; in 3D its
