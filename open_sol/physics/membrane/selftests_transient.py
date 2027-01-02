@@ -9,8 +9,6 @@ import math
 import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
-from ...model.expressions import evaluate_parameters
-from ...model.meshing import estimate_memory
 from ...model.schema import (EIGENFREQUENCY_STUDY, GLOBAL_DERIVED_OPERATION, NONLINEAR_VIBRATION_STUDY,
                              TIME_DEPENDENT_STUDY, SelfTestCase)
 from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
@@ -376,6 +374,8 @@ def _steady_specs():
 
 def _estimated_bytes(count) -> int:
     """Estimated bytes of the states of run 'sharp' with n_points `count`: a number, or the parameter 'count' (50)."""
+    from ...model.expressions import evaluate_parameters
+    from ...model.meshing import estimate_memory
     spec = _steady_specs()['sharp']
     spec.parameters.append(ParameterSpec('count', 50.0))
     spec.study.settings['n_points'] = count
