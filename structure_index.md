@@ -26,29 +26,29 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/em/solvers/: lines 1014-1038
 - open_sol/physics/em3d/: lines 1040-1139
 - open_sol/physics/eme/: lines 1141-1162
-- open_sol/physics/fluid/: lines 1164-1195
-- open_sol/physics/heat/: lines 1197-1249
-- open_sol/physics/magnetic/: lines 1251-1424
-- open_sol/physics/mechanics/: lines 1426-1727
-- open_sol/physics/membrane/: lines 1729-1767
-- open_sol/physics/migration/: lines 1769-1777
-- open_sol/physics/moisture/: lines 1779-1787
-- open_sol/physics/nlfd/: lines 1789-1825
-- open_sol/physics/particles/: lines 1827-1835
-- open_sol/physics/pde/: lines 1837-1849
-- open_sol/physics/potential/: lines 1851-1950
-- open_sol/physics/semiconductor/: lines 1952-2027
-- open_sol/physics/species/: lines 2029-2038
-- open_sol/physics/superfluid/: lines 2040-2170
-- open_sol/plane_wave/: lines 2172-2178
-- open_sol/quantum/: lines 2180-2197
-- open_sol/quantum_well/: lines 2199-2206
-- open_sol/rcwa/: lines 2208-2217
-- open_sol/solvers/: lines 2219-2249
-- open_sol/thin_film/: lines 2251-2257
-- open_sol/times_report/: lines 2259-2267
-- open_sol/viz/: lines 2269-2289
-- open_sol/web/: lines 2291-2330
+- open_sol/physics/fluid/: lines 1164-1196
+- open_sol/physics/heat/: lines 1198-1250
+- open_sol/physics/magnetic/: lines 1252-1425
+- open_sol/physics/mechanics/: lines 1427-1728
+- open_sol/physics/membrane/: lines 1730-1768
+- open_sol/physics/migration/: lines 1770-1778
+- open_sol/physics/moisture/: lines 1780-1788
+- open_sol/physics/nlfd/: lines 1790-1826
+- open_sol/physics/particles/: lines 1828-1836
+- open_sol/physics/pde/: lines 1838-1850
+- open_sol/physics/potential/: lines 1852-1951
+- open_sol/physics/semiconductor/: lines 1953-2028
+- open_sol/physics/species/: lines 2030-2039
+- open_sol/physics/superfluid/: lines 2041-2171
+- open_sol/plane_wave/: lines 2173-2179
+- open_sol/quantum/: lines 2181-2198
+- open_sol/quantum_well/: lines 2200-2207
+- open_sol/rcwa/: lines 2209-2218
+- open_sol/solvers/: lines 2220-2250
+- open_sol/thin_film/: lines 2252-2258
+- open_sol/times_report/: lines 2260-2268
+- open_sol/viz/: lines 2270-2290
+- open_sol/web/: lines 2292-2331
 
 ## open_sol/
 
@@ -1176,8 +1176,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `lattice3d.py`: D3Q19 lattice-Boltzmann kernels of FluidPhysics3D (fluid_flow_3d): TRT collision (magic parameter 3/16), He-Luo incompressible equilibrium on shifted populations g = f - w, Guo forcing, pull streaming with the face rules fused in; every ...
 - `lattice_models.py`: D2Q9 model step of FluidModelPhysics (solver_models.py, laminar_flow): the lbm_trt_step of lattice.py (same gather, face rules, Bouzidi links, store modes, He-Luo / Guo / TRT arithmetic) with a local relaxation per cell (turbulence ...
 - `lattice_phase.py`: D2Q9 lattice step of the two-fluid FluidPhysics (solver_phase, laminar_flow multiphase 'phase_field'): the velocity-based phase-field lattice Boltzmann step (Fakhari et al. 2017) as its own kernel twin (lbm_phase_step, RawKernel + numpy ...
-- `phase_field.py`: Conservative Allen-Cahn phase field of the 2D two-fluid FluidPhysics (laminar_flow multiphase, solver_phase), lattice units (dx = dt = 1), as three fused kernels per lattice step on the (wx, wy) window (core.kernels raw twins: RawKernel + ...
-- `phase_field3d.py`: Conservative Allen-Cahn phase field of FluidPhysics3D (fluid_flow_3d multiphase), lattice units (dx = dt = 1), as three fused kernels per lattice step (core.kernels raw twins: RawKernel + numpy twin):
+- `phase_field.py`: Conservative Allen-Cahn phase field of the 2D two-fluid FluidPhysics (laminar_flow multiphase, solver_phase), lattice units (dx = dt = 1), as three fused kernels per lattice step on the (wx, wy) window (core.kernels real raw twins: a ...
+- `phase_field3d.py`: Conservative Allen-Cahn phase field of FluidPhysics3D (fluid_flow_3d multiphase), lattice units (dx = dt = 1), as three fused kernels per lattice step (core.kernels real raw twins: a RawKernel per real type + numpy twin):
 - `rans3d.py`: Standard k-epsilon RANS of FluidPhysics3D (fluid_flow_3d turbulence_model 'k_epsilon', steady or transient) with equilibrium wall functions on the wall faces, lattice units (dx = dt = 1): one fused kernel per lattice step (core.kernels raw ...
 - `renderer.py`: FluidRenderer: window-shaped velocity, pressure, vorticity, body-force and viscosity fields of the laminar_flow FluidPhysics (lattice Boltzmann); FluidRenderer3D: the (wx, wy, wz) fields of the fluid_flow_3d FluidPhysics3D.
 - `selftests.py`: Analytic self-tests of laminar_flow (force- and pressure-driven Poiseuille channels, plug flow carrying heat through fluid_heat_convection); specs built fresh.
@@ -1188,6 +1188,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_compressible.py`: Analytic self-tests of compressible_flow (finite-volume ideal gas): the Sod shock tube against the exact Riemann solution, discrete mass / momentum / energy conservation in a periodic box, the viscous decay of a shear wave (and a solid ...
 - `selftests_models.py`: Analytic self-tests of laminar_flow's models (solver_models.FluidModelPhysics, the fluid_flow_3d models on the D2Q9 lattice): non-Newtonian channels (power law, Carreau, Bingham) and turbulence closures (Smagorinsky, mixing length, the ...
 - `selftests_phase.py`: Analytic self-tests of the laminar_flow two-fluid phase field (multiphase 'phase_field', solver_phase): the Laplace pressure of a 2D drop, two-layer Couette flow with a viscosity contrast; with a density ratio: a hydrostatic column under ...
+- `selftests_precision.py`: Self-test of the double-precision lattice (explicit_kernels precision 'double') of laminar_flow and fluid_flow_3d: two force-driven channels below the rounding floor of float32, and the phase sum of a falling drop; registered by ...
 - `selftests_time.py`: Transient laminar_flow self-tests of the initial_velocity feature (free Taylor-Green decay in a periodic box) and of feature values of time t (an oscillating body force in a periodic box; Stokes' second problem: a wall oscillating along ...
 - `solver.py`: Incompressible laminar flow on the physical window by a D2Q9 lattice-Boltzmann method (TRT, He-Luo, Guo forcing): steady (march to a steady state per solve) or transient (one lattice step per runner step); arrays on the Domain's array ...
 - `solver3d.py`: Incompressible 3D flow on the physical window of a Domain3D by a D3Q19 lattice-Boltzmann method (TRT, He-Luo, Guo forcing; lattice3d kernels): steady (march to a steady state per solve) or transient (lattice steps per runner step); arrays ...
