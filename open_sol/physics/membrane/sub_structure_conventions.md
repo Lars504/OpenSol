@@ -89,6 +89,10 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
 - Electrical values count the mirror images (whole film), deflection and energies as everywhere.
 - Time runs: the pull belongs to the fixed point (`MembraneStepper._film_force`), its work to work_done. source_work = int V dQ
   = change of 1/2 C V^2 + that work, to O(dt^2).
+- A small wave that looks wrong beside a pumped electrode is the ringing from the start of the voltages (dies out with the drums'
+  Q), not STRETCH_TOLERANCE: 1e-9 and 1e-13 give the same. Compare with the run at amplitude 0 before touching the tolerance.
+- An eigen solve with ports can return modes with Re omega <= 0 (`oscillates`): nothing per mode may put them into
+  `frequency_terms`.
 - A film on triangles that stretches and rests deflected has 9 x the matrix entries: `_discretisation` counts them,
   `_film_discretisation` is the film alone.
 

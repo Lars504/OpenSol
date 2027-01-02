@@ -11,6 +11,7 @@ from .rest_shape import RestShape
 
 PORT_DEFLECTION = 0.01     # |w0| at a port cut / largest |w0| above which to warn
 FILM_GAP_CHANGE = 0.03     # |w0| / gap of a squeeze film above which to warn
+RINGING_WARN = 100.0       # ringing of the film from the start of a time run / amplitude of a wave sent in
 DOUBLE_WARN = 1.0          # part of the motion at 2 omega in the Duffing coefficient / that of the steady one
 
 
@@ -225,10 +226,16 @@ class BiasedFilm:
                 edges = self._port_span(port, self._default_elements() & ~self._read_coefficients().hole)[0]
                 raised = (0.0 if self._rest_tension is None else
                           float(np.abs(self._rest_tension[self.domain.mesh.edge_elements[edges].max(axis=1)]).max()))
-                if (shown[np.unique(self.domain.mesh.edges[edges])].max() > PORT_DEFLECTION * largest
-                        or raised > PORT_DEFLECTION * flat):
-                    check.warn(f"{self._label()}: port '{port['name']}': the film at the port is not flat (tension raised "
-                               f'there by up to {100.0 * raised / flat:.2g} %)', 'the guide beyond a port is a flat film with '
+                there = float(shown[np.unique(self.domain.mesh.edges[edges])].max())
+                causes = []
+                if there > PORT_DEFLECTION * largest:
+                    causes.append(f'deflected there by up to {there:.3g} m, {100.0 * there / largest:.2g} % of its largest '
+                                  'deflection')
+                if raised > PORT_DEFLECTION * flat:
+                    causes.append(f'tension raised there by up to {100.0 * raised / flat:.2g} %')
+                if causes:
+                    check.warn(f"{self._label()}: port '{port['name']}': the film at the port is not flat "
+                               f"({'; '.join(causes)})", 'the guide beyond a port is a flat film with '
                                'its tension at rest, so the port reflects a little: draw more of the guide between the '
                                'electrode or the static pressure and the port', key=(self.name, 'rest shape', port['name']))
         if rest.stretch is not None and not rest.stretch.lossy and self._read_coefficients().bending_lossy:
@@ -256,6 +263,28 @@ class BiasedFilm:
                     f"{self._label()}: electrode '{electrode.name}': at {omega / (2.0 * math.pi):.4g} Hz the waves of the film "
                     f'are short against the gap of {electrode.electrical_gap:.3g} m ((q g)^2 / 3 = {share:.2g})',
                     WAVE_CONSEQUENCE, key=(self.name, 'electrode waves', electrode.name, self._reruns))
+
+    def _judge_ringing(self, port) -> None:
+        """Warn where a time run starts with a jolt far above the wave a time-domain port sends in: the film then rings at its
+        own frequencies, and the port reads what of it lies near the carrier as part of the wave. Size of the ringing: the
+        largest speed in front of the electrodes over the first two carrier periods / the carrier's omega."""
+        if not (port.incident_mode and port.amplitude and self.electrodes and self.stepper.n_steps):
+            return
+        amplitude = abs(port.amplitude)
+        for electrode in self.electrodes:
+            times, series = self.stepper.electrodes.series(electrode)
+            early = max(int(np.searchsorted(times, times[0] + 4.0 * math.pi / port.omega)), 2)
+            speed = np.abs(np.diff(series['deflection'][:early]) / np.diff(times[:early])).max()
+            ringing = float(speed) / port.omega
+            if ringing > RINGING_WARN * amplitude:
+                model_check_of(self.domain).warn(
+                    f"{self._label()}: port '{port.name}' sends in a wave of {amplitude:.3g} m, and the sudden start of the "
+                    f"voltages makes the film ring by about {ringing:.2g} m at electrode '{electrode.name}'",
+                    'until that has died out, the ports read its part near the carrier as wave (no time step removes it): '
+                    'run longer before you read the waves, send in a larger wave, or subtract outgoing_<n> of the same run '
+                    'with amplitude 0',
+                    key=(self.name, 'ringing', port.name))
+                return
 
     def _judge_rest(self, solve) -> None:
         if self._rest is not None and self.electrodes and solve.resonances:
@@ -329,7 +358,7 @@ class BiasedFilm:
         return dict(zip(names, np.array(rows, dtype=np.float64).reshape(-1, len(names)).T))
 
     def _rest_duffing(self, system):
-        """(row(vector, omega) -> RestShape.duffing of a free vector of the system, release)."""
+        """(row(vector, omega > 0) -> RestShape.duffing of a free vector of the system, release)."""
         rest, count = self._rest, self._rest.free.size
         solve_static, release = rest.static_solver()
 
