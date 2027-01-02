@@ -123,16 +123,44 @@ def enabled_feature_entities(vctx, physics_spec, feature_types=None):
         yield feature, entities
 
 
-def face_conflicts(vctx, physics_spec, boundary_feature_types, path):
-    """Warning per outer face set by more than one enabled feature of the given types (the last one wins)."""
-    owners = {}
+def face_conflicts(vctx, physics_spec, boundary_feature_types, path, holds=None, both=None):
+    """Refusal (refusal_issue) per group of enabled features of the given types that set the condition of the same outer
+    faces, of which only the last would act. Types whose conditions add up on a face stay out of boundary_feature_types.
+    holds(feature): the feature replaces the others on the outline of a drawn object too (it holds a value there); then
+    a named object selected by several counts as well, None: objects are not judged (the conditions add up there).
+    both {frozenset of the type names of a pair, one name for a repeated type: how the model gets both}. Repeating a
+    feature without settings, or the same held values, loses nothing."""
+    owners = {}   # face or object name -> features in their order
+    type_info = vctx.registry.physics_type(physics_spec.type)
     for feature, entities in enabled_feature_entities(vctx, physics_spec, boundary_feature_types):
-        for face in FACES_3D:   # z faces only pass validation in 3D models
-            if face in entities:
-                owners.setdefault(face, []).append(feature.name)
-    return [Issue('warning', path, f"outer face {face} is set by features {', '.join(names)}; "
-                                   f"the last one ('{names[-1]}') wins")
-            for face, names in owners.items() if len(names) > 1]
+        for entity in entities:
+            if entity in FACES_3D or (holds is not None and entity in vctx.shapes):
+                owners.setdefault(entity, []).append(feature)
+    places = {}   # (kept feature name, dropped names) -> [kept, dropped, entities]
+    for entity, features in owners.items():
+        kept = features[-1]
+        if entity not in FACES_3D:   # an object outline: loads add up there, a held value replaces everything
+            kept = next((feature for feature in reversed(features) if holds(feature)), None)
+        dropped = [] if kept is None else [
+            feature for feature in features if feature is not kept and not (
+                feature.type == kept.type and feature.params == kept.params
+                and (not type_info.feature_type(kept.type).params or (holds is not None and holds(kept))))]
+        if dropped:
+            key = (kept.name, tuple(feature.name for feature in dropped))
+            places.setdefault(key, [kept, dropped, []])[2].append(entity)
+    issues = []
+    for kept, dropped, entities in places.values():
+        where = ', '.join(f"{'outer face' if entity in FACES_3D else 'the outline of'} {entity}"
+                          for entity in sorted(entities))
+        lost = ', '.join(f"'{feature.name}' ({feature.type})" for feature in dropped)
+        cure = next((both[frozenset((feature.type, kept.type))] for feature in dropped
+                     if both and frozenset((feature.type, kept.type)) in both), None)
+        issues.append(refusal_issue(
+            vctx.spec, path, f"{lost} and '{kept.name}' ({kept.type}) set the condition of {where}, which takes "
+                             f"one: {lost} would be dropped there. Select different places or disable all but one"
+                             + (f'. For both: {cure}' if cure else ''),
+            f"only '{kept.name}' acts on {where}"))
+    return issues
 
 
 def held_face_issues(vctx, physics_spec, holding_types, acting_types, what, same=None):
@@ -261,8 +289,10 @@ def _unmirrored_consequence(name) -> str:
 
 
 def held_object_conflicts(vctx, physics_spec, held_types, perimeter_types, path):
-    """Warning per pair of enabled features, at least one of held_types, whose objects may share cells: a shared
-    object or 'all', or (two held features) shapes that overlap (shape_contact). Held cells ignore perimeter_types."""
+    """Issue per pair of enabled features, at least one of held_types, whose objects may share cells: a refusal
+    (refusal_issue) for two held features that name the same object, else a warning: 'all', or (two held features)
+    shapes that overlap (shape_contact: the later one is drawn over the earlier one). Held cells ignore
+    perimeter_types."""
     from .shape_contact import contact_of
     regions = []   # (feature, object names, selects 'all')
     for feature, entities in enabled_feature_entities(vctx, physics_spec, held_types | perimeter_types):
@@ -288,6 +318,13 @@ def held_object_conflicts(vctx, physics_spec, held_types, perimeter_types, path)
                 reason = met.text
             if first_held and second_held:
                 consequence = f"the later one ('{second.name}') holds the shared cells"
+                if shared_names and (first.type, first.params) != (second.type, second.params):
+                    issues.append(refusal_issue(
+                        vctx.spec, path, f"'{first.name}' ({first.type}) and '{second.name}' ({second.type}) both hold "
+                                         f"{', '.join(sorted(shared_names))}, which takes one value: "
+                                         f"'{first.name}' would be dropped there. Select different objects or disable "
+                                         'one of the two', consequence))
+                    continue
             else:
                 held, other = (first, second) if first_held else (second, first)
                 consequence = f"cells held by '{held.name}' leave the solve, so '{other.name}' does nothing there"

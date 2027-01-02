@@ -27,7 +27,7 @@ from .definition_common import (CIJ_ONLY, DENSITY_PARAM, POINT_CONSTRAINT_FEATUR
                                 STIFFNESS_TENSOR_PROPERTIES, SYMMETRY_FEATURE,
                                 background_context, material_issues, model_mirror_issues, outer_faces,
                                 plain_value,
-                                solid_part, solid_scalar_dofs, solid_share, solid_study,
+                                solid_part, solid_scalar_dofs, solid_share, solid_study, support_conflicts,
                                 support_result, symmetry_issues, union_masks, validate_solid_probe)
 from .definition_contact import CONTACT_FEATURES, PAIR_FEATURES
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, factor_fill, host_factor_items,
@@ -311,11 +311,12 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
 
 
 def mirror_rules(vctx, physics_spec, path, faces, axisymmetric=False) -> list:
-    """Physics-level rules of the mirror planes of a nonlinear solid (both types): no other face feature on its own
-    symmetry faces, no load on a fixed one, the model's mirror planes held, Rollers cutting an object that is loaded
-    or held."""
+    """Physics-level rules of the supports and mirror planes of a nonlinear solid (both types): no other face feature
+    on its own symmetry faces, no two supports at different values, no load on a fixed one, the model's mirror planes
+    held, Rollers cutting an object that is loaded or held."""
     own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)
     return [*own_mirror_face_conflicts(vctx, physics_spec, _FACE_FEATURES, own_mirrors),
+            *support_conflicts(vctx, physics_spec, path),
             *held_face_issues(vctx, physics_spec, ('fixed',), ('boundary_load', PRESSURE_FEATURE, SPRING_FEATURE),
                               'the displacement'),
             *model_mirror_issues(vctx, physics_spec, path, faces, axis_held=axisymmetric),
@@ -395,8 +396,8 @@ _FEATURES = with_load_path((
                 params=(_time_displacement('u_x', 'x'), _time_displacement('u_y', 'y')),
                 summary='Moves the selected edges by a given (possibly time-dependent) displacement.',
                 description='Prescribed u_x and / or u_y (empty = free; expressions of time t evaluated at the end of '
-                            'each step, stationary: ramped over load_steps at t = 0). A later support on the same '
-                            f'component wins. {CUT_TEXT} {_SUPPORT_TEXT}',
+                            'each step, stationary: ramped over load_steps at t = 0). Two supports holding a '
+                            f'component at different values are refused. {CUT_TEXT} {_SUPPORT_TEXT}',
                 apply=_apply_displacement, result=_support_result, validate=_validate_displacement,
                 grids=(TRIANGLE_MESH,)),
     FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary',

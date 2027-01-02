@@ -16,7 +16,7 @@ from .schema import EIGENFREQUENCY_STUDY, MODE_ANALYSIS_STUDY
 from .session import Snapshot, earlier_derived_names, live_snapshot_index
 from .study import (LogEvent, SweepStep, _RunFailure, _SweepTable, _build_and_run, _collect_baseline,
                     _emit_study_failed, _fail_sweep_setup, _feature_results, _record_failure, summed_runs,
-                    sweep_value_spec, sweep_values_of)
+                    _fraction_share, sweep_value_spec, sweep_values_of)
 
 # numbered solutions merged sector by sector, nothing combined
 EIGEN_STUDIES = (MODE_ANALYSIS_STUDY, EIGENFREQUENCY_STUDY)
@@ -68,6 +68,7 @@ def _run_sectors(spec, registry, build, emit, control, service, on_session, prev
     previous_session, a live session of an earlier sweep value or None, is closed before the first build) ->
     _SectorRuns; a failed build or run stops."""
     sectors = ordered_sector_specs(spec)
+    sector_emit = emit if len(sectors) == 1 else _fraction_share(emit, 0.0, 1.0)   # its pieces are not the whole run's
     runs, unavailable, status, builds = [], set(), 'completed', 0
     session = previous_session
 
@@ -80,8 +81,8 @@ def _run_sectors(spec, registry, build, emit, control, service, on_session, prev
             break
         emit(LogEvent('info', f'parity sector {index + 1}/{len(sectors)}: {label}'))
         with run_times.pass_(label):
-            outcome = _build_and_run(sector_spec, registry, build, emit, control, service, on_session, previous=session,
-                                     started=started, finish=finish, label=f'parity sector {label}: ')
+            outcome = _build_and_run(sector_spec, registry, build, sector_emit, control, service, on_session,
+                                     previous=session, started=started, finish=finish, label=f'parity sector {label}: ')
         started, session = outcome.started, outcome.session
         builds += 1
         if outcome.failure is not None:

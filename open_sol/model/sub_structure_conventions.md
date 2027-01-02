@@ -123,9 +123,11 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - A type's validate runs after the generic checks (unknown keys, visible param values, 'ref' / 'names' targets,
   selection kinds and counts, `requires_uniform_mesh`): do not repeat them. The ValidationContext helpers return None or
   [] for problems reported elsewhere.
-- Two features on one outer face: `face_conflicts` where the later replaces the earlier, `held_face_issues` where both
-  act and a held value makes the load idle (a warning), `own_mirror_face_conflicts` on a mirror plane (an error). A port
-  or absorber under a hold gives wrong results, not idle ones: its physics refuses it.
+- Two features on one place where only the last would act: a refusal naming both, what is dropped and the cure
+  (`face_conflicts`; `holds=` marks held values, which replace others on object outlines too, `both=` says how the model
+  gets both), never a warning. Regions painted in feature order (materials, media, initial values) are drawing and stay.
+- `held_face_issues`: both act and a held value makes the load idle (a warning); `own_mirror_face_conflicts`: on a
+  mirror plane (an error). A port or absorber under a hold gives wrong results, not idle ones: its physics refuses it.
 - Model-wide material checks run once: `definition_helpers.reports_model_checks` (EM: the first physics of family 'em').
 - A property that a present type drops, though it changes the physics, is declared in
   `PhysicsType.ignored_material_properties`; a type makes no such check of its own (`check_materials` is the one place).
@@ -605,6 +607,8 @@ Masks and paint order:
 - Progress stages: a run creates one `study._StageProgress` with the stages it has and hands `stage_emit(name)` to each
   as its `emit`, else the bar restarts at 0. A stage emits its own fraction 0 to 1, never decreasing, and names the
   physics (`_physics_text`). A new study sets `tick_unit`.
+- `Progress.counted` only for equal pieces of the whole run whose number is known beforehand: the terminal measures the
+  time left from it (`api.time_left`). A loop that repeats such a study an unknown number of times clears it.
 - Progress times and rates come from `study.run_clock()`, which leaves pauses out, never from `time.perf_counter()`;
   only wall_time in the summary is the wall clock.
 - `study.measured_phase(session, physics, phase)` records the memory of a hook call under the phase constant that its

@@ -1126,7 +1126,8 @@ def _make_validate(kind):
                                 f'a potential solve needs an anchor: add {alternatives} with drive voltage (a pure '
                                 f'Neumann problem is singular whatever the sources){floating}'))
         issues.extend(cg_solver_issues(vctx, physics_spec, path))
-        issues.extend(face_conflicts(vctx, physics_spec, boundary_features, path))
+        issues.extend(face_conflicts(vctx, physics_spec, boundary_features, path,
+                                     both={frozenset({flux_feature}): f'one {flux_feature} with the sum'}))
         own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)   # its symmetry faces: no other face feature there
         issues.extend(own_mirror_face_conflicts(vctx, physics_spec, boundary_features, own_mirrors))
         issues.extend(mirror_face_issues(vctx, physics_spec, boundary_features, path, _MIRROR_FACE_CONSEQUENCE,
@@ -1899,7 +1900,7 @@ _SYMMETRY_DESCRIPTION = {
 # ---- type descriptions ----
 _COMMON_DESCRIPTION = (
     'finite volumes on the physical window, outputs edge-extended into an EM PML ring. Unreferenced outer faces are '
-    'insulated ({insulated}); a later boundary feature on a face wins (validation warning). Needs an anchor: '
+    'insulated ({insulated}); two boundary features on a face are refused. Needs an anchor: '
     '{anchor} (a pure Neumann problem is singular). 2D units per m of depth: {units} (axisymmetric and 3D: whole '
     'totals). E_x / E_y and {flux} are face fluxes averaged to the cell centres ({field_zero}; {flux} include the xy '
     'cross flux, E stays -grad V){joule} A stationary study iterates it with the couplings and state-dependent '

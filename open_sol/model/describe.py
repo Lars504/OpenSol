@@ -2254,14 +2254,20 @@ _RESULTS_NOTES = (
         'this type and run that one again when others have ended, but only while needed_bytes is below total_bytes. '
         'progress=True prints to stdout '
         'through ProgressPrinter(stream=None, period=2.0) (the CLI printer: build, log and sweep lines, Progress '
-        'lines at most every period s). Events, in open_sol.api: LogEvent(level, message), SweepStep(index (0-based), '
-        'count, parameter, value), Built(summary: BuildSummary with nx, ny, n_cells, dt, build_seconds, ...), '
+        "lines at most every period s, and seldom 'about 12 min left (measured from the first 3 of 41 "
+        "frequencies)' once "
+        'the sweep values, frequencies, wavelengths, runs or time steps done take about the same time). '
+        'Events, in open_sol.api: LogEvent(level, message), SweepStep(index (0-based), '
+        'count, parameter, value, searching (True: a peak search adds values)), '
+        'Built(summary: BuildSummary with nx, ny, n_cells, dt, build_seconds, ...), '
         'BuildFailed(message, traceback, issues, out_of_memory, build_memory, memory_shortage), StudyStarted(), '
         'Progress(fraction, t, '
         "t_end [s], tick, wall_elapsed, ticks_per_second, message, tick_unit 'step' | 'iteration' | 'wavelength' | "
         "'mode solve' | 'eigen solve' | 'factorisation' | 'channel solve', "
         'stages (stage names of the run in order, e.g. Background solve, Wavelength solves), stage_index (0-based), '
-        'stage_fraction, stage_elapsed [s], building (True for a build\'s progress, also under an outer stage name); '
+        'stage_fraction, stage_elapsed [s], building (True for a build\'s progress, also under an outer stage name), '
+        'counted ((done, total, noun) of equal '
+        'pieces of the whole run, else ()); '
         'fraction and wall_elapsed cover the whole run, each stage an equal share; '
         'wall_elapsed, stage_elapsed and ticks_per_second count running time, a pause excluded), '
         'SweepValueDone(index, count, parameter, value, sweep: a copy of the study sweep table so far, after each '

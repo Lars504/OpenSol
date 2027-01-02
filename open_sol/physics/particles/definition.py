@@ -10,7 +10,7 @@ from ...core.constants import (ATOMIC_MASS_UNIT, ELECTRON_MASS, ELEMENTARY_CHARG
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, INT64_BYTES, MemoryEstimate
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, axisymmetric_issues, azimuthal_order_of,
-                                         geometry_param, is_axisymmetric, validate_points_inside)
+                                         face_conflicts, geometry_param, is_axisymmetric, validate_points_inside)
 from ...model.definition_infinite import INFINITE_ELEMENTS_FEATURE
 from ...model.definition_periodic import PERIODIC_FEATURE
 from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, refusal_issue,
@@ -343,7 +343,8 @@ def _validate(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     if not settings_values:
         return []
-    issues = []
+    issues = [issue for types in (('particle_wall',), ('particle_obstacle',))   # a wall on an obstacle acts there
+              for issue in face_conflicts(vctx, physics_spec, types, path, holds=lambda feature: True)]
     if not (settings_values.get('electric_field_physics') or settings_values.get('magnetic_field_physics')):
         issues.append(Issue('error', path, 'no field: set electric_field_physics and / or magnetic_field_physics'))
     three_d = vctx.spec.is_3d
@@ -604,8 +605,8 @@ _FEATURES = (
                 summary='Sets what particles do at a boundary (absorbed or reflected) and counts the particles and '
                         'current reaching it.',
                 description='Acts where the selected edges / faces bound the free region (window edge, obstacle '
-                            'outlines); faces between two free elements are crossed freely (no thin walls). A later '
-                            'feature wins shared faces. ' + _WALL_RESULT),
+                            'outlines); faces between two free elements are crossed freely (no thin walls). Two on '
+                            'one face or object are refused. ' + _WALL_RESULT),
     FeatureType('particle_obstacle', 'Particle obstacle', 'domain_condition', 'domain', params=(_INTERACTION_PARAM,),
                 result_kind='table', apply=_apply_obstacle, result=_runtime_result, validate=_validate_obstacle,
                 grids=_GRIDS,

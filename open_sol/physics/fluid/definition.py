@@ -42,7 +42,7 @@ _REFRESH_TEMPORARY_FLOATS = 6
 _BOUNDARY_FEATURES = frozenset({'wall', 'slip_wall', 'inlet_velocity', 'pressure', 'periodic'})
 # core.mirror.MIRROR_FEATURES['laminar_flow']: the slip face kind (the exact even mirror of the lattice) whose outer
 # faces are model mirror planes; another face feature on them is an error (own_mirror_face_conflicts), not the
-# face_conflicts warning of _BOUNDARY_FEATURES
+# face_conflicts refusal of _BOUNDARY_FEATURES
 _SYMMETRY_FEATURE = 'symmetry'
 # face kinds of the enabled face features (a face without one is a no-slip wall): the mirror-plane checks and the
 # run-time estimate of a steady march (a priori, never fitted): the slowest shear mode the faces allow decays as
@@ -1036,8 +1036,8 @@ _FEATURES = (
                 summary='No-slip wall on the selected domain edges, fixed or sliding along itself. Edges without a '
                         'flow condition are fixed walls.',
                 description='No-slip halfway bounce-back (the wall sits on the face), moving along itself at '
-                            'tangential_velocity. A later boundary feature on the same face wins (validation '
-                            'warning).',
+                            'tangential_velocity. Two boundary features on one face are '
+                            'refused.',
                 apply=_apply_wall),
     FeatureType('slip_wall', 'Slip wall (symmetry)', 'boundary_condition', 'boundary', **_FACE_ONLY,
                 summary='Wall without friction on the selected domain edges: no flow through it, free flow along it. '

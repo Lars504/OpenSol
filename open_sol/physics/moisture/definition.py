@@ -375,7 +375,7 @@ def _validate(vctx, physics_spec, settings_values):
     if source != COUPLED and coupled:
         issues.append(Issue('error', path, f"a '{TEMPERATURE_COUPLING}' coupling targets this physics: set "
                                            f"temperature_source to '{COUPLED}'"))
-    issues += face_conflicts(vctx, physics_spec, (AMBIENT_FEATURE,), path)
+    issues += face_conflicts(vctx, physics_spec, (AMBIENT_FEATURE,), path, holds=lambda feature: True)
     issues += cg_solver_issues(vctx, physics_spec, path)
     if not vctx.spec.is_3d and is_axisymmetric(settings_values):
         issues += axisymmetric_issues(vctx, physics_spec, path, 'moisture transport')

@@ -127,7 +127,8 @@ def _validate(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     if not settings_values:
         return []
-    issues = face_conflicts(vctx, physics_spec, ('wall', 'open_boundary'), path)
+    issues = [issue for types in (('wall', 'open_boundary'), ('obstacle',))   # a wall on an obstacle acts there
+              for issue in face_conflicts(vctx, physics_spec, types, path, holds=lambda feature: True)]
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     if not any(feature.type == 'impulse_source' for feature in enabled):
         issues.append(Issue('error', path, 'no source: add an impulse_source at a point in the fluid'))
@@ -264,7 +265,8 @@ _FEATURES = (
                 summary='Sets the absorption and scattering of walls; inside the air a selected line or outline '
                         'becomes a thin wall reflecting on both sides.',
                 description='Outer faces, obstacle outlines, or lines / domain outlines inside the air (thin two-sided '
-                            'walls); later features win an edge.'),
+                            'walls). Two on one face or object are refused; a wall on an obstacle outline '
+                            'acts instead of the obstacle.'),
     FeatureType('open_boundary', 'Open boundary', 'boundary_condition', 'boundary', apply=_make_wall_apply(True),
                 grids=_GRIDS,
                 summary='An opening: rays that reach it leave the model (a window or door to the outside).',

@@ -227,7 +227,8 @@ class _ParameterStudy:
                 event = replace(event, fraction=min((index + inner) / self.count, 1.0),
                                 wall_elapsed=run_clock() - self.wall_start,
                                 message=f'{label}: {event.message}' if event.message else label, stages=(_STAGE,),
-                                stage_index=0, stage_fraction=inner, stage_elapsed=event.wall_elapsed)
+                                stage_index=0, stage_fraction=inner, stage_elapsed=event.wall_elapsed,
+                                counted=(index, self.count, 'runs'))
             self.emit(event)
         return emit
 

@@ -10,7 +10,7 @@ from ...core.backend import to_host
 from ...core.constants import FREE_MESH_KINDS, TETRAHEDRON_MESH
 from ...core.harmonic_probe import harmonic_probe_result
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
-from ...model.definition_helpers import frequency_sweep_counts, numpy_calls, validate_points_inside
+from ...model.definition_helpers import face_conflicts, frequency_sweep_counts, numpy_calls, validate_points_inside
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.sparse_direct import scipy_available
 from .bem3d import CHUNK_VALUES, DUFFY_POINTS, NEAR_FACTOR, NEAR_LEVEL
@@ -159,7 +159,7 @@ def _validate(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     if not settings_values:
         return []
-    issues = []
+    issues = face_conflicts(vctx, physics_spec, _BODY_FEATURES, path, holds=lambda feature: True)
     enabled = [feature.type for feature in physics_spec.features if feature.enabled]
     if not any(kind in _BODY_FEATURES for kind in enabled):
         issues.append(Issue('error', path, 'no body: select the scattering or radiating domains with sound_hard_body, '
@@ -280,7 +280,7 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
 
 _BODY_TEXT = ('The surface of the selected domains (every face between them and the fluid, split into '
               '4^panel_refinement panels) is a boundary of the unbounded fluid; the domains must be closed inside the '
-              'window. The later body feature wins a domain.')
+              'window. Two body features on one domain are refused.')
 _FEATURES = (
     FeatureType('sound_hard_body', 'Sound hard body', 'domain_condition', 'domain', apply=_make_body_apply(
                     'hard', lambda values: 0.0), validate=_validate_body, grids=_GRIDS,

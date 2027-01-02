@@ -12,7 +12,8 @@ from ...core.monitors import probe_result
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, window_face_edges
 from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
 from ...fem.mesh3d import window_faces
-from ...model.definition_helpers import coupling_target, linear_solver_cudss, numpy_calls, validate_points_inside
+from ...model.definition_helpers import (coupling_target, face_conflicts, linear_solver_cudss, numpy_calls,
+                                         validate_points_inside)
 from ...model.expressions import ExpressionError, compile_expression, error_message
 from ...model.geometry import resolve_geometry
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
@@ -119,6 +120,10 @@ def _probe_result(session, solver, probe, feature_spec, options):
 
 
 # ---- validation (CPU only) ----
+_BOTH_ON_A_FACE = {frozenset({'prescribed_mesh_displacement', 'mesh_slip'}):   # definition_helpers.face_conflicts
+                   'a prescribed_mesh_displacement holds every component, 0 across the face included'}
+
+
 def _validate_displacement(vctx, physics_spec, feature_spec, values):
     """Expression names per dimension; dz stays 0 (or the default coupled_z, also 0) in 2D."""
     three_d = vctx.spec.dimensions == 3
@@ -153,6 +158,8 @@ def _validate(vctx, physics_spec, settings_values):
     if mesh_spec is not None and mesh_spec.kind not in _GRIDS:
         issues.append(Issue('error', path, f"{TYPE_NAME} needs a triangle or tetrahedron mesh; mesh '{mesh_spec.name}' "
                                            f'is a {mesh_spec.kind} mesh (tensor meshes are not supported)'))
+    issues += face_conflicts(vctx, physics_spec, ('prescribed_mesh_displacement', 'mesh_slip'), path,
+                             holds=lambda feature: True, both=_BOTH_ON_A_FACE)
     clashes = sorted(set(COUPLED_NAMES_3D) & set(vctx.parameters))
     if clashes:
         issues.append(Issue('error', path, f"parameters {', '.join(clashes)} clash with the {TYPE_NAME} names of the "

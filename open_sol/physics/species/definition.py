@@ -586,7 +586,8 @@ def _number_issues(physics_spec, features, count) -> list:
 
 
 def _surface_issues(vctx, physics_spec, values_of, count) -> list:
-    """Error per outer face with two laws of which one holds the concentration or is an outflow (for one species)."""
+    """Error per outer face or named object with two laws of which one holds the concentration or is an outflow (for
+    one species); the solver refuses the rest (surfaces shared by two objects)."""
     owners = {}
     for feature, entities in enabled_feature_entities(vctx, physics_spec, _SURFACE_FEATURES):
         values = values_of.get(feature.name)
@@ -594,16 +595,16 @@ def _surface_issues(vctx, physics_spec, values_of, count) -> list:
             continue
         numbers = {values[name] for name in ('species', 'product') if values.get(name) is not None}
         for number in numbers or range(1, count + 1):
-            for face in FACES:
-                if face in entities:
-                    owners.setdefault((face, number), []).append(feature)
+            for place in entities:
+                if place in FACES or place in vctx.shapes:
+                    owners.setdefault((place, number), []).append(feature)
     issues = []
-    for (face, number), features in owners.items():
+    for (place, number), features in owners.items():
         exclusive = [feature for feature in features if feature.type in (CONCENTRATION_FEATURE, OUTFLOW_FEATURE)]
         if exclusive and len(features) > 1:
             issues.append(Issue('error', feature_path(physics_spec, features[-1]),
-                                f"outer face {face} has several features for species {number} ("
-                                f"{', '.join(feature.name for feature in features)}): a held concentration or an "
+                                f"{'outer face' if place in FACES else 'the outline of'} {place} has several features for "
+                                f"species {number} ({', '.join(feature.name for feature in features)}): a held concentration or an "
                                 'outflow must be alone there'))
     return issues
 
