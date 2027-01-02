@@ -10,6 +10,7 @@ and the count of states lost to it; behind KerrResonator.evolve and state_loss (
 #   h (3 |K| (|b| + |f| h + noise)^2 + |Delta - Delta_ref|) <= STEP    (errors about 1e-6 to 1e-5 of the amplitude)
 # and, for a drive given as a function, |f0 - 2 f(h / 2) + f1| <= CURVATURE x the largest |f| (down to 2^-JUMP_LEVELS of
 # the interval, where a jump is left).
+# network_dynamics takes the same step (_etdrk4, with matrices for L) and _Signal; its noise enters the stages.
 # Noise: complex white Langevin force of variance kappa k_B T (all channels at T: <|b|^2> = k_B T, correlation
 # exp(-kappa |t| / 2 - j Delta t)), as kicks before and after each step of variance k_B T tanh(kappa h / 2) each, the
 # neighbours drawn as one. With E = exp(-kappa h), E (V + v) + v = V has the solution V = k_B T for every h: a linear
@@ -93,6 +94,16 @@ class _Signal:
         return self._aligned(self._called(start + fractions * (stop - start)))
 
 
+def _check_turning(samples, model_check, owner) -> None:
+    """Refuse samples (n, *batch) of a drive whose phase turns too far between neighbours."""
+    if samples.shape[0] > 2:
+        turned = np.abs(np.angle(samples[1:] * np.conj(samples[:-1]))) > _MAX_TURN
+        if np.any(turned[1:] & turned[:-1]):
+            model_check.refuse(f'{owner}: the phase of the drive turns by more than 1 rad between samples; give more '
+                               'times, a function of time, or the turning rate as detuning',
+                               'straight lines between such samples are a weaker drive at another frequency')
+
+
 class _Forcing:
     """f(t) [sqrt(J)/s] and the incoming wave s(t) [sqrt(W)] of the drive arguments of evolve."""
 
@@ -117,12 +128,8 @@ class _Forcing:
         for signal in self.signals:
             signal.align(n_batch_axes)
         self.samples = self._combined(*(signal.samples for signal in self.signals))
-        if not self.is_function and self.samples.shape[0] > 2:
-            turned = np.abs(np.angle(self.samples[1:] * np.conj(self.samples[:-1]))) > _MAX_TURN
-            if np.any(turned[1:] & turned[:-1]):
-                model_check.refuse('KerrResonator.evolve: the phase of the drive turns by more than 1 rad between '
-                                   'samples; give more times, a function of time, or the turning rate as detuning',
-                                   'straight lines between such samples are a weaker drive at another frequency')
+        if not self.is_function:
+            _check_turning(self.samples, model_check, 'KerrResonator.evolve')
         self.line = _Signal('drive', self.samples, self.size.times, dtype=np.complex128)
         self.line.align(n_batch_axes)
 
@@ -155,6 +162,33 @@ def _phi_functions(z):
     return found
 
 
+def _step_weights(h, first, second, third) -> tuple:
+    """Weights of N at the start, middle and end of a step h from phi_1, phi_2, phi_3."""
+    return h * (first - 3.0 * second + 4.0 * third), 2.0 * h * (second - 2.0 * third), h * (4.0 * third - second)
+
+
+def _etdrk4(b, coefficients, rest, apply=np.multiply, kicks=None) -> tuple:
+    """(b in the middle, b at the end) of one step of db/dt = L b + rest(b, place), place 0, 1, 2 = start, middle, end.
+    coefficients: e^(L h / 2), e^(L h), weight of the inner stages and _step_weights; apply(coefficient, vector): of one
+    mode a product, of several a matrix-vector product. kicks: what noise adds to a linear mode within the first and
+    the second half of the step; the stages see it."""
+    half, whole, inner, at_start, at_middle, at_end = coefficients
+    n0 = rest(b, 0)
+    decayed = apply(half, b)
+    if kicks is not None:
+        decayed = decayed + kicks[0]
+    first = decayed + apply(inner, n0)
+    n1 = rest(first, 1)
+    middle = decayed + apply(inner, n1)
+    n2 = rest(middle, 1)
+    last = apply(half, first) + apply(inner, 2.0 * n2 - n0)
+    end = apply(whole, b) + apply(at_start, n0) + apply(at_middle, n1 + n2)
+    if kicks is not None:
+        last = last + kicks[1]
+        end = end + apply(half, kicks[0]) + kicks[1]
+    return middle, end + apply(at_end, rest(last, 2))
+
+
 class _Stepper:
     """Steps of one batch of runs: reference detunings (broadcast with b), k_B T [J] and its random generator."""
 
@@ -173,13 +207,11 @@ class _Stepper:
             z = np.asarray(self.linear * h)
             first, second, third = _phi_functions(z)
             found = self._steps[h] = (np.exp(0.5 * z), np.exp(z), 0.5 * h * _phi_functions(0.5 * z)[0],
-                                      h * (first - 3.0 * second + 4.0 * third), 2.0 * h * (second - 2.0 * third),
-                                      h * (4.0 * third - second))
+                                      *_step_weights(h, first, second, third))
         return found
 
     def _step(self, b, h, forcing, offset):
         """One step from the drive at its start, middle and end (offset: Delta - Delta_ref there, or None)."""
-        half, whole, inner, at_start, at_middle, at_end = self._coefficients(h)
         kerr = 1j * self.kerr
 
         def rest(x, place):
@@ -188,13 +220,7 @@ class _Stepper:
                 shift = shift - 1j * offset[place]
             return shift * x + forcing[place]
 
-        n0 = rest(b, 0)
-        decayed = half * b
-        first = decayed + inner * n0
-        n1 = rest(first, 1)
-        n2 = rest(decayed + inner * n1, 1)
-        n3 = rest(half * first + inner * (2.0 * n2 - n0), 2)
-        return whole * b + at_start * n0 + at_middle * (n1 + n2) + at_end * n3
+        return _etdrk4(b, self._coefficients(h), rest)[1]
 
     def _kick(self, b, variance):
         sigma = math.sqrt(0.5 * variance)
@@ -257,13 +283,14 @@ class _Stepper:
         return bent
 
 
-def _thermal_energy(resonator, temperature, model_check) -> float:
+def _thermal_energy(omega0, temperature, model_check, owner='KerrResonator') -> float:
+    """k_B T [J] of a mode at omega0 [rad/s]; refuses where its noise is quantum noise."""
     temperature = float(temperature)
     if not (math.isfinite(temperature) and temperature >= 0.0):
         raise ValueError(f'temperature must be finite and >= 0 K, got {temperature!r}')
-    thermal, quantum = K_B * temperature, HBAR * resonator.omega0
+    thermal, quantum = K_B * temperature, HBAR * omega0
     if thermal and quantum > thermal:
-        model_check.refuse(f'KerrResonator: hbar omega0 = {quantum:.3g} J is above k_B T = {thermal:.3g} J at '
+        model_check.refuse(f'{owner}: hbar omega0 = {quantum:.3g} J is above k_B T = {thermal:.3g} J at '
                            f'{temperature:g} K: the noise of this mode is quantum noise (open_sol.quantum)',
                            'classical noise of energy k_B T is used, too weak by the zero-point motion')
     return thermal
@@ -296,7 +323,7 @@ def evolve(resonator, times, power, drive_rate, wave, phase, detuning, initial, 
     if not detuned.is_constant:
         reference = 0.5 * (np.min(detuned.samples, axis=0) + np.max(detuned.samples, axis=0))
 
-    stepper = _Stepper(resonator, reference, _thermal_energy(resonator, temperature, model_check),
+    stepper = _Stepper(resonator, reference, _thermal_energy(resonator.omega0, temperature, model_check),
                        np.random.default_rng(seed), math.inf if max_step is None else float(max_step))
     scales = None
     if forcing.is_function or detuned.function is not None:
@@ -328,7 +355,7 @@ def state_loss(resonator, detuning, duration, temperature, power, drive_rate, br
         raise ValueError(f'runs must be a whole number >= 1, got {runs!r}')
     if not (math.isfinite(duration) and duration > 0.0):
         raise ValueError(f'duration must be finite and > 0 s, got {duration!r}')
-    thermal = _thermal_energy(resonator, temperature, model_check)
+    thermal = _thermal_energy(resonator.omega0, temperature, model_check)
     if not thermal:
         raise ValueError('state_loss: without noise (temperature 0) no state is lost')
     steady = resonator.steady_state(detuning, power, drive_rate)

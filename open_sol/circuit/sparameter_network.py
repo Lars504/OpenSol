@@ -1,6 +1,6 @@
 """Photonic circuits of S-parameter components on plain numbers (host numpy): components from Touchstone files or
-in-memory core.sparameters data (interpolated onto the circuit's frequencies, not extrapolated) and compact
-models (waveguide, directional coupler, Y / MMI splitter, phase shifter, partial reflector, termination, all-pass and
+in-memory core.sparameters data (interpolated onto the circuit's frequencies, not extrapolated) and compact models
+(waveguide, directional coupler, Y / MMI splitter, phase shifter, partial reflector, isolator, termination, all-pass and
 add-drop rings), a netlist of instances, connections and external ports, and its solve per frequency by sub-network
 connection (vectorised over frequencies, reflections included) to the circuit's SParameters."""
 # Convention (core.sparameters header): exp(+j omega t), S_ij = outgoing wave at port i per incident wave at port j,
@@ -97,6 +97,8 @@ class Component:
     references: tuple = None
     modes: tuple = None
     label: str = ''
+    matrix: np.ndarray = None    # (n, n): S where it is the same at every frequency
+    band: tuple = None           # (lowest, highest) frequency [Hz] of the data behind it
 
     def __post_init__(self):
         ports = tuple(str(name) for name in self.ports)
@@ -134,7 +136,7 @@ def _constant(matrix, ports, label) -> Component:
     """Component with a frequency-independent S matrix."""
     matrix = np.asarray(matrix, dtype=np.complex128)
     return Component(ports, lambda frequency: np.broadcast_to(matrix, (frequency.size,) + matrix.shape).copy(),
-                     label=label)
+                     label=label, matrix=matrix)
 
 
 def tabulated(sp, interpolation='polar', label='', model_check=SCRIPT_STRICT) -> Component:
@@ -175,7 +177,8 @@ def tabulated(sp, interpolation='polar', label='', model_check=SCRIPT_STRICT) ->
         return np.asarray(values).reshape(frequency.size, count, count)
 
     return Component(sp.ports, evaluate, sp.normalization,
-                     None if sp.normalization == 'power' else tuple(sp.references), sp.modes, name)
+                     None if sp.normalization == 'power' else tuple(sp.references), sp.modes, name,
+                     band=(low, high))
 
 
 def _interpolate_columns(x, table_x, table_y) -> np.ndarray:
@@ -258,6 +261,14 @@ def termination(reflection=0.0, label='termination') -> Component:
     if not (math.isfinite(reflection.real) and math.isfinite(reflection.imag)) or abs(reflection) > 1.0:
         raise ValueError(f'termination reflection must be finite with |r| <= 1, got {reflection!r}')
     return _constant([[reflection]], ('in',), label)
+
+
+def isolator(loss=0.0, leakage=0.0, label='isolator') -> Component:
+    """One-way link (diode), ports ('in', 'out'): the wave from 'in' to 'out' passes, S_out,in = sqrt(1 - loss); what
+    comes back into 'out' is absorbed but for the power fraction `leakage`, S_in,out = sqrt(leakage). No reflection.
+    Ideal: it says nothing of what breaks the reciprocity (flow, modulation) or of its bandwidth."""
+    forward, backward = math.sqrt(1.0 - _fraction('loss', loss)), math.sqrt(_fraction('leakage', leakage))
+    return _constant([[0.0, backward], [forward, 0.0]], ('in', 'out'), label)
 
 
 def ring_all_pass(length, n_eff, center_wavelength, coupling, n_g=None, loss_db_per_m=0.0, beta2=0.0,
@@ -480,7 +491,9 @@ class Circuit:
             s[order] = self.solve(frequency[order]).s
             return s
 
+        bands = [component.band for component in self.instances.values() if component.band is not None]
         return Component(tuple(name for name, _ in self.external), evaluate, normalization,
                          None if references is None else tuple(references[external]),
                          tuple(self.instances[port[0]].modes[self.instances[port[0]].ports.index(port[1])]
-                               for _, port in self.external), label or self.name)
+                               for _, port in self.external), label or self.name,
+                         band=None if not bands else (max(low for low, _ in bands), min(high for _, high in bands)))

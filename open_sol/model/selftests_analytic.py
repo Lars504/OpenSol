@@ -1264,15 +1264,19 @@ ANALYTIC_SELFTEST_CASES = (
         max_wall_time=10.0),
     SelfTestCase(
         name='circuit_network',
-        label='Phononic circuits: coupled resonators, ports, delay lines, line fits, time domain',
+        label='Phononic circuits: coupled resonators, ports, junctions, delay lines, line fits, time domain, noise',
         description='CPU checks of circuit.network / resonators (no model run): port and even / odd bus couplers '
                     'and the in-line two-port equal to KerrResonator.scattering, a lossless three-mode network with '
                     'a delay line unitary, the lossy one passive and reciprocal (1e-10: eps x Q), Newton outputs equal '
                     'to S; two side-coupled resonators joined by a lossy guide against the Redheffer cascade (1e-10); '
                     'delay / dispersion / transfer recovered from a guide S21 (1e-9, dispersion 1e-6); resonance '
                     'fits of exact lines (complex side with background, Fano phase and delay; |S|^2 side, reflection '
-                    'in both regimes, inline: 1e-7); RK4 time domain with the delayed history settling on S (1e-8) '
-                    'and on the Newton state of a Kerr mode behind the line (1e-8); refusals. error = number of '
+                    'in both regimes, inline: 1e-7); time domain with the delayed history settling on S (1e-8) '
+                    'and on the Newton state of a Kerr mode behind the line (1e-8); two splitters as a Mach-Zehnder '
+                    'interferometer (1e-12), a lossless network with a coupler and a mirror unitary (1e-10), a diode '
+                    'that passes one way, direct joins in time (1e-8); the noise of a network with a diode and a lossy '
+                    'line against its damping (1e-10) and <a a^dag> = k_B T, also with a delay (5e-2, standard error '
+                    '7e-3); two runs at once against KerrResonator.evolve (1e-4); refusals. error = number of '
                     'failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_circuit_check('check_circuit_network'),
