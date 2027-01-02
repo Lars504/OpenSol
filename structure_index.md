@@ -17,38 +17,38 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/mesh_study/: lines 538-548
 - open_sol/method_compare/: lines 550-559
 - open_sol/model/: lines 561-745
-- open_sol/photonic_circuit/: lines 747-766
-- open_sol/photonic_link/: lines 768-782
-- open_sol/physics/: lines 784-788
-- open_sol/physics/acoustics/: lines 790-847
-- open_sol/physics/ale/: lines 849-855
-- open_sol/physics/em/: lines 857-1021
-- open_sol/physics/em/solvers/: lines 1023-1047
-- open_sol/physics/em3d/: lines 1049-1148
-- open_sol/physics/eme/: lines 1150-1171
-- open_sol/physics/fluid/: lines 1173-1205
-- open_sol/physics/heat/: lines 1207-1262
-- open_sol/physics/magnetic/: lines 1264-1438
-- open_sol/physics/mechanics/: lines 1440-1741
-- open_sol/physics/membrane/: lines 1743-1787
-- open_sol/physics/migration/: lines 1789-1797
-- open_sol/physics/moisture/: lines 1799-1807
-- open_sol/physics/nlfd/: lines 1809-1845
-- open_sol/physics/particles/: lines 1847-1855
-- open_sol/physics/pde/: lines 1857-1869
-- open_sol/physics/potential/: lines 1871-1970
-- open_sol/physics/semiconductor/: lines 1972-2054
-- open_sol/physics/species/: lines 2056-2065
-- open_sol/physics/superfluid/: lines 2067-2197
-- open_sol/plane_wave/: lines 2199-2205
-- open_sol/quantum/: lines 2207-2224
-- open_sol/quantum_well/: lines 2226-2233
-- open_sol/rcwa/: lines 2235-2244
-- open_sol/solvers/: lines 2246-2276
-- open_sol/thin_film/: lines 2278-2284
-- open_sol/times_report/: lines 2286-2294
-- open_sol/viz/: lines 2296-2316
-- open_sol/web/: lines 2318-2357
+- open_sol/photonic_circuit/: lines 747-767
+- open_sol/photonic_link/: lines 769-783
+- open_sol/physics/: lines 785-789
+- open_sol/physics/acoustics/: lines 791-848
+- open_sol/physics/ale/: lines 850-856
+- open_sol/physics/em/: lines 858-1022
+- open_sol/physics/em/solvers/: lines 1024-1048
+- open_sol/physics/em3d/: lines 1050-1149
+- open_sol/physics/eme/: lines 1151-1172
+- open_sol/physics/fluid/: lines 1174-1206
+- open_sol/physics/heat/: lines 1208-1263
+- open_sol/physics/magnetic/: lines 1265-1439
+- open_sol/physics/mechanics/: lines 1441-1742
+- open_sol/physics/membrane/: lines 1744-1788
+- open_sol/physics/migration/: lines 1790-1798
+- open_sol/physics/moisture/: lines 1800-1808
+- open_sol/physics/nlfd/: lines 1810-1846
+- open_sol/physics/particles/: lines 1848-1856
+- open_sol/physics/pde/: lines 1858-1870
+- open_sol/physics/potential/: lines 1872-1971
+- open_sol/physics/semiconductor/: lines 1973-2055
+- open_sol/physics/species/: lines 2057-2066
+- open_sol/physics/superfluid/: lines 2068-2198
+- open_sol/plane_wave/: lines 2200-2206
+- open_sol/quantum/: lines 2208-2225
+- open_sol/quantum_well/: lines 2227-2234
+- open_sol/rcwa/: lines 2236-2245
+- open_sol/solvers/: lines 2247-2277
+- open_sol/thin_film/: lines 2279-2285
+- open_sol/times_report/: lines 2287-2295
+- open_sol/viz/: lines 2297-2317
+- open_sol/web/: lines 2319-2358
 
 ## open_sol/
 
@@ -755,6 +755,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `link.py`: Data link through a photonic circuit: light in both directions, with every reflection, over one period of a pattern that repeats for ever.
 - `measures.py`: Numbers read from the runs of a varied circuit: MEASURES names them
 - `parts.py`: Numerical form of the components of a photonic circuit (host numpy): a time-independent S matrix for each, light sources, bit patterns and receivers, and the modulators as linear maps of the light from both sides.
+- `self_heating.py`: Rings of a photonic circuit that the light they absorb warms: the steady temperatures they can have in the light of a run, which of them are stable, and the one the run takes.
 - `selftests.py`: Self-test checks of the photonic circuits (CPU, no model run): file round trip and list of problems, spectra against closed forms, light in both directions against the Airy formula and a sum over round trips, and a circuit without ...
 - `selftests_feedback.py`: Self-test checks of lasers that returning light acts on (CPU, no model run): the free laser, its relaxation oscillation, noise and numbers against open_sol.laser; frequency and power behind an echo against the stationary Lang-Kobayashi ...
 - `selftests_temperature.py`: Self-test checks of the temperatures of photonic circuits (CPU, no model run): shifts of components and an interferometer with a heater against closed forms, heat through the substrate against its two series and an image sum, heater powers ...
