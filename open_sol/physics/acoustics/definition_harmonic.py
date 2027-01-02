@@ -47,8 +47,8 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from ..mechanics.pml3d import DEFAULT_PML_CELLS, PMLPadding
 from .definition import ELASTIC_WAVES
 from .definition_coupling import STRUCTURE_COUPLING_FEATURES, coupled, coupled_size, validate_impedance
-from .definition_ports import (PERIODIC_PARAMS, SOUND_PORT_FEATURES, joined, joined_size, periodic_axes,
-                               port_and_cell_issues, solver_periodic_arguments)
+from .definition_ports import (PERIODIC_PARAMS, SOUND_PORT_FEATURES, joined, joined_expansions, joined_size,
+                               joined_sweep_items, periodic_axes, port_and_cell_issues, solver_periodic_arguments)
 from .solver_harmonic_fem import (ACOUSTIC_HARMONIC_SCHEMA, BACKGROUND_KINDS, FIELD_INFOS, SIDES, STATE_NAMES,
                                   BackgroundPressure)
 
@@ -94,7 +94,7 @@ _MATERIAL_PROPERTIES = (_ELASTIC_PROPERTIES['rho'], _ELASTIC_PROPERTIES['sound_s
 # uncalibrated estimate constants: host complex CSR copies (K, C, M data, the union and reduced operators), complex
 # full-numbering vectors (values, loads, background, total, scattered, extra) per dof, local dofs per element
 _HOST_CSR_COPIES = 5
-_JOINED_CSR_COPIES = 3   # joined_solve.joined_matrix: A P, P^H A P and bmat's result
+_JOINED_CSR_COPIES = 5   # joined_solve.JoinedPencil: K, M, C on the joined rows, the values of a frequency, bordered
 _HOST_VECTORS_PER_DOF = 10
 _LOCAL_DOFS = {(2, 1): 3, (2, 2): 6, (3, 1): 4, (3, 2): 10}
 
@@ -985,7 +985,8 @@ def _memory_estimate(settings_values, mesh, context):
         assembled.append(('thermoviscous loss operators (uncalibrated bound)',
                           loss_terms * _LOSS_BYTES_PER_ENTRY * entries + COMPLEX128_BYTES * entries))
     assembly = ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements)
-    reduced = reduced_sweep_memory_items(context, dofs, entries)   # basis, adjoint copies, sketch (+ modal basis)
+    reduced = reduced_sweep_memory_items(   # basis, adjoint copies, sketch (+ modal basis)
+        context, dofs, entries, joined_expansions(context) if coupled(context) else None)
     labels = {'factor': [label for label, _ in factor_items], 'pencil': [label for label, _ in pencil_items],
               'shown': [label for label, _ in shown_items] + [label for _, label, _ in transient_items],
               'assembled': [label for label, _ in assembled], 'assembly': assembly[0],
@@ -1038,7 +1039,7 @@ def _joined_memory(settings_values, mesh, context, back_end):
         factor_items = [(solver_item('linear', 'complex SuperLU factor (counted fill)'),
                          superlu_host_bytes(triangle, rows, stored))]
     assembled = [('complex pencil copies (CSR)', _HOST_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
-                 ('joined matrix of a frequency (tie products, port border)',
+                 ('joined matrices (ties, port border)',
                   _JOINED_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * stored),
                  ('full-numbering complex vectors', _HOST_VECTORS_PER_DOF * COMPLEX128_BYTES * dofs)]
     loss_terms = _loss_term_count(context)
@@ -1047,12 +1048,16 @@ def _joined_memory(settings_values, mesh, context, back_end):
                           loss_terms * _LOSS_BYTES_PER_ENTRY * entries + COMPLEX128_BYTES * entries))
     local = _LOCAL_DOFS[(dimensions, order)]
     assembly = ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements)
+    reduced = list(reduced_sweep_memory_items(context, rows, stored, joined_expansions(context)))
+    if not coupled(context):   # else definition_coupling._memory_estimate
+        reduced += joined_sweep_items(settings_values, mesh, context, rows, stored)
     labels = {'factor': [label for label, _ in factor_items], 'pencil': [], 'shown': [],
-              'assembled': [label for label, _ in assembled], 'assembly': assembly[0], 'reduced': [], 'modes': [],
+              'assembled': [label for label, _ in assembled], 'assembly': assembly[0],
+              'reduced': [label for label, _ in reduced], 'modes': [],
               'solve': [label for label, _ in solve_items] + [label for _, label, _ in solve_transients]}
     return MemoryEstimate.from_items(
         ((f'element state ({len(STATE_NAMES)} x float32)', len(STATE_NAMES) * FLOAT32_BYTES * elements),),
-        host_items=(*factor_items, *assembled, assembly), run_items=tuple(solve_items),
+        host_items=(*factor_items, *assembled, assembly, *reduced), run_items=tuple(solve_items),
         transient_items=tuple(solve_transients), **cudss_external(factors),
         methods=(_sweep_method(settings_values, mesh, context, back_end, labels, factors, symmetric),))
 
@@ -1337,7 +1342,8 @@ def _time_estimate(settings_values, mesh, context):
     if mesh.kind not in _GRIDS:   # refused by validation
         return te.TimeEstimate(not_estimated=('pressure_acoustics on a rectangular-cell mesh',))
     order, three_d, dofs, entries = _counts(settings_values, mesh)
-    sweep = frequency_sweep_counts(context)
+    one_system = joined(settings_values, context) or coupled(context)
+    sweep = frequency_sweep_counts(context, joined_expansions(context) if one_system else None)
     cudss = resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
     fill = FEM_FILL_FACTOR_3D[order] if three_d else FEM_FILL_FACTOR   # the FEM operator over the 5- / 7-point curves
     # a pencil route (cuDSS, MUMPS / PARDISO) factors a real pencil real: the complex rhs as two real solves; host

@@ -5,6 +5,7 @@ from dataclasses import replace
 
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...model.schema import FeatureType, Issue, feature_path, refusal_issue
+from ...model.varied_values import stays_idle
 from ..em.definition_common import _q_accum_referenced, raw_settings
 from ..em.definition_nonlinear import (_ENGINE_PARAMS, _GAIN_ENGINE_PARAMS, FEATURE_NAME, GAIN_FEATURE_NAME,
                                        _gain_params, _params, _validate, _validate_gain, library_kerr_of_build)
@@ -78,7 +79,7 @@ def _validate_nonlinear(vctx, physics_spec, feature_spec, values):
     n2, tpa, fcd = (values.get(name) for name in ('n2', 'tpa_beta', 'fcd_coefficient'))
     if not all(isinstance(value, (int, float)) for value in (n2, tpa, fcd)):
         return issues
-    if n2 == 0 and tpa == 0:
+    if n2 == 0 and tpa == 0 and stays_idle(vctx, feature_spec.params, ('n2', 'tpa_beta')):
         issues.append(Issue('warning', path, 'n2 and tpa_beta are 0: the medium is linear (free carriers come only '
                                              'from two-photon absorption)'))
     if (n2 < 0 or (fcd > 0 and tpa > 0)) and vctx.spec.solver_defaults.conformal_boundaries is True and any(

@@ -66,6 +66,7 @@ UNIFORM_AUTO_DIVISORS = {'laminar_flow': 16.0}
 TRIANGLE_FILL = 2.3
 # PML ring: window-edge segments per integral ds / h of the edge (sampled near h, encroached ones split; rib ring)
 TRIANGLE_EDGE_FILL = 1.72
+_SIDE_SAMPLES = 1024            # samples of the size field along a straight side with boundary layers, at most
 _TRIANGLE_RASTER = 256          # raster pixels along the longer side
 _TRIANGLE_MIN_RASTER = 8        # ... at least this many along the shorter one
 _TRIANGLE_TRANSFER_ENTRIES = 6  # grid-transfer entries per target cell / element when a triangle mesh is involved
@@ -347,10 +348,11 @@ def boundary_layer_sizing(spec, mesh_spec, parameters, shapes, three_d, swept, m
     return tuple(resolved)
 
 
-def boundary_layer_triangles(sizing, shapes, window) -> tuple:
-    """(extra triangles, smallest layer thickness [m]) of sizing.boundary_layers for the element-count estimates:
-    2 x layers x (side length / element size along it) per entry (the side length: the window side, the object's
-    bounding-box face, or its outline polylines); (0, inf) without layers."""
+def boundary_layer_triangles(sizing, shapes, window, size_field) -> tuple:
+    """(extra triangles, smallest layer thickness [m]) of sizing.boundary_layers for the element-count estimates: 2 x
+    layers per column, one column per element size along the side (the window side, the object's bounding-box face, or
+    its outline polylines), less the triangles of that size that the field counts in the layers' place; (0, inf)
+    without layers."""
     if not sizing.boundary_layers:
         return 0, math.inf
     from .triangle_meshing import _outline_polylines, _primitives
@@ -358,18 +360,33 @@ def boundary_layer_triangles(sizing, shapes, window) -> tuple:
     total, smallest = 0.0, math.inf
     for item in sizing.boundary_layers:
         size = min(float(sizing.object_sizes.get(item.entity, sizing.h_max)), float(sizing.h_max))
-        if item.entity in FACES:
-            length = size_y if item.entity[0] == 'x' else size_x
-        elif item.face:
-            x0, y0, x1, y1 = bounding_box(item.entity, shapes)[:4]
-            length = (y1 - y0) if item.face[0] == 'x' else (x1 - x0)
+        if item.entity in FACES or item.face:
+            axis, end = (item.face or item.entity).split('_')
+            x0, y0, x1, y1 = (0.0, 0.0, size_x, size_y) if item.entity in FACES else bounding_box(
+                item.entity, shapes)[:4]
+            fixed = (x0 if end == 'lo' else x1) if axis == 'x' else (y0 if end == 'lo' else y1)
+            polylines = [[(fixed, y0), (fixed, y1)] if axis == 'x' else [(x0, fixed), (x1, fixed)]]
         else:
-            length = sum(float(np.linalg.norm(np.diff(polyline, axis=0), axis=1).sum())
-                         for primitive in _primitives(item.entity, shapes)
-                         for polyline in _outline_polylines(primitive, size))
-        total += 2.0 * item.count * length / size
+            polylines = [polyline for primitive in _primitives(item.entity, shapes)
+                         for polyline in _outline_polylines(primitive, size)]
+        for polyline in polylines:
+            columns, triangles = _side_columns(np.asarray(polyline, dtype=np.float64), size_field, size)
+            total += 2.0 * item.count * columns - item.thickness * triangles
         smallest = min(smallest, item.first)
     return int(math.ceil(total)), smallest
+
+
+def _side_columns(polyline, size_field, size) -> tuple:
+    """(integral ds / h, triangles of the size field beside it per metre of thickness) along a polyline, sampled at
+    half the element size at most _SIDE_SAMPLES times per piece."""
+    starts, steps = polyline[:-1], np.diff(polyline, axis=0)
+    lengths = np.linalg.norm(steps, axis=1)
+    counts = np.clip(np.ceil(2.0 * lengths / size), 1, _SIDE_SAMPLES).astype(np.int64)
+    piece = np.repeat(np.arange(len(counts)), counts)
+    fraction = (np.arange(len(piece)) - np.repeat(np.cumsum(counts) - counts, counts) + 0.5) / counts[piece]
+    inverse = 1.0 / size_field(starts[piece] + fraction[:, None] * steps[piece])
+    shares = lengths[piece] / counts[piece]
+    return float(shares @ inverse), TRIANGLE_FILL * 4.0 / math.sqrt(3.0) * float(shares @ inverse ** 2)
 
 
 class TetrahedronSizing(TriangleSizing):
@@ -2137,7 +2154,7 @@ def narrow_density(sizing, shapes, size_field, centres, pixel_sides) -> tuple:
         return density, math.inf
     window = (0.0, 0.0, counts[0] * pixel_sides[0], counts[1] * pixel_sides[1])
     places, extra, smallest = narrow_feature_counts(shapes, window, size_field, sizing, max(pixel_sides),
-                                                    TRIANGLE_FILL * 4.0 / math.sqrt(3.0))
+                                                    TRIANGLE_FILL * 4.0 / math.sqrt(3.0), TRIANGLE_EDGE_FILL)
     pixels = [np.clip((places[:, axis] / pixel_sides[axis]).astype(np.int64), 0, counts[axis] - 1)
               for axis in range(2)]
     np.add.at(density, tuple(pixels), extra / (TRIANGLE_FILL * pixel_sides[0] * pixel_sides[1]))
@@ -2264,14 +2281,15 @@ def _triangle_estimate(spec, mesh_spec, parameters, registry, shapes):
     sizing = triangle_sizing(spec, mesh_spec, parameters, registry, shapes)
     size_x, size_y = domain_size(spec, parameters)
     centres, pixel_sides = triangle_raster(size_x, size_y)
-    density, smallest = raster_density(sizing, shapes, centres, pixel_sides)
-    narrow, narrowest = narrow_density(sizing, shapes, mesher_size_field(sizing, shapes), centres, pixel_sides)
+    size_field = mesher_size_field(sizing, shapes)
+    density, smallest = raster_density(sizing, shapes, centres, pixel_sides, size_field)
+    narrow, narrowest = narrow_density(sizing, shapes, size_field, centres, pixel_sides)
     density, smallest = density + narrow, min(smallest, narrowest)
     for axis in sizing.mirror_axes:   # the mirrored mesh: the smaller size of a point and its image (centred raster)
         density = np.maximum(density, np.flip(density, axis='xy'.index(axis)))
     widths = sizing.pml_widths
     counted = triangle_counts(density, pixel_sides, widths, sizing.pml_layers)
-    layer_triangles, thinnest = boundary_layer_triangles(sizing, shapes, (size_x, size_y))
+    layer_triangles, thinnest = boundary_layer_triangles(sizing, shapes, (size_x, size_y), size_field)
     smallest = min(smallest, thinnest)
     n_elements = max(int(math.ceil(counted['window'])) + counted['ring'] + layer_triangles, 2)
     return TriangleMeshEstimate(

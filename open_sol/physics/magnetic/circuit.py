@@ -317,3 +317,22 @@ class RecycledFactor:
         self.factorization = self.revision = self.last_solution = self.recycled_revision = None
         self.backoff = self.backoff_left = 0
         self.solve_revision, self.revision_solves, self.expected_solves = None, 0, 1
+
+
+def tune_circuit(solver, prepare) -> None:
+    """Find the due values of the TUNED_AT capacitors in a harmonic solver's external circuit (core.circuit: tuned
+    capacitors) before its solve: prepare() -> host builds the operator of the present frequency. At the solve's own
+    frequency the circuit needs the same port responses, so the value costs nothing; at another one the operator is
+    built and factorised once more, and the value then holds for every solve frequency until a material changes
+    (forget_tuning). Afterwards the solver is back at its frequency, its operator dirty when another one was built."""
+    circuit = solver.circuit
+    frequencies = () if circuit is None else circuit.tuning_frequencies
+    if not frequencies:
+        return
+    present = solver.frequency
+    try:
+        for frequency in sorted(frequencies, key=lambda value: value == present):   # its own last: reused by the solve
+            solver.set_frequency(frequency)
+            circuit.tune(solver, prepare())
+    finally:
+        solver.set_frequency(present)

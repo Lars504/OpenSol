@@ -779,19 +779,18 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
         """ReducedSweepSolver hook (after reset_frequency_response): options {method, tolerance, moments, max_points,
         modal_count, fields}; 'direct' -> None (only the field policy, R6), else the system's reduced model over
         frequencies [Hz] with the source loads as (j omega)^power terms and the background as a non-polynomial load +
-        held offsets -> its info dict."""
+        held offsets -> its info dict. With a structure coupling, sound ports or periodic faces: the reduced model of
+        the joined system (joined_solve.JoinedSweep), 'adaptive' only."""
         from ...fem.reduced_harmonic import HarmonicLoad, PowerCoefficient
         method = options.get('method', 'direct')
-        if method != 'direct' and self.structure_couplings:
-            raise ValueError(f"{self._label()}: sweep_method '{method}' reduces one physics, but structure_coupling "
-                             "solves the fluid and the solid in one system per frequency: use sweep_method 'direct'")
         if method != 'direct' and self.has_losses():
             raise ValueError(f"{self._label()}: sweep_method '{method}' needs a pencil polynomial in omega, but the "
                              'thermoviscous / attenuation losses are not (sqrt(omega), Bessel functions): use '
                              "sweep_method 'direct'")
-        if method != 'direct' and (self.sound_ports or any(self.periodic_axes)):
-            raise ValueError(f"{self._label()}: sweep_method '{method}' needs a pencil polynomial in omega, which "
-                             "sound ports and periodic faces are not: use sweep_method 'direct'")
+        cell = bool(self.sound_ports or any(self.periodic_axes))
+        if method == 'modal' and cell:
+            raise ValueError(f"{self._label()}: sweep_method 'modal' needs the modes of a closed room or a PML, which "
+                             "sound ports and periodic faces do not have: use sweep_method 'adaptive' or 'direct'")
         if method == 'direct':
             if np.size(frequencies):
                 self._port_omega_max = 2.0 * math.pi * float(np.max(frequencies))
@@ -802,8 +801,18 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
         frequencies = np.asarray(frequencies, dtype=np.float64).ravel()
         if not (frequencies.size and np.all(np.isfinite(frequencies)) and np.all(frequencies > 0.0)):
             raise ValueError(f'{self._label()}: a reduced frequency sweep needs frequencies > 0 Hz')
+        omegas = 2.0 * math.pi * frequencies
+        joined = {'method': method, 'tolerance': options.get('tolerance', 1e-6), 'moments': options.get('moments', 4),
+                  'max_points': options.get('max_points', 40)}
         if self._system_dirty or self.system is None:
             self._build_system()
+        if self.structure_couplings or cell:   # fluid and solid, ties and ports: one joined system (joined_solve)
+            self._port_omega_max = float(omegas.max())
+            self.reduced_sweep = (self.structure_couplings[0].plan_sweep(omegas, joined, self.name)
+                                  if self.structure_couplings
+                                  else self.system.plan_joined(omegas, joined, self._set_direct_load))
+            self._field_policy = field_policy(options, frequencies)
+            return self.reduced_sweep
         system = self.system
         system.set_frequency_load(None)   # the model carries them (plan_reduced extra loads / held offsets)
         system.set_held_offsets(None)
@@ -814,7 +823,7 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
             extra_loads.append(HarmonicLoad(vector_of=lambda omega: self._background_at(omega)[1]))
             held_offsets_of = lambda omega: -self._background_nodal_at(omega)   # noqa: E731 (p_s = given - p_b)
         info = system.plan_reduced(
-            2.0 * math.pi * frequencies, method, tolerance=options.get('tolerance', 1e-6),
+            omegas, method, tolerance=options.get('tolerance', 1e-6),
             moments=options.get('moments', 4), max_points=options.get('max_points', 40),
             modal_count=options.get('modal_count', 20), extra_loads=extra_loads, held_offsets_of=held_offsets_of)
         self._field_policy = field_policy(options, frequencies)
@@ -1305,9 +1314,9 @@ class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver
         """mechanics bloch3d.BlochCell3D of the full-mesh map at the wavenumbers [rad/m] of the axes."""
         raise NotImplementedError
 
-    def _entity_trace(self, entities) -> tuple:
-        """(quadrature points (P, d), CSR Q (full dofs x P)) of outer mesh entities: int phi_i f ds = (Q f(points))_i
-        (x r axisymmetric)."""
+    def _entity_trace(self, entities, degree=0) -> tuple:
+        """(quadrature points (P, d), CSR Q (full dofs x P)) of straight outer mesh entities: int phi_i f ds =
+        (Q f(points))_i (x r axisymmetric), exact for every polynomial f of `degree`."""
         raise NotImplementedError
 
     def _dof_maps(self) -> tuple:
@@ -1528,9 +1537,9 @@ class PressureAcousticsFEMPhysics(AcousticHarmonicBase):
         from ..mechanics.bloch2d import triangle_bloch_cell
         return triangle_bloch_cell(self.full, self.periodic_axes[:2], wavenumbers)
 
-    def _entity_trace(self, entities) -> tuple:
+    def _entity_trace(self, entities, degree=0) -> tuple:
         _, dofs, basis, weights, lengths, points = _edge_quadrature(self.full, np.asarray(entities, dtype=np.int64),
-                                                                    2 * self.order + 2 + int(self._axisymmetric))
+                                                                    self.order + int(self._axisymmetric) + int(degree))
         line_weights = weights[None, :] * lengths
         if self._axisymmetric:
             line_weights = line_weights * points[..., 0]

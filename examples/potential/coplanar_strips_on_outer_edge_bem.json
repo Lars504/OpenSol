@@ -1,0 +1,56 @@
+{
+  "title": "Coplanar strips: electrodes on parts of an outer edge (electrostatics, boundary-element exterior, analytic)",
+  "description": "Two thin metal strips side by side in one plane, in open space: each strip is a line drawn on the top edge of the model and selected by a voltage feature. Capacitance per metre against the conformal-map closed form.\n\n### Model\n- `strip_left`, `strip_right`: line objects on the outer edge y_hi, from a to sqrt(2) a on either side of the centre (a = `a_s`). The `voltage` features `left` and `right` select them and hold +V0/2 and -V0/2; the rest of the edge keeps its own condition.\n- `open`: the open exterior (boundary elements) on all four edges: vacuum continues beyond the small window, also between and beside the strips.\n- Quadratic triangles, refined to `h_end` at the four strip ends (`end_1` .. `end_4`), where the field is singular.\n- `cmatrix`: the capacitance matrix of the two strips.\n\n### Analytic\nStrips from a to b on both sides of the centre, in vacuum on both sides: C' = eps0 K(k') / K(k) with k = a / b, k' = sqrt(1 - k^2) (complete elliptic integrals). Here b = sqrt(2) a, so k = k' and C' = eps0 exactly, whatever a.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `C_strips` | charge of the left strip / V0 [F/m] | ~1e-3 (tolerance 1e-2) |\n| `charge_balance` | (Q_left + Q_right) / Q_left | 0 to round-off |\n\n### Notes\n- The field grows as 1 / sqrt(distance) at the strip ends: the peak E depends on the mesh and means nothing there. The charge and the capacitance converge; halve `h_end` to see it.\n- An outer edge without an open exterior works the same way: the rest of the edge is then insulated. In 3D draw a sheet on the face, on a tetrahedron mesh.",
+  "version": 1,
+  "solver_defaults": {"backend": "cpu"},
+  "parameters": [
+    {"name": "V0", "expression": 1.0, "description": "voltage between the strips [V]"},
+    {"name": "a_s", "expression": "1*um", "description": "half the gap between the strips [m]"},
+    {"name": "b_s", "expression": "sqrt(2)*a_s", "description": "half the distance between the outer ends of the strips [m]"},
+    {"name": "x_c", "expression": "2*a_s", "description": "x of the centre between the strips [m]; the window is 2 x_c wide"},
+    {"name": "Ly", "expression": "1.5*a_s", "description": "window height [m]"},
+    {"name": "h_el", "expression": "a_s/4", "description": "largest triangle size [m]"},
+    {"name": "h_end", "expression": "a_s/200", "description": "triangle size at the ends of the strips [m]"}
+  ],
+  "domain": {"size_x": "2*x_c", "size_y": "Ly"},
+  "geometry": [
+    {"name": "strip_left", "kind": "line", "params": {"x0": "x_c - b_s", "y0": "Ly", "x1": "x_c - a_s", "y1": "Ly"}},
+    {"name": "strip_right", "kind": "line", "params": {"x0": "x_c + a_s", "y0": "Ly", "x1": "x_c + b_s", "y1": "Ly"}},
+    {"name": "end_1", "kind": "point", "params": {"x": "x_c - b_s", "y": "Ly"}},
+    {"name": "end_2", "kind": "point", "params": {"x": "x_c - a_s", "y": "Ly"}},
+    {"name": "end_3", "kind": "point", "params": {"x": "x_c + a_s", "y": "Ly"}},
+    {"name": "end_4", "kind": "point", "params": {"x": "x_c + b_s", "y": "Ly"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_dc": 1.0}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "electrostatics",
+      "type": "electrostatics",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "left", "type": "voltage", "selection": ["strip_left"], "params": {"voltage": "V0/2"}, "enabled": true},
+        {"name": "right", "type": "voltage", "selection": ["strip_right"], "params": {"voltage": "-V0/2"}, "enabled": true},
+        {"name": "open", "type": "bem_exterior", "selection": [], "params": {"eps_r_exterior": 1.0}, "enabled": true},
+        {"name": "cmatrix", "type": "capacitance_matrix", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "h_el",
+     "refinements": [{"object": "end_1", "dx": "h_end"}, {"object": "end_2", "dx": "h_end"},
+                     {"object": "end_3", "dx": "h_end"}, {"object": "end_4", "dx": "h_end"}]}
+  ],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "C_strips", "expression": "charge/V0", "selection": [], "operation": "last", "source": "electrostatics.left",
+     "unit": "F/m", "reference": "eps0_const", "tolerance": 0.01},
+    {"name": "charge_balance", "expression": "(electrostatics_charge_left + electrostatics_charge_right)/electrostatics_charge_left",
+     "selection": [], "operation": "expression", "unit": "1", "reference": 0.0, "tolerance": 1e-6}
+  ],
+  "analytic_curves": []
+}

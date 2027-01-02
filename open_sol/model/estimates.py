@@ -6,10 +6,11 @@ import traceback
 from dataclasses import dataclass, field
 
 from ..core import host_memory
-from .expressions import error_message, evaluate_parameters
+from .expressions import error_message
 from .geometry import resolve_geometry
 from .meshing import (MESH_ESTIMATE_ERRORS, awaits_built_mesh, backend_memory, estimate_memory, estimate_mesh,
                       fitted_memory_estimate, missing_fills, with_built_counts, with_known_fills)
+from .reference_parameters import model_parameters
 from .schema import get_registry, solver_backend
 from .switches import with_switches
 
@@ -58,24 +59,27 @@ def stage_error(owner, exc, report_internal=None) -> StageError:
 
 @dataclass(frozen=True, eq=False)
 class EstimateInputs:
-    """Partial evaluation every stage shares: parameter values ({name: message} of the failing ones) and the resolved
-    geometry (failing objects and their dependents skipped, {name: message})."""
+    """Partial evaluation every stage shares: parameter values ({name: message} of the failing ones), the resolved
+    geometry (failing objects and their dependents skipped, {name: message}) and {name: message} of the parameters
+    without a value that references alone read (reference_parameters: no errors)."""
     parameters: dict
     parameter_errors: dict
     shapes: dict
     geometry_errors: dict
+    unavailable: dict = field(default_factory=dict)
 
 
 def estimate_inputs(spec, evaluated=None) -> EstimateInputs:
     """EstimateInputs of spec; evaluated: the caller's (values, errors) of evaluate_parameters in partial mode."""
-    if evaluated is None:
+    unavailable = {}
+    if evaluated is None or evaluated[1]:
         errors = {}
-        evaluated = (evaluate_parameters(spec.parameters, errors=errors), errors)
+        evaluated = (model_parameters(spec, errors, unavailable), errors)
     parameters, parameter_errors = evaluated
     parameters = with_switches(spec, parameters)   # their names stand in feature values (model.switches)
     geometry_errors = {}
     shapes = resolve_geometry(spec, parameters, errors=geometry_errors)
-    return EstimateInputs(parameters, parameter_errors, shapes, geometry_errors)
+    return EstimateInputs(parameters, parameter_errors, shapes, geometry_errors, unavailable)
 
 
 def mesh_stage(spec, registry, inputs, name, report_internal=None) -> tuple:

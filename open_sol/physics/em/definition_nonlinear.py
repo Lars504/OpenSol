@@ -8,6 +8,7 @@ import math
 from ...core.constants import C0, DTYPE, EPS0
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...model.schema import FeatureType, Issue, Param, feature_path, refusal_issue
+from ...model.varied_values import stays_idle
 from .definition_bloch import bloch_active_axes
 from .definition_common import FREQUENCY_DOMAIN_STUDY, _source_values, raw_settings
 from .library_nonlinear import MATERIAL_CHOICE, check_library_data, library_issues, with_library_kerr
@@ -162,10 +163,11 @@ def _validate(vctx, physics_spec, feature_spec, values):
     if not all(isinstance(value, (int, float)) for value in numbers.values()):
         return issues   # reported by the param checks
     carriers = numbers['fca_cross_section'] > 0 or numbers['fcd_coefficient'] > 0
-    if numbers['n2'] == 0 and numbers['tpa_beta'] == 0 and numbers['d_eff'] == 0:
+    strengths = ('n2', 'tpa_beta', 'd_eff')
+    if all(numbers[name] == 0 for name in strengths) and stays_idle(vctx, feature_spec.params, strengths):
         issues.append(Issue('warning', path, 'n2, tpa_beta and d_eff are 0: the medium is linear (free carriers come '
                                              'only from two-photon absorption)'))
-    elif carriers and numbers['tpa_beta'] == 0:
+    elif carriers and numbers['tpa_beta'] == 0 and stays_idle(vctx, feature_spec.params, ('tpa_beta',)):
         issues.append(Issue('warning', path, 'free-carrier values without tpa_beta: no carriers are generated'))
     if carriers and not numbers['carrier_lifetime'] > 0:
         issues.append(Issue('error', path, 'fca_cross_section / fcd_coefficient need carrier_lifetime > 0 (the '

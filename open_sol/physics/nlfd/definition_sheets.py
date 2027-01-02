@@ -6,6 +6,7 @@ import math
 from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...model.geometry import SAMPLED_KINDS, expand_entities
 from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...model.varied_values import stays_idle
 from ..em.definition_common import mode_line
 from ..em.definition_feature_validation import conducting_sheet_line_issues
 from .mixing import MediumTensor
@@ -243,7 +244,8 @@ def _validate_surface(vctx, physics_spec, feature_spec, values):
     """Warnings for an all-zero tensor and for staircase sites on curved / slanted objects; info for smoothed."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if not any(values[coefficient] for coefficient in SURFACE_COEFFICIENTS):
+    if (not any(values[coefficient] for coefficient in SURFACE_COEFFICIENTS)
+            and stays_idle(vctx, feature_spec.params, SURFACE_COEFFICIENTS)):
         issues.append(Issue('warning', path, 'chi_s_nnn = chi_s_ntt = chi_s_tnt = 0: the surface couples nothing'))
     if values['interface'] == 'staircase':
         curved = _curved_objects(vctx, feature_spec.selection)
@@ -272,7 +274,8 @@ def _validate_line(vctx, physics_spec, feature_spec, values):
     issues = list(found.values())
     path = feature_path(physics_spec, feature_spec)
     model = values['sheet_model']
-    if not any(values[name] for name in _MODEL_COEFFICIENTS[model]):
+    if (not any(values[name] for name in _MODEL_COEFFICIENTS[model])
+            and stays_idle(vctx, feature_spec.params, _MODEL_COEFFICIENTS[model])):
         issues.append(Issue('warning', path, f'every {model} coefficient is 0: the sheet couples nothing'))
     elif model == 'sigma3':
         issues.append(Issue('info', path, 'sigma3 sheet: K = 2^(1-n) sum sigma3 E E E [A/m] enters as P_s = K / (j '

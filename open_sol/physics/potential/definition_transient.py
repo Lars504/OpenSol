@@ -36,7 +36,7 @@ from ...model.definition_periodic import apply_periodic_conditions, closed_axes,
 from ...model.braced_text import with_numbers
 from ...model.expressions import ExpressionError, referenced_names
 from ...model.field_laws import field_laws, rebuilt_by_state
-from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
+from ...model.schema import (SURFACE_KINDS, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
                              resolve_values, state_field_names)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS, mesh_factor_entries)
@@ -54,7 +54,8 @@ from .definition import (MATERIAL_PROPERTIES as DC_MATERIAL_PROPERTIES, PIEZORES
 from .definition_ac import (ELECTRIC_CURRENTS_AC, MIRRORED_SOURCES, PIEZORESISTIVE_SLOT_TEXT, apply_pole_tables,
                             dispersion_issues, dispersion_items, mirror_issues, symmetry_feature)
 from .definition_boundary_currents import (CURRENT_DENSITY_FEATURE, SCALARS_HELP as CURRENT_SCALARS_HELP,
-                                           apply_current_density, current_density_feature, current_scalar_names)
+                                           SURFACE_TEXT, apply_current_density, current_density_feature,
+                                           current_scalar_names)
 from .piezoresistive import piezoresistive_coupled
 from .definition_dispersion_fit import (DISPERSION_FIT_SETTINGS, FIT_SETTING, dispersion_fit_issues, fit_refusals,
                                         fitted_pole_count, resolved_fit)
@@ -1163,7 +1164,8 @@ _PHYSICS_SUMMARY = ('Switching and relaxation transients of currents in conducto
 _FEATURES = (
     FeatureType('ground', 'Ground', 'boundary_condition', 'boundary', result_kind='table',
                 summary='Holds the selected boundaries at 0 V and records the current through them.',
-                description=_GROUND_DESCRIPTION, apply=_apply_ground, result=_ground_result, grids=_GRIDS),
+                surface_kinds=SURFACE_KINDS, description=_GROUND_DESCRIPTION + SURFACE_TEXT,
+                apply=_apply_ground, result=_ground_result, grids=_GRIDS),
     FeatureType('terminal', 'Terminal', 'boundary_condition', 'boundary', result_kind='table',
                 params=(Param('drive', 'choice', 'voltage', label='Drive', choices=TRANSIENT_TERMINAL_DRIVES,
                               choice_labels=(('voltage', 'Voltage'), ('current', 'Current'),
@@ -1191,7 +1193,8 @@ _FEATURES = (
                                   'for a constant value.')),
                 summary='An electrode driven by a voltage or current waveform or an external circuit; records its '
                         'voltage and current in time.',
-                description=_TERMINAL_DESCRIPTION, apply=_apply_terminal, result=_terminal_result,
+                surface_kinds=SURFACE_KINDS, description=_TERMINAL_DESCRIPTION + SURFACE_TEXT,
+                apply=_apply_terminal, result=_terminal_result,
                 validate=_validate_terminal, grids=_GRIDS),
     FeatureType('current_source', 'Current source', 'source', 'domain', result_kind='table',
                 params=(Param('current_density', 'float', 1.0, label='Current density', unit='A/m^3',

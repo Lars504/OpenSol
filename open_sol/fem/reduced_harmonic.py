@@ -312,6 +312,14 @@ class ReducedHarmonicModel:
     def _coefficients(self, coefficient, omegas) -> np.ndarray:
         return np.array([complex(coefficient(float(omega))) for omega in omegas], dtype=np.complex128)
 
+    def _reduced_operators(self, omegas) -> np.ndarray:
+        """Complex (m, k, k) V^H A(omega) V per frequency."""
+        size = self.basis_size
+        operators = np.zeros((len(omegas), size, size), dtype=np.complex128)
+        for term, reduced in zip(self.terms, self._reduced_terms):
+            operators += self._coefficients(term.coefficient, omegas)[:, None, None] * reduced[None, :, :]
+        return operators
+
     def _reduced_rhs(self, omegas) -> np.ndarray:
         """Complex (m, k) V^H b(omega) per frequency."""
         return self._load_rows(omegas, self.basis_size, self._reduced_loads, 2)
@@ -342,9 +350,7 @@ class ReducedHarmonicModel:
             return coordinates
         for start in range(0, omegas.size, OMEGA_CHUNK):
             chunk = omegas[start:start + OMEGA_CHUNK]
-            operator = np.zeros((chunk.size, size, size), dtype=np.complex128)
-            for term, reduced in zip(self.terms, self._reduced_terms):
-                operator += self._coefficients(term.coefficient, chunk)[:, None, None] * reduced[None, :, :]
+            operator = self._reduced_operators(chunk)
             rhs = self._reduced_rhs(chunk)
             try:
                 coordinates[start:start + chunk.size] = np.linalg.solve(operator, rhs[..., None])[..., 0]
@@ -466,6 +472,11 @@ def sweep_text(info) -> str:
     verified = info.get('verified_error', math.nan)
     verified_text = ('' if not math.isfinite(verified)
                      else f", verified error {verified:.3g} at {info['worst_frequency']:.6g} Hz")
+    if info.get('shared_with'):
+        return f"{method} reduced model of the joined system: the one of {info['shared_with']}"
+    direct = info.get('direct_frequencies') or ()
+    if len(direct):
+        verified_text += f', {len(direct)} frequencies left to a direct solve'
     return (f"{method} reduced model{modes}: basis {info.get('basis_size', 0)}, {info.get('factorizations', 0)} "
             f"factorisations ({len(expansions)} expansion frequencies), max estimated residual "
             f"{info.get('max_residual', math.nan):.3g} (tolerance {info.get('tolerance', math.nan):g}){verified_text}, "

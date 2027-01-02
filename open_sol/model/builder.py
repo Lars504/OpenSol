@@ -26,7 +26,7 @@ from ..materials import effective_material_data
 from ..simulation import Simulation
 from ..solvers.roles import SolverRequest
 from .expressions import (FIELD_COORDINATE_NAMES, THREE_D_COORDINATE_NAMES, TIME_NAMES, Expression, ExpressionError,
-                          compile_expression, error_message, evaluate_parameters, evaluate_scalar,
+                          compile_expression, error_message, evaluate_scalar,
                           follow_on_groups, follow_on_text)
 from .build_masks import mesh_masks
 from .definition_helpers import uses_time
@@ -38,6 +38,7 @@ from .meshing import make_domain, mesh_material_types, optional_material_arrays,
 from .mesh_transfer import make_transfer, transfer_kind, transform_side
 from .own_permittivity import own_permittivity_arrays
 from .boundary_locator import geometry_locator
+from .reference_parameters import model_parameters
 from .schema import (Issue, ResolvedSolver, conformal_boundaries_physics, effective_coupling_every, fill_defaults,
                      get_registry, interface_cells_physics, model_check_level, node_label, param_visible,
                      resolve_values, resolved_solvers, soft_bound_problem, solver_backend, state_field_names,
@@ -468,8 +469,9 @@ class BuildContext:
         return checked
 
     # ---- selections and masks ----
-    def selection(self, entities, kind=None) -> ResolvedSelection:
-        """Expand and check an entity list against a selection kind ('domain'|'boundary'|'point'|'line'|None)."""
+    def selection(self, entities, kind=None, surface_kinds=()) -> ResolvedSelection:
+        """Expand and check an entity list against a selection kind ('domain'|'boundary'|'point'|'line'|None);
+        surface_kinds: FeatureType.surface_kinds (objects of them are listed in `objects` too)."""
         expanded = expand_entities(self.spec, entities)
         outer_faces = [name for name in expanded if name in OUTER_FACES_3D]   # z faces only pass validation in 3D
         objects = [name for name in expanded if name not in RESERVED_ENTITY_NAMES]
@@ -486,7 +488,7 @@ class BuildContext:
             wanted = _OBJECT_ENTITY_KIND[kind]
             for name in objects:
                 shape = self._shape(name)
-                if GEOMETRY_KINDS[shape.kind].entity_kind != wanted:
+                if GEOMETRY_KINDS[shape.kind].entity_kind != wanted and shape.kind not in surface_kinds:
                     raise ValueError(f'{kind} selection: {name!r} is a {shape.kind}, not a {wanted} object')
         return ResolvedSelection(kind, expanded, outer_faces, objects, is_all)
 
@@ -555,7 +557,8 @@ class BuildContext:
 
     def boundary_faces(self, entities) -> np.ndarray:
         """Tetrahedron mesh: sorted int64 mesh faces of a boundary selection: outer faces = the window faces on that
-        side (fem.mesh3d.window_faces), domain objects = their interface faces (mesh.object_faces)."""
+        side (fem.mesh3d.window_faces), domain objects = their interface faces (mesh.object_faces), sheets = their faces
+        (mesh.sheets)."""
         return self.masks.boundary_faces(self.selection(entities))
 
     def drawn_holders(self) -> list:
@@ -815,7 +818,7 @@ def _warm_cudss(spec, registry):
     if not cudss_available():
         return
     try:
-        parameters = evaluate_parameters(spec.parameters)
+        parameters = model_parameters(spec)
         uses_cudss = any(resolved.values.get(key) in CUDSS_BACK_ENDS
                          for physics_spec in spec.physics
                          for resolved in resolved_solvers(spec, registry, physics_spec, spec.study.type,
@@ -1334,7 +1337,7 @@ def _apply_feature(ctx, physics_type, solver, feature_spec):
     if not isinstance(feature_spec.params, dict):
         raise ValueError(f'params must be a dict, got {type(feature_spec.params).__name__}')
     values = resolve_values(feature_type.params, feature_spec.params, ctx.parameters)
-    selection = (ctx.selection(feature_spec.selection, feature_type.selection_kind)
+    selection = (ctx.selection(feature_spec.selection, feature_type.selection_kind, feature_type.surface_kinds)
                  if feature_type.selection_kind is not None else None)
     if feature_type.apply is None:
         return None

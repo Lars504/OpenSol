@@ -33,6 +33,7 @@ from ...model.definition_periodic import closed_axes
 from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
 from ...model.expressions import ExpressionError
+from ...model.varied_values import SIGMA_DC_ENTRIES, stays_idle
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS, mesh_factor_entries
 from ...solvers.host_direct import host_library_remedy
 from ...solvers.roles import SolverRole
@@ -655,7 +656,8 @@ def _validate_transient_3d(vctx, physics_spec, settings_values):
                                                  'consider cuDSS on the gpu backend, '
                                                  f'or {host_library_remedy()}'))
     if reports_model_checks(vctx, physics_spec, MAGNETIC_TRANSIENT_3D_TYPE_NAME) and not any(
-            conducts(properties, vctx.parameters, 'sigma_dc') for _, properties, _ in selected_material_data(vctx.spec)):
+            conducts(properties, vctx.parameters, 'sigma_dc') or not stays_idle(vctx, properties, SIGMA_DC_ENTRIES)
+            for _, properties, _ in selected_material_data(vctx.spec)):
         issues.append(Issue('info', path, 'no selected material sets sigma_dc > 0: no eddy currents (a sequence of '
                                           'magnetostatic solves)'))
     return issues

@@ -232,6 +232,8 @@ Per type:
   leave it out; R_dc and `loss_density` are bound together at every build (sigma_dc of T).
 - Circuit ports on triangles go through a mutable `CircuitDevice`, since the coil region stays frozen; in 3D the coil
   and conductor objects are the ports themselves. The tensor grid refuses drive 'circuit'.
+- TUNED_AT capacitors (`circuit.tune_circuit`, rules in definition_tuning): the values survive `set_frequency` only. Every
+  other change of the operator after a solve calls `circuit.forget_tuning()` where it sets `_host_dirty`.
 - Real kept-factor reuse (`circuit.RecycledFactor(real=True, reuse_tolerance=...)`; opt-in, used by the H solvers, the
   A transients' Newton, the 2D A transient's linear operator changes and potential's ferroelectric Newton): the rules
   are in the class docstring. Newton callers take `newton_reuse_tolerance(nonlinear_tolerance)`, never a fixed rtol:

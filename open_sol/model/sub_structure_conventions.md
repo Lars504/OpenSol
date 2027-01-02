@@ -5,7 +5,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 
 ## Read always
 - Geometry, meshing and estimate functions take the evaluated {name: float} parameters
-  (`evaluate_parameters(spec.parameters)`), never the spec's list; self-tests pass `{}` for parameter-free specs only.
+  (`reference_parameters.model_parameters(spec)`, which leaves out a parameter without a value that only references
+  read), never the spec's list; self-tests pass `{}` for parameter-free specs only.
 - A loop over `spec.physics` that skips unregistered types (validate reports them) takes
   `schema.known_physics(spec, registry)`.
 - analytic, app, geometry, validate, estimates, solve_flow and result_views run on the GUI thread: no cupy, no GPU
@@ -45,6 +46,11 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   `describe_search._entries`. `SYNONYMS` holds only words that no text has; `SENSES` those that mean something else
   beside a certain word ('vortex lifetime'); `PURPOSES` leads a whole phrase to the topic that does it when its words
   are names of other things ('tolerances', 'yield').
+- The everyday name of a device or process ('loudspeaker', 'battery') leads to the nearest examples and topics by
+  `everyday_subjects.SUBJECTS`: a new example or feature that covers one better goes first in its row, and its sentence
+  'No ... example' goes.
+- A validate callback that warns "the value is 0 / both are equal: it does nothing" asks `varied_values.stays_idle` /
+  `stays_equal` first: the value may be the first of a sweep or parameter study.
 - The list at the head of plain `describe` (`describe_brief.WISHES`: what one wants -> the model entry that does it)
   holds what people otherwise write a script for. A new entry of that kind goes there, and the words people use for it
   into its help text.
@@ -309,7 +315,10 @@ Masks and paint order:
   edits of the file into the element-mesh key.
 - Relative paths start at `ModelSpec.source_folder`, a class attribute: `copy()` keeps it, `dataclasses.replace` and
   `from_dict` drop it. Code that rebuilds a spec carries it over.
-- A `sheet` has its own entity kind: no selection kind, material, region or raster. Code that walks objects by entity
+- A 'boundary' feature with `FeatureType.surface_kinds` also takes lines (2D) and sheets (3D), on an outer face or inside:
+  they stand in `selection.objects`, `ctx.boundary_edges` / `boundary_faces` return their facets. Element meshes only
+  (validation refuses rectangular cells); named boundary selections do not hold them.
+- A `sheet` has its own entity kind: no selection kind of its own, material, region or raster. Code that walks objects by entity
   kind skips it unless it draws it. Its refinements become SizedFaces (`meshing._sheet_sized_faces`), popped from the
   object sizes, whose rasters would test points in it.
 - `validate._check_gmsh_only_object` mirrors the refusals of `tetrahedralize`: change both.
@@ -389,20 +398,22 @@ Masks and paint order:
 - Reuse is on in the GUI worker, in `run_study` around loops and in `run_estimation`. It is off elsewhere, because a
   mesh kept from another self-test case would hide the mesher from the selftest cache.
 - A size rule has a twin in the estimate, which decides memory, run time and MAX_MESH_CELLS: `triangle_sizing` /
-  `tetrahedron_sizing` serve both; `size_density.raster_density` pairs with `mesher_size_field`, every gmsh size field
-  with `size_density.tetrahedron_element_density`, the curved walls gmsh sizes by itself with `gmsh3d.wall_pieces`
-  (from the outlines, never the voxels: pins are often thinner than one). Change both.
+  `tetrahedron_sizing` serve both; `size_density.raster_density` integrates the mesher's own `mesher_size_field` (no
+  twin in 2D), every gmsh size field pairs with `size_density.tetrahedron_element_density`, the curved walls gmsh
+  sizes by itself with `gmsh3d.wall_pieces` (from the outlines, never the voxels: pins are often thinner than one).
+  Change both.
 - Every size is floored at h_min (`meshing._smallest_size`): unset it is h_max / 100, or the smallest typed size
   (refinement, size point, face size) below that; set above a typed size it is an error. Automatic sizes (auto mode, a
   physics' edge sizes, the curvature rule) lower nothing: below it they stay at the floor, a refinement with a warning.
-- Boundary layers: the estimate adds `boundary_layer_triangles` and the thinnest layer as smallest size. A change of the
-  row rule in `triangle_meshing._layered` changes both; `mesh_refinement` scales `first` like every size.
+- Boundary layers: the estimate adds `boundary_layer_triangles` (the layers less what the size field counts in their
+  place) and the thinnest layer as smallest size. A change of the row rule in `triangle_meshing._layered` changes both;
+  `mesh_refinement` scales `first` like every size.
 
 ## Triangle meshes (MeshSpec kind 'triangles'; `triangle_meshing`; mesh data: fem sub file)
 - `triangulate` tags elements by the build-mask rule (`element_masks`, bit-identical to rasterize): never a second point
   test.
 - The builtin mesher also refines where no size asks for it: at gaps narrower than h (sharp thin plates) and outline
-  pieces shorter than h. `narrow_features` counts these triangles.
+  pieces shorter than h. `narrow_features` counts these triangles, and whole rows of elements in gaps of about h.
 - After a change of the mesher's refinement rule recalibrate TRIANGLE_FILL / TRIANGLE_EDGE_FILL and
   `narrow_features.FEATURE_GROWTH` (selftest mesh_triangle_estimate).
 - `mirror_x` / `mirror_y` mesh half the window and reflect it. Material objects that are not symmetric only warn.

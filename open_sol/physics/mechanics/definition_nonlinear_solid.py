@@ -34,9 +34,9 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
                                    linear_factor_items)
 from .definition_interface_layer import (SPRING_FEATURE, cohesive_interface_feature, elastic_layer_feature,
                                          spring_support_feature, with_interface_layers)
-from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, LAW_SETTINGS, constant_stiffness,
-                                       law_assignment, law_issues, material_features, relaxation_items, sets_tensor,
-                                       used_laws)
+from .definition_material_laws import (EXPANSION_PROPERTIES, EXPANSION_SCHEMA, LAW_SETTINGS, annealing_items,
+                                       constant_stiffness, law_assignment, law_issues, material_features,
+                                       relaxation_items, sets_tensor, used_laws)
 from .definition_methods import linear_back_end
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_object_surfaces import CUT_TEXT, roller_cut_issues
@@ -568,9 +568,9 @@ def _contact_rounds(context) -> bool:
 def group_point_items(spec, physics_spec, settings_values, columns, points) -> list:
     """Host items of the per-group copies of F, P, A and the stress (`columns` F columns) of a solid with several
     material laws or c_ij beside isotropic domains (one group runs without them) and of the branch stresses of
-    viscoelastic ones."""
+    viscoelastic ones and the reference state of annealing."""
     laws = used_laws(physics_spec, settings_values)
-    items = relaxation_items(laws, points)
+    items = relaxation_items(laws, points) + annealing_items(laws, points)
     crystals = [sets_tensor(properties) for _, properties, _ in selected_material_data(spec)]
     if len(laws) > 1 or len(set(crystals)) > 1:
         items.append(('nonlinear solid: point data gathered per material law (host)',

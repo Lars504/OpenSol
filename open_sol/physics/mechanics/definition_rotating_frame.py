@@ -8,6 +8,7 @@ from ...model.definition_helpers import element_order, is_axisymmetric
 from ...model.expressions import TIME_NAMES, ExpressionError, referenced_names
 from ...model.schema import (EIGENFREQUENCY_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY,
                              TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path)
+from ...model.varied_values import stays_idle
 from .definition_common import (SYMMETRY_FEATURE, _solid_settings, background_context, follow_load, following,
                                 outer_faces)
 from .definition_dynamics import follow_time_loads, steps_in_time, time_values, timed
@@ -241,7 +242,7 @@ def _validate_acceleration(dimensions):
         issues = refusal_issues(vctx, physics_spec, feature_spec) + one_per_solid(physics_spec, feature_spec)
         names = _acceleration_names(dimensions)
         moving = [name for name in names if _nonzero(values[name])]
-        if not moving:
+        if not moving and stays_idle(vctx, feature_spec.params, names):
             issues.append(Issue('warning', path, 'every acceleration is 0: it does nothing'))
         settings = _solid_settings(vctx, physics_spec)
         if is_axisymmetric(settings):
@@ -294,7 +295,8 @@ def _validate_centrifugal(dimensions):
                                                'force of a moving, turning solid is not in the equations'))
         if any(feature.enabled and feature.type == 'electrostatic_transducer' for feature in physics_spec.features):
             issues.append(Issue('error', path, 'not available with an electrostatic_transducer'))
-        if not any(_nonzero(values[name]) for name in _centrifugal_names(dimensions)):
+        names = _centrifugal_names(dimensions)
+        if not any(_nonzero(values[name]) for name in names) and stays_idle(vctx, feature_spec.params, names):
             issues.append(Issue('warning', path, 'the angular velocity is 0: it does nothing'))
         if is_axisymmetric(settings) and _nonzero(values['center_x']):
             issues.append(Issue('error', path, 'an axisymmetric solid turns about its own axis: set center_x to 0'))

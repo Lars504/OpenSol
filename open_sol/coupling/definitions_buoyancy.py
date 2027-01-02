@@ -5,6 +5,7 @@ from ..core.constants import DTYPE
 from ..model.definition_helpers import is_axisymmetric
 from ..model.schema import (TIME_DEPENDENT_STUDY, CouplingType, Issue, Param, effective_coupling_every,
                             valid_every)
+from ..model.varied_values import stays_idle
 from .coupling_term import CouplingGroup, CouplingTerm
 from .definitions import HEAT_TYPE_NAME
 from .definitions_fluid import FLUID_TYPE_NAME
@@ -88,7 +89,8 @@ def _validate(vctx, coupling_spec, values):
     if not vctx.spec.is_3d and numbers.get('gravity_z', 0.0) != 0.0:
         issues.append(Issue('error', path, 'gravity_z needs a 3D model: a 2D flow moves in the xy plane (set '
                                            'gravity_z = 0)'))
-    if (all(numbers.get(name) == 0.0 for name in _GRAVITY) or numbers.get('expansion') == 0.0):
+    if any(all(numbers.get(name) == 0.0 for name in names) and stays_idle(vctx, coupling_spec.params, names)
+           for names in (_GRAVITY, ('expansion',))):
         issues.append(Issue('warning', path, 'gravity or expansion coefficient is 0: this coupling pushes nothing'))
     if flow_spec is not None and flow_type is not None and flow_type.name in (FLUID_TYPE_NAME, FLUID_3D_TYPE_NAME):
         flow_values = vctx.values(flow_type.settings, flow_spec.settings if isinstance(flow_spec.settings, dict)

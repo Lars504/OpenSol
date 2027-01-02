@@ -7,9 +7,10 @@ import os
 
 from ..core.mirror import mirror_faces
 from ..io.fab_export import DEFAULT_UNIT, FAB_FORMATS, GERBER_UNIT, PLANE_FORMATS, SOLID_FORMATS
-from ..model.expressions import error_message, evaluate_parameters, evaluate_scalar
+from ..model.expressions import error_message, evaluate_scalar
 from ..model.fab_layout import LAYER_MODES
 from ..model.geometry import domain_size_z
+from ..model.reference_parameters import model_parameters
 from .form_text import format_number, format_quantity
 from .result_pages import file_stem
 
@@ -75,7 +76,7 @@ def dialog_fields(spec) -> list:
     size_z = None
     if three_d:
         try:   # the default cut height; a model whose height does not evaluate leaves it empty (the export says why)
-            size_z = domain_size_z(spec, evaluate_parameters(spec.parameters))
+            size_z = domain_size_z(spec, model_parameters(spec))
         except ValueError:
             size_z = None
     all_formats = list(FAB_FORMATS)
@@ -152,7 +153,7 @@ def export_arguments(spec, body) -> dict:
         if not text.strip():
             raise ValueError(missing)
         if values is None:
-            values = evaluate_parameters(spec.parameters)
+            values = model_parameters(spec)
         try:
             arguments[key] = evaluate_scalar(text.strip(), values)
         except ValueError as exc:   # ExpressionError included: the field's label tells which answer is wrong

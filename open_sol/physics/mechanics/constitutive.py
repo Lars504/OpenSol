@@ -45,7 +45,8 @@ anisotropic C (Parameters.stiffness: anisotropic_elasticity.PointStiffness)."""
 # step a LawStep. `equivalent` names the history array of its accumulated equivalent inelastic strain and it keeps
 # 'inelastic_work'. Constants that are no plain numbers come from Law.convert, history arrays whose size or start value
 # follows the constants from Law.start; what depends on the step and the committed history alone may be kept in
-# LawStep.cache, keyed by the identity of that history.
+# LawStep.cache, keyed by the identity of that history. Law.hardening lists the constants of its strain hardening
+# (annealing: material_points.py).
 import math
 from dataclasses import dataclass, field
 from functools import partial
@@ -57,6 +58,7 @@ import numpy as np
 from . import viscoelastic_laws
 from .hyperelastic_laws import mooney_rivlin, neo_hookean
 
+ANNEALING = 'annealing_temperature'   # [K], taken by every law of INELASTIC (checked_annealing)
 REDUCED = 5   # F_xx, F_xy, F_yx, F_yy, F_zz
 FULL = 9      # F_iJ at 3 i + J (3D)
 PAIRS = ((0, 0), (0, 1), (1, 0), (1, 1), (2, 2))
@@ -169,12 +171,14 @@ class Parameters:
 class LawStep:
     """One increment as a law sees it at its points: its length [s] (0: no creep, the elastic response), the absolute
     temperature [K] at its start and end ((N,) arrays or numbers; None: unknown, a law that reads it raises), relaxed: a
-    stationary increment, whose viscoelastic branches carry no stress, and cache: what a law keeps over the Newton
+    stationary increment, whose viscoelastic branches carry no stress, annealed: (N,) bool of the points at or above
+    the annealing temperature at its end (None: none; material_points.py), and cache: what a law keeps over the Newton
     iterations of the increment."""
     time_step: float = 0.0
     temperature_start: object = None
     temperature_end: object = None
     relaxed: bool = False
+    annealed: object = None
     cache: dict = field(default_factory=dict, repr=False, compare=False)
 
 
@@ -188,7 +192,8 @@ class Law:
     refuse(message, consequence) for those that can still be computed; elastic_constants: E and nu give its stress;
     reads_temperature: needs the temperatures of LawStep whatever its factors (a function of the constants: with some
     of them); convert(values) -> constants for a law whose constants are not all numbers (it fills in and checks them);
-    start(constants, count) -> further history arrays, not all 0 at rest."""
+    start(constants, count) -> further history arrays, not all 0 at rest; hardening: the constants that are 0 while the
+    point is annealed."""
     respond: Callable
     constants: tuple = ()
     history: tuple = ()
@@ -200,6 +205,12 @@ class Law:
     reads_temperature: bool | Callable = False
     convert: Callable | None = None
     start: Callable | None = None
+    hardening: tuple = ()
+
+    @property
+    def inelastic_strain(self) -> str:
+        """The history array of its inelastic strain tensor ('' = none)."""
+        return self.equivalent.removeprefix('equivalent_')
 
 
 def initial_history(model, count, constants=None) -> dict:
@@ -217,7 +228,7 @@ def initial_history(model, count, constants=None) -> dict:
 
 def reads_temperature(model, constants) -> bool:
     """The law needs the absolute temperature with these constants (raw values do), its factors aside."""
-    if viscoelastic_laws.has_transition(constants):
+    if viscoelastic_laws.has_transition(constants) or constants.get(ANNEALING) not in (None, ''):
         return True
     reads = LAWS[model].reads_temperature
     return bool(reads(constants)) if callable(reads) else reads
@@ -234,14 +245,29 @@ def evaluate(model, deformation, parameters, history, time_step) -> tuple:
     return law.respond(deformation, parameters, history, step)
 
 
+def checked_annealing(values, model) -> dict:
+    """{} or {ANNEALING: [K]}; ValueError for an impossible one and for a law that has nothing to anneal."""
+    if values.get(ANNEALING) in (None, ''):
+        return {}
+    if not LAWS[model].equivalent:
+        raise ValueError(f"{ANNEALING}: {model} keeps no plastic or creep strain that could be annealed; it belongs to "
+                         f"{', '.join(INELASTIC)}")
+    temperature = float(values[ANNEALING])
+    if not (math.isfinite(temperature) and temperature > 0.0):
+        raise ValueError(f'{ANNEALING} must be finite and > 0 K, got {temperature:g}')
+    return {ANNEALING: temperature}
+
+
 def checked_constants(model, values, refuse) -> dict:
     """The constants of `model` picked from values as floats; ValueError for a missing, non-finite or out-of-range one,
-    with the glass transition of its thermal strain (any law: viscoelastic_laws.TRANSITION) when that is set,
+    with the glass transition of its thermal strain (any law: viscoelastic_laws.TRANSITION) and the annealing
+    temperature (checked_annealing) when they are set,
     refuse(message, consequence) for softening (hardening < 0) and a negative Mooney-Rivlin constant. A law with
     Law.convert fills in and checks its own."""
     law = LAWS.get(model)
     if law is None:
         raise ValueError(f"material_model must be one of {', '.join(MODELS)}, got {model!r}")
+    annealing = checked_annealing(values, model)
     if law.convert is not None:
         return law.convert(values)
     missing = [name for name in law.constants if values.get(name) is None]
@@ -253,7 +279,7 @@ def checked_constants(model, values, refuse) -> dict:
         raise ValueError(f"material_model {model} needs finite {', '.join(infinite)}")
     if law.check is not None:
         law.check(constants, refuse)
-    return {**constants, **viscoelastic_laws.checked_transition(values, model)}
+    return {**constants, **viscoelastic_laws.checked_transition(values, model), **annealing}
 
 
 def _linear_elastic_law(deformation, parameters, history, step) -> tuple:
@@ -302,8 +328,9 @@ def _anand_law(deformation, parameters, history, step) -> tuple:
 
     def increments(q_trial, shear, active):
         temperature = _restricted(step.temperature_end, active, len(strain))
-        increment, slope, updated[active] = anand_increments(q_trial, shear, resistance[active], parameters,
-                                                             temperature, step.time_step)
+        local = Parameters(**{**vars(parameters), 'anand_h0': _restricted(parameters.anand_h0, active, len(strain))})
+        increment, slope, updated[active] = anand_increments(q_trial, shear, resistance[active], local, temperature,
+                                                             step.time_step)
         return increment, slope
     first, tangent, trial, stress = _radial_flow(strain, *_small_strain_moduli(parameters), history, step.time_step,
                                                  layout, 'viscoplastic_strain', increments)
@@ -618,7 +645,8 @@ LAWS = MappingProxyType({
                  ('inelastic_work', ())),
         equivalent='equivalent_plastic_strain', check=_check_j2,
         factors=MappingProxyType({'yield_stress': 'yield_stress_factor', 'isotropic_hardening': 'hardening_factor',
-                                  'kinematic_hardening': 'hardening_factor', **ELASTIC_FACTORS})),
+                                  'kinematic_hardening': 'hardening_factor', **ELASTIC_FACTORS}),
+        hardening=('isotropic_hardening', 'kinematic_hardening')),
     'norton_creep': Law(partial(_creep_law, 'norton_creep'), constants=('creep_coefficient', 'creep_exponent'),
                         history=_CREEP_HISTORY, equivalent='equivalent_creep_strain', factors=_CREEP_FACTORS,
                         check=_check_creep),
@@ -631,7 +659,7 @@ LAWS = MappingProxyType({
         history=(('viscoplastic_strain', (3, 3)), ('equivalent_viscoplastic_strain', ()), ('resistance_change', ()),
                  ('inelastic_work', ())),
         equivalent='equivalent_viscoplastic_strain', check=_check_anand, factors=ELASTIC_FACTORS,
-        reads_temperature=True),
+        reads_temperature=True, hardening=('anand_h0',)),
     'chaboche_plasticity': Law(
         _chaboche_law, constants=_CHABOCHE,
         history=(('plastic_strain', (3, 3)), ('equivalent_plastic_strain', ()),
@@ -640,7 +668,9 @@ LAWS = MappingProxyType({
         factors=MappingProxyType({'yield_stress': 'yield_stress_factor',
                                   **dict.fromkeys(('isotropic_hardening', 'voce_stress', 'kinematic_modulus_1',
                                                    'kinematic_modulus_2', 'kinematic_modulus_3'),
-                                                  'hardening_factor'), **ELASTIC_FACTORS})),
+                                                  'hardening_factor'), **ELASTIC_FACTORS}),
+        hardening=('isotropic_hardening', 'voce_stress', 'kinematic_modulus_1', 'kinematic_modulus_2',
+                   'kinematic_modulus_3')),
     'viscoelastic': Law(
         _viscoelastic_law, constants=tuple(viscoelastic_laws.DEFAULTS),
         history=(('mechanical_strain', (6,)), ('inelastic_work', ())),

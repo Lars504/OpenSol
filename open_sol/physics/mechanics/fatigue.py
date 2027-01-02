@@ -184,6 +184,10 @@ class CycleFatigue:
         ends = self._ends
         if len(ends) < 2:
             return None
+        if np.any(ends[-1] - ends[-2] < -SAME_TIME * np.abs(ends[-2])):   # only annealing takes strain back
+            raise ValueError(f"cycle fatigue '{self.name}': the accumulated inelastic strain fell within the last cycle, "
+                             'because metal there passed its annealing_temperature. Let the last cycle begin after the '
+                             'last annealing (cycle_start, cycle_period), or use a law of the inelastic work')
         return _CycleValues(ends[-1] - ends[-2], ends[-2] - ends[-3] if len(ends) == 3 else None, self._captured - 1)
 
     def element_damage(self, physics) -> np.ndarray:

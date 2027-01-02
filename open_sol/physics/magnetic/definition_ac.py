@@ -26,6 +26,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_periodic import closed_axes
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
+from ...model.varied_values import SIGMA_DC_ENTRIES, stays_idle
 from ...solvers.direct_estimates import grid_fill, mesh_factor_entries, size_issue
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, scipy_available
 from ..circuit_feature import circuit_port_count, external_circuit_feature, validate_circuit_drive
@@ -46,6 +47,7 @@ from .definition_magnetostatics import (A_TYPE_GEOMETRY_PARAM, BH_CURVE_PARAM, B
                                         MAGNETOSTATICS_MATERIAL_PROPERTIES, MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CURVE,
                                         anisotropic_saturation, apply_current_source, bh_curve_material_count,
                                         curve_material_issues, validate_magnetic_common)
+from .definition_tuning import TUNED_SCALARS_HELP, tuned_scalar_names, tuning_issues
 from .definition_unset import AC_UNSET_VALUES
 from .definition_windings import (harmonic_loss_scalar_names, harmonic_losses_feature, harmonic_time_estimate,
                                   winding_feature, winding_loss_scalar_names)
@@ -286,7 +288,7 @@ _SCALARS_HELP = (
     '_force_z) and _axis_torque (rotation); with harmonic_losses eddy_loss (stranded windings included), magnetic_loss '
     'and the layer losses are the means over the period of all orders of the winding currents, <feature>_loss their '
     'total with the core loss and <feature>_<coil>_loss the part of each coil; energy and the coil values stay those '
-    'of the fundamental; ' + CORE_LOSS_SCALARS_HELP
+    'of the fundamental; ' + CORE_LOSS_SCALARS_HELP + '; ' + TUNED_SCALARS_HELP
     + ' (W/m planar, W axisymmetric, unfolded).')
 _PHYSICS_DESCRIPTION = (
     '2D quasi-static time-harmonic magnetic fields (eddy currents): curl(nu curl A) + j omega sigma_dc A = J, nu = 1 / '
@@ -389,7 +391,8 @@ def _material_issues(vctx, physics_spec, path, nonlinearity=NO_NONLINEARITY):
                                 f"material '{material.name}' sets {' and '.join(saturation_names)}, which "
                                 f"magnetic_fields_ac '{physics_spec.name}' ignores (ac_nonlinearity 'none': linear "
                                 "phasors at mu_dc; set 'effective_curve' or 'small_signal' to use the curve)"))
-    if not any_conductor:
+    if not any_conductor and all(stays_idle(vctx, properties, SIGMA_DC_ENTRIES)
+                                 for _, properties, _ in selected_material_data(vctx.spec)):
         issues.append(Issue('info', path, 'no selected material sets sigma_dc > 0: without conductors the solve is '
                                           'magnetostatics at phase 0 (no eddy currents; solid coils need sigma_dc)'))
     return issues
@@ -1117,7 +1120,7 @@ def _scalar_outputs(settings_values, physics_spec):
             names.extend(f'{feature.name}_{key}' for key in COIL_RESULT_KEYS)
         elif feature.enabled and feature.type in _SURFACE_LOSS_FEATURES:
             names.append(f'{feature.name}_loss')
-    return tuple(names + core_loss_scalar_names(physics_spec)
+    return tuple(names + core_loss_scalar_names(physics_spec) + tuned_scalar_names(physics_spec)
                  + moving_scalar_names(physics_spec, is_axisymmetric(settings_values))
                  + list(harmonic_loss_scalar_names(physics_spec) or winding_loss_scalar_names(physics_spec)))
 
@@ -1232,7 +1235,7 @@ MAGNETIC_AC_FEATURES = (
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=BOTH_2D_GRIDS),
     # MagneticACFEMPhysics only (its circuit_ports)
-    external_circuit_feature(('coil',), (TRIANGLE_MESH,), analyses=('harmonic',)),
+    external_circuit_feature(('coil',), (TRIANGLE_MESH,), analyses=('harmonic',), tuning_issues=tuning_issues),
     core_loss_feature(BOTH_2D_GRIDS, False, lambda solver: 'W' if solver.axisymmetric else 'W/m',
                       'time averages; planar per m of length in W/m, axisymmetric whole rings in W; unfolded over the '
                       'model mirror planes'),

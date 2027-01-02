@@ -96,6 +96,10 @@ Element meshes:
 - Its root must be a surface dof: in 3D an inactive root raises.
 - Its elements count as held for electrolytes (`_held_elements`): no ions inside a conductor.
 - Each tie costs memory (root arrays of the full numbering, reduction, slot map); `terminal_memory_estimate` books it.
+- Part of an outer face (`surface_kinds`, `SURFACE_TEXT`): a line / sheet is an outline like that of an object
+  (`FEMHeldRegion.edges` / `surfaces`, its reaction as flux), so drives, matrices, mirror factors and the BEM exterior need
+  nothing more. A surface charge on the whole face also counts under the part (its charge is the D flux less that).
+  `surface_gap_issues` judges parts without a gap to another voltage.
 
 ## Terminal matrices (terminal_network.py, terminal_matrix.py, definition_terminals.py, definition_matrices.py)
 - All terminal algebra goes through `terminal_network.py`, also for complex values. No local copy.

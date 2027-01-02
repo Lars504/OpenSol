@@ -54,13 +54,14 @@ from decimal import Decimal
 
 import numpy as np
 
-from .expressions import error_message, evaluate_parameters, is_identifier
+from .expressions import error_message, is_identifier
 from .geometry import domain_size, domain_size_z
 from .layout_import import (DEFAULT_MARGIN, _outside_domain, _region_objects, _unique, check_sidewall_angle,
                             layer_material_name)
 from .lithography import printed_region
 from .polygon_booleans import boolean, box_ring, loops
 from .polygon_offset import check_taper, offset_region, tidied_rings
+from .reference_parameters import model_parameters
 from .spec import (DomainSpec, GeometrySpec, MaterialSpec, ModelSpec, RESERVED_ENTITY_NAMES, _from_plain,
                    _to_plain)
 
@@ -540,7 +541,7 @@ def _base_window(spec) -> np.ndarray:
         raise ValueError(f'a process stack builds a 3D model: this model is {spec.dimensions}D')
     if spec.domain.coordinates != 'cartesian':
         raise ValueError(f'a process stack needs a Cartesian model, not {spec.domain.coordinates} coordinates')
-    values = evaluate_parameters(spec.parameters)
+    values = model_parameters(spec)
     return np.array([*domain_size(spec, values), domain_size_z(spec, values)])
 
 

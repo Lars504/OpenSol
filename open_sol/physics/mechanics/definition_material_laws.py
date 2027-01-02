@@ -12,8 +12,8 @@ from ...model.definition_helpers import dynamic_material_values, merged_material
 from ...model.expressions import Expression, ExpressionError, compile_expression, evaluate_scalar
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
 from . import constitutive
-from .constitutive import (CREEP, ELASTIC_FACTORS, HYPERELASTIC, LAWS, MODELS, MOONEY_CONSEQUENCE, RATE_DEPENDENT,
-                           SOFTENING_CONSEQUENCE)
+from .constitutive import (ANNEALING, CREEP, ELASTIC_FACTORS, HYPERELASTIC, INELASTIC, LAWS, MODELS,
+                           MOONEY_CONSEQUENCE, RATE_DEPENDENT, SOFTENING_CONSEQUENCE)
 from .definition_common import MATERIAL_PROPERTIES, plain_value
 from .inelastic_data import INELASTIC_DATA
 from .material_points import ANISOTROPIC_REFUSAL, POSITIVE_FACTORS, SIGNED_FACTORS, elastic_factor_refusal
@@ -313,6 +313,21 @@ LAW_CONSTANT_PARAMS = (
                   'elements with c_ij entries (refused).',
                   'How the sideways contraction changes with temperature, relative to the value of the material. '
                   'Usually left empty.'),
+    Param(ANNEALING, 'float', None, label='Annealing temperature', unit='K', optional=True, min=0.0,
+          min_exclusive=True, visible_if=(('material_model', (*INELASTIC, LIBRARY_LAW)),),
+          help='Welding, casting, metal printing: at and above this temperature (the solidus, or the recrystallisation '
+               'temperature) the metal forgets its past: accumulated plastic or creep strain, isotropic hardening, back '
+               'stress and the deformation resistance of anand go back to those of new material, and stay there '
+               '(perfectly plastic, no hardening) until it cools below. Empty: never. Judged for every element by T = '
+               'reference_temperature + temperature change at the end of each increment, so a peak between two steps '
+               'is missed. The forgetting alone changes no stress: what lies above the yield stress of the new '
+               'material flows off, and thermal and elastic strain count from this temperature on when it cools. Metal '
+               'above it still carries its yield stress: let yield_stress_factor fall to a few percent there for a '
+               'melt (youngs_modulus_factor too, if you like; the stiffening on the way down adds no stress). Pores, '
+               'flow of the melt and its latent heat are not modelled. equivalent_*_strain count from the last '
+               'annealing, inelastic_work_density goes on.',
+          tip='Above this temperature the metal loses its hardening, as when it melts and solidifies again. Use the '
+              'melting temperature in a welding or printing model. Empty: the hardening always stays.'),
 )
 ELASTIC_FACTOR_NAMES = tuple(ELASTIC_FACTORS.values())
 FACTOR_NAMES = ('yield_stress_factor', 'hardening_factor', 'creep_rate_factor', *ELASTIC_FACTOR_NAMES)
@@ -382,14 +397,15 @@ def resolved_law(values) -> tuple:
     record = INELASTIC_DATA.get(values.get('library_law') or DEFAULT_LIBRARY_LAW) if model == LIBRARY_LAW else None
     if record is None:
         return model, values
-    chosen = {name: values[name] for name in (*ELASTIC_FACTOR_NAMES, *TRANSITION) if values.get(name)}   # no record has
+    kept = (*ELASTIC_FACTOR_NAMES, *TRANSITION, ANNEALING)   # no record has them
+    chosen = {name: values[name] for name in kept if values.get(name)}
     return record.law, {**LAW_DEFAULTS, **chosen, **record.constants, 'material_model': record.law}
 
 
 def law_constants(model, values) -> dict:
     """constitutive.Parameters names -> numbers of the constants `model` reads, from resolved values; the glass
-    transition of the thermal strain with every law."""
-    names = dict.fromkeys((*LAWS[model].constants, *TRANSITION))
+    transition of the thermal strain and the annealing temperature with every law."""
+    names = dict.fromkeys((*LAWS[model].constants, *TRANSITION, ANNEALING))
     return {name: values['kappa' if name == 'bulk_modulus' else name] for name in names}
 
 
@@ -546,6 +562,30 @@ def relaxation_items(laws, points) -> list:
     return [('nonlinear solid: stresses of the relaxation branches (host, guess)', 5 * 8 * 7 * max(rows) * points)]
 
 
+def annealing_items(laws, points) -> list:
+    """[(label, bytes)] with an annealing temperature in one of `laws` (used_laws) at `points` points: the reference
+    strain and its stress (3 x 3 each) of the committed history, of the start of the increment and of the trial one."""
+    if not any(values.get(ANNEALING) not in (None, '') for _, values, _ in laws):
+        return []
+    return [('nonlinear solid: reference state of the annealing (host)', 3 * 2 * 9 * 8 * points)]
+
+
+def _annealing_issues(path, model, values, parameters, temperature) -> list:
+    """Error for a law without anything to anneal; warning where the stress-free temperature is above it."""
+    if values.get(ANNEALING) in (None, '') or model not in LAWS:
+        return []
+    annealing = plain_value(values[ANNEALING], parameters)
+    try:
+        constitutive.checked_annealing({ANNEALING: 1.0 if annealing is None else annealing}, model)
+    except ValueError as error:
+        return [Issue('error', path, str(error))]
+    if annealing is not None and temperature is not None and temperature >= annealing:
+        return [Issue('warning', path, f'{ANNEALING} {annealing:g} K lies at or below the stress-free temperature '
+                                       f'{temperature:g} K: the material starts annealed, without hardening until it '
+                                       'cools below')]
+    return []
+
+
 def _constant_issues(path, values, parameters) -> list:
     """Error for a Voce part that takes the whole yield stress, for viscoelastic constants the law refuses and for a
     second thermal expansion without a glass transition; info with the numbers and the source of a library law."""
@@ -567,10 +607,10 @@ def _constant_issues(path, values, parameters) -> list:
 
 
 def _factor_issues(path, model, values, parameters, temperature) -> list:
-    """Errors of the temperature factors a law reads: bad expressions, and values out of range at the stress-free
-    temperature [K] (None: unknown here); infos for the ones it does not read, errors for the elastic factors of a
-    law that cannot take them."""
-    issues = []
+    """Issues of the annealing temperature; errors of the temperature factors a law reads: bad expressions, and values
+    out of range at the stress-free temperature [K] (None: unknown here); infos for the ones it does not read, errors
+    for the elastic factors of a law that cannot take them."""
+    issues = _annealing_issues(path, model, values, parameters, temperature)
     for name in FACTOR_NAMES:
         text = str(values.get(name) or '').strip()
         if not text:
@@ -685,7 +725,7 @@ def _moving_material_issues(vctx, path) -> list:
 
 def reads_temperature(physics_spec, settings_values) -> bool:
     """A law of the physics reads the absolute temperature (anand, viscoelastic with a shift or a cure, any law with a
-    second expansion) or a non-empty temperature factor."""
+    second expansion or an annealing temperature) or a non-empty temperature factor."""
     return any((model in LAWS and constitutive.reads_temperature(model, values))
                or any(str(values.get(name) or '').strip() for name in _factor_names(model))
                for model, values, _ in used_laws(physics_spec, settings_values))

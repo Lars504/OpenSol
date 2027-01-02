@@ -223,10 +223,11 @@ class CircuitSystem:
     """The MNA equations of a flat Netlist (module header): index map, linear parts stamped once, device groups,
     switches, sources; stationary / transient Newton solves with pending / commit / discard, events, breakpoints,
     local error; harmonic small-signal solves. Tolerances reltol / vntol / abstol / gmin as attributes. port_form
-    (PORT_FORMS): 'impedance' or 'admittance' field ports (module header)."""
+    (PORT_FORMS): 'impedance' or 'admittance' field ports (module header). untuned_allowed: take capacitors with
+    TUNED_AT that have no value yet (FieldCircuit, which finds it before the first solve)."""
 
     def __init__(self, netlist, label='circuit', *, reltol=RELTOL, vntol=VNTOL, abstol=ABSTOL, gmin=GMIN,
-                 event_fraction=EVENT_FRACTION, port_form='impedance'):
+                 event_fraction=EVENT_FRACTION, port_form='impedance', untuned_allowed=False):
         if not isinstance(netlist, Netlist):
             raise TypeError(f'{label}: CircuitSystem needs a parsed Netlist (core.circuit_netlist.parse_netlist), '
                             f'got {type(netlist).__name__}')
@@ -235,6 +236,11 @@ class CircuitSystem:
                              f'got {reltol}, {vntol}, {abstol}, {gmin}, {event_fraction}')
         if port_form not in PORT_FORMS:
             raise ValueError(f'{label}: port_form must be one of {PORT_FORMS}, got {port_form!r}')
+        untuned = [element.name for element in netlist.tuned if math.isnan(element.value)]
+        if untuned and not untuned_allowed:
+            raise ValueError(f"{label}: {', '.join(untuned)}: TUNED_AT takes its value from the inductance of a coil "
+                             'that a time-harmonic magnetic field solves (magnetic_fields_ac on triangles, '
+                             'magnetic_fields_ac_3d); give the capacitance of this circuit as a number')
         self.port_form = port_form
         self.netlist = netlist
         self.label = label

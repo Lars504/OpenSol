@@ -30,7 +30,7 @@ from ..fem.mesh3d import PLANE_TOLERANCE
 from ..fem.prism_layers import (arrow_prism_mesh, periodic_order_key, polar_footprint, swept_counts,
                                 swept_tetrahedron_mesh)
 from .geometry import (CAD_KIND, GEOMETRY_KINDS, PRISM_KINDS, ResolvedShape, _footprint, contains_points_3d,
-                       domain_size, domain_size_z, is_plain, primitive_names, rasterize, rasterize_window, z_extent)
+                       domain_size, domain_size_z, is_plain, primitive_names, rasterize, z_extent)
 
 SWEPT_FACES = ('z_lo', 'z_hi')   # the face_sizes a swept mesh takes (as z layer bands)
 
@@ -557,18 +557,14 @@ def swept_estimate(spec, parameters, shapes, sizing) -> tuple:
     footprint = footprint_shapes(shapes)
     triangle_sizing = footprint_sizing(sizing)
     centres, pixel_sides = triangle_raster(size_x, size_y)
-    density, smallest_size = raster_density(triangle_sizing, footprint.sized, centres, pixel_sides)
-    if sizing.edge_sizes:
-        uniform = np.full(density.shape, sizing.h_max)
-        edge_size = _with_edge_sizes(uniform, sizing, footprint, centres, pixel_sides)
-        density = np.maximum(density, 4.0 / (math.sqrt(3.0) * edge_size ** 2))
-        smallest_size = min(smallest_size, float(edge_size.min()))
     size_field = footprint_size_field(triangle_sizing, footprint, sizing.edge_sizes)
+    density, smallest_size = raster_density(triangle_sizing, footprint.sized, centres, pixel_sides, size_field)
     narrow, narrowest = narrow_density(triangle_sizing, footprint.outlined, size_field, centres, pixel_sides)
     density = density + narrow
     counted_2d = triangle_counts(density, pixel_sides, triangle_sizing.pml_widths, triangle_sizing.pml_layers)
     per_pixel, along, corner_columns = counted_2d['per_pixel'], counted_2d['along'], counted_2d['corner_columns']
-    layer_triangles, thinnest = boundary_layer_triangles(triangle_sizing, footprint.outlined, (size_x, size_y))
+    layer_triangles, thinnest = boundary_layer_triangles(triangle_sizing, footprint.outlined, (size_x, size_y),
+                                                         size_field)
     n_triangles = max(int(math.ceil(counted_2d['window'])) + counted_2d['ring'] + layer_triangles, 2)
     n_boundary = sum(along.values()) + 2 * corner_columns   # outer boundary edges (the ring keeps the side counts)
     n_points = (n_triangles + n_boundary) // 2 + 1          # Euler of a triangulated disc: n = (t + b) / 2 + 1
@@ -581,32 +577,3 @@ def swept_estimate(spec, parameters, shapes, sizing) -> tuple:
     elements = per_pixel[:, :, None] * np.full(n_layers, counted['elements'] / (window_triangles * n_layers))
     raster = [centres[0], centres[1], 0.5 * (z_edges[1:] + z_edges[:-1])]
     return counted['elements'], counted['nodes'], counted['edges'], smallest, raster, elements
-
-
-def _with_edge_sizes(size, sizing, footprint, centres, pixel_sides) -> np.ndarray:
-    """The raster size field with each edge-size object's primitive outlines as sources (footprint_size_field's twin:
-    s + (growth - 1) x distance to the rasterised outline; one distance transform per edge size), floored at h_min."""
-    if not sizing.edge_sizes:
-        return size
-    from scipy.ndimage import binary_erosion
-
-    from .size_density import SizedUnions
-    from .triangle_meshing import _primitives
-    x_centres, y_centres = (np.asarray(axis_centres, dtype=np.float64) for axis_centres in centres)
-    slope = sizing.growth - 1.0
-    size = size.copy()
-
-    def add_source(distance, edge_size):
-        np.minimum(size, edge_size + slope * distance, out=size)
-
-    outlines = SizedUnions(size.shape)
-    for name, edge_size in sizing.edge_sizes.items():
-        shape = footprint.sized.get(name)
-        if shape is None or GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
-            continue
-        for primitive in _primitives(name, footprint.sized):
-            window, mask = rasterize_window(primitive.name, {primitive.name: primitive}, x_centres, y_centres, np)
-            if mask.any():
-                outlines.add(edge_size, window, mask & ~binary_erosion(mask))
-    outlines.apply(add_source, pixel_sides)
-    return np.maximum(size, sizing.h_min)

@@ -25,6 +25,7 @@ LAYER_PERMITTIVITIES = {'lower': {'eps_dc_xx': 3.0, 'eps_dc_yy': 5.0, 'eps_dc_zz
 PLATE_VOLTAGE = 2.0                 # V on <axis>_lo, 0 V on <axis>_hi
 PLATE_RUNS = {'z_quadratic': ('z', 'quadratic'), 'z_linear': ('z', 'linear'), 'x_quadratic': ('x', 'quadratic'),
               'y_linear': ('y', 'linear')}
+SHEET_RUN_AXIS = 'z'                # its 'linear' run holds <axis>_hi through two sheets that share it, not the face
 # piecewise linear V: in the P1 and P2 spaces, so C and the balance are exact up to the float64 solve
 PLATE_TOLERANCE = 1e-9
 
@@ -85,13 +86,18 @@ def _layer_boxes(size):
 
 
 def plates_spec(axis, discretization) -> ModelSpec:
-    """Plates on <axis>_lo (PLATE_VOLTAGE) and <axis>_hi (0 V) around the two layers, builtin Kuhn tetrahedra."""
+    """Plates on <axis>_lo (PLATE_VOLTAGE) and <axis>_hi (0 V) around the two layers, builtin Kuhn tetrahedra; the
+    linear run along SHEET_RUN_AXIS selects the two sheets that share the hi face in its place."""
+    sheets = [GeometrySpec(name, 'sheet', {'normal': 'z', 'position': PLATE_SIZE[2], 'x0': x0, 'y0': 0.0, 'x1': x1,
+                                           'y1': PLATE_SIZE[1]})
+              for name, x0, x1 in (('part_1', 0.0, 2.0 * PLATE_CELL), ('part_2', 2.0 * PLATE_CELL, PLATE_SIZE[0]))
+              ] if (axis, discretization) == (SHEET_RUN_AXIS, 'linear') else []
     return _model(
         f'Self-test: layered anisotropic plate capacitor on tetrahedra ({axis}, {discretization})', PLATE_SIZE,
         'electrostatics', ELECTROSTATICS_TYPE_NAME,
         [FeatureSpec('plate_lo', 'voltage', [f'{axis}_lo'], {'voltage': PLATE_VOLTAGE}),
-         FeatureSpec('plate_hi', 'voltage', [f'{axis}_hi'], {'voltage': 0.0})],
-        discretization, _tetrahedra_mesh(PLATE_CELL), geometry=_layer_boxes(PLATE_SIZE),
+         FeatureSpec('plate_hi', 'voltage', [sheet.name for sheet in sheets] or [f'{axis}_hi'], {'voltage': 0.0})],
+        discretization, _tetrahedra_mesh(PLATE_CELL), geometry=_layer_boxes(PLATE_SIZE) + sheets,
         materials=[MaterialSpec(f'{name}_crystal', properties=dict(values), selection=[name])
                    for name, values in LAYER_PERMITTIVITIES.items()])
 
@@ -216,7 +222,8 @@ FEM_3D_SELFTEST_CASES = (
                      f'(z below / above {LAYER_Z / UM:g} um, a node plane) with diagonal eps_dc (xx, yy, zz) = (3, 5, '
                      f'7) and (2, 4, 9), plates at {PLATE_VOLTAGE:g} V and 0 V on the outer faces of one axis (z: the '
                      'layers in series, quadratic and linear; x quadratic and y linear: in parallel), the other faces '
-                     'insulated. V is piecewise linear, so P1 and P2 hold it: C = Q_lo / V0 against eps0 A / sum(d / '
+                     'insulated; in the linear z run the 0 V plate is two sheet objects that share the face. V is '
+                     'piecewise linear, so P1 and P2 hold it: C = Q_lo / V0 against eps0 A / sum(d / '
                      'eps_zz) and eps0 sum(eps_aa d) w / L, and Q_lo + Q_hi = 0 (Gauss). error = the largest relative '
                      f'error over {PLATE_TOLERANCE:g}; tolerance 1.'),
         specs=lambda: {run: plates_spec(*settings) for run, settings in PLATE_RUNS.items()}, check=_check_plates),

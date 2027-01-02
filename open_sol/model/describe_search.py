@@ -12,6 +12,7 @@ from itertools import chain
 from . import describe as reference_text
 from .describe_goals import EXAMPLES_DIR, START_EXAMPLES, goal_lines, step_text, table_blocks
 from .describe_solvers import role_lines
+from .everyday_subjects import SUBJECTS
 
 MAX_HITS = 10            # entries a search or a list of owners shows (the record's n_hits counts all)
 MAX_SUGGESTIONS = 5
@@ -78,6 +79,9 @@ PURPOSES |= dict.fromkeys(('transmission loss', 'sound transmission loss', 'soun
                            'sound at an angle', 'incident plane sound wave', 'incident sound',
                            'incident sound wave', 'diffuse field sound', 'soundproof wall',
                            'acoustic metamaterial'), 'pressure_acoustics.sound_port')
+# Words beside a one-word name of everyday_subjects.SUBJECTS that leave it the whole query
+_DEVICE_WORDS = frozenset('analysis calculate calculation design device model modeling modelling problem simple simulate '
+                          'simulation system'.split())
 # Weight of an entry with Entry.subjects in a search that names none of them, and its highest score over the best other
 # hit: with the bonus of _search for a sentence (up to 1.5) it stays behind that one.
 _OFF_SUBJECT, _OFF_SUBJECT_TOP = 0.3, 0.6
@@ -543,6 +547,14 @@ def _look_up_model(query, registry, brief=False, index=None, search=False):
         told = dict(hits).get(purpose) or first_sentence(purpose.text)
         hits = [(purpose, told), *(hit for hit in hits if hit[0] is not purpose)]
         notes, is_guess = [note for note in notes if not is_guess], False   # none of its words is mistyped
+    subject = None if is_name or purpose is not None else _subject(index, asked)
+    if subject is not None:
+        name, near, said = subject
+        rest = [] if is_guess else [hit for hit in hits if hit[0] not in near and _has_all(hit[0], stems)]
+        listed = [*([entry] for entry in near), *_groups([entry for entry, _ in rest])][:MAX_HITS]
+        shown = [_hit(group, dict(rest).get(group[0]), stems) for group in listed]
+        note = ' '.join([f'Nearest to `{name}`.', *([said] if said else [])])
+        return _record(query, 'search', note, len(shown), shown), _text([note], shown, _READ_MORE)
     if is_name or is_guess or not hits:
         return _refuse(index, query, query, stems, hits, notes, registry)
     groups = _groups([entry for entry, _ in hits])
@@ -558,13 +570,30 @@ def _look_up_model(query, registry, brief=False, index=None, search=False):
     return record, _text([' '.join([*notes, head])], shown, _READ_MORE)
 
 
+def _phrase_stems(text) -> set:
+    return {_stem(word) for word in text.lower().translate(_BLANKED).split() if word not in _STOP_WORDS}
+
+
+def _subject(index, words):
+    """(name, entries of its topics, what to say) of the row of SUBJECTS the words speak of, the one with the longest
+    name; None without one. A name of one word counts as the whole query, or where no text has the word."""
+    asked = _phrase_stems(' '.join(words))
+    alone = asked - _phrase_stems(' '.join(_DEVICE_WORDS))
+    found = [(len(stems), name, topics, said) for names, topics, said in SUBJECTS for name in names
+             if (stems := _phrase_stems(name)) <= asked
+             and (len(stems) > 1 or stems == alone or stems.isdisjoint(index.by_stem))]
+    if not found:
+        return None
+    _, name, topics, said = max(found, key=lambda item: item[0])
+    by_topic = {entry.topic: entry for entry in index.entries}
+    near = [by_topic[topic] for topic in topics if topic in by_topic]   # an installed package has no examples
+    return (name, near, said) if near else None
+
+
 def _purpose_entry(index, words):
     """The entry of PURPOSES the words ask for as a whole, None without one."""
-    def stems(text):
-        return {_stem(word) for word in text.lower().translate(_BLANKED).split() if word not in _STOP_WORDS}
-
-    asked = stems(' '.join(words))
-    topic = next((topic for phrase, topic in PURPOSES.items() if stems(phrase) == asked), None)
+    asked = _phrase_stems(' '.join(words))
+    topic = next((topic for phrase, topic in PURPOSES.items() if _phrase_stems(phrase) == asked), None)
     return None if topic is None else next(
         (entry for entry in index.entries if entry.topic == topic), None)   # an index of the models only has none
 
@@ -706,9 +735,20 @@ def _look_up_models(index, query, asked, registry, brief):
     if _STOP_WORDS.issuperset(' '.join(asked).lower().translate(_BLANKED).split()):
         return _models_overview(query, models, notes)
     words = ' '.join(asked)
+    subject = _subject(index, asked)
+    near = [] if subject is None else [entry for entry in subject[1] if entry.kind in _MODEL_KINDS]
     stems, word_notes, is_guess, all_words = _query_stems(index, asked)
     hits = _search(index, stems, _MODEL_KINDS)
     whole = [entry for entry, _ in hits if _has_all(entry, stems)]
+    if near:
+        name, entries, said = subject
+        more = [] if is_guess else [entry for entry in whole if entry not in near]
+        shown = [_hit([entry], None, stems) for entry in [*near, *more][:None if brief else MAX_HITS]]
+        parts = ', '.join(f'`{entry.topic}`' for entry in entries if entry.kind not in _MODEL_KINDS)
+        note = ' '.join([f'Examples nearest to `{name}`.', *([said] if said else []),
+                         *([f'To build it: {parts}.'] if parts else [])])
+        return _record(query, 'search', note, len(near) + len(more), shown), _text(
+            [note], [{**hit, 'text': ''} for hit in shown] if brief else shown, _USE_EXAMPLE)
     if stems and not hits and not is_guess:   # the words are known: what else has them
         record, text = _look_up_model(words, registry, brief, index, search=True)
         note = ' '.join([*notes, f'No example has {all_words}; what else does:'])
@@ -1108,7 +1148,7 @@ _CHECKED_MODELS = ('fluid/analytic_superfluid_disk_thickness', 'fluid/superfluid
 def lookup_problems(registry) -> list:
     """What selftest api_reference_current finds wrong here: a look-up of _CHECKED_LOOKUPS that misses its topic, a
     SYNONYMS word the reference has by now, an equivalent it lacks, a word of SENSES it lacks (example models left out
-    of all three), a sentence cut at a dot inside it, a Python tool not found."""
+    of all three), a topic of SUBJECTS that is none, a sentence cut at a dot inside it, a Python tool not found."""
     from .describe_brief import WISHES          # they build on this module
     from .describe_tools import tool_problems
     entries = _entries(reference_text._checked_reference(registry, _SECTIONS))
@@ -1123,6 +1163,9 @@ def lookup_problems(registry) -> list:
     if (shown := first_sentence(f'{_CHECKED_SENTENCE} More text.')) != _CHECKED_SENTENCE:
         problems.append(f'first sentence cut: {shown!r}')
     topics = {entry.topic for entry in entries}
+    has_examples = any(entry.kind in _MODEL_KINDS for entry in entries)
+    problems += [f'everyday_subjects: {names[0]!r} names {topic}, which is no topic' for names, nearest, _ in SUBJECTS
+                 for topic in nearest if topic not in topics and (has_examples or not topic.startswith('examples/'))]
     problems += [f'the list of describe names {topic}, which is no topic' for _, _, topic in WISHES
                  if topic not in topics]
     for query, answer, topic in _CHECKED_LOOKUPS:
@@ -1144,7 +1187,25 @@ def lookup_problems(registry) -> list:
         if record['answer'] != answer or topic not in found:
             problems.append(f"describe {query}: answer {record['answer']} with the tools {', '.join(found) or 'none'}, "
                             f'expected {answer} with {topic}')
-    return problems + _model_lookup_problems(registry, [entry for entry in entries if entry.kind in _MODEL_KINDS])
+    return [*problems, *_model_lookup_problems(registry, [entry for entry in entries if entry.kind in _MODEL_KINDS]),
+            *(_subject_problems(registry, entries) if has_examples else [])]
+
+
+def _subject_problems(registry, entries) -> list:
+    """The names of SUBJECTS that do not lead to the first topic of their row; the first name of each by whole look-ups,
+    alone and in a search for examples."""
+    index, problems = _Index(entries), []
+    for names, topics, _ in SUBJECTS:
+        for query, kinds in ((names[0], ''), (f'examples {names[0]}', 'examples/')):
+            best = look_up(query, registry, index=index)[0]['hits'][0]['topic']
+            expected = next((topic for topic in topics if topic.startswith(kinds)), best)
+            if best != expected:
+                problems.append(f'describe {query}: first {best}, expected {expected}')
+        for name in names[1:]:
+            _, near, _ = _subject(index, name.split()) or ('', (), '')
+            if not near or near[0].topic != topics[0]:
+                problems.append(f'everyday_subjects: {name!r} does not lead to {topics[0]}')
+    return problems
 
 
 def _model_lookup_problems(registry, models) -> list:

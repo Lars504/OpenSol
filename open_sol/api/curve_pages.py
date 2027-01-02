@@ -274,7 +274,7 @@ def _table_curve_plots(results, key, result, key_title) -> list:
     parameters = results._built_parameters() if curves else {}
     return [CurvePlot(f"{key_title} vs {column or 'row'}", table_xy(result, column), tuple(
         (curve.name, *feature_curve(curve, result, parameters), curve.series)
-        for curve in curves if curve.x_column == column))
+        for curve in results._available_curves(curves, parameters) if curve.x_column == column))
         for column in dict.fromkeys(curve.x_column for curve in curves)]
 
 

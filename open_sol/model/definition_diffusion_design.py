@@ -5,6 +5,7 @@ import math
 from ..core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from .definition_helpers import optimization_evaluations, preview_selection_mask
 from .schema import OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path
+from .varied_values import stays_equal
 
 DESIGN_FEATURE = 'design_region'       # the feature type names the optimization study looks for (as the EM ones)
 OBJECTIVE_FEATURE = 'adjoint_objective'
@@ -119,7 +120,8 @@ def _make_validate_design(refusal):
             return [Issue('info', path, f'design_region keeps its initial_density design in a {vctx.study_type} '
                                         f'study; only an {OPTIMIZATION_STUDY} study changes it')]
         issues = _window_issues(vctx, physics_spec, path)
-        if values.get('value_min') == values.get('value_max'):
+        if (values.get('value_min') == values.get('value_max')
+                and stays_equal(vctx, feature_spec.params, ('value_min', 'value_max'))):
             issues.append(Issue('warning', path, 'value_min equals value_max: the density changes nothing'))
         for feature in physics_spec.features:
             reason = refusal(feature) if feature.enabled and refusal is not None else None

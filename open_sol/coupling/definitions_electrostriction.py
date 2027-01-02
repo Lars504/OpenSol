@@ -4,6 +4,7 @@ contains in physics/potential/electrostriction.py; discovered and registered by 
 from ..core.constants import TENSOR_MESH
 from ..model.definition_helpers import is_axisymmetric, mesh_kind_of
 from ..model.schema import FREQUENCY_RESPONSE_STUDY, OPTIMIZATION_STUDY, CouplingType, Issue, Param
+from ..model.varied_values import stays_idle
 from ..physics.mechanics.materials import PRESTRESS_ARRAYS, PRESTRESS_ARRAYS_3D
 from ..physics.potential.electrostriction import (COEFFICIENT_MEANINGS, FREE_SAMPLE, WITHOUT_MAXWELL,
                                                   ElectrostrictionStress)
@@ -90,7 +91,9 @@ def _validate_electrostriction(vctx, coupling_spec, values):
         issues.append(Issue('error', path, f"'{electric_spec.name}' and '{solid_spec.name}' must both be planar or "
                                            'both axisymmetric (setting geometry)'))
     issues += _solid_issues(vctx, path, solid_spec, solid_settings) + _study_issues(vctx, path, solid_spec.name)
-    if values['coefficient'] == FREE_SAMPLE and not any(values[name] for name in ('m11', 'm12', 'm44')):
+    names = ('m11', 'm12', 'm44')
+    if (values['coefficient'] == FREE_SAMPLE and not any(values[name] for name in names)
+            and stays_idle(vctx, coupling_spec.params, names)):
         issues.append(Issue('warning', path, 'every electrostriction coefficient is 0: the coupling changes nothing'))
     entities = set(values.get('entities') or ())
     for other in vctx.spec.couplings:

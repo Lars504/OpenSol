@@ -34,8 +34,9 @@ from ...fem.mesher import window_inset
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.direct_estimates import runtime_size_issue
 from ...solvers.sparse_direct import SparseDirectSolver
-from .circuit import (CIRCUIT_DRIVE, COIL_RESULT_KEYS, ConductorRow, RecycledFactor, add_to_cells, bordered_system,
-                      coil_drive, coil_result_values, stranded_resistance, triangle_size_issue)
+from .circuit import (CIRCUIT_DRIVE, COIL_RESULT_KEYS, ConductorRow, RecycledFactor, add_to_cells,
+                      bordered_system, coil_drive, coil_result_values, stranded_resistance, triangle_size_issue,
+                      tune_circuit)
 from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_source, check_settings,
                            effective_curves, effective_iteration, loss_factor, run_effective_loop)
 from .core_loss import CoreLossRegion, CoreLossSet, peak_flux_density
@@ -295,6 +296,8 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
                         self.displacement and not names.isdisjoint(PERMITTIVITY_ARRAYS)) or (
                             self.superconductivity and LONDON_ARRAY in names):
             self._host_dirty = True
+            if self.circuit is not None:
+                self.circuit.forget_tuning()
         if names & (PERMEABILITY_ARRAYS | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._nonlinear_stale = True
 
@@ -323,6 +326,8 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
                              '(planar / axisymmetric)')
         self._bias = (bias, bias.bias_revision(), elements, pairs)
         self._host_dirty = True
+        if self.circuit is not None:
+            self.circuit.forget_tuning()
         return [('info', bias_text(f"'{self.bias_physics}'", elements.size, flux))]
 
     def set_frequency(self, frequency) -> None:
@@ -358,6 +363,7 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         elif self.harmonics is not None:
             self.harmonics.run(self)   # ends on the operator and the fields of the fundamental
         else:
+            tune_circuit(self, self._port_operator)
             self.build_operator()
             self._solve()
         self._publish()
@@ -369,6 +375,14 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         """The host system of the present materials and frequency, when anything changed."""
         if self._host_dirty or self.system.operator_dirty:
             self._build_host()
+
+    def _port_operator(self) -> _FEMHostSystem:
+        """The host system of the present frequency, ready for circuit_solve without a field solve."""
+        self.build_operator()
+        host = self._host
+        self._bordered, _ = bordered_system(host.matrix_free, np.zeros(host.matrix_free.shape[0]), host.conductors,
+                                            self.omega)
+        return host
 
     def _check_bias(self) -> None:
         """RuntimeError unless bind_bias ran after the bias physics' latest solve."""
@@ -502,7 +516,8 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
         window_mirror_factor (its images on the model mirror planes; energy with a BEM exterior: with the field
         outside, planar out to return_distance, of the scattered field beside an external field), exterior_current_re /
         _im [A] with a planar BEM exterior (the net current that returns at return_distance, all image planes unfolded),
-        per coil COIL_RESULT_KEYS, per thin layer / impedance boundary and per core_loss region <name>_loss [W/m, W];
+        per coil COIL_RESULT_KEYS, per TUNED_AT capacitor its value and inductance, per thin layer / impedance boundary
+        and per core_loss region <name>_loss [W/m, W];
         with harmonic_losses the losses of the whole period and its own (HarmonicLosses.scalars), else with coils
         winding_loss;
         with moving conductors mechanical_power [W/m, W] (the time average of int v . (J x B) dV over them, x
@@ -528,6 +543,8 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
             result = self.coil_results(coil)
             values.update({f'{coil.name}_{key}': result[key] for key in COIL_RESULT_KEYS})
         values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
+        if self.circuit is not None:
+            values.update(self.circuit.tuned_scalars())
         if self.moving:
             values['mechanical_power'] = self.window_mirror_factor * sum(region.power for region in self.moving)
             values.update(region_scalars(self.moving, self.mirror_faces, self.domain.mesh.window,
@@ -1186,7 +1203,8 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
                 'outlines': self.outline_state(), 'surface_density': surface,
                 'harmonics': None if self.harmonics is None else self.harmonics.outcome,
                 'moving': [(region.power, region.loss, region.force.copy(), region.torque) for region in self.moving],
-                'circuit_currents': {name: device.circuit_current for name, device in self._circuit_devices.items()}}
+                'circuit_currents': {name: device.circuit_current for name, device in self._circuit_devices.items()},
+                'tuned': {} if self.circuit is None else self.circuit.tuned_values}
 
     def restore_solution(self, state) -> None:
         """Write a solution_state back (A and the nodal B are replaced per solve, never written in place)."""
@@ -1204,6 +1222,8 @@ class MagneticACFEMPhysics(CoilSuperposition, TriangleMagneticBase):
             raise ValueError(f"{self._label()}: the saved circuit-driven coils differ from this physics' coils")
         for name, current in state['circuit_currents'].items():
             self._circuit_devices[name].circuit_current = current
+        if self.circuit is not None:
+            self.circuit.set_tuned(state['tuned'])
         if self.harmonics is not None:
             self.harmonics.outcome = state.get('harmonics')
         moving = state.get('moving', [])

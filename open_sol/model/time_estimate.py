@@ -365,13 +365,13 @@ def study_runs(spec, parameters, mesh_estimate=None) -> list:
     not counted; KeyError / ValueError as study.sweep_values_of."""
     if spec.study.sweep is None:
         return _sector_runs([('', spec, parameters, mesh_estimate)])
-    from .expressions import evaluate_parameters
+    from .reference_parameters import model_parameters
     from .study import sweep_value_spec, sweep_values_of   # loaded with the registry already
     parameter, values = sweep_values_of(spec)
     runs = []
     for value in values:
         value_spec = sweep_value_spec(spec, parameter, value)
-        runs.append((f'{parameter} = {value:g}', value_spec, evaluate_parameters(value_spec.parameters), None))
+        runs.append((f'{parameter} = {value:g}', value_spec, model_parameters(value_spec), None))
     return _sector_runs(runs)
 
 

@@ -11,6 +11,7 @@ from ...fem.diffusion import gradient_load_estimates
 from ...model.definition_helpers import (evaluates_to, merged_materials, mesh_kind_of, model_check_level,
                                          numpy_calls, optional_material_param, spec_merged_materials)
 from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...model.varied_values import stays_idle
 from .photovoltaic import (IMPRESSED_CURRENT_FEATURE, LIGHT_ARRAYS, LIGHT_INTENSITY_FEATURE, LIGHT_INTENSITY_SLOT,
                            MODE_LIGHT_COUPLING, PHOTOCONDUCTIVITY_ARRAY, PHOTOVOLTAIC_ARRAYS)
 
@@ -106,7 +107,7 @@ def photovoltaic_features(waveform_param=None, validate_waveform=None) -> tuple:
         if not vctx.spec.is_3d and _CURRENT_PARAMS[2] in driven:
             issues.append(Issue('error', path, 'current_density_z acts in 3D models only: a 2D model has no current '
                                                'out of its plane'))
-        elif not driven:
+        elif not driven and stays_idle(vctx, feature_spec.params, _CURRENT_PARAMS):
             issues.append(Issue('warning', path, 'every component of the impressed current is 0: the feature does '
                                                  'nothing'))
         return issues

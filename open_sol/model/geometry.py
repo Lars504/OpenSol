@@ -338,7 +338,8 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
                 "y of the end point. Equal to 'Start y' gives a horizontal line."), _PLANE_Z),
         summary='A straight segment, used to place line sources, beams and monitors.',
         description='Zero-area line segment for sources, probes and monitors (line source, gaussian beam, flux '
-                    'monitor); lines used by EM features must be horizontal or vertical.'),
+                    'monitor); lines used by EM features must be horizontal or vertical. On triangles also a part of '
+                    'an outer face or a thin film: a boundary load (segment), an electrode of the potential physics.'),
     GeometryKind('union', 'Union', 'domain', (_COMPOSITE_INPUTS,), composite=True,
                  summary='Combines objects: a cell is inside if it is inside any of them.',
                  description='Union of domain objects: a cell centre inside any input is inside. ' + _CONSUMES_INPUTS),
@@ -603,7 +604,8 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
         dimensions=(3,),
         summary='Zero-thickness planar sheet: a thin metal plate, a resistive film or a lumped port gap (3D models, '
                 'tetrahedron meshes).',
-        description='Zero-thickness planar sheet (sheet object, not a domain object: no material, no selection) in a '
+        description='Zero-thickness planar sheet (sheet object, not a domain object: no material; selected by the '
+                    'electrodes of the potential physics only: part of an outer face or a thin electrode) in a '
                     'plane normal to x, y or z: a rectangle or simple polygon embedded in the tetrahedron mesh so '
                     'element faces cover it (TetrahedronMesh.sheets; gmsh fragments it, the builtin Kuhn split makes '
                     'its plane and vertex lines node planes, so there its edges must run along the axes); sheet_kind '
@@ -862,6 +864,13 @@ def tagged_objects(spec, shapes) -> list:
 
 def boundary_entities(spec) -> list:
     return list(outer_faces(spec)) + _objects_of_kind(spec, 'domain', consumed_objects(spec))
+
+
+def surface_entities(spec, surface_kinds) -> list:
+    """Objects of the surface kinds (FeatureType.surface_kinds) that a boundary selection of this model may hold: lines
+    in 2D, sheets in 3D (a line has no area there)."""
+    wanted = 'sheet' if spec.is_3d else 'line'
+    return _objects_of_kind(spec, wanted) if wanted in surface_kinds else []
 
 
 def interface_entities(spec) -> list:
@@ -3408,6 +3417,20 @@ def _sphere_faces(values, n_segments) -> list:
                      values['cz'] + radius * np.cos(polar) * np.ones_like(azimuth)], axis=-1)   # (rows+1, around+1, 3)
     corners = np.stack([grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:], grid[1:, :-1]], axis=2)
     return list(corners.reshape(-1, 4, 3))
+
+
+def outside_window(name, shapes, size, size_z=None) -> bool:
+    """Whether a line has no stretch, or a sheet no area, inside or on the edge of the Cartesian window (size: the domain
+    size [m] in x and y; size_z: of a 3D model)."""
+    values = shapes[name].values
+    if shapes[name].kind == 'line':
+        part = _clip_segment((values['x0'], values['y0'], 0.0), (values['x1'], values['y1'], 0.0), (*size, 0.0))
+        return part is None or bool((part[0] == part[1]).all())
+    x0, y0, x1, y1 = bounding_box(name, shapes)
+    z0, z1 = z_extent(name, shapes)
+    extents = zip((x0, y0, z0), (x1, y1, z1), (*size, size_z))
+    return any(min(high, limit) < max(low, 0.0) or (high > low and min(high, limit) == max(low, 0.0))
+               for low, high, limit in extents)
 
 
 def _clip_polygon(polygon, size):

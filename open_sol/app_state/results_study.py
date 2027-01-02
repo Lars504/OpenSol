@@ -178,13 +178,13 @@ def adapted_level_spec(spec, report):
 def adapted_mesh_estimates(spec, report, registry):
     """({mesh name: estimate}, level text) of the refined meshes the results were computed on when they are not the
     model's (last level > 0), for the canvas 'Show mesh'; ({}, '') otherwise or when not estimable."""
-    from ..model.expressions import evaluate_parameters
+    from ..model.reference_parameters import model_parameters
     from ..model.meshing import MESH_ESTIMATE_ERRORS, estimate_mesh
     try:
         level_spec, names = adapted_level_spec(spec, report)
         if level_spec is None:
             return {}, ''
-        parameters = evaluate_parameters(level_spec.parameters)
+        parameters = model_parameters(level_spec)
         estimates = {name: estimate_mesh(level_spec, parameters, registry, name) for name in names}
     except MESH_ESTIMATE_ERRORS:
         return {}, ''

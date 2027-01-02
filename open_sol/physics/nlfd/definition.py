@@ -25,6 +25,7 @@ from ...model.geometry import bounding_box, expand_entities
 from ...model.schema import (NONLINEAR_STUDY, OPTIMIZATION_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
                              resolve_values, solver_backend)
 from ...model.shape_contact import contact_of
+from ...model.varied_values import stays_idle
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end
@@ -324,6 +325,8 @@ def _validate_chi3_medium(vctx, physics_spec, feature_spec, values):
     except ValueError as exc:
         return issues + [Issue('error', path, str(exc))]
     if raman is None and not abs(tensor).max() > 0.0:
+        if not stays_idle(vctx, feature_spec.params, ('n2', 'tpa_beta', 'chi3_real', 'chi3_imag')):
+            return issues
         return issues + [Issue('warning', path, 'chi3 is 0 (n2 = tpa_beta = 0, chi3_real = chi3_imag = 0, or ratios of '
                                                 '0): the medium couples nothing')]
     if values['strength'] == 'chi3':
@@ -363,10 +366,12 @@ def _validate_chi3_medium(vctx, physics_spec, feature_spec, values):
                                           'iteration), and the power exchange identity is no longer 0'))
     if values['free_carriers']:
         if values['carrier_lifetime'] <= 0.0:
-            issues.append(Issue('warning', path, 'free_carriers is on but carrier_lifetime is 0: no carriers'))
+            if stays_idle(vctx, feature_spec.params, ('carrier_lifetime',)):
+                issues.append(Issue('warning', path, 'free_carriers is on but carrier_lifetime is 0: no carriers'))
         elif not absorbing:
-            issues.append(Issue('warning', path, 'free_carriers needs two-photon absorption (tpa_beta > 0 or '
-                                                 'chi3_imag < 0): without it no carriers are generated'))
+            if stays_idle(vctx, feature_spec.params, ('tpa_beta', 'chi3_imag')):
+                issues.append(Issue('warning', path, 'free_carriers needs two-photon absorption (tpa_beta > 0 or '
+                                                     'chi3_imag < 0): without it no carriers are generated'))
         else:
             issues.append(Issue('info', path, f"free carriers: lifetime {values['carrier_lifetime']:.3g} s, dn = "
                                               f"-{values['fcd_coefficient']:.3g} N, alpha = "
@@ -419,6 +424,8 @@ def _validate_chi2_medium(vctx, physics_spec, feature_spec, values):
         return issues
     tensor = chi2_tensor(values)
     if not abs(tensor).max() > 0.0:
+        if not stays_idle(vctx, feature_spec.params, CRYSTAL_CLASSES[values['crystal_class']]):
+            return issues
         return issues + [Issue('warning', path, f"every d coefficient of crystal class {values['crystal_class']} is "
                                                 '0: the medium couples nothing')]
     asymmetry = kleinman_asymmetry(tensor)

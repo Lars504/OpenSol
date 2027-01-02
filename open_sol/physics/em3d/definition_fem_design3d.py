@@ -12,6 +12,7 @@ from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CS
 from ...model.definition_helpers import element_order
 from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path,
                              resolve_values)
+from ...model.varied_values import stays_equal, stays_idle
 from ..em.definition_common import object_result, single_object
 from ..em.definition_design import _PARAMS as _PLANAR_DESIGN_PARAMS, painted_loss_issues
 from .fem_adjoint3d import (INTENSITY_COMPONENTS, OBJECTIVE_QUANTITIES_3D, FieldIntensityObjective3D,
@@ -170,7 +171,8 @@ def _validate_design_region(vctx, physics_spec, feature_spec, values):
     if vctx.study_type == FREQUENCY_DOMAIN_STUDY:
         issues.append(Issue('info', path, f'design_region keeps its initial_density design in a {vctx.study_type} '
                                           f'study; only an {OPTIMIZATION_STUDY} study changes it'))
-    if values.get('eps_min') == values.get('eps_max'):
+    if (values.get('eps_min') == values.get('eps_max')
+            and stays_equal(vctx, feature_spec.params, ('eps_min', 'eps_max'))):
         issues.append(Issue('warning', path, f"eps_min equals eps_max ({values.get('eps_min')!r}): the density does "
                                              'not change the permittivity, so there is nothing to optimise'))
     return issues + painted_loss_issues(vctx, physics_spec, feature_spec, values, follows=False)
@@ -259,7 +261,7 @@ def _validate_objective(vctx, physics_spec, feature_spec, values):
     if vctx.study_type == OPTIMIZATION_STUDY and not has_design(physics_spec):
         issues.append(Issue('error', path, f"no enabled design_region on '{physics_spec.name}': the objective has no "
                                            'design to change (add a design_region to this physics or disable it)'))
-    if values['weight'] == 0.0:
+    if values['weight'] == 0.0 and stays_idle(vctx, feature_spec.params, ('weight',)):
         issues.append(Issue('info', path, 'weight 0: the objective is only recorded'))
     return issues
 

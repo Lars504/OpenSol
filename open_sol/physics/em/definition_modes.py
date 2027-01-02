@@ -10,6 +10,7 @@ from ...core.model_check import reported_elsewhere
 from ...model.definition_helpers import eigen_factorization, eigen_role, selected_material_sets, superlu_size_issues
 from ...model.schema import (MODE_ANALYSIS_STUDY, THERMAL_NOISE_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path, refusal_issue, resolve_values)
+from ...model.varied_values import stays_idle
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, MIXED_FACTORIZATIONS
 from ...solvers.line_block import factor_solve_ops
 from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY, FREQUENCY_DOMAIN_STUDY,
@@ -501,6 +502,8 @@ def _validate_shg_overlap(vctx, physics_spec, feature_spec, values):
     try:
         d_tensor, source = _shg_d_tensor(vctx.spec, feature_spec, values)
     except ValueError as exc:
+        if not stays_idle(vctx, feature_spec.params, VOIGT_NAMES):
+            return issues
         return issues + [Issue('warning', path, 'every d_il is 0 and there are no library values, so the efficiency is 0 '
                                                 f'(delta_beta and the indices are still reported): {exc}')]
     if source:
