@@ -135,6 +135,9 @@ def _create_field_transfer(ctx, coupling_spec, values, every):
     transferred = xp.empty(ctx.domain.materials.shape, dtype=DTYPE)   # (nx, ny) or 3D (nx, ny, nz)
     coupling_name = coupling_spec.name
 
+    def value_at(field, time):
+        return expression.evaluate({**namespace, 'value': field, 't': time}, xp=xp)
+
     def transform(field, source_solver, target_solver):
         namespace['value'] = field
         if timed:
@@ -151,6 +154,7 @@ def _create_field_transfer(ctx, coupling_spec, values, every):
                         after_source_step=after_source_step(ctx, coupling_spec, every),
                         initial_transfer=values['source_field'] not in LOSS_FIELDS)
     term.time_dependent = timed
+    term.transform_at = value_at if timed else None
     return term
 
 

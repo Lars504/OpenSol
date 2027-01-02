@@ -99,6 +99,7 @@ class PhysicsSolver(ABC):
     # step(t, inf) solves (setting initial_state 'static_equilibrium'): MultiphysicsRunner.start, study
     # ._solve_steady_start
     starts_steady = False
+    storage_materials = frozenset()   # material arrays that act on time steps only: no part in a steady start state
 
     @abstractmethod
     def prepare(self, domain) -> None:

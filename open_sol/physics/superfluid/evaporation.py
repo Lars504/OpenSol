@@ -204,9 +204,9 @@ class FilmEvaporation:
         for _ in range(_FILM_ROUNDS):
             _, _, heat, slope = self._exchange(temperature, *coefficients)
             given, _, taken = self._into_film(solid, temperature, conductance, cubic)
-            step = (heat - given) / (slope + taken)
+            step = (heat - given) / (slope + taken)   # an iterate may be hot: its rounding goes with it
             temperature = temperature - step
-            if float(np.abs(step).max(initial=0.0)) <= 1e-13 * self.temperature:
+            if (np.abs(step) <= 1e-13 * np.maximum(self.temperature, np.abs(temperature))).all():
                 return temperature
         raise RuntimeError(f'{self.film.label}: the temperature of the film above its boundary resistance does '
                            'not converge')
@@ -223,9 +223,9 @@ class FilmEvaporation:
             _, by_solid, by_film = self._into_film(solid, film, self.conductance, self.cubic)
             whole = slope + by_film
             share, warmed, kept = by_solid / whole, gas_heat / whole, by_film / whole
-        self._point = {'solid': np.array(solid), 'rate': rate, 'film': film, 'emitted': emitted, 'heat': heat,
-                       'by_solid': emitted_slope * share, 'by_gas': emitted_slope * warmed,
-                       'gas_heat': gas_heat * kept}
+        self._point = {'solid': np.array(solid), 'gas_ratio': self.gas_ratio, 'rate': rate, 'film': film,
+                       'emitted': emitted, 'heat': heat, 'by_solid': emitted_slope * share,
+                       'by_gas': emitted_slope * warmed, 'gas_heat': gas_heat * kept}
         return heat, slope * share
 
     # ---- the closed gas ----
@@ -239,18 +239,18 @@ class FilmEvaporation:
         return flows
 
     def close(self, solid, responses) -> np.ndarray:
-        """The changes of x with which no part gains helium, once taken: the linearised law at T_s = solid + changes @
-        responses (parts, m), the temperatures 1 more of each x adds."""
+        """The changes of x since `linearise` with which no part gains helium, taken: the linearised law at T_s = solid
+        + changes @ responses (parts, m), the temperatures 1 more of each x adds."""
         point, count = self._point, self.count
 
         def total(values):
             return np.bincount(self.part, self.areas * values, minlength=count)
         gained = total(point['emitted'] + point['by_solid'] * (solid - point['solid'])
-                       - self.gas_ratio[self.part] * point['rate'])
+                       - point['gas_ratio'][self.part] * point['rate'])
         matrix = np.column_stack([total(point['by_solid'] * response) for response in responses])
         matrix[np.diag_indices(count)] += total(point['by_gas'] - point['rate'])
         matrix[np.diag_indices(count)] += total(point['rate']) == 0.0                 # no gas over that part: x is kept
-        before, change = self.gas_ratio, np.linalg.solve(matrix, -gained)
+        before, change = point['gas_ratio'], np.linalg.solve(matrix, -gained)
         self.gas_ratio = np.maximum(before + change, _LEAST_GAS)                               # an iterate only
         return self.gas_ratio - before
 

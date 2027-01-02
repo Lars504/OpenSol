@@ -997,7 +997,7 @@ def _time_estimate(settings_values, mesh, context):
                                      factorizations_kind=('guess' if rebuilds or adaptive else
                                                           'bounded' if strained else 'exact'),
                                      factorizations_per_step=refactors, **system)
-    items += tuple(force_time_items(physics_spec, mesh))
+    items += tuple(force_time_items(physics_spec, mesh, context.parameters))
     parts = [te.TimeEstimate(items, dt_limit=float(settings_values['time_step'])), linear]
     if counts['solves']:
         parts.append(context.solver_work('linear', solves=float(counts['solves']), per_step=False,

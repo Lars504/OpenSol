@@ -106,6 +106,7 @@ class FEMConvectionMixin:
     extra_operator."""
 
     name = 'heat_fluid'
+    storage_materials = frozenset()   # the flow carries rho cp T in the steady state too
     slot_names = ('volumetric_power', 'velocity')
     _element_nodes = 'triangles'   # mesh attribute of the element node indices
 

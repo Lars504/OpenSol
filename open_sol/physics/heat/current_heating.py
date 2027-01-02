@@ -53,6 +53,8 @@ class CurrentTerm(StateTerm):
 
     radiating = False
     heats = True
+    runaway = ('the heat of the current grows faster with the temperature than the cooling, because the resistance '
+               'rises. Lower the current, enlarge the section or improve the cooling')
 
     def __init__(self, site, conductivity, current, share, label):
         super().__init__(site, law=None)

@@ -8,7 +8,8 @@ from ...core.constants import TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, MemoryEstimate
 from ...core.model_check import model_check_of
 from ...core.sparameters import SParameters, sparameter_result
-from ...model.definition_helpers import EXPORT_CLASH_NOTE, is_axisymmetric, subckt_export, subckt_name_issues
+from ...model.definition_helpers import (EXPORT_CLASH_NOTE, count_value, is_axisymmetric, subckt_export,
+                                         subckt_name_issues)
 from ...model.geometry import GEOMETRY_KINDS
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from ...solvers.direct_estimates import mesh_superlu_bytes
@@ -174,8 +175,7 @@ def line_time(context, unknowns, entries):
     neither conductivity nor dispersion: a guess); None without the feature."""
     frequencies = 0
     for feature in _enabled(context.physics_spec):
-        count = (feature.params or {}).get('n_frequencies', _POINTS)
-        frequencies += count if isinstance(count, int) else _POINTS
+        frequencies += count_value((feature.params or {}).get('n_frequencies'), context.parameters, _POINTS)
     if not frequencies:
         return None
     columns = len(_conductor_features(context.physics_spec, ('terminal',))) + 1

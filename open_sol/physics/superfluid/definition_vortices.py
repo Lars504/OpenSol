@@ -10,7 +10,7 @@ import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
 from ...core.solver_base import ResultNotSolved
-from ...model.definition_helpers import EXPORT_CLASH_NOTE, validate_points_inside
+from ...model.definition_helpers import EXPORT_CLASH_NOTE, count_value, validate_points_inside
 from ...model.expressions import ExpressionError
 from ...model.geometry import GEOMETRY_KINDS, bounding_box, cad_file_path
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
@@ -1239,15 +1239,14 @@ def _started_sources(feature, folder) -> int:
     return len(start.quanta) + sum(bool(edge['quanta']) for edge in start.state['edges'])
 
 
-def flow_sources(physics_spec, folder='') -> int:
+def flow_sources(physics_spec, parameters, folder='') -> int:
     """Vortices and currents the enabled features make (0: a film at rest), for the estimates; folder: that of the
     model file (ModelSpec.source_folder), where an earlier run is looked for."""
     total = 0
     for feature in enabled(physics_spec, *FLOW_FEATURES):
         params = feature.params if isinstance(feature.params, dict) else {}
         if feature.type == CLUSTER_FEATURE:
-            count = params.get('count', 10)
-            total += int(count) if isinstance(count, (int, float)) and math.isfinite(count) else 10
+            total += count_value(params.get('count'), parameters, 10)
         elif feature.type in (VORTEX_FEATURE, PIN_FEATURE, CURRENT_FEATURE):
             if feature.type == PIN_FEATURE and not params.get('occupied_quanta'):
                 continue

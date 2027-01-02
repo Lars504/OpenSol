@@ -598,8 +598,7 @@ class MultiphysicsRunner:
             part = self._start_part(coupling)
             if part is not None:
                 sources = frozenset(name for name, _ in part.source_fields)
-                # a material update that only its own source reads has no start target: it writes that one
-                parts.append((part, sources, self._start_targets(coupling) or sources))
+                parts.append((part, sources, self.acts_on(coupling)))
         grown = bool(names)
         while grown:
             grown = False
@@ -640,6 +639,11 @@ class MultiphysicsRunner:
         if find is not None:
             return find(self.physics)
         return frozenset(term.target for term in getattr(coupling, 'terms', (coupling,)) if hasattr(term, 'target'))
+
+    def acts_on(self, coupling) -> frozenset:
+        """The physics a coupling writes to or whose material it changes: _start_targets, and the source of a material
+        update that only its own source reads (it has no start target)."""
+        return self._start_targets(coupling) or frozenset(name for name, _ in coupling.source_fields)
 
     def _start_order(self, entries) -> list:
         """The physics in attachment order, each after the ones its start transfers read; in a loop of them the first

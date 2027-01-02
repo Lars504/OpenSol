@@ -129,7 +129,7 @@ def _validate_count(vctx, physics_spec, feature_spec, values):
                                                'number of resonances'))
     if values['hole_quanta'] and not values['measured_splittings']:
         issues.append(Issue('info', path, 'hole_quanta is only taken off measured_splittings: not used without them'))
-    if values['measured_splittings'] and flow_sources(physics_spec, vctx.spec.source_folder):
+    if values['measured_splittings'] and flow_sources(physics_spec, vctx.parameters, vctx.spec.source_folder):
         issues.append(Issue('info', path, 'the vortices and currents of the model are not taken off the measured '
                                           'splittings: type hole_quanta if the film had known currents around holes '
                                           'when they were measured. Counting needs no vortex in the model: disable '

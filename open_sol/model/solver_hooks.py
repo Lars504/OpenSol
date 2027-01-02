@@ -374,6 +374,15 @@ class RerunSolver(Protocol):
 
 
 @runtime_checkable
+class SettlingSolver(Protocol):
+    """Optional (coupling loops of a steady solve): a physics whose own nonlinear steady solve may fail to settle. While
+    solved_again is True a loop solves it again with newer fields, so a solve that did not settle is kept instead of
+    raised; check_settled() raises the RuntimeError of the last one. The loop sets solved_again and calls it."""
+    solved_again: bool
+    def check_settled(self): ...
+
+
+@runtime_checkable
 class SourceReadingSolver(Protocol):
     """Optional (stationary and time-dependent solves): a physics that reads the solved state of other physics lazily,
     outside the couplings (charged_particle_tracing). read_sources() brings it up to date with their latest solves,

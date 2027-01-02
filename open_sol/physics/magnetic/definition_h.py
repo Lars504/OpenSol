@@ -898,7 +898,7 @@ def _time_estimate(settings_values, mesh, context):
         h_magnet_missing(settings_values, context, REMANENCE_ARRAYS),
         ('operator rebuilds after state-dependent materials (e.g. sigma_dc of heat_T)',
          material_follows_state(context, tuple(param.name for param in _MATERIAL_PROPERTIES)))) if present)
-    items += force_time_items(context.physics_spec, mesh)   # force_calculation: the surface stress per step
+    items += force_time_items(context.physics_spec, mesh, context.parameters)   # the surface stress per step
     estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
                                               context.count('duration'), context.count('step_duration'),

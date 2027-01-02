@@ -177,6 +177,7 @@ class HeatFluidPhysics(HeatPhysics):
 
     name = 'heat_fluid'
     solves_every_step = True
+    storage_materials = frozenset()   # the flow carries rho cp T in the steady state too
 
     def __init__(self, domain, bcs: HeatBoundaryConfig = None, T0: float = 293.15, time_mode: str = 'stationary',
                  time_step: float = math.inf, stabilization: str = 'exponential_fitting'):

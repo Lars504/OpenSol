@@ -658,7 +658,8 @@ class BuildContext:
         return read
 
     def _dynamic_evaluator(self, expression, state_references, mask, bounds_param, label, clock=None):
-        """evaluate(physics_by_name) closure of a state- or time-dependent expression (x, y and in 3D z captured as
+        """evaluate(physics_by_name, time=None) closure of a state- or time-dependent expression (time: the value at
+        that t, unchecked; x, y and in 3D z captured as
         zero-stride grids; t = clock.value_time; state of a physics on another mesh interpolated onto this one
         into a persistent buffer, S7.2); see _check_dynamic_range for when its running range under mask is checked
         against bounds_param (host sync; check_dynamic_ranges at the study end)."""
@@ -680,14 +681,16 @@ class BuildContext:
 
         switched = names.intersection(switches_of(self.parameters))
 
-        def evaluate(physics_by_name):
+        def evaluate(physics_by_name, time=None):
             namespace = dict(base)
             for name in switched:
                 namespace[name] = self.parameters[name]
             if clock is not None:
-                namespace['t'] = float(clock.value_time)
+                namespace['t'] = float(clock.value_time) if time is None else time
             namespace.update(read_state(physics_by_name))
             value = expression.evaluate(namespace, xp=xp)
+            if time is not None:
+                return value
             if not isinstance(value, xp.ndarray):   # t and parameters only: one number for every cell
                 value = xp.asarray(value, dtype=DTYPE)
             _accumulate_extremes(running_extremes, value, mask)
@@ -1442,11 +1445,12 @@ def _field_law_update(ctx, region, property_param, law, grid_properties):
     runner = ctx.sim.runner
     read_state = ctx._state_reader(references)
 
-    def read(physics_by_name):
+    def read(physics_by_name, time=None):
         states = read_state(physics_by_name)
+        time = float(runner.value_time) if time is None else time
         rows = [np.broadcast_to(np.asarray(to_host(states[state]), dtype=np.float64), mask.shape)[elements]
                 for state, _, _ in references]
-        return np.stack(rows + [np.full(elements.size, float(runner.value_time))] * len(times))
+        return np.stack(rows + [np.full(elements.size, time)] * len(times))
 
     every = max((runner.strides[physics] for _, physics, _ in references), default=runner.strides[law.physics])
     return FieldLawInputs(name, law.physics, field_law, read, every=every,

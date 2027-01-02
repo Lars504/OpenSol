@@ -27,6 +27,7 @@ from ..core.renderer import primary_field_info
 from ..core.solver_base import ResultNotSolved
 from ..core.time_estimate import merge_time_checks, time_check, time_check_text
 from ..core.wavelengths import resolved_wavelengths, wavelength_label
+from ..coupling.coupling_term import CouplingTerm
 from ..coupling.material_update import TimeDependentUpdate
 from ..coupling.runner import JUST_AFTER, LoopTimes, coupling_span
 from ..fem.domain3d import CutTooFine
@@ -52,8 +53,8 @@ from .repeated_warnings import RepeatedWarnings
 from .result_views import count_text
 from .solver_hooks import (AbsorptionReporter, BiasedSolver, EigenProgressSolver, FinishedRunReporter,
                            HarmonicFrequencyPlanner, HarmonicSolver, JointModeSolver, ModeSolver, PrestressSolver,
-                           PulsedHarmonicSolver, ReducedWavelengthSolver, SolutionStateSolver, SourceReadingSolver,
-                           SteadyStateStopSolver, WarmStartSolver, hook_names)
+                           PulsedHarmonicSolver, ReducedWavelengthSolver, SettlingSolver, SolutionStateSolver,
+                           SourceReadingSolver, SteadyStateStopSolver, WarmStartSolver, hook_names)
 from .switches import switches_of
 from .run_extremes import LevelNotReached, RunExtremes, followed_values
 from .time_corners import corner_issues
@@ -1489,19 +1490,39 @@ def _solve_steady_start(session, values, emit, control, service, live) -> frozen
                                live, label='Initial steady state', inputs=inputs, couplings=couplings)
     if outcome['status'] == 'cancelled':
         raise Cancelled
-    before = runner.t - JUST_AFTER * runner.dt_sync
-    for update in runner.couplings:
-        if isinstance(update, TimeDependentUpdate) and update.target in names:
-            try:
-                earlier, now, later = (update.value_at(time) for time in (before, runner.t, runner.t + runner.dt_sync))
-            except (ValueError, ArithmeticError):   # not defined before the start: no value to compare with
-                continue
-            if abs(now - earlier) > _START_JUMP * max(abs(earlier), abs(now), abs(later)):
-                emit(LogEvent('warning', f'{update.name} jumps at the start, from {earlier:g} to {now:g}: the steady '
-                                         f'start state was solved with {now:g}. To start from the steady state of '
-                                         f'{earlier:g}, let the change come after the start: where(t > 0, after, '
-                                         'before) instead of t >= 0'))
+    _warn_start_jumps(runner, names, emit)
     return frozenset(names)
+
+
+def _warn_start_jumps(runner, names, emit) -> None:
+    """A warning for every value of time t that reaches the physics `names` (solved at the start) and jumps at the
+    start: the start state holds the value after the jump. A field is compared cell by cell at the start state, and told
+    at the place of its largest jump."""
+    before, after = runner.t - JUST_AFTER * runner.dt_sync, runner.t + runner.dt_sync
+    for update in runner.couplings:
+        timed = isinstance(update, TimeDependentUpdate) or getattr(update, 'time_dependent', False)
+        solved = [runner.physics[name] for name in runner.acts_on(update) if name in names]
+        arrays = frozenset(getattr(update, 'grid_properties', ()))
+        if not timed or not solved or arrays and all(arrays <= solver.storage_materials for solver in solved):
+            continue
+        try:
+            later, earlier, now = (np.asarray(to_host(update.value_at(time, runner.physics)))
+                                   for time in (after, before, runner.t))
+        except (ValueError, ArithmeticError):   # not defined before the start: no value to compare with
+            continue
+        if not now.size:
+            continue
+        scale = max(float(np.max(np.abs(values))) for values in (earlier, now, later))
+        change = np.abs(now - earlier)
+        place = np.unravel_index(int(np.argmax(change)), change.shape)
+        if not change[place] > _START_JUMP * scale:   # nan: not defined before the start
+            continue
+        first, second = (float(np.broadcast_to(values, change.shape)[place]) for values in (earlier, now))
+        label = (update.name if isinstance(update, TimeDependentUpdate) else f"coupling '{update.name}'"
+                 if isinstance(update, CouplingTerm) else f"material property '{update.name}'")
+        emit(LogEvent('warning', f'{label} jumps at the start, from {first:g} to {second:g}: the steady start state '
+                                 f'was solved with {second:g}. To start from the steady state of {first:g}, let the '
+                                 'change come after the start: where(t > 0, after, before) instead of t >= 0'))
 
 
 def _run_time_dependent(session, values, emit, control, service):
@@ -1627,7 +1648,8 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
     of the loop physics (loop-back transfers relaxed, or Anderson-mixed between sweeps with anderson_depth > 0) until
     their primary fields change by <= tolerance (and no relaxed / mixed material value is far from the one its state
     asks for: _worst_mismatch), max_iterations or a change that stops decreasing (a non-finite change
-    raises), then one sweep of the sinks (fed by the loop) -> {status, iterations, relative_change, fixed_point};
+    raises, and a last solve that did not settle: solver_hooks.SettlingSolver), then one sweep of the sinks (fed by the
+    loop) -> {status, iterations, relative_change, fixed_point};
     fixed_point = {converged, iterations, relative_change, tolerance}, None without a loop. inputs: physics held fixed
     (not stepped) whose couplings into the named physics apply before every sweep (feedback);
     log_solves False skips the solve_summary lines (repeated solves of a coupled wavelength scan); couplings: those to
@@ -1691,6 +1713,9 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
         fraction = max(fraction, loop_share + (1.0 - loop_share) * sinks.index(name) / len(sinks))
         report(f'Solving {_physics_text(session, name)}')
 
+    settling = [physics[name] for name in loop if loop_back and isinstance(physics[name], SettlingSolver)]
+    for solver in settling:
+        solver.solved_again = True
     try:
         while loop and iteration < max_iterations:
             control.checkpoint(service)
@@ -1726,6 +1751,8 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
                     break
             if growing >= _GROWTH_STOP_ITERATIONS:
                 break
+        for solver in settling:
+            solver.check_settled()
         if sinks:
             control.checkpoint(service)
             _gauss_seidel_sweep(runner, sinks, sink_schedule, announce_sink_solve)
@@ -1742,6 +1769,9 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
             solver_warnings.check()
     except Cancelled:
         status = 'cancelled'
+    finally:
+        for solver in settling:
+            solver.solved_again = False
     fixed_point = None
     # the loop's own stop rule: a loop-back sweep 1 sees stale slots, so its (small) change alone is no convergence
     converged = relative_change <= tolerance and iteration >= min_iterations and unsettled is None

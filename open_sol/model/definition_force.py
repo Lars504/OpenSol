@@ -32,7 +32,7 @@ from ..core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, INT
 from ..core.metric import ring_angle as metric_ring_angle
 from ..core.mirror import mirror_faces
 from ..core.model_check import model_check_of
-from .definition_helpers import (azimuthal_order_of, build_refusal_issues, is_axisymmetric, numpy_calls,
+from .definition_helpers import (azimuthal_order_of, build_refusal_issues, count_value, is_axisymmetric, numpy_calls,
                                  plain_number)
 from .definition_infinite import INFINITE_ELEMENTS_FEATURE
 from .definition_periodic import (PERIODIC_FEATURE, cut_contact, enabled_periodic, periodic_condition,
@@ -531,11 +531,10 @@ def _recorded_steps(values, duration, time_step, parameters) -> int:
     duration, time_step = plain_number(duration, parameters), plain_number(time_step, parameters)
     steps = (math.ceil(duration / time_step) if duration and time_step and duration > 0.0 and time_step > 0.0
              else _UNKNOWN_STEPS)
-    every = values.get(EVERY_PARAM, 1) if isinstance(values, dict) else 1
-    return math.ceil(steps / max(int(every) if isinstance(every, int) else 1, 1))
+    return math.ceil(steps / count_value((values or {}).get(EVERY_PARAM), parameters, 1))
 
 
-def force_time_items(physics_spec, mesh) -> list:
+def force_time_items(physics_spec, mesh, parameters) -> list:
     """Per time step and enabled force_calculation of a time-stepped type: 1 / every_n_steps stress evaluations (the
     gather of 2 d components at the body's surface items, one device-to-host copy, the traction and moment sums on the
     host: core.maxwell_stress.surface_totals). The body is unknown here: its faces are guessed as those of a cube /
@@ -547,8 +546,7 @@ def force_time_items(physics_spec, mesh) -> list:
     faces = 2 * dims * float(max(int(mesh.n_elements), 1)) ** ((dims - 1) / dims)
     rate = 0.0
     for feature in features:
-        every = feature.params.get(EVERY_PARAM, 1) if isinstance(feature.params, dict) else 1
-        rate += 1.0 / max(int(every) if isinstance(every, int) else 1, 1)
+        rate += 1.0 / count_value((feature.params or {}).get(EVERY_PARAM), parameters, 1)
     return [te.TimeItem(f'{FORCE_FEATURE}: surface stress', 'step', rate, 'guess',
                         (te.HostStream(faces * (2 * dims * (FLOAT32_BYTES + 2 * FLOAT64_BYTES)
                                                 + (3 * dims + 6) * FLOAT64_BYTES)),

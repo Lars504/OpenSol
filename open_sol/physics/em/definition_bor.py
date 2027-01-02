@@ -11,8 +11,8 @@ from ...core.domain import containing_cell
 from ...core.memory_estimate import window_cell_count
 from ...core.mesh import has_uniform_spacing
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINEAR_ROLE, GEOMETRY_SETTING,
-                                         axisymmetric_issues, eigen_factorization, eigen_role, eigen_search,
-                                         linear_solver_cudss, plain_number, superlu_size_issues)
+                                         axisymmetric_issues, count_value, eigen_factorization, eigen_role,
+                                         eigen_search, linear_solver_cudss, plain_number, superlu_size_issues)
 from ...model.schema import (MODEL_CHECK_ERROR, STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole,
                              feature_path, model_check_level)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS
@@ -1005,8 +1005,8 @@ def _port_mode_estimate(mesh, context, assemblies, kind):
     ports = [feature for feature in context.physics_spec.features if feature.enabled and feature.type in _PORT_FEATURES]
     if not ports:
         return None
-    numbers = [(feature.params or {}).get('mode_number', 1) for feature in ports]
-    mode_number = max(int(number) if isinstance(number, (int, float)) else 1 for number in numbers)
+    mode_number = max(count_value((feature.params or {}).get('mode_number'), context.parameters, 1)
+                      for feature in ports)
     n_line = float(mesh.nx)
     pencil = 2.0 * (3.0 * n_line + 1.0)
     basis = arnoldi_basis_size(2 * max(mode_number + 2, 4) + 8, int(pencil))

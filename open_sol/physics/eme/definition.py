@@ -8,7 +8,8 @@ from ...core import time_estimate as te
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.design_density import DESIGN_FEATURE_TYPES
 from ...core.solve_method import HeldObject
-from ...model.definition_helpers import EXPORT_CLASH_NOTE, optimization_evaluations, spec_merged_materials
+from ...model.definition_helpers import (EXPORT_CLASH_NOTE, count_value, optimization_evaluations,
+                                         spec_merged_materials)
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, known_physics, refusal_issue)
 from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, arnoldi_basis_size
@@ -679,9 +680,9 @@ def _memory_estimate(settings_values, mesh, context):
                         f'{_SENSITIVITY_TEMPORARIES} x float64 density temporaries)',
                         ((n_gradients + _SENSITIVITY_TEMPORARIES) * FLOAT64_BYTES + FLOAT32_BYTES) * n_cells),)
         adjoint_labels.append(host_items[-1][0])
-    periods = [feature.params.get('n_periods', _DEFAULT_PERIODS) for feature in features
-               if feature.type == 'eme_periodic' and isinstance(feature.params, dict)]
-    if adjoint and periods and isinstance(periods[0], int) and periods[0] > 1:
+    periods = [count_value((feature.params or {}).get('n_periods'), context.parameters, _DEFAULT_PERIODS)
+               for feature in features if feature.type == 'eme_periodic']
+    if adjoint and periods and periods[0] > 1:
         host_items += (('periodic adjoint: partial cascades between the periods (2 N^2 each)',
                         2 * COMPLEX128_BYTES * n_modes ** 2 * periods[0]),)
         adjoint_labels.append(host_items[-1][0])
@@ -807,9 +808,9 @@ def shared_time_estimate(context, slices, n_modes, transverse_points, solve_ops,
     sweeps = [feature.params.get('stretch_factors') for feature in features if feature.type == 'eme_length_sweep']
     factors = sum(len(values) if isinstance(values, (list, tuple)) else len(_DEFAULT_STRETCH_FACTORS)
                   for values in sweeps)
-    periods = [feature.params.get('n_periods', _DEFAULT_PERIODS) for feature in features
-               if feature.type == 'eme_periodic']
-    periodic = bool(periods) and isinstance(periods[0], int)
+    periods = [count_value(feature.params.get('n_periods'), context.parameters, _DEFAULT_PERIODS)
+               for feature in features if feature.type == 'eme_periodic']
+    periodic = bool(periods)
     # unit cell, star powers by squaring, link (assemble_total rebuilds it for every stretch factor too)
     link_stars = 2 * math.ceil(math.log2(max(periods[0], 2))) + 2 if periodic else 0
     if factors:

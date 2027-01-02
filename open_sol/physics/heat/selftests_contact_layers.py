@@ -24,6 +24,7 @@ HEIGHT, DEPTH = 1e-3, 0.5e-3       # m, cross-section
 CELL = 0.25e-3                     # m, model runs: cell faces on the interface
 RESISTANCE = 5e-3                  # m^2 K/W
 SLOPE = 1e-2                       # 1/K: R(T) = RESISTANCE (1 + SLOPE (T - COLD)), 1.6 x RESISTANCE at the solution
+STEEP_R = (1e-5, 1e-2, 370.0)      # m^2 K/W, K: R rises from the first to the sum within a few K around the third
 # float64 solves; R(T) settles to 1e-7 of T (3e-5 K, damped by SLOPE x its share of the chain): uncalibrated
 MODEL_TOLERANCE = 1e-6
 SCRIPT_TOLERANCE = 1e-6            # exact finite-volume identities; the grids keep float32 widths (6e-8): uncalibrated
@@ -53,14 +54,23 @@ def _series_flux(resistance, slope=0.0):
     return 2.0 * (HOT - COLD) / (b + math.sqrt(b * b + 4.0 * a * (HOT - COLD)))
 
 
-def _phonon_flux():
-    """q between PHONON_ENDS through L1 / k1, the flux A_K (T_in^4 - T_out^4) and L2 / k2, by bisection."""
+def _phonon_law(inner, outer):
+    return PHONON_COEFFICIENT * (inner ** 4 - outer ** 4)
+
+
+def _steep_law(inner, outer):
+    low, rise, centre = STEEP_R
+    return (inner - outer) / (low + rise / (1.0 + math.exp(centre - 0.5 * (inner + outer))))
+
+
+def _balanced_flux(ends, law):
+    """q between `ends` through L1 / k1, a layer that carries law(T_in, T_out) and L2 / k2, by bisection."""
     r1, r2 = (length / conductivity for length, conductivity in zip(LENGTHS, CONDUCTIVITIES))
-    hot, cold = PHONON_ENDS
+    hot, cold = ends
     low, high = 0.0, (hot - cold) / (r1 + r2)
     for _ in range(100):
         flux = 0.5 * (low + high)
-        over = PHONON_COEFFICIENT * ((hot - flux * r1) ** 4 - (cold + flux * r2) ** 4) < flux
+        over = law(hot - flux * r1, cold + flux * r2) < flux
         low, high = (low, flux) if over else (flux, high)
     return 0.5 * (low + high)
 
@@ -111,19 +121,22 @@ def _slab_spec(kind, params, geometry=None, defaults=None, ends=(HOT, COLD)) -> 
 _CONSTANT = {'specify': 'contact_resistance', 'R_c': RESISTANCE}
 _FOLLOWING = {'specify': 'contact_resistance', 'R_c': _law_text()}
 _PHONONS = {'specify': 'phonon_radiation', 'A_K': PHONON_COEFFICIENT}
+_STEEP = {'specify': 'contact_resistance', 'R_c': '{!r} + {!r}/(1 + exp({!r} - T))'.format(*STEEP_R)}
 _FILM = {'specify': 'film', 'thickness': 1e-5, 'k_film': f'1e-5/({_law_text()})'}
 _SLAB_RUNS = {'box_2d': ('box_2d', _CONSTANT), 'box_2d_of_T': ('box_2d', _FOLLOWING), 'box_3d_film': ('box_3d', _FILM),
               'triangles_of_T': (TRIANGLE_MESH, _FOLLOWING), 'tetrahedra_of_T': (TETRAHEDRON_MESH, _FOLLOWING),
-              'box_2d_phonons': ('box_2d', _PHONONS), 'triangles_phonons': (TRIANGLE_MESH, _PHONONS)}
+              'box_2d_phonons': ('box_2d', _PHONONS), 'triangles_phonons': (TRIANGLE_MESH, _PHONONS),
+              'box_2d_steep': ('box_2d', _STEEP)}
 
 
 def _check_slabs(results_by_name):
     """Heat flow and temperature jump of every run against the series resistance, the quadratic root or the root of the
-    T^4 balance."""
+    balance at the layer."""
     checks = SubChecks()
     for run, (kind, params) in _SLAB_RUNS.items():
         hot, cold = PHONON_ENDS if params is _PHONONS else (HOT, COLD)
-        flux = (_phonon_flux() if params is _PHONONS
+        flux = (_balanced_flux(PHONON_ENDS, _phonon_law) if params is _PHONONS
+                else _balanced_flux((HOT, COLD), _steep_law) if params is _STEEP
                 else _series_flux(RESISTANCE, 0.0 if params is _CONSTANT else SLOPE))
         area = HEIGHT * (DEPTH if kind in ('box_3d', TETRAHEDRON_MESH) else 1.0)
         jump = hot - cold - flux * sum(length / k for length, k in zip(LENGTHS, CONDUCTIVITIES))
@@ -439,6 +452,22 @@ def _check_refusals(_results):
         heat.add_heat_source(first, -1.0)
         heat.step(0.0, math.inf)
 
+    def jumping(solved_again):   # the good contact warms the interface past the jump, the bad one cools it below
+        heat, mask, _ = _layered_heat(0, (np.full(1, HEIGHT),))
+        _hold(heat, {'x_lo': HOT, 'x_hi': COLD})
+        heat.add_contact_layer([mask], ContactLaw(lambda temperature: np.where(temperature > STEEP_R[2], 100.0, 1e5),
+                                                  'jumping'))
+        heat.solved_again = solved_again
+        heat.step(0.0, math.inf)
+        return heat
+
+    def rising():   # R = exp(T - T0): every kelvin of the heated block takes e times the jump
+        heat = _heat(cells, (1.0, 1.0))
+        _hold(heat, {'x_lo': COLD})
+        heat.add_contact_layer([second], ContactLaw(lambda temperature: np.exp(COLD - temperature), 'rising'))
+        heat.add_heat_source(second, 3.0)
+        heat.step(0.0, math.inf)
+
     def ring_order():
         _heat(cells, (1.0, 1.0), axisymmetric=True, azimuthal_order=1).add_contact_layer([first], _following_law())
 
@@ -452,6 +481,9 @@ def _check_refusals(_results):
     checks.add_raises('law_at_an_order', ring_order)
     vanishing = ContactLaw(lambda temperature: temperature - COLD, 'zero at T0')
     checks.add_raises('phonons_without_steady_state', drained, RuntimeError)
+    checks.add_raises('jump_without_steady_state', lambda: jumping(False), RuntimeError)
+    checks.add_raises('unsettled_told_later', jumping(True).check_settled, RuntimeError)
+    checks.add_raises('resistance_runs_away', rising, RuntimeError)
     checks.add_raises('law_leaves_range', lambda: assembled(h=vanishing), RuntimeError)
 
     uneven = [_geometric_widths(1.0, 40, 1.05), _geometric_widths(1.0, 30, 0.95)]
@@ -489,8 +521,9 @@ CONTACT_LAYER_SELFTEST_CASES = (
                      f'q = dT / (L1 / k1 + R + L2 / k2)) and R (1 + {SLOPE:g} (T - {COLD:g})) of the mean interface '
                      'temperature (boxes 2D, as a film k(T) in 3D, linear triangles and tetrahedra), where q is the '
                      f'root of a quadratic; phonon radiation A_K = {PHONON_COEFFICIENT:g} W/(m^2 K^4) between ends at '
-                     f'{PHONON_ENDS[0]:g} and {PHONON_ENDS[1]:g} K (boxes, triangles) against the root of its T^4 '
-                     'balance. Heat flow and jump are exact on every mesh; the fixed point stops at 1e-7 '
+                     f'{PHONON_ENDS[0]:g} and {PHONON_ENDS[1]:g} K (boxes, triangles) and a resistance that rises '
+                     f'from {STEEP_R[0]:g} to {STEEP_R[1]:g} m^2 K/W within a few K (boxes) against the root of the '
+                     'balance at the layer. Heat flow and jump are exact on every mesh; the Newton rounds stop at 1e-7 '
                      f'of T. Tolerance {MODEL_TOLERANCE:g} (relative).'),
         specs=lambda: {run: _slab_spec(*settings, ends=PHONON_ENDS if settings[1] is _PHONONS else (HOT, COLD))
                        for run, settings in _SLAB_RUNS.items()}, check=_check_slabs),
@@ -523,7 +556,8 @@ CONTACT_LAYER_SELFTEST_CASES = (
         name='heat_contact_layer_refusals', label='Heat: refused contact layers',
         description=('No model run: errors of R <= 0 and R = 0, a selection without an interface or beside k = 0, two '
                      'layers on one face, k_xy, the seam of an angle wrap, R(T) at an azimuthal order or leaving '
-                     'R > 0, a block that phonon radiation cannot keep above 0 K; the staircase factor of a box (1) '
+                     'R > 0, a block that phonon radiation cannot keep above 0 K, a resistance that jumps or runs away '
+                     '(no steady state; where a loop solves again, told at its end); the staircase factor of a box (1) '
                      f'and a disc (4 / pi within {STAIRCASE_TOLERANCE:g}); the validation errors of a circle, of R(t), '
                      'of R(T0) = 0 and of conformal_boundaries on box grids, and none on clean models.'),
         specs=no_runs, check=_check_refusals),

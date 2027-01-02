@@ -9,11 +9,13 @@ import math
 import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
+from ...model.expressions import evaluate_parameters
+from ...model.meshing import estimate_memory
 from ...model.schema import (EIGENFREQUENCY_STUDY, GLOBAL_DERIVED_OPERATION, NONLINEAR_VIBRATION_STUDY,
                              TIME_DEPENDENT_STUDY, SelfTestCase)
 from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           PhysicsSpec, StudySpec)
+                           ParameterSpec, PhysicsSpec, StudySpec)
 
 _PHYSICS = 'membrane'
 _MEMBRANE_TYPE = 'membrane'   # = definition.MEMBRANE_TYPE_NAME (selftests never import the definition)
@@ -372,6 +374,15 @@ def _steady_specs():
             features)}
 
 
+def _estimated_bytes(count) -> int:
+    """Estimated bytes of the states of run 'sharp' with n_points `count`: a number, or the parameter 'count' (50)."""
+    spec = _steady_specs()['sharp']
+    spec.parameters.append(ParameterSpec('count', 50.0))
+    spec.study.settings['n_points'] = count
+    estimate = estimate_memory(spec, evaluate_parameters(spec.parameters))
+    return sum(size for label, size in estimate.host_items if 'displacements and residuals of the states' in label)
+
+
 def _check_steady(results_by_name):
     numbers, sharp = _steady_numbers(), _sharp_numbers()
     errors = dict.fromkeys(('number of states', 'amplitude', 'phase', 'stable', 'growth rate', 'switching drives',
@@ -382,6 +393,8 @@ def _check_steady(results_by_name):
     errors['fold at high Q'] = 1.0 if len(folds) != 1 else max(
         abs(folds[0]['detuning'] / sharp['detuning'] - 1.0),
         abs(folds[0]['largest_displacement'] / sharp['amplitude'] - 1.0))
+    errors['estimated states'] = max(abs(_estimated_bytes(count) / (25 * _estimated_bytes(2)) - 1.0)
+                                     for count in (50, 'count'))
     for name in ('drive', 'frequency'):
         table = tables[name] = results_by_name[name].result(_PHYSICS, 'states')
         rows = [dict(zip(table['columns'], row)) for row in table['rows']]
@@ -404,8 +417,8 @@ def _check_steady(results_by_name):
     expected = [drive * _AREAL_DENSITY / numbers['pressure'] for _, drive in _steady_folds(numbers)]
     measured = [tables['drive']['switch_on_level'], tables['drive']['switch_off_level']]
     errors['switching drives'] = max(abs(value / other - 1.0) for value, other in zip(measured, expected))
-    tolerances = {'fold at high Q': _SHARP_TOLERANCE, 'number of states': 0.5, 'amplitude': _STEADY_TOLERANCE,
-                  'phase': _STEADY_TOLERANCE, 'stable': 0.5,
+    tolerances = {'estimated states': 1e-9, 'fold at high Q': _SHARP_TOLERANCE, 'number of states': 0.5,
+                  'amplitude': _STEADY_TOLERANCE, 'phase': _STEADY_TOLERANCE, 'stable': 0.5,
                   'growth rate': _STEADY_GROWTH_TOLERANCE, 'switching drives': _STEADY_TOLERANCE,
                   'drive frequency': _STEADY_TOLERANCE}
     return scaled_worst_result(errors, tolerances, switching_drives=measured, expected_drives=expected)
@@ -508,7 +521,7 @@ MEMBRANE_TRANSIENT_CASES = (
         f'to {_STEADY_TOLERANCE:g}, stable or not, growth rate to {_STEADY_GROWTH_TOLERANCE:g} alpha) and both switching '
         'drives against the cubic equation of one harmonic, which the string obeys exactly. Third run: loss_factor '
         f'{1.0 / _SHARP_Q:g} and a sweep of the frequency: detuning and amplitude of the fold below the bent resonance to '
-        f'{_SHARP_TOLERANCE:g}.',
+        f'{_SHARP_TOLERANCE:g}; the estimated memory of the states follows n_points, a number or a parameter.',
         _steady_specs, _check_steady),
     SelfTestCase(
         'membrane_time_port_absorbing', 'Membrane: time-domain port between absorbing rings',

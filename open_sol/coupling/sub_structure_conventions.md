@@ -35,7 +35,8 @@ rules".
   does; a script's `advance` makes one pass and warns about loops.
 - After a steady start the clock still reads t0 while the values of t are those just after it: whatever evaluates an
   expression of t reads `runner.value_time`, never `runner.t`. So `where(t > 0, after, before)` starts from `before`
-  and acts from the first step. A coupling that reads t sets `time_dependent = True`.
+  and acts from the first step. A coupling that reads t sets `time_dependent = True` and has `value_at(time, physics)`,
+  which a study compares around the start to warn of `t >= 0` (`study._warn_start_jumps`).
 - `flush()` ends a time-dependent run, also after a cancel. The after_source_step couplings go last and leave their
   quasi-static targets dirty, not re-solved. Only the thermal strain and swelling term (mechanics `coupling.StrainTerm`)
   solves its target again; couplings that read this target and stand before the term in the model hand over the state

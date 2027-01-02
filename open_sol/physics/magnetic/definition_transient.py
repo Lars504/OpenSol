@@ -1356,7 +1356,7 @@ def _time_estimate(settings_values, mesh, context):
             items.append(te.TimeItem('displacement term of the residuals', 'solve', 3.0 * iterations, 'guess',
                                      (te.HostStream(csr_entry_bytes * entries), numpy_calls(2)), per_step=True))
     items += machine_time_items(context.physics_spec)
-    items += force_time_items(context.physics_spec, mesh)
+    items += force_time_items(context.physics_spec, mesh, context.parameters)
     orders = _harmonic_orders(context)
     if orders:
         signals = _harmonic_signals(context)

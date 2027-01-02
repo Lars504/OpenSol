@@ -12,7 +12,7 @@ from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYT
                                      RoomSized, host_counted_lu_bytes, phase_before_items, solver_item, solver_items,
                                      superlu_host_bytes, window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
-from ...model.definition_helpers import (eigen_factorization, eigen_search, eigen_subspace_size,
+from ...model.definition_helpers import (count_value, eigen_factorization, eigen_search, eigen_subspace_size,
                                          linear_back_end_at, resolved_stepper_precision,
                                          reused_sweep, spec_merged_materials)
 from ...model.definition_resonance import point_trace_items
@@ -2343,8 +2343,7 @@ def fdtd_bor_memory_estimate(settings_values, mesh, context):
         for feature in context.physics_spec.features:
             if feature.enabled and feature.type in ('flux_monitor', 'far_field'):
                 points = (4 if feature.type == 'flux_monitor' else 12) * (shape[0] + shape[1] + 2)
-                count = (feature.params or {}).get('n_wavelengths', 100)
-                count = int(count) if isinstance(count, (int, float)) else 100   # an expression: the flux default
+                count = count_value((feature.params or {}).get('n_wavelengths'), context.parameters, 100)
                 monitor_bytes += points * count * COMPLEX128_BYTES
         items.append((f'monitor spectra of the other {n_members - 1} order-sum steppers (rough)',
                       (n_members - 1) * monitor_bytes))

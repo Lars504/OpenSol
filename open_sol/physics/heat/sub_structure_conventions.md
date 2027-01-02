@@ -57,12 +57,14 @@ structure_conventions.md.
   `StateTerm`: a law (`linearise(T)` -> slope, loss; `advance`: the next point) on a site (reads T, writes the
   linearised loss). A new one needs a law and at most a site, never a loop of its own.
 - The slope is in the matrix only where it is a loss of its own cell. What a diagonal cannot hold (radiation between
-  patches, the redistribution of a current) goes through `unknowns` / `response` / `add_inflow`: few numbers z solved by
-  GMRES on the kept factor. Lagging it instead is what made closed enclosures of low emissivity diverge.
+  patches, the redistribution of a current, the change of a contact resistance) goes through
+  `unknowns` / `response` / `add_inflow`: few numbers z solved by GMRES on the kept factor. Lagging it instead is what
+  made closed enclosures of low emissivity diverge.
 - T^4 linearised at a cold point overshoots by thousands of kelvin: `radiated_point` takes the temperature that radiates
   the linear solution's heat. Do not put Anderson mixing on top, it extrapolates to cold points.
-- An unsettled loop raises, with the last change; a warning only below ROUNDING_CHANGE. Contact layers and the coupled
-  surface law, which share the rounds, still warn.
+- An unsettled loop raises, with the last change; a warning only where the rest is the rounding of the linear solver
+  (`_rounding`). Whoever calls `step()` again with newer fields (the loop of `solve_stationary`, `light_rest`) sets
+  `solved_again` and calls `check_settled()` at its end: an unsettled pass in between is then no error.
 - Thermal runaway is judged by the eigenvalue of the map z -> F(z) (>= 1: heat grows faster than cooling) together
   with a temperature no conductor has, because an early round far from the solution may pass 1 and still settle.
 - The settled loop does not write its last linearisation, so the operator stays the solved one and heat_balance can
@@ -140,12 +142,15 @@ On tensor meshes (`ContactDiffusionSystem`, the system of every HeatPhysics):
 - `staircase_factor` compares exposed cell faces with the smoothed outline: parts that are one cell thin or stepped by
   one cell count as aligned.
 
-On both: a resistance R(T) is read at the mean interface temperature, not at cell values. Steady rounds share the
-Newton loop, a transient step reads it once, before the capacity refresh. The point and the resistances in use belong
-to `solution_state`.
-- Phonon radiation (`PhononRadiationLaw`, flux A_K (T1^4 - T2^4)) reads the two faces, not their mean. Its steady rounds
-  mix ln h per face: mixing T or ln T diverges from a start far from the solution. One round with a T <= 0 is allowed,
-  a settled one is not (`InterfaceTemperatures.coldest`).
+On both: a resistance R(T) is read at the mean interface temperature, not at cell values. In steady solves it is a term
+of the Newton loop (`ContactTerm`), a transient step reads it once, before the capacity refresh. The resistances in use
+and the `inflow` beside jump / R belong to `solution_state`: a flux read without the inflow is that of a lagged law.
+- The next point of a face is where the law carries the flux of the linear solve (`_share`). The solved temperature as
+  the point overshoots by orders of magnitude for R ~ T^-3, and a lagged R oscillates where R falls within a few kelvin.
+- The change also counts the flux the law misses: a resistance that jumps can hold the interface at the jump, where T
+  stands still and no law holds.
+- Phonon radiation (`PhononRadiationLaw`, flux A_K (T1^4 - T2^4)) reads the two faces, not their mean. A round
+  with a T <= 0 is allowed, a settled one is not (`ContactTerm.coldest`).
 
 ## Thermoelectric slot (`thermoelectric_flux` of FEMHeatMixin)
 - The Peltier load int S T J . grad w takes the T from BEFORE the solve: a stationary loop converges it, a transient

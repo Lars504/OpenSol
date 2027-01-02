@@ -177,6 +177,7 @@ class LightRest:
             source = heat.Q_ext
             heat.Q_ext = source + heat.xp.asarray(np.broadcast_to(density, source.shape), dtype=source.dtype)
             heat.attach_surface_law(law)
+            again, heat.solved_again = heat.solved_again, True
         try:
             for count in range(_ROUNDS):
                 law.inject(potential)
@@ -209,9 +210,11 @@ class LightRest:
                 raise RuntimeError(f'{heating.label}: solid, film and {self.photons:.4g} photons find no steady state '
                                    f'in {_ROUNDS} rounds (the film still changes by '
                                    f'{float(np.abs(film - old).max()):.2g} K). Take fewer photons')
+            if heat is not None:
+                heat.check_settled()
         finally:
             if heat is not None:
-                heat.Q_ext = source
+                heat.Q_ext, heat.solved_again = source, again
                 heat.detach_surface_law()
         if heat is not None:
             heat.rebuild_operator()                                           # of the solid alone, at its k(T)
