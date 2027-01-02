@@ -5,50 +5,50 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## Contents
 
 - open_sol/: lines 53-57
-- open_sol/api/: lines 59-78
-- open_sol/app_state/: lines 80-134
-- open_sol/circuit/: lines 136-151
-- open_sol/core/: lines 153-245
-- open_sol/coupling/: lines 247-326
-- open_sol/fem/: lines 328-445
-- open_sol/io/: lines 447-456
-- open_sol/laser/: lines 458-465
-- open_sol/materials/: lines 467-536
-- open_sol/mesh_study/: lines 538-548
-- open_sol/method_compare/: lines 550-559
-- open_sol/model/: lines 561-746
-- open_sol/photonic_circuit/: lines 748-768
-- open_sol/photonic_link/: lines 770-784
-- open_sol/physics/: lines 786-790
-- open_sol/physics/acoustics/: lines 792-849
-- open_sol/physics/ale/: lines 851-857
-- open_sol/physics/em/: lines 859-1023
-- open_sol/physics/em/solvers/: lines 1025-1049
-- open_sol/physics/em3d/: lines 1051-1150
-- open_sol/physics/eme/: lines 1152-1173
-- open_sol/physics/fluid/: lines 1175-1207
-- open_sol/physics/heat/: lines 1209-1264
-- open_sol/physics/magnetic/: lines 1266-1440
-- open_sol/physics/mechanics/: lines 1442-1743
-- open_sol/physics/membrane/: lines 1745-1789
-- open_sol/physics/migration/: lines 1791-1799
-- open_sol/physics/moisture/: lines 1801-1809
-- open_sol/physics/nlfd/: lines 1811-1847
-- open_sol/physics/particles/: lines 1849-1857
-- open_sol/physics/pde/: lines 1859-1871
-- open_sol/physics/potential/: lines 1873-1972
-- open_sol/physics/semiconductor/: lines 1974-2056
-- open_sol/physics/species/: lines 2058-2067
-- open_sol/physics/superfluid/: lines 2069-2199
-- open_sol/plane_wave/: lines 2201-2207
-- open_sol/quantum/: lines 2209-2226
-- open_sol/quantum_well/: lines 2228-2235
-- open_sol/rcwa/: lines 2237-2246
-- open_sol/solvers/: lines 2248-2278
-- open_sol/thin_film/: lines 2280-2286
-- open_sol/times_report/: lines 2288-2296
-- open_sol/viz/: lines 2298-2318
-- open_sol/web/: lines 2320-2359
+- open_sol/api/: lines 59-79
+- open_sol/app_state/: lines 81-135
+- open_sol/circuit/: lines 137-152
+- open_sol/core/: lines 154-246
+- open_sol/coupling/: lines 248-327
+- open_sol/fem/: lines 329-446
+- open_sol/io/: lines 448-457
+- open_sol/laser/: lines 459-466
+- open_sol/materials/: lines 468-537
+- open_sol/mesh_study/: lines 539-549
+- open_sol/method_compare/: lines 551-560
+- open_sol/model/: lines 562-748
+- open_sol/photonic_circuit/: lines 750-770
+- open_sol/photonic_link/: lines 772-786
+- open_sol/physics/: lines 788-792
+- open_sol/physics/acoustics/: lines 794-851
+- open_sol/physics/ale/: lines 853-859
+- open_sol/physics/em/: lines 861-1025
+- open_sol/physics/em/solvers/: lines 1027-1051
+- open_sol/physics/em3d/: lines 1053-1152
+- open_sol/physics/eme/: lines 1154-1175
+- open_sol/physics/fluid/: lines 1177-1209
+- open_sol/physics/heat/: lines 1211-1266
+- open_sol/physics/magnetic/: lines 1268-1442
+- open_sol/physics/mechanics/: lines 1444-1745
+- open_sol/physics/membrane/: lines 1747-1791
+- open_sol/physics/migration/: lines 1793-1801
+- open_sol/physics/moisture/: lines 1803-1811
+- open_sol/physics/nlfd/: lines 1813-1849
+- open_sol/physics/particles/: lines 1851-1859
+- open_sol/physics/pde/: lines 1861-1873
+- open_sol/physics/potential/: lines 1875-1974
+- open_sol/physics/semiconductor/: lines 1976-2058
+- open_sol/physics/species/: lines 2060-2069
+- open_sol/physics/superfluid/: lines 2071-2201
+- open_sol/plane_wave/: lines 2203-2209
+- open_sol/quantum/: lines 2211-2228
+- open_sol/quantum_well/: lines 2230-2237
+- open_sol/rcwa/: lines 2239-2248
+- open_sol/solvers/: lines 2250-2280
+- open_sol/thin_film/: lines 2282-2288
+- open_sol/times_report/: lines 2290-2298
+- open_sol/viz/: lines 2300-2321
+- open_sol/web/: lines 2323-2362
 
 ## open_sol/
 
@@ -61,6 +61,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `__init__.py`: Headless interface for agents and scripts: describe, load / save, check, run, selftest, Results, export_layout / import_layout (fab files), check_layout (their design rules), read_process_stack / write_process_stack, layout_cell_model / ...
 - `app.py`: Apps over a model (ModelSpec.app; model.app): run_app solves the model once at the app input values and collects the app outputs (model.app_outputs) into app_result.json and app/<name>.png beside the run's files; app_page runs the input ...
 - `check_report.py`: check (the CPU-only model report: issues, meshes, memory, run-time, study and solver estimates -> check.json) and profile_machine (the machine profile of the run-time estimate).
+- `circuit_page.py`: The page and the figures of a photonic circuit that ran: `write_circuit_page` chooses what viz.run_page shows of a SpectrumResult, LinkResult or VariationResult (the page of a model run, run_page), `save_circuit_figures` writes the same ...
 - `common.py`: Shared helpers of the api package (spec coercion and overrides, host field records, DFT stacks, issue records, log and error texts) and its model-file entry points: load / save, the 3D scene_figure, export_layout / import_layout (fab ...
 - `curve_pages.py`: The curves and tables of a run as web pages: `curve_page_names` lists them, `write_curve_page` writes one (viz.curve_viewer), `page_plots` gives them together for the page of the whole run (run_page)
 - `design_loop.py`: DesignLoop: the density designs of a 2D frequency-domain model driven from a script (own optimiser, own objective, own combination of channels) through the calls the optimization study is made of
@@ -69,7 +70,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `layout_check.py`: check_layout: the design-rule check of a layout file or a layout cell in memory (model.layout_rules, CPU only).
 - `pages.py`: Web page data of Results (export_html): the field, flow, deformed-shape, body-of-revolution, volume, mirror and DFT page builders (ResultsPages), their raster helpers and the per-physics field tables they read; curves and tables come from ...
 - `peaks.py`: Peak searches from a script: find_peak (the extremum of a derived value of a model over one parameter, its linewidth and Q, in few runs: a sweep with SweepSpec.peak_value) and find_function_peak (the same for any Python function)
-- `photonic_circuits.py`: Photonic circuits from a script or a front end (open_sol.photonic_circuit): load_circuit / save_circuit, check_circuit, run_circuit, run_circuit_variation (random chips and corners), tune_circuit_heaters, save_circuit_result, ...
+- `photonic_circuits.py`: Photonic circuits from a script or a front end (open_sol.photonic_circuit): load_circuit / save_circuit, check_circuit, run_circuit, run_circuit_variation (random chips, corners, grids and lists), tune_circuit_heaters, save_circuit_result, ...
 - `results.py`: Results: the outcome of run() (live: holds the GPU session until close()) or Results.load (a saved run directory): fields, snapshots, feature / sweep / sector results, figures (one _figure_jobs), save and close
 - `run_page.py`: The page of a whole run (Results.export_html without what; run --html, show --html): `write_results_page` chooses what viz.run_page shows of a Results, live, closed or loaded: the field player with the cases of a sweep, the curves, the ...
 - `run_pipeline.py`: run (build + run a spec on the calling thread -> Results + run directory) and its pipeline: event collector, progress printer, study execution, final status, post-run summary (digests, curve errors), figures and fallback report
@@ -588,6 +589,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `derived_units.py`: Units of the derived values, for tables, curves and the summary (no run reads them): `derived_units` and, of those in kelvin, `derived_temperatures`, the ones that are a temperature itself and may be shown in degrees C.
 - `describe.py`: API reference generated from the registry, the spec dataclasses, the expression vocabulary and the material library: describe() gives markdown text or a JSON-able dict (CPU only, deterministic, ASCII).
 - `describe_brief.py`: Short views of the API reference (describe(topic, brief=True), and what the command shows of a long text): one line per part of a topic, params by name with unit and default, and without a topic every topic in one line.
+- `describe_circuits.py`: Chapter 'circuits' of the API reference: photonic circuit files, their settings and measures, and one topic per component ('circuits.ring_modulator') with ports, parameters and equations
 - `describe_goals.py`: The chapter 'goals' of the API reference: which physics type, study and features belong together for a goal ('how long does a vortex stay'), one table per family of goals, every name checked against the registry.
 - `describe_search.py`: Looking things up in the API reference without its exact topic name: a bare or partial name ('flux_monitor', 'heat.convection.h'), a name spelled otherwise, or words ('vortex trap light'), ranked over names, labels, help texts, result ...
 - `describe_solvers.py`: describe <physics type>.solvers: the solver roles of one physics type, what Automatic picks and when, and the solver types with the back ends each role takes; all of it read from the registry (SolverRole, SolverType, solver_misfit).
@@ -750,7 +752,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `__init__.py`: Photonic circuits from a file: components, connections and analysis settings as one JSON document, checked as a whole and run as a spectrum (S matrix over wavelength) or as a data link (bit patterns in time, light in both directions).
 - `batch.py`: The spectrum of a circuit for many sets of component values at once.
 - `components.py`: Catalogue of the photonic circuit: every component type and every analysis setting as data (model.schema.Param), so that a palette, the drawing of a component and its form need nothing else
-- `document.py`: Saved photonic circuit: the CircuitSpec dataclasses (instances with parameters and canvas positions, connections, external ports, analysis settings, thermal resistances, random variation) and their versioned JSON file.
+- `document.py`: Saved photonic circuit: the CircuitSpec dataclasses (instances with parameters and canvas positions, connections, external ports, analysis settings, thermal resistances, variation) and their versioned JSON file.
 - `feedback.py`: Lasers of a link that returning light acts on (laser_dynamics), followed in time together with the circuit.
 - `laser_dynamics.py`: A laser that light coming back acts on (component 'laser' with returning_light 'acts'): its rate equations at one bias in numbers a data sheet or a modulation measurement gives, and its stationary states behind a steady reflection.
 - `link.py`: Data link through a photonic circuit: light in both directions, with every reflection, over one period of a pattern that repeats for ever.
@@ -760,12 +762,12 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests.py`: Self-test checks of the photonic circuits (CPU, no model run): file round trip and list of problems, spectra against closed forms, light in both directions against the Airy formula and a sum over round trips, and a circuit without ...
 - `selftests_feedback.py`: Self-test checks of lasers that returning light acts on (CPU, no model run): the free laser, its relaxation oscillation, noise and numbers against open_sol.laser; frequency and power behind an echo against the stationary Lang-Kobayashi ...
 - `selftests_temperature.py`: Self-test checks of the temperatures of photonic circuits (CPU, no model run): shifts of components and an interferometer with a heater against closed forms, heat through the substrate against its two series and an image sum, heater powers ...
-- `selftests_variation.py`: Self-test checks of the random chips and corners of photonic circuits (CPU, no model run): the correlated variation of an interferometer against its closed form, vectorised spectra against single runs, a ring resonance, yield, corners, ...
+- `selftests_variation.py`: Self-test checks of the random chips, corners and grids of photonic circuits (CPU, no model run): the correlated variation of an interferometer against its closed form, vectorised spectra against single runs, a ring resonance, yield, ...
 - `spectrum.py`: Spectrum of a photonic circuit: the S matrix between its ports by open_sol.circuit, every reflection included.
 - `temperature.py`: Temperature of the components of a photonic circuit and what it changes in them.
 - `tuning.py`: Heater powers that bring the phases and resonances of a photonic circuit to given values, although every heater also warms the parts around it.
 - `validation.py`: Check of a circuit: every problem at once, each with the place an editor marks, and the resolved circuit the two analyses run on.
-- `variation.py`: Random chips and corners of a photonic circuit (document.VariationSpec): the spread of its measures, their yield within limits, and which varied value causes it.
+- `variation.py`: Random chips, corners and plain sweeps of a photonic circuit (document.VariationSpec): the spread of its measures, their yield within limits, and which varied value causes it; or the measures over a grid or list of values.
 
 ## open_sol/photonic_link/
 
@@ -2303,6 +2305,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `curve_figure.py`: Article-quality export of a 2D curve plot (pyplot-free matplotlib Figure): PlotStyle (fonts, ticks, line widths, legend; the GUI preview follows it on screen) and save_curve_figure of plain curve data at a given physical size, optionally ...
 - `curve_viewer.py`: Self-contained HTML page of curves and tables (curve_viewer.html): the plots of a result with values at the pointer, switchable series, linear / logarithmic axes and zoom, below them the table of values (sorting, CSV) and the notes.
 - `display_reduce.py`: Display reduction of 2D fields onto uniform display pixels, the one rule of Session.display_field (on the worker's backend: reduced before the host copy), the canvas display grid and detail images (app_state.canvas_scene) and the ...
+- `eye_figure.py`: Eye diagram of a received signal: all symbols of a pattern folded over each other, as a PNG or as SVG of a page.
 - `field_viewer.py`: Self-contained HTML field viewer: scalar fields on 2D maps or 3D cut planes, turned and coloured in the browser.
 - `film_figure.py`: Print figures of a helium film (film_scene.FilmScene): thickness, waves, traps of vortices, flow with vortices, moments of a run in time; a strip as its section, a plane, a turned outline (with its section) and faces in 3D as lit surfaces ...
 - `film_render.py`: Lit pictures of triangle surfaces for print figures: orthographic camera, one depth buffer, colours by a value per corner. matplotlib's own 3D axes sort whole faces and fail where a film lies close to its solid. numpy only.
@@ -2313,7 +2316,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `network_figures.py`: Matplotlib figures of S-parameter sweeps (pyplot-free Figures): |S_ij| in dB versus frequency and a Smith chart of reflection coefficients (api Results.network, core.touchstone data).
 - `page_common.py`: Writing the self-contained web pages (mode_player.html, field_viewer.html, film_viewer.html, curve_viewer.html): `write_data_page` splices page_common.js (the JavaScript the pages share) and the page data into a page template and writes it ...
 - `result_plots.py`: PNG report figures of fields and feature-result dicts (pyplot-free Figures); ASCII text, never prints.
-- `run_page.py`: The page of a whole run (run_page.html), one self-contained file: title and description, errors and warnings, the field player with a choice of the cases, points of named runs, the curves and the table of values
+- `run_page.py`: The page of a whole run (run_page.html), one self-contained file: title and description, errors and warnings, the field player with a choice of the cases, pictures, points of named runs, the curves and the table of values
 - `scene_figure.py`: Perspective 3D picture of a model.scene_3d.Scene3D on a pyplot-free matplotlib Axes3D (view_3d C): translucent material faces in one depth-sorted collection, rim edges, dashed composite inputs, point / line glyphs; optionally field cut ...
 - `visualization.py`: Matplotlib plots of open_sol simulations (pyplot-free Figures): geometry, mesh, fields and EM monitor results (FDFD: annotations, plot_flux / plot_transmission, plot_radiation_pattern; FDFD probes have no time series).
 
