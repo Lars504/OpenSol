@@ -279,7 +279,8 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         elements lumped to their nodes, per control volume; transient generation waveforms)."""
         free_weight = np.where((self.semiconductor_elements & ~self.contact_elements)[:, None], self.lumped, 0.0)
         element_generation = np.asarray(generation, dtype=np.float64)[self.elements]
-        return self._site_sum(free_weight * element_generation[:, None]) / self.cell_area
+        rate = self._site_sum(free_weight * element_generation[:, None]) / self.cell_area
+        return rate if self.contact_recombination is None else self.contact_recombination.free_generation(self, rate)
 
     # --- surfaces (surface_states) ----------------------------------------------------------------
 

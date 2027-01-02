@@ -42,6 +42,8 @@ from .definition_circuit import (AC_FACTOR_PARAM, CIRCUIT_ROUNDS_GUESS, CIRCUIT_
                                  STAGE_ROUNDS_GUESS, VOLTAGE_DRIVEN, circuit_features, circuit_issues,
                                  circuit_iterations, circuit_memory_items, circuit_method_step, driven_terminals,
                                  largest_source_voltage, validate_terminal_drive)
+from .definition_contact_velocity import (CONTACT_VELOCITY_PARAMS, CONTACT_VELOCITY_TEXT, follow_contact_velocities,
+                                          validate_ohmic_contact)
 from .definition_density_gradient import (EQUILIBRIUM_ITERATIONS_GUESS, QUANTUM_COO_PER_FACE, QUANTUM_COO_PER_SITE,
                                           QUANTUM_HOST_ARRAYS, QUANTUM_MASS_PROPERTIES, QUANTUM_SETTINGS,
                                           equilibrium_entries, profile_iterations, quantum_count, quantum_csr_entries,
@@ -51,6 +53,8 @@ from .definition_field_generation import (IMPACT_FEATURE, TRAP_TUNNELING_FEATURE
 from .definition_geiger import (GEIGER_FEATURE, GEIGER_PART, geiger_iterations, geiger_memory, geiger_method_step,
                                 geiger_scalar_names, has_geiger_mode)
 from .definition_hall import HALL_FEATURE_TYPE
+from .definition_illumination import FEATURE as ILLUMINATION_FEATURE
+from .definition_illumination import illumination_scalar_names
 from .definition_interfaces import THERMIONIC_FEATURE, THERMIONIC_FEATURE_TYPE
 from .definition_light_emission import (LIGHT_FEATURE, LIGHT_PROFILE, light_memory_items, light_method_step,
                                         light_numpy_calls, light_scalar_names, photon_columns, photon_solves)
@@ -360,11 +364,13 @@ def _apply_generation(ctx, solver, feature_spec, values, selection):
 def _apply_contact(ctx, solver, feature_spec, values, selection):
     waveform, voltage = feature_waveform(ctx, values, 'voltage')
     region = solver.add_ohmic_contact(feature_spec.name, ctx.domain_mask(selection.entities), voltage,
-                                      values['ac_voltage'], waveform, values['drive'] == 'circuit')
+                                      values['ac_voltage'], waveform, values['drive'] == 'circuit',
+                                      values['velocity_n'], values['velocity_p'])
     if values['drive'] != 'circuit':
         ctx.follow_parameters(feature_spec.params, values, ('voltage',),
                               lambda voltage: solver.set_contact_voltage(region, voltage), solver,
                               f"feature '{feature_spec.name}'")
+    follow_contact_velocities(ctx, solver, feature_spec, values, region)
     return region
 
 
@@ -420,6 +426,7 @@ def _scalar_outputs(settings_values, physics_spec):
     names.extend(well_scalar_names(physics_spec))
     names.extend(surface_scalar_names(physics_spec))
     names.extend(geiger_scalar_names(physics_spec))
+    names.extend(illumination_scalar_names(physics_spec))
     return tuple(names)
 
 
@@ -445,7 +452,9 @@ _SCALAR_OUTPUTS_HELP = (
     'whole device, x 2 per mirror plane. With a geiger_mode feature the columns of its table, '
     'ionization_integral_<feature>, trigger_probability_<feature>, dark_count_rate_<feature> (1/s; planar 2D 1/(s m)), '
     'light_count_rate_<feature>, detection_probability_<feature> and, with a terminal, breakdown_voltage_<feature> '
-    '(V). Example '
+    '(V). With an illumination feature the columns of its table, per lit area at time factor 1: '
+    'absorbed_current_density_<feature> (A/m^2, the largest possible photocurrent), generated_current_density_<feature>, '
+    'incident_power_density_<feature> (W/m^2), reflected_share_<feature> and transmitted_share_<feature>. Example '
     'derived value {"name": "I_anode", "expression": "semiconductor_current_anode"}; a sweep of a contact voltage '
     'gives the I-V curve (with reuse_build each point continues from the previous state).')
 
@@ -1523,6 +1532,8 @@ _DESCRIPTION = (
     'emission with a gain law or table, one guided mode, tensor meshes; in 3D also with the light changing along the '
     'device, in 3D and axisymmetric models a resonator laser); quantum_well gives such layers the subbands, gain and '
     'emission of quantum wells computed from their composition and thickness. '
+    'Solar cells and photodiodes: illumination absorbs sunlight (AM1.5G), a black body, a table or a laser behind a '
+    'flat face; ohmic_contact with velocity_n / velocity_p recombines carriers at a finite speed (back surface field). '
     'Heterojunctions: graded bands, or thermionic_emission (Richardson flux on abrupt band-offset faces, tensor '
     'meshes). Quantum confinement: quantum_correction density_gradient adds quantum potentials to the band edges next '
     'to insulators and in thin layers (outputs Lambda_n, Lambda_p; tensor meshes; fully coupled, also in the '
@@ -1715,19 +1726,21 @@ def _features():
                                   help='Applied voltage (Fermi level at -voltage in energy); follows reuse_build; may '
                                        'be an expression of time t (the waveform base).',
                                   tip='Voltage applied to the contact.'),
-                            _AC_VOLTAGE_PARAM) + waveform_params('voltage', 'V', 'contact voltage', VOLTAGE_DRIVEN),
+                            _AC_VOLTAGE_PARAM) + waveform_params('voltage', 'V', 'contact voltage', VOLTAGE_DRIVEN)
+                    + CONTACT_VELOCITY_PARAMS,
                     result_kind='table',
-                    summary='Turns the selected semiconductor cells into an ideal ohmic contact at a fixed voltage and '
+                    summary='Turns the selected semiconductor cells into an ohmic contact at a fixed voltage and '
                             'reports the current through it, per metre of depth (of the whole ring when '
-                            'axisymmetric).',
+                            'axisymmetric). Ideal, or with a surface recombination velocity.',
                     description='Holds every selected semiconductor cell (other selected cells stay insulators) at '
                                 'charge-neutral equilibrium with its own doping, shifted by the voltage (Boltzmann, '
                                 'full ionisation: n p = n_i^2, n - p = N_D - N_A, V = voltage + V_T asinh((N_D - N_A) / '
                                 '2 n_i); else the neutrality of the carrier models), at the cell centres '
                                 '(the drop starts at the outermost held centres). A later contact or gate takes shared '
-                                "cells (validation warns). drive 'circuit': the external_circuit sets the voltage, "
+                                f'cells (validation warns). {CONTACT_VELOCITY_TEXT}'
+                                "drive 'circuit': the external_circuit sets the voltage, "
                                 f'which the table then reports. {_CONTACT_RESULT}',
-                    apply=_apply_contact, result=_contact_result, validate=validate_terminal_drive, grids=_ALL_GRIDS),
+                    apply=_apply_contact, result=_contact_result, validate=validate_ohmic_contact, grids=_ALL_GRIDS),
         FeatureType('gate', 'Gate', 'domain_condition', 'domain',
                     params=(DRIVE_PARAM,
                             Param('voltage', 'float', 0.0, label='Voltage', unit='V', follows_parameters=True,
@@ -1833,6 +1846,7 @@ def _features():
         LIGHT_PROFILE,
         BULK_TRAP_FEATURE,
         PYROELECTRIC_POLARIZATION_FEATURE,
+        ILLUMINATION_FEATURE,
     ) + SURFACE_FEATURES + NOISE_FEATURES + QUANTUM_WELL_FEATURES + circuit_features()
 
 
@@ -1908,6 +1922,7 @@ def _selftest_cases():
     from .selftests_quantum_well import QUANTUM_WELL_SELFTEST_CASES
     from .selftests_self_heating import SELF_HEATING_SELFTEST_CASES
     from .selftests_self_heating_transient import MOVING_TEMPERATURE_SELFTEST_CASES
+    from .selftests_solar_cell import SOLAR_CELL_SELFTEST_CASES
     from .selftests_small_signal import SMALL_SIGNAL_SELFTEST_CASES
     from .selftests_statistics import STATISTICS_SELFTEST_CASES
     from .selftests_surface_mobility import SURFACE_MOBILITY_SELFTEST_CASES
@@ -1922,7 +1937,8 @@ def _selftest_cases():
             + SELF_HEATING_SELFTEST_CASES + MOVING_TEMPERATURE_SELFTEST_CASES + CIRCUIT_SELFTEST_CASES
             + LIGHT_EMISSION_SELFTEST_CASES + LIGHT_EMISSION_3D_SELFTEST_CASES + DENSITY_GRADIENT_SELFTEST_CASES
             + QUANTUM_WELL_SELFTEST_CASES + SURFACE_STATES_SELFTEST_CASES + DOPING_PROFILE_SELFTEST_CASES
-            + HALL_SELFTEST_CASES + NOISE_SELFTEST_CASES + GEIGER_SELFTEST_CASES)
+            + HALL_SELFTEST_CASES + NOISE_SELFTEST_CASES + GEIGER_SELFTEST_CASES
+            + SOLAR_CELL_SELFTEST_CASES)
 
 
 def register(registry):
