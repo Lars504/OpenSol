@@ -52,6 +52,9 @@ def _receiver_rows(report) -> list:
         rows.append(_row('Quality factor', f'{float(np.min(report.estimate.levels.q_factors)):.3g}',
                          'Distance of two neighbouring levels over the sum of their spreads. 6 gives a bit error rate '
                          'near 1e-9, 7 near 1e-12. With four levels: the smallest of the three.'))
+        if report.estimate.levels.inverted:
+            rows.append(_row('Eye', 'inverted', 'A higher symbol gives less light. The receiver setting '
+                                                "'Sign of the eye' says whether this counts as good."))
     if report.count is not None:
         count = report.count
         rows.append(_row('Counted errors', f'{count.errors} in {count.bits} bits',

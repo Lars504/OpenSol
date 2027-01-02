@@ -4,7 +4,9 @@ confidence interval.
 
 Waveforms (n,) or, for repeats of the pattern with fresh noise, (repeats, n), n = symbols x samples_per_symbol, hold the
 repeating pattern `symbols` (0 .. L - 1, all of them present) after some delay, found as the largest correlation with
-the sent levels: no clock recovery. The correlation also gives the polarity (`inverted`: a falling modulator slope).
+the sent levels: no clock recovery. The correlation also gives the polarity (`inverted`: a higher symbol gives a lower
+signal, a falling modulator slope). Extinction ratio and modulation amplitude compare the highest with the lowest level,
+whichever symbol that is: they have no sign, and only `inverted` tells the polarity.
 After the delay, sample p of every symbol belongs to `phase` p. `skip` leaves out that many symbols at each end of the
 pattern, where a record that is not periodic does not fit itself (signals header).
 
@@ -14,9 +16,17 @@ the wrong way with Phi(+-(t_j - x) / sigma), and each one crossed changes the nu
     BER = 1 / (M log2 L) sum_symbols sum_j w_cj Phi(+-(t_j - x) / sigma)
 with w_cj for the sent level c from the Gray code (negative for some far crossings): exact for Gaussian noise. Each t_j
 minimises its own crossings, for every phase, and the phase with the lowest rate counts. Logarithms keep rates below
-1e-300. The pattern must hold every sequence of symbols the memory of the link can tell apart: 2^7 - 1 bits for up to 7
-bits of it. Noise is taken as known at each sample; what the envelope
-itself carries (drawn laser noise) acts like interference and needs a pattern long enough to sample it."""
+1e-300.
+
+Polarity. An inverted eye counts as good (EITHER). A receiver that expects the other sign samples the same eye at the
+same moment and thresholds, as these follow from the signal alone, and gives L - 1 - d where d would be right:
+`mirrored`. Its rate counts the wrong bits w(c, L - 1 - d) between what was sent and that, first those without any
+crossing, then the change at each one as above: 1 - BER with two levels, 1/2 in a clear eye with four (Gray code: one of
+the two bits turns over).
+
+The pattern must hold every sequence of symbols the memory of the link can tell apart: 2^7 - 1 bits for up to 7 bits of
+it. Noise is taken as known at each sample; what the envelope itself carries (drawn laser noise) acts like interference
+and needs a pattern long enough to sample it."""
 import math
 from dataclasses import dataclass
 
@@ -24,6 +34,8 @@ import numpy as np
 
 from .signals import GRAY, drive_waveform, real_waveform
 
+EITHER, NORMAL, INVERTED = 'either', 'normal', 'inverted'
+POLARITIES = (EITHER, NORMAL, INVERTED)  # of the eye a receiver takes; normal: a higher symbol gives more signal
 _AMBIGUOUS = 0.9                         # correlation at another delay over the best one
 _ZOOMS, _CANDIDATES = 4, 16              # threshold search: 16 intervals, then twice one of them, ...
 
@@ -38,6 +50,7 @@ class EyeLevels:
     means: np.ndarray
     deviations: np.ndarray               # interference, and noise where the waveform or `noise` holds it
     thresholds: np.ndarray
+    mirrored: bool = False               # decided by a receiver of the other polarity (header)
 
     @property
     def q_factors(self):
@@ -46,13 +59,13 @@ class EyeLevels:
 
     @property
     def extinction_ratio(self):
-        """Highest over lowest mean level; of an optical power, not of a signal with an offset or without zero
-        frequency."""
+        """Highest over lowest mean level, >= 1 for either polarity; of an optical power, not of a signal with an offset
+        or without zero frequency."""
         return float(np.max(self.means) / np.min(self.means))
 
     @property
     def modulation_amplitude(self):
-        """Highest minus lowest mean level (outer OMA of an optical power)."""
+        """Highest minus lowest mean level, >= 0 for either polarity (outer OMA of an optical power)."""
         return float(np.ptp(self.means))
 
 
@@ -211,10 +224,18 @@ def _noise(noise, size) -> np.ndarray:
     return np.broadcast_to(noise, (size,))
 
 
-def _wrong_bits(levels) -> np.ndarray:
-    """(sent, decided) number of wrong bits."""
+def _wrong_bits(levels, mirrored=False) -> np.ndarray:
+    """(sent, decided) number of wrong bits; mirrored: decided counts the levels from the wrong end."""
     codes = GRAY[:levels]
-    return np.bitwise_count(codes[:, None] ^ codes[None, :]).astype(np.int64)
+    wrong = np.bitwise_count(codes[:, None] ^ codes[None, :]).astype(np.int64)
+    return wrong[:, ::-1] if mirrored else wrong
+
+
+def _crossing_weights(wrong, sent) -> np.ndarray:
+    """w_cj of the header: (thresholds, symbols, 1)."""
+    change = np.diff(wrong, axis=1)                        # of the wrong bits from decision j - 1 to j
+    return np.array([np.where(sent >= j, -change[sent, j - 1], change[sent, j - 1])
+                     for j in range(1, wrong.shape[1])])[:, :, None]
 
 
 def _log_mean_crossing(threshold, values, noise, side):
@@ -223,10 +244,13 @@ def _log_mean_crossing(threshold, values, noise, side):
     return logsumexp(log_ndtr(side * (threshold - values) / noise), axis=0) - math.log(values.shape[0])
 
 
-def estimate_ber(signal, noise, symbols, samples_per_symbol, delay=None, skip=0) -> BitErrorEstimate:
+def estimate_ber(signal, noise, symbols, samples_per_symbol, delay=None, skip=0, polarity=EITHER) -> BitErrorEstimate:
     """Bit error rate (module header) of a noise-free signal (n,) with the standard deviations `noise` ((n,) or one
-    number), both as Receiver.detect gives them. delay: (samples, inverted) instead of find_delay."""
+    number), both as Receiver.detect gives them. delay: (samples, inverted) instead of find_delay. polarity: of the eye
+    the receiver takes (POLARITIES); one of the other sign has the rate of its mirrored decisions."""
     from scipy.special import log_ndtr
+    if polarity not in POLARITIES:
+        raise ValueError(f"estimate_ber: polarity must be one of {', '.join(POLARITIES)}, got {polarity!r}")
     signal, symbols, levels = _pattern(signal, symbols, samples_per_symbol)
     if signal.ndim != 1:
         raise ValueError('estimate_ber: the signal must be one noise-free period (n,)')
@@ -238,8 +262,7 @@ def estimate_ber(signal, noise, symbols, samples_per_symbol, delay=None, skip=0)
     noise, _ = _folded(noise, delay, symbols, samples_per_symbol, skip)
     means, deviations = _statistics(values, sent, levels, noise)
     turn = -1.0 if inverted else 1.0
-    values, wrong = turn * values, _wrong_bits(levels)
-    thresholds, crossings, weights = [], [], []
+    values, thresholds, crossings = turn * values, [], []
     for j in range(1, levels):
         side = np.where(sent >= j, 1.0, -1.0)[:, None]
         low, high = turn * means[j - 1], turn * means[j]
@@ -251,8 +274,7 @@ def estimate_ber(signal, noise, symbols, samples_per_symbol, delay=None, skip=0)
             high = grid[np.minimum(best + 1, _CANDIDATES), column]
         thresholds.append(grid[best, column])
         crossings.append(log_ndtr(side * (thresholds[-1] - values) / noise))
-        weights.append(np.where(sent >= j, wrong[sent, j - 1] - wrong[sent, j], wrong[sent, j] - wrong[sent, j - 1]))
-    crossings, weights = np.array(crossings), np.array(weights)[:, :, None]
+    crossings, weights = np.array(crossings), _crossing_weights(_wrong_bits(levels), sent)
     largest = np.max(crossings, axis=(0, 1))
     total = np.sum(weights * np.exp(crossings - largest), axis=(0, 1))
     ordered = np.all(turn * np.diff(means, axis=0) > 0.0, axis=0) & (total > 0.0)
@@ -261,9 +283,13 @@ def estimate_ber(signal, noise, symbols, samples_per_symbol, delay=None, skip=0)
                          'modulator driven over its maximum?)')
     rates = np.where(ordered, (largest + np.log(np.where(ordered, total, 1.0))
                                - math.log(sent.size * (levels // 2))) / math.log(10.0), math.inf)
-    phase = int(np.argmin(rates))
+    phase, mirrored = int(np.argmin(rates)), polarity != EITHER and inverted != (polarity == INVERTED)
+    if mirrored:                                           # as `total`, and what is wrong without any crossing
+        wrong = _wrong_bits(levels, True)
+        total = np.sum(wrong[sent, sent]) + np.sum(_crossing_weights(wrong, sent) * np.exp(crossings), axis=(0, 1))
+        rates = np.where(ordered, np.log10(np.where(ordered, total, 1.0) / (sent.size * (levels // 2))), math.inf)
     at = EyeLevels(int(delay), phase, bool(inverted), means[:, phase], deviations[:, phase],
-                   turn * np.array(thresholds)[:, phase])
+                   turn * np.array(thresholds)[:, phase], mirrored)
     return BitErrorEstimate(float(rates[phase]), at, rates)
 
 
@@ -283,7 +309,7 @@ def count_errors(waveform, symbols, samples_per_symbol, levels, skip=0, confiden
                          f'{levels.thresholds}')
     folded, sent = _folded(waveform, levels.delay, symbols, samples_per_symbol, skip)
     decided = np.searchsorted(thresholds, turn * folded[..., levels.phase])
-    errors = int(np.sum(_wrong_bits(count)[sent, decided]))
+    errors = int(np.sum(_wrong_bits(count, levels.mirrored)[sent, decided]))
     bits, tail = decided.size * (count // 2), 0.5 * (1.0 - confidence)
     return BitErrorCount(errors, bits,
                          0.0 if errors == 0 else float(betaincinv(errors, bits - errors + 1, tail)),

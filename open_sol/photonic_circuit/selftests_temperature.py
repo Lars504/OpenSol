@@ -362,3 +362,71 @@ def check_circuit_temperature_network_file(checks):
                 ('no_file', circuit('missing.sub'), ('analysis',))):
             found = _paths(spec)
             checks.add(f'refused_{name}', any(item[:len(path)] == path for item in found), value=str(sorted(found)))
+
+
+# ---- rings that their light warms ----
+def check_circuit_self_heating(checks):
+    """A ring in steady light against p = a / (1 + (d - p)^2): its states just inside and outside both edges of the
+    bistable range and around the least power that has one; the heat of a modulated ring against the light it loses, and
+    its two states; refusals."""
+    from . import run
+    from .tuning import tune_heaters
+    from .validation import check_circuit
+    length, group, resistance, share, loss, coupling = 1e-4, 4.2, 5000.0, 0.5, 1000.0, 0.02
+    passed = 10.0 ** (-0.1 * loss * length)                                  # power after one round trip
+    round_trip = math.sqrt((1.0 - coupling) * passed)
+    lost = (1.0 - passed) * coupling / (1.0 - round_trip) ** 2               # of the light, on resonance
+    half = 2.0 * math.asin((1.0 - round_trip) / (2.0 * math.sqrt(round_trip)))                     # width [rad]
+    per_watt = lost * share * resistance * 2.0 * math.pi * length * _SLOPE / _WAVELENGTH / half    # a of 1 W
+
+    def states(a, d):
+        frequency = C0 / _WAVELENGTH - d * half / (2.0 * math.pi) * C0 / (length * group)
+        circuit = _circuit(
+            {'laser': ('laser', {'power': a / per_watt}), 'receiver': ('receiver', {}),
+             'ring': ('ring_filter', {'length': length, 'group_index': group, 'coupling': coupling,
+                                      'loss_db_per_m': loss, 'index_per_kelvin': _SLOPE, 'absorbed_share': share,
+                                      'thermal_resistance': resistance})},
+            ['laser.out ring.in', 'ring.out receiver.in'], analysis='spectrum', points=1)
+        return run(_settings(circuit, wavelength=C0 / frequency)).temperature.self_heating.states
+
+    a = 3.0                                                                  # edges: (1 + x^2)^2 = 2 a x, x = d - p
+    for name, x, inside in (('lower', 1.0, 1.0), ('upper', 0.0, -1.0)):
+        for _ in range(60):
+            x = math.sqrt(math.sqrt(2.0 * a * x) - 1.0) if name == 'lower' else (1.0 + x * x) ** 2 / (2.0 * a)
+        edge = x + a / (1.0 + x * x)
+        for side, count in ((inside, 3), (-inside, 1)):
+            found = states(a, edge + side * 3e-3)                            # the ring is no exact Lorentz curve: 1e-3
+            checks.add(f'{name}_edge_{count}', [state.stable for state in found] == [True, False, True][:count])
+    least, middle = 8.0 / (3.0 * math.sqrt(3.0)), math.sqrt(3.0)
+    for factor, count in ((0.99, 1), (1.02, 3)):                             # the range shifts by 2 / sqrt(3) per a
+        place = middle + 0.75 * least * (factor - 1.0)
+        checks.add(f'threshold_{factor:g}', max(len(states(factor * least, place + shift))
+                                                for shift in (-1e-3, 0.0, 1e-3)) == count)
+
+    ring = {'resonance_wavelength': 1.5499e-6, 'absorbed_share': 0.5,
+            **_heated(0.0, 8000.0, index_per_kelvin=_SLOPE)}
+    link = _settings(_circuit(
+        {'laser': ('laser', {'power': 2e-3}), 'pattern': ('pattern', {'low': 0.0, 'high': 4.0}),
+         'ring': ('ring_modulator', ring), 'receiver': ('receiver', {})},
+        ['laser.out ring.in', 'ring.out receiver.in', 'pattern.out ring.drive'], noise_repeats=0), wavelength=1.5501e-6)
+    for start in ('cold', 'hot'):
+        result = run(_settings(link, thermal_start=start))
+        part, found = result.temperature.parts['ring'], result.temperature.self_heating.states
+        power = [float(np.mean(np.abs(wave) ** 2)) for wave in (result.arriving['ring.in'], result.leaving['ring.out'])]
+        checks.add_relative(f'{start}_heat', part.absorbed, 0.5 * (power[0] - power[1]), 1e-6)
+        checks.add_error(f'{start}_temperature', abs(part.temperature - 300.0 - 8000.0 * part.absorbed), 1e-9)
+        checks.add(f'{start}_state', len(found) == 3 and found[0 if start == 'cold' else 2].used
+                   and result.receivers['receiver'].estimate.levels.inverted == (start == 'hot')
+                   and any(issue.path[-1] == 'thermal_start' for issue in result.issues))
+    checks.add_raises('tuning', lambda: tune_heaters(link, {'ring': 1.55e-6}))
+    checks.add('varied', ('instances', 'ring', 'absorbed_share') in _varied_errors(link))
+    del link.instance('ring').parameters['thermal_resistance']
+    checks.add('no_resistance', [issue.path for issue in check_circuit(link).errors]
+               == [('instances', 'ring', 'thermal_resistance')])
+
+
+def _varied_errors(circuit):
+    from .variation import check_variation
+    circuit = _vary(circuit.copy(), {'laser.power': {'spread': 1e-5}},
+                    {'light': ('received_power', 'receiver', '', {})}, samples=5)
+    return [issue.path for issue in check_variation(circuit)[0].errors]

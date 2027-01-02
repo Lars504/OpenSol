@@ -18,9 +18,9 @@ Microring: one resonance, energy |a|^2 [J], kappa = internal + external + drop r
     da/dt = (j 2 pi (f_ring(V) - reference_frequency) - kappa / 2) a + sqrt(external) A_in
     A_through = A_in - sqrt(external) a,    A_drop = sqrt(drop) a       (up to constant phases)
 which is the exact ring near a resonance: relative error (kappa / (2 FSR))^2 / 24 on it. Photon lifetime, peaking and
-chirp are in the equation; other resonances and self-heating are not. Each step is integrated exactly for a rate held at
-its mean over the step and a linear input (second order in the step, no stability limit), and the start is the state
-that repeats after one period."""
+chirp are in the equation; other resonances and the heat of absorbed light (photonic_circuit.self_heating) are not. Each
+step is integrated exactly for a rate held at its mean over the step and a linear input (second order in the step, no
+stability limit), and the start is the state that repeats after one period."""
 import math
 from dataclasses import dataclass
 
@@ -70,10 +70,11 @@ def voltage_table(voltages, values, model_check=SCRIPT_STRICT):
         raise ValueError('voltage_table: needs strictly ascending voltages and one value for each')
     curve = PchipInterpolator(voltages, values)
     low, high = voltages[0], voltages[-1]
+    margin = 1e-9 * (high - low)                           # round-off of a filtered drive
 
     def law(voltage):
         voltage = np.asarray(voltage, dtype=np.float64)
-        if np.min(voltage) < low or np.max(voltage) > high:
+        if np.min(voltage) < low - margin or np.max(voltage) > high + margin:
             model_check.refuse(f'the drive spans {np.min(voltage):.4g} .. {np.max(voltage):.4g} V, the voltage table '
                                f'{low:.4g} .. {high:.4g} V (overshoot of the driver counts)',
                                'the section keeps its phase or loss of the end of the table there')

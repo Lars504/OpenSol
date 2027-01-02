@@ -1198,7 +1198,8 @@ def _circuit(args):
         print(f"{port['name']}: {port['mean_power']:.4g} W")
     for receiver in data.get('receivers', ()):
         rate = '' if receiver['log10_ber'] is None else f", bit error rate 10^{receiver['log10_ber']:.2f}"
-        print(f"{receiver['name']}: {receiver['mean_power']:.4g} W{rate}")
+        sign = ', inverted' if receiver['levels'] and receiver['levels']['inverted'] else ''
+        print(f"{receiver['name']}: {receiver['mean_power']:.4g} W{rate}{sign}")
     if 'ports' in data:
         print(f"S matrix between {', '.join(data['ports'])} at {data['wavelength'].size} wavelengths")
     print('written: ' + ', '.join(str(item) for item in paths))

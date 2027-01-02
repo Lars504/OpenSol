@@ -23,14 +23,16 @@ from ..model.schema import Issue, check_value, fill_defaults, node_label, param_
 from .components import COMPONENT_TYPES, ELECTRICAL, OPTICAL, SETTINGS, PortInfo
 from .document import ANALYSES, LINK, SPECTRUM, CircuitSpec
 from .feedback import check_band
-from .parts import BuildContext, ResonantModulator, read_table
-from .temperature import check_resistances, operate
+from .parts import BuildContext, ResonantModulator, junction_span, read_table
+from .temperature import check_resistances, operate, self_heated
 
 OVERRIDE = ("To run it anyway with a warning set 'Doubtful settings' of the analysis to 'warning' "
             '(analysis.common.model_check)')
 _CHECKED_BAND = 2.0                      # symbol rates to each side where tabulated data must be resolved
 _ONE_RESONANCE = 0.25                    # largest symbol rate over the spacing of a driven ring's resonances
 _LARGEST_BAND = 0.25                     # of the carrier: half width of the simulated spectrum
+_LONGEST_CHECKED = 4_000_000             # samples of a drive that is held against a table here; longer ones in the run
+_FAST_PATTERN = 1e-6                     # s: a longer pattern has parts that the temperature of a ring follows
 
 
 class CircuitError(PicklableError, ValueError):
@@ -67,6 +69,7 @@ class CheckedCircuit:
     resistances: dict = field(default_factory=dict)      # {(instance, instance): K/W}, a pair once
     operating: dict = field(default_factory=dict)        # values at the temperature of each instance: what is built
     temperature: object = None                           # temperature.TemperatureReport
+    network: object = None                               # temperature.ThermalNetwork behind it
     ports: dict = field(default_factory=dict)            # {instance: {port: PortInfo}}; none for an unknown port list
     parts: dict = field(default_factory=dict)            # {instance: parts.Part}
     connections: list = field(default_factory=list)      # optical, [(port, port)] in file order
@@ -123,8 +126,9 @@ def check_circuit(circuit, analysis=None) -> CheckedCircuit:
     if not checked.errors:                    # these need every value
         operate(checked)
     if not checked.errors:
-        _build(checked)
+        build_parts(checked)
     if not checked.errors:
+        _check_self_heating(checked)
         (_check_spectrum if analysis == SPECTRUM else _check_link)(checked)
     return checked
 
@@ -294,20 +298,46 @@ def _check_external_ports(checked):
 
 
 # ---- models ----
-def _build(checked):
-    settings = checked.settings
+def build_parts(checked, names=None):
+    """Fill checked.parts from checked.operating, for the components `names` or all; a refusal is an issue."""
     band = math.inf
     if checked.analysis == LINK:
         offsets = [abs(checked.operating[item.name]['frequency_offset']) for item in checked.circuit.instances
                    if item.type == 'laser']
-        band = _CHECKED_BAND * settings['symbol_rate'] + max(offsets, default=0.0)
+        band = _CHECKED_BAND * checked.settings['symbol_rate'] + max(offsets, default=0.0)
     for item in checked.circuit.instances:
+        if names is not None and item.name not in names:
+            continue
         path = ('instances', item.name)
         context = BuildContext(checked.frequency, checked.circuit.source_folder, band, checked.model_check(path))
         try:
             checked.parts[item.name] = COMPONENT_TYPES[item.type].build(checked.operating[item.name], context)
         except (ValueError, OSError) as error:
             checked.add('error', path, _file_message(error))
+
+
+def _check_self_heating(checked):
+    rings, lasers = self_heated(checked), checked.of_kind('light')
+    for name in rings:
+        path = ('instances', name, 'absorbed_share')
+        if not lasers:
+            checked.add('warning', path, 'does nothing: there is no laser whose light could warm the ring')
+        elif checked.analysis == LINK and checked.reacting_lasers:
+            checked.add('error', path, 'returning light acts on a laser of this circuit: its light and the temperature '
+                                       'of the ring would depend on each other, which the data link does not solve. '
+                                       "Set this share to 0 or the returning_light of the laser to 'reported'")
+    names = () if checked.network is None else checked.network.names
+    warming = [names.index(name) for name in rings]
+    for name in lasers if rings else ():
+        if (checked.analysis == LINK and name in names and checked.values[name]['wavelength_per_kelvin'] != 0.0
+                and checked.network.between[names.index(name), warming].any()):
+            checked.add('error', ('instances', name, 'wavelength_per_kelvin'),
+                        f"the light absorbed in {', '.join(rings)} warms this laser and moves its line, which the data "
+                        'link only has in steps of the repetition rate of the pattern: no temperature fits exactly. '
+                        'Set this change or the thermal resistance between the two to 0, or use the spectrum')
+        if checked.operating[name]['reflectance'] >= 1.0:
+            checked.add('error', ('instances', name, 'reflectance'),
+                        'must lie below 1 where light warms a ring: how much light the circuit can take is not known')
 
 
 def _check_spectrum(checked):
@@ -344,12 +374,19 @@ def _check_link(checked):
     for name, modulator in checked.of_kind('modulator').items():
         if name not in checked.drives:
             checked.add('info', ('instances', name), 'no drive: it stays at its bias')
-        elif isinstance(modulator, ResonantModulator):
+            continue
+        _check_drive(checked, name)
+        if isinstance(modulator, ResonantModulator):
             spacing = modulator.ring.free_spectral_range
             if settings['symbol_rate'] > _ONE_RESONANCE * spacing:
                 checked.add('warning', ('instances', name, 'length'),
                             f'the other resonances of the ring, {spacing:.3g} Hz apart, are not in its model while it '
                             'is driven, and this signal reaches them')
+    period = (2 ** settings['pattern_order'] - 1) / settings['symbol_rate']
+    if self_heated(checked) and period > _FAST_PATTERN:
+        checked.add('warning', ('analysis', LINK, 'pattern_order'),
+                    f'the pattern lasts {period:.3g} s. A ring warmed by its light is given the temperature of the '
+                    'mean over it; within microseconds a real one begins to follow the slow parts of the data')
     in_use = set(checked.drives.values())
     for name in patterns:
         if name not in in_use:
@@ -361,6 +398,44 @@ def _check_link(checked):
                         f'the circuit has several patterns: choose one of {", ".join(sorted(in_use))}')
         elif chosen is not None and chosen not in in_use:
             checked.add('error', ('instances', name, 'pattern'), f'{chosen!r} drives no modulator')
+
+
+def _check_drive(checked, name):
+    """The voltages a driven modulator really gets, bandwidth and bias included, against its table."""
+    values, settings = checked.operating[name], checked.settings
+    samples, order = settings['samples_per_symbol'], settings['pattern_order']
+    if values['law'] != 'table' or (2 ** order - 1) * samples > _LONGEST_CHECKED:
+        return
+    pattern = checked.parts[checked.drives[name]].pattern
+    lowest, highest = junction_span(values, pattern.drive(pattern.symbols(order), samples),
+                                    1.0 / (settings['symbol_rate'] * samples))
+    first, last = values['table'][0][0], values['table'][-1][0]
+    margin = 1e-9 * (last - first)
+    below, above = (_outwards(past) if past > margin else 0.0 for past in (first - lowest, highest - last))
+    if not below and not above:
+        return
+    remedies = []
+    if not above and highest + below <= last and values['bias'] + below <= last:
+        remedies.append(f"raise the bias by {below:.6g} V to {values['bias'] + below:.6g} V")
+    elif not below and lowest - above >= first and values['bias'] - above >= first:
+        remedies.append(f"lower the bias by {above:.6g} V to {values['bias'] - above:.6g} V")
+    rows = ' and '.join(f'{voltage:.6g} V or {way}' for voltage, way, needed in (
+        (first - below, 'below', below), (last + above, 'above', above)) if needed)
+    remedies.append(f'give the table a further row at {rows}')
+    try:
+        checked.model_check(('instances', name, 'table')).refuse(
+            f'the modulator gets {lowest:.5g} .. {highest:.5g} V, its table covers {first:.5g} .. {last:.5g} V. This '
+            'counts the bias, and the small overshoot of a drive whose bandwidth is limited (more samples per symbol '
+            f"make it smaller). To mend it, {', or '.join(remedies)}",
+            'the part keeps its phase or loss of the end of the table there')
+    except ValueError as error:
+        checked.add('error', ('instances', name, 'table'), str(error))
+
+
+def _outwards(voltage) -> float:
+    """A voltage > 0 rounded up to two digits."""
+    unit = 10.0 ** (math.floor(math.log10(voltage)) - 1)
+    return math.ceil(voltage / unit - 1e-9) * unit
 
 
 def evaluated(checked, components, frequency) -> dict:
