@@ -7,9 +7,10 @@ import math
 import numpy as np
 
 from ...core.constants import FACES, FACES_3D, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (frequency_response_values, is_axisymmetric, plain_number,
-                                         selected_material_data, study_frequency_band)
+                                         selected_material_data, study_frequencies, study_frequency_band)
 from ...model.geometry import expand_entities
 from ...model.schema import FeatureType, Issue, Param, feature_path, refusal_issue
 
@@ -26,8 +27,9 @@ PERIODIC_PARAMS = (
             help=('The lo and hi faces of this axis are one Bloch-periodic pair: p on hi = p on lo times exp(-j k L) '
                   '(k the Bloch wave vector, L the window size along it, exp(+j omega t)), as in solid_mechanics. k '
                   "follows an incident sound_port's angle at every frequency (k = omega / c sin(theta)), else it is "
-                  'bloch_k of this axis. Side nodes matched by the mesher; planar 2D and 3D, direct sweeps; no '
-                  'boundary feature, port, PML or mirror plane on these faces. A fluid that meets a rigid obstacle '
+                  'bloch_k of this axis. Side nodes matched by the mesher; planar 2D and 3D, sweep_method direct or '
+                  'adaptive; no boundary feature, port, PML or mirror plane on these faces. A fluid that meets a rigid '
+                  'obstacle '
                   'across the pair has a hard wall there. A phase step that is no multiple of pi makes the matrix '
                   'complex nonsymmetric: a general LU, twice the factor of the symmetric case on mumps / pardiso / '
                   'cudss. With a structure_coupling the solid needs the same periodic axes.'),
@@ -275,9 +277,9 @@ def port_and_cell_issues(vctx, physics_spec, settings_values, path, face_types) 
         return issues
     study = frequency_response_values(vctx.spec, vctx.registry, vctx.parameters) or {}
     method = study.get('sweep_method', 'direct')
-    if method != 'direct':
-        issues.append(Issue('error', path, f"sweep_method '{method}' needs a matrix polynomial in omega, which sound "
-                                           "ports and periodic faces are not: use sweep_method 'direct'"))
+    if method == 'modal':
+        issues.append(Issue('error', path, "sweep_method 'modal' needs the modes of a closed room, which sound ports "
+                                           "and periodic faces do not have: use sweep_method 'adaptive' or 'direct'"))
     backgrounds = _features(physics_spec, 'background_pressure_field')
     if backgrounds:
         issues.append(Issue('error', feature_path(physics_spec, backgrounds[-1]),
@@ -297,6 +299,35 @@ def port_and_cell_issues(vctx, physics_spec, settings_values, path, face_types) 
 
 
 # ---- sizes of the estimates ----
+# JoinedSweep beside the basis, its Galerkin copies and the sketch (definition_helpers.reduced_sweep_memory_items): the
+# scaled fixed matrices, and per frequency the waves, their load and their sketches
+_SCALED_PART_COPIES = 3
+_SWEEP_PARTS_ITEM = 'joined reduced sweep: scaled matrices'
+_SWEEP_WAVES_ITEM = 'joined reduced sweep: port waves and loads of every frequency'
+
+
+def joined_expansions(context):
+    """Most expansion frequencies of an adaptive sweep of a joined system (fem.reduced_bordered.train), None without a
+    frequency list."""
+    from ...fem.reduced_bordered import expansion_limit
+    study = frequency_response_values(context.spec, context.registry, context.parameters)
+    return expansion_limit(len(set(study_frequencies(study))), study['rom_max_points']) if study else None
+
+
+def joined_sweep_items(settings_values, mesh, context, unknowns, entries) -> tuple:
+    """Host (label, bytes) items of a JoinedSweep (fem.reduced_bordered) on a joined matrix of `unknowns` rows and
+    `entries` stored ones; () unless sweep_method is adaptive."""
+    from ...fem.reduced_harmonic import SKETCH_ROWS, VARYING_LOAD_CACHE_BYTES
+    study = frequency_response_values(context.spec, context.registry, context.parameters) or {}
+    if study.get('sweep_method', 'direct') != 'adaptive':
+        return ()
+    waves, border_entries = border_size(settings_values, mesh, context)
+    count = len(study_frequencies(study))
+    kept = min(count * COMPLEX128_BYTES * (border_entries + int(unknowns)), VARYING_LOAD_CACHE_BYTES)
+    return ((_SWEEP_PARTS_ITEM, int(_SCALED_PART_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries)),
+            (_SWEEP_WAVES_ITEM, kept + count * COMPLEX128_BYTES * SKETCH_ROWS * (waves + 1)))
+
+
 def joined(settings_values, context) -> bool:
     """The model has sound ports or periodic faces: its frequencies are factorised on the joined matrix."""
     physics_spec = getattr(context, 'physics_spec', None)

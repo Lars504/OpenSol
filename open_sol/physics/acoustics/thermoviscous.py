@@ -238,6 +238,11 @@ class LossOperators:
             data += coefficient * values
         return self._csr((data, self._indices, self._indptr), shape=self._shape)
 
+    def system_terms(self) -> list:
+        """[(CSR X_k on the system numbering, coefficient(omega))]."""
+        return [(self._csr((values, self._indices, self._indptr), shape=self._shape), coefficient)
+                for values, coefficient in zip(self._values, self._coefficients)]
+
     def full_product(self, omega, vector) -> np.ndarray:
         """sum_k c_k X_k vector on the full numbering."""
         vector = np.asarray(vector)

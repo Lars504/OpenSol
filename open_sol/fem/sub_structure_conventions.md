@@ -441,9 +441,13 @@ Elastic drives (point stress and edge traction; Brillouin):
   K must be the structure's own: with frozen frequency terms in the pencil pass `strain=`. A physics that knows its
   compressive part passes `buckling_cause=`; mechanics `modal.py` uses the same helpers.
 
-## Reduced sweeps (`reduced_harmonic.py`, `reduced_outputs.py`)
+## Reduced sweeps (`reduced_harmonic.py`, `reduced_bordered.py`, `reduced_outputs.py`)
 - Loads and held values per frequency go in as `plan_reduced(extra_loads=, held_offsets_of=)`.
 - A `vector_of` must not change while the model lives: a changed background needs a new plan. Nothing checks this.
+- `BorderedHarmonicModel`: the caller scales rows and columns first. Fluid and solid unknowns differ by many orders, and
+  an unscaled residual watches one of them. It also has to solve `direct_omegas` itself.
+- A small residual does not make a small output right (sound behind a wall of 80 dB): name such outputs in
+  `FrequencyState.ports`.
 
 ## Squeeze film and gas films (`squeeze_film.py`, `gas_film.py`)
 - A shape that is not the film's own full coefficients goes through the volume source on the ACTIVE dof map, never the

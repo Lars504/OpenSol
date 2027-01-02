@@ -8,15 +8,15 @@ functions."""
 import numpy as np
 
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
-from ...fem.assembly3d import (_face_terms, assemble_face_load_3d, assemble_face_mass_3d, assemble_face_stiffness_3d,
-                               assemble_lagrange_mass_3d, assemble_lagrange_stiffness_3d, assemble_point_load_3d,
-                               face_areas_3d)
+from ...fem.assembly3d import (_face_basis, _face_entities, assemble_face_load_3d, assemble_face_mass_3d,
+                               assemble_face_stiffness_3d, assemble_lagrange_mass_3d, assemble_lagrange_stiffness_3d,
+                               assemble_point_load_3d, face_areas_3d)
 from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.elements3d import lagrange_basis_3d
 from ...fem.harmonic3d import ScalarHarmonicSystem3D
 from ...fem.mesh3d import window_faces
 from ...fem.pml import pml_shell
-from ...fem.quadrature3d import triangle_face_rule
+from ...fem.quadrature3d import collapsed_triangle_rule, triangle_face_rule
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import centroid_values_3d, evaluate_lagrange_3d
 from .joined_solve import JoinedSystem
@@ -80,11 +80,13 @@ class PressureAcousticsFEMPhysics3D(AcousticHarmonicBase):
         from ..mechanics.bloch3d import bloch_cell_3d
         return bloch_cell_3d(self.full, self.periodic_axes, wavenumbers)
 
-    def _entity_trace(self, entities) -> tuple:
-        faces, degree = np.asarray(entities, dtype=np.int64), 2 * self.order + 2
-        dofs, basis, weights = _face_terms(self.full, faces, 1.0, degree)
-        points = np.einsum('qi,kic->kqc', triangle_face_rule(degree)[0], self.mesh.points[self.mesh.faces[faces]])
-        return points.reshape(-1, 3), _trace_matrix(dofs, basis[None] * weights[..., None], self.full.n_dofs)
+    def _entity_trace(self, entities, degree=0) -> tuple:
+        faces, degree = np.asarray(entities, dtype=np.int64), self.order + int(degree)
+        bary, weights = triangle_face_rule(degree) if degree <= 6 else collapsed_triangle_rule(degree)
+        dofs, areas = _face_entities(self.full, faces)
+        points = np.einsum('qi,kic->kqc', bary, self.mesh.points[self.mesh.faces[faces]])
+        values = _face_basis(self.full.order, bary)[None] * (areas[:, None] * weights[None, :])[..., None]
+        return points.reshape(-1, 3), _trace_matrix(dofs, values, self.full.n_dofs)
 
     def _entity_pairs(self, entities) -> np.ndarray:
         return self.mesh.face_elements[np.asarray(entities, dtype=np.int64)]

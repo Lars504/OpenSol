@@ -326,7 +326,11 @@ _PARAMS = (
                'membrane (not with ports), solid_mechanics and solid_mechanics_3d (modal: not piezoelectric), '
                'plate, shell, '
                'pressure_acoustics (background_pressure_field or a damping boundary: adaptive only, one snapshot per '
-               'expansion, no derivatives).',
+               'expansion, no derivatives). pressure_acoustics with structure_coupling, sound_port or periodic faces: '
+               'adaptive only, one reduced model of the joined system, the faster frequency sweep for many '
+               'frequencies (transmission loss at 181 frequencies: 5 to 6 full solves). It stops only when the port '
+               'amplitudes are also right to 1e-3 (0.01 dB); frequencies it does not reach are solved directly with a '
+               'warning (summary direct_frequencies), and so are all of fewer than 6.',
           tip='How the frequencies are solved.\n\n'
               '- Direct: one full solve per frequency.\n'
               '- Adaptive reduced model: a few full solves build a small model that gives every frequency of the list '
