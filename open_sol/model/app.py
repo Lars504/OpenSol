@@ -138,14 +138,14 @@ def _source_problem(spec, registry, output) -> str:
     if not isinstance(source, str) or not source:
         return 'give a source'
     if output.kind == 'value':
-        if any(derived.name == source for derived in spec.derived_values):
+        if any(derived.name == source for derived in spec.run_values()):
             return ''
-        known = ', '.join(derived.name for derived in spec.derived_values) or 'none'
+        known = ', '.join(derived.name for derived in spec.run_values()) or 'none'
         return f'no derived value {source!r}; derived values: {known}'
     if output.kind == 'curve' and '.' not in source:
-        if any(curve.name == source for curve in spec.derived_curves):
+        if any(curve.name == source for curve in spec.run_curves()):
             return ''
-        known = ', '.join(curve.name for curve in spec.derived_curves) or 'none'
+        known = ', '.join(curve.name for curve in spec.run_curves()) or 'none'
         return f"no derived curve {source!r} (or give 'physics.feature'); derived curves: {known}"
     physics_name, _, rest = source.partition('.')
     physics_spec = next((physics for physics in spec.physics if physics.name == physics_name), None)

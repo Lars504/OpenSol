@@ -768,7 +768,7 @@ def _build_estimation(form):
                 tip='Estimate one more model parameter',
                 reason='' if len(estimation_entries(estimation, 'parameters')) < len(names)
                 else 'every model parameter is estimated already')
-    entries = [(derived.name, derived.name) for derived in spec.derived_values]
+    entries = [(derived.name, derived.name) for derived in spec.run_values()]
     form.section('Measured values', TARGETS_TIP, key='estimation.targets')
     for index, item in enumerate(estimation_entries(estimation, 'targets')):
         sub = form.section(f'Derived value {index + 1}', key=f'estimation.targets.{index}', level=1)

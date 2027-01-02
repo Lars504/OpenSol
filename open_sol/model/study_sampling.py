@@ -8,14 +8,15 @@ from ..core import run_times
 from ..core.gpu_memory import format_bytes
 from ..core.memory_shortage import worst_shortage
 from .reference_parameters import model_parameters
+from .across_sweep import SWEEP_KEPT
 from .kept_fields import KeptFields, kept_run_indices
-from .parameter_study import RUN_STATES, report_message, resolve_parameter_study, study_report
+from .parameter_study import RUN_STATES, missed_limits_text, report_message, resolve_parameter_study, study_report
 from .schema import refusal_issue, resolve_values
 from .study import (LogEvent, Progress, StudyFailed, _append_derived_row, _build_and_run, _build_takes_every_value,
                     _clamped_fraction, _collect_baseline, _drop_live_results, _emit_study_failed, _fail_sweep_setup,
                     _parity_sectors_requested, _record_failure, _reusable_parameters, _seed_warm_start,
                     _shortage_record, _take_values, _warm_start_state, lost_run_text, parameter_set_spec, release_session,
-                    run_clock, run_convergence, summed_runs)
+                    run_clock, run_convergence, run_inner_sweep, summed_runs)
 
 _STAGE = 'Parameter study'
 _TIME_CHECKED_RUNS = 20   # runs whose time check enters the summary (one merged item per run and phase)
@@ -42,7 +43,8 @@ def run_parameter_study(spec, registry, build, emit, control, service, on_sessio
     from .parallel_cases import opened_cases   # it imports this module
     with (_collect_baseline(on_session),
           opened_cases(spec, registry, build, emit, control, service, on_session) as cases):
-        return _ParameterStudy(spec, resolved, sectors, bool(study_values.get('warm_start')) and not sectors, live,
+        warm_start = bool(study_values.get('warm_start')) and not sectors and spec.study.sweep is None
+        return _ParameterStudy(spec, resolved, sectors, warm_start, live,
                                registry, build, emit, control, service, on_session, cases).run()
 
 
@@ -64,8 +66,10 @@ class _ParameterStudy:
         self.registry, self.build, self.emit, self.control = registry, build, emit, control
         self.service, self.on_session, self.cases = service, on_session, cases
         self.count = len(resolved.labels)
-        self.derived_names = [derived.name for derived in spec.derived_values]
-        self.reference_names = [derived.name for derived in spec.derived_values if derived.reference is not None]
+        self.inner = spec.study.sweep is not None   # every run is a sweep, its values those across it
+        self.values = spec.study_values()
+        self.derived_names = [derived.name for derived in self.values]
+        self.reference_names = [derived.name for derived in self.values if derived.reference is not None]
         self.table = {'label': [], 'kind': [], 'status': [], 'message': [], 'memory_shortage': [],
                       'parameters': {name: [] for name in resolved.names},
                       'derived': {name: [] for name in self.derived_names},
@@ -75,6 +79,7 @@ class _ParameterStudy:
         self.started, self.builds, self.runs = False, 0, []
         keep = spec.study.parameter_study.keep_fields is True   # of these runs the snapshots are kept
         self.kept_runs = kept_run_indices(self.count) if keep else []
+        self.kept_sweeps = []                       # inner: [{'run', its sweep table without results}] of some runs
         self.kept_fields = KeptFields(lambda text: emit(LogEvent('warning', text)), 'run')
         self.snapshots = []                         # per row of the table: the kept host Snapshots
         self.summary, self.run_index = None, None   # of the last computed run
@@ -90,6 +95,9 @@ class _ParameterStudy:
         if 0 < len(self.kept_runs) < self.count:
             self.emit(LogEvent('info', f'parameter study: the stored fields are kept of {len(self.kept_runs)} evenly '
                                        f'chosen runs of the {self.count}, the derived values of all'))
+        if self.inner:
+            self.emit(LogEvent('info', f'parameter study: every run sweeps {self.spec.study.sweep.parameter} over '
+                                       f'{len(self.spec.study.sweep.point_values())} values'))
         cancelled = False
         for index in range(self.count):
             taken, self.session = self.cases.take(index, self.session)   # of another process, or ahead of its turn
@@ -104,8 +112,11 @@ class _ParameterStudy:
             else:
                 with run_times.pass_(f'run {index + 1}', reused_build=self.reused_session is not None):
                     summary, failure = self._run_set(index)
-                live, snapshots = True, self.session.snapshots if failure is None else ()
+                live, snapshots = True, self.session.snapshots if failure is None and self.session is not None else ()
             if failure is not None:
+                if self.inner and self.control.checkpoint_cancelled(self.service):   # before a point was computed
+                    cancelled = True
+                    break
                 if self.resolved.kinds[index] == 'nominal':   # a model that fails as designed: nothing to study
                     if taken is not None and not live and self.session is not None:   # of a later run
                         release_session(self.on_session, self.session, self.emit)
@@ -139,6 +150,13 @@ class _ParameterStudy:
             return (_merge_runs(run_spec, outcome, run_emit), None) if outcome.failure is None else (
                 None, outcome.failure)
 
+        if self.inner:
+            outcome = run_inner_sweep(run_spec, self.registry, self.cases.build, run_emit, self.control, self.service,
+                                      self.on_session, self.session, self.started)
+            self.started, self.session = outcome.started, outcome.session
+            self.builds += outcome.built
+            return outcome.summary, outcome.failure
+
         def on_built(session):
             if _build_takes_every_value(session, self.spec, self.registry, self.live_parameters, self.emit):
                 self.reused_session = session
@@ -168,13 +186,21 @@ class _ParameterStudy:
 
     # ---- table ----
     def _computed(self, index, summary, snapshots):
-        unconverged = run_convergence(summary)[1]
-        converged, message = not unconverged, '; '.join(unconverged)
-        if message:
+        if self.inner:   # the points it leaves out are told; without any other it has no value
+            sweep, across = summary['sweep'], summary['across_sweep']
+            converged = len(across['left_out']) < len(sweep['values'])
+            message = f"{len(across['left_out'])} of {len(sweep['values'])} points of its sweep left out" \
+                if across['left_out'] else ''
+            found = across['derived']
+            if index in kept_run_indices(self.count):
+                self.kept_sweeps.append({'run': index, **{name: sweep[name] for name in SWEEP_KEPT if name in sweep}})
+        else:
+            unconverged = run_convergence(summary)[1]
+            converged, message, found = not unconverged, '; '.join(unconverged), summary['derived']
+        if not converged:
             self.emit(LogEvent('warning', f'parameter study, run {index + 1}: {message}; its values are listed but '
                                           'used in no statistic'))
-        self._append(index, _COMPLETED if converged else _NOT_CONVERGED, message, summary['derived'],
-                     snapshots=snapshots)
+        self._append(index, _COMPLETED if converged else _NOT_CONVERGED, message, found, snapshots=snapshots)
 
     def _failed(self, index, failure):
         self.emit(LogEvent('error', lost_run_text('parameter study, run', index + 1, failure.message)))
@@ -193,7 +219,7 @@ class _ParameterStudy:
         for name, value in values.items():
             self.table['parameters'][name].append(value)
         self.snapshots.append(self.kept_fields.take(snapshots) if snapshots and index in self.kept_runs else [])
-        _append_derived_row(self.table, self.derived_names, self.reference_names, self.spec,
+        _append_derived_row(self.table, self.derived_names, self.reference_names, self.values,
                             parameter_set_spec(self.spec, values) if self.reference_names else self.spec, derived)
 
     def _add_costs(self, index, summary):
@@ -218,6 +244,8 @@ class _ParameterStudy:
         summary.update(summed_runs(self.runs))
         summary['status'] = 'cancelled' if cancelled else 'completed'
         summary['sweep'], summary['sweep_index'] = None, None
+        if self.inner:   # of the last run alone: the table and 'sweeps' have those of every run
+            del summary['across_sweep']
         resolved = self.resolved
         report = {'method': resolved.method, 'seed': resolved.seed, 'names': list(resolved.names),
                   'nominal': dict(resolved.nominal), 'planned_runs': self.count - int(resolved.kinds[0] == 'nominal'),
@@ -227,7 +255,12 @@ class _ParameterStudy:
                   'correlations': resolved.correlations, 'builds': self.builds, 'run_index': self.run_index,
                   'kept_fields': [index for index, snapshots in enumerate(self.snapshots) if snapshots],
                   **study_report(resolved, self.table, n_rows < self.count), 'table': self.table}
+        if self.inner:
+            report['sweeps'] = self.kept_sweeps
         report['message'] = report_message(report)
+        missed = missed_limits_text(report)
+        if missed:
+            self.emit(LogEvent('warning', f'parameter study: {missed}'))
         if report['kept_fields']:
             self.emit(LogEvent('info', f"parameter study: stored fields of {len(report['kept_fields'])} runs kept "
                                        f'({format_bytes(self.kept_fields.stored_bytes)})'))

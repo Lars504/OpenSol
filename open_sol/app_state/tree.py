@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from ..core.constants import TENSOR_MESH
 from ..materials import REGISTRY as MATERIAL_LIBRARY
 from ..materials import library_order
+from ..model.expressions import SWEEP_SOURCE
 from ..model.geometry import GEOMETRY_KINDS, PRINTED_KIND, consumed_objects
 from ..model.schema import (FEATURE_CATEGORIES, ISSUE_LEVELS, MESH_KINDS, PHYSICS_GROUPS, SOLVER_ROLES,
                             coupling_type_accepts, feature_precision_note, fill_defaults, physics_type_misfit,
@@ -271,7 +272,8 @@ def tree_nodes(spec, registry, results_available=False, mesh_estimates=None) -> 
     nodes.append(TreeNode(DERIVED_VALUES_NODE, ('results',), f'Derived values ({len(spec.derived_values)})',
                           description='Numbers computed from the fields after every run, e.g. a mean temperature.'))
     for derived in spec.derived_values:
-        over = '' if derived.source is None else f' of {derived.source}'
+        over = ('' if derived.source is None else ' over the sweep' if derived.source == SWEEP_SOURCE
+                else f' of {derived.source}')
         reference = ', with reference' if derived.reference is not None else ''
         nodes.append(TreeNode(('derived', derived.name), DERIVED_VALUES_NODE,
                               f'{derived.name} ({derived_operation_text(derived.operation)}{over}{reference})'))

@@ -74,14 +74,15 @@ def kept_field_items(spec, parameters, registry, meshes) -> list:
     ({name: MeshEstimate}, those of the nominal model), within the limit of KeptFields, and its display meshes once
     (each build has its own). Lines of curves are not counted."""
     study = spec.study
-    if study.sweep is not None and study.sweep.keep_fields is True:
+    varied = study.sweep if study.parameter_study is None else study.parameter_study   # of a sweep in every run: no point
+    if varied is None or varied.keep_fields is not True:
+        return []
+    if varied is study.sweep:
         from .study import sweep_values_of   # it imports this module
         count, runs = len(sweep_values_of(spec)[1]), '{} sweep values'
-    elif study.parameter_study is not None and study.parameter_study.keep_fields is True:
+    else:
         from .parameter_study import planned_runs
         count, runs = len(kept_run_indices(planned_runs(spec))), '{} runs'
-    else:
-        return []
     from .meshing import physics_settings   # it imports this module, as does time_estimate
     from .time_estimate import snapshot_count, study_counts
     states = max(int(snapshot_count(study_counts(spec, parameters, registry))[0]), 1)

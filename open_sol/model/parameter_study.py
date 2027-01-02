@@ -26,6 +26,9 @@ MAX_CORNER_PARAMETERS = 8       # corner_sigma: 2^8 = 256 runs; more is refused 
 _WARNED_SIGN_CHANGES = 1e-3     # expected number of samples of the wrong sign from which a distribution is reported
 _SIGMA_VALUE = re.compile(r'\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s+sigma\s*')
 _HISTOGRAM_BINS = (5, 40)
+_NAMED_RUNS = 4                 # runs outside the limits that the warning names
+_MOST_LINES = 40                # lines of a grid plot; more combinations of the other parameters stay points
+_LOG_RATIO = 100.0              # largest / smallest value from which an axis of positive values is logarithmic
 
 
 def sigma_count(raw):
@@ -74,9 +77,13 @@ def planned_runs(spec) -> int:
 def study_conflicts(spec) -> list:
     """Error texts of what a parameter study cannot run together with."""
     study, conflicts = spec.study, []
-    if study.sweep is not None:
-        conflicts.append("a parameter sweep is set too; a sweep of several parameters is the parameter study's method "
-                         "'grid': remove one of them")
+    if study.sweep is not None:   # every run does the sweep
+        if study.parameter_study is not None and study.parameter_study.reuse_build is True:
+            conflicts.append('reuse_build of the parameter study cannot be kept with a parameter sweep in every run: '
+                             'switch it off and set reuse_build of the sweep, which then builds once per run')
+        if isinstance(study.settings, dict) and study.settings.get('parity_sectors') is True:
+            conflicts.append('a parameter sweep in every run is not available with parity_sectors: run one sector, or '
+                             'make the swept parameter one of the parameter study')
     if study.estimation is not None:
         conflicts.append('a parameter estimation is set too; estimate first, then study the spread at the fitted '
                          'values: remove one of them')
@@ -112,7 +119,12 @@ class _Resolver:
         for name in ('nominal_run', 'reuse_build', 'keep_fields'):
             if not isinstance(getattr(study, name), bool):
                 self.errors.append(f'{name} must be true or false, got {getattr(study, name)!r}')
-        if not self.spec.derived_values:
+        if self.spec.study.sweep is not None and not self.spec.study_values():
+            self.errors.append("every run is a parameter sweep, and the table of the runs takes one number per run: add a "
+                               "derived value with the source 'sweep' (e.g. operation rises_to, max or last over a "
+                               'derived value of the points); for a table of every point make the swept parameter one '
+                               "of the parameter study instead (method 'grid')")
+        elif not self.spec.study_values():
             self.errors.append('add a derived value: the study reports their spread; of the other results only '
                                'the stored fields are kept of each run')
         if self.errors:
@@ -170,6 +182,9 @@ class _Resolver:
                                    f"{', '.join(sorted(known)) or 'none'}")
             elif item.name in self.items:
                 self.errors.append(f"parameter '{item.name}' is listed twice")
+            elif self.spec.study.sweep is not None and item.name == self.spec.study.sweep.parameter:
+                self.errors.append(f"parameter '{item.name}' is also the parameter of the sweep in every run: vary it in "
+                                   'one of them')
             elif item.name not in self.parameters:
                 self.errors.append(f"parameter '{item.name}': its value in the model does not evaluate")
             else:
@@ -188,12 +203,17 @@ class _Resolver:
         if not isinstance(self.study.limits, list):
             self.errors.append('limits must be a list of objects with result, lower, upper')
             return limits
-        derived_names = [derived.name for derived in self.spec.derived_values]
+        derived_names = [derived.name for derived in self.spec.study_values()]
+        per_point = [] if self.spec.study.sweep is None else [derived.name for derived in self.spec.run_values()]
         for index, limit in enumerate(self.study.limits):
             if not isinstance(limit, ResultLimitSpec):
                 self.errors.append(f'limit {index + 1} is not an object with result, lower, upper')
                 continue
             where = f'limit of {limit.result!r}'
+            if limit.result in per_point:
+                self.errors.append(f"{where}: it has a value at every point of the sweep in a run; limit one number of "
+                                   "the sweep: a derived value with the source 'sweep' (operation last: its last point)")
+                continue
             if limit.result not in derived_names:
                 self.errors.append(f"{where}: not a derived value; derived values: "
                                    f"{', '.join(derived_names) or 'none'}")
@@ -516,6 +536,27 @@ def report_message(report) -> str:
     return text
 
 
+def missed_limits_text(report) -> str:
+    """'2 of 9 runs miss a limit: L = 1e-07 (V_th = 0.52); ...' of a study of chosen sets (corners, grid, list), '' for
+    random samples (the yield says it) and without a miss."""
+    if report['yield'] is None or report['seed'] is not None:
+        return ''
+    table = report['table']
+    missed = [index for index, within in enumerate(table['within_limits']) if within is False]
+    if not missed:
+        return ''
+
+    def outside(index):
+        values = {name: table['derived'][name][index] for name in report['yield']['results']}
+        return ', '.join(f'{name} = {value:.6g}' for name, value in values.items()
+                         if result_verdicts([value], (report['yield']['results'][name]['lower'],
+                                                      report['yield']['results'][name]['upper']), [True])[0] == 0)
+    named = [f'{run_label(report, index)}: {outside(index)}' for index in missed[:_NAMED_RUNS]]
+    more = len(missed) - len(named)
+    return (f"{len(missed)} of {len(table['status'])} runs {'misses' if len(missed) == 1 else 'miss'} a limit: "
+            + '; '.join(named) + (f'; and {more} more' if more else ''))
+
+
 def yield_text(record) -> str:
     """'88 % (80 % .. 93 %)' of a yield_record or its 'computed' part, 'none' without a run."""
     if record['fraction'] is None:
@@ -584,12 +625,57 @@ def histogram_xy(report, result, unit=''):
 
 def scatter_xy(report, result, parameter, unit=''):
     """'xy' result of a derived value in `unit` against one parameter, one point per used run (and the limits as horizontal
-    lines); None without a point."""
+    lines); None without a point. A grid: a line ('connected') per combination of the other parameters."""
     used, values = _used_values(report, result)
     if not used.any():
         return None
+    if report['method'] == GRID:
+        lines = _grid_lines(report, parameter, np.where(used, values, math.nan), unit)
+        if lines:
+            x = np.concatenate([line[1] for line in lines])
+            limits = _limit_values(report, result)
+            ends = [float(x.min()), float(x.max())]
+            axes = {'log_x': log_axis(x), 'log_y': log_axis(np.concatenate([line[2] for line in lines] + [
+                [value for _name, value in limits]]))}
+            lines += [(name, ends, [value, value], unit) for name, value in limits]
+            return curve_xy(lines, parameter, '', result, connected=True, **axes)
     x = np.asarray(report['table']['parameters'][parameter], dtype=np.float64)[used]
     ends = [float(x.min()), float(x.max())]
     curves = [('runs', x, values[used], unit)]
     curves += [(name, ends, [value, value], unit) for name, value in _limit_values(report, result)]
     return curve_xy(curves, parameter, '', result)
+
+
+def grid_plots(report, units=None) -> list:
+    """[(derived value, parameter, scatter_xy)] of a grid, [] of any other study."""
+    if report['method'] != GRID:
+        return []
+    limited = (report['yield'] or {}).get('results') or {}
+    names = sorted(report['statistics'], key=lambda name: name not in limited)      # those with limits first
+    plots = [(name, parameter, scatter_xy(report, name, parameter, (units or {}).get(name, '')))
+             for name in names for parameter in report['names']]
+    return [plot for plot in plots if plot[-1] is not None]
+
+
+def _grid_lines(report, parameter, values, unit) -> list:
+    """[(text of the other parameters, x, values, unit)] of a grid, a run without a usable value as a gap; [] for more
+    than _MOST_LINES."""
+    parameters = report['table']['parameters']
+    others = [name for name in parameters if name != parameter]
+    rows = {}
+    for index, key in enumerate(zip(*(parameters[name] for name in others)) if others else [()] * values.size):
+        rows.setdefault(key, []).append(index)
+    if len(rows) > _MOST_LINES:
+        return []
+    texts = [', '.join(f'{name} = {value:.6g}' for name, value in zip(others, key)) for key in rows]
+    if len(set(texts)) < len(texts):
+        texts = [', '.join(f'{name} = {value!r}' for name, value in zip(others, key)) for key in rows]
+    x = np.asarray(parameters[parameter], dtype=np.float64)
+    return [(text or 'runs', x[row], values[row], unit) for text, row in zip(texts, rows.values())]
+
+
+def log_axis(values) -> bool:
+    """Whether an axis over these values (nan: none) is better logarithmic: all positive, over about two decades."""
+    values = np.asarray(values, dtype=np.float64)
+    values = values[np.isfinite(values)]
+    return bool(values.size) and float(values.min()) > 0.0 and float(values.max() / values.min()) > _LOG_RATIO

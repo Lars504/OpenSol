@@ -18,7 +18,7 @@ from ..app_state.parameter_study import (PARAMETER_STUDY_EMPTY, parameter_study_
                                          parameter_study_report)
 from ..app_state.result_pages import PAGE_ONLY_KINDS, file_stem
 from ..app_state.mesh_texts import field_mesh_name, several_meshes
-from ..app_state.results_field import curves_by_name, derived_definition
+from ..app_state.results_field import across_values_of, curves_by_name, derived_definition
 from ..app_state.results_plots import (COMPARED_DASHES, POINT_MARKER, REFERENCE_COLOR, SERIES_COLORS, axis_label,
                                        compared_file_plots, compared_lines, feature_curve_lines, series_display_x,
                                        unique_tag, unit_group_text, unmatched_file_text, x_scale_of, xy_axis)
@@ -39,6 +39,7 @@ from ..app_state.results_tabs import (FFT_DECIMATED_NOTE, PROBE_PREVIEW_NOTE, cu
 from ..app_state.results_text import (BUILD_FAILED_REASON, RUN_DROPPED_REASON, RUN_NOTE, refinement_text,
                                       study_lost_reason, sweep_step_text)
 from ..model.analytic import built_parameters, field_on_elements, is_wavelength_xy, parameters_with, split_key
+from ..model.across_sweep import across_curve_plots
 from ..model.derived_units import derived_temperatures, derived_units
 from ..model.result_views import curve_error_notes, evaluate_derived_curves, fetch_feature_results
 from ..viz.common import CELSIUS, ZERO_CELSIUS
@@ -164,7 +165,7 @@ class ResultsState:
         with self.lock:
             self.running, self.progress_text, self.refinement_level, self.live_sweep = False, '', None, None
             self.derived_values = {name: (built.get(name), value, None)   # the run spec's definitions
-                                   for name, value in (summary.get('derived') or {}).items()}
+                                   for name, value in ((summary.get('derived') or {}) | across_values_of(summary)).items()}
             if not summary.get('session_live', True):
                 self.lost_reason, self.parameters = study_lost_reason(summary), None
 
@@ -495,11 +496,14 @@ def _derived_series_view(context, request):
 
 def _derived_curves_view(context, request):
     curves = context.derived_curves
-    errors = []
-    if not curves or context.refusal is not None:
-        plots = []
-    else:
-        plots = context.app.worker_call(evaluate_derived_curves, curves)
+    errors, plots = [], []
+    run_spec, empty_text = copy.copy(context.curve_spec), 'run the study first'
+    run_spec.derived_curves = curves
+    if run_spec.run_curves() and context.refusal is None:
+        plots = context.app.worker_call(evaluate_derived_curves, run_spec.run_curves())
+    plots += across_curve_plots(run_spec, (context.study or {}).get('sweep'))
+    if run_spec.across_curves() and parameter_study_report(context.study) is not None:
+        empty_text = 'the curves over the sweep of every run are in the Parameter study tab'
     failures = [f'{name}: {error}' for _plot, _xy, plot_errors in plots for name, error in plot_errors.items()]
     if failures:
         errors.append('Derived curves not drawn: ' + '; '.join(failures))
@@ -507,7 +511,7 @@ def _derived_curves_view(context, request):
     return View([(plot, xy) for plot, xy, _errors in plots], errors=errors,
                 reference=lambda name, xy, s: s in (xy.get('reference_series') or {}).values(),
                 note=lambda name, xy: _run_note(context, '; '.join(curve_error_notes(xy, tolerances))),
-                export_stem=lambda name: name or 'derived_curves', empty_text='run the study first')
+                export_stem=lambda name: name or 'derived_curves', empty_text=empty_text)
 
 
 def _sweep_view(context, request):
@@ -555,14 +559,15 @@ def _estimation_view(context, request):
 
 
 def _parameter_study_view(context, request):
-    """Histograms (a line) and scatter plots (markers without a line) of a parameter study; the limits as grey dotted
-    lines."""
+    """Histograms (a line), scatter plots (markers without a line), the lines of a grid and the curves over the sweep in
+    every run of a parameter study; the limits as grey dotted lines."""
     report = parameter_study_report(context.study)
     names = set() if not report else {f'Spread of {name}' for name in report['statistics']}
-    return View(parameter_study_plots(report, context.units, context.temperatures),
-                markers=lambda name, xy, s: s == 'runs' and name not in names,
-                reference=lambda name, xy, s: s != 'runs',
-                series_dash=lambda name, xy, position, s: 'solid' if name in names else 'none',
+    limits = ('lower limit', 'upper limit')
+    return View(parameter_study_plots(report, context.units, context.temperatures, context.curve_spec),
+                markers=lambda name, xy, s: s not in limits and name not in names,
+                reference=lambda name, xy, s: s in limits,
+                series_dash=lambda name, xy, position, s: 'solid' if name in names or xy.get('connected') else 'none',
                 note=lambda name, xy: _run_note(context), export_stem=lambda name: name or 'parameter_study',
                 empty_text=PARAMETER_STUDY_EMPTY)
 

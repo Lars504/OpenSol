@@ -46,6 +46,8 @@ BEGIN = (
     '4. python -m open_sol show MODEL_out: the results again; show MODEL.json: the outline of a model.')
 WISHES = (
     ('one parameter over a range, or the peak of a curve over it', 'study.sweep', 'spec.SweepSpec'),
+    ('one number or a curve of the whole sweep: threshold, slope, fill factor', "derived_values, source 'sweep'",
+     'spec.DerivedValueSpec.source'),
     ('several parameters at once, or named cases to compare; tolerances', 'study.parameter_study',
      'spec.ParameterStudySpec'),
     ('pass or fail limits', 'study.parameter_study.limits', 'spec.ResultLimitSpec'),

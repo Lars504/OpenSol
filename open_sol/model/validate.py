@@ -14,6 +14,7 @@ from ..core.metric import ring_angle
 from ..core.model_check import ERROR, STRICT, reported_elsewhere
 from ..fem.domain3d import SAMPLES_PER_LONGEST_SIDE
 from ..materials import REGISTRY as MATERIAL_LIBRARY, TABLE_KINDS, crystal_axis_conflict, crystal_entries
+from .across_sweep import ORDERLESS_OPERATIONS
 from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESULT_KINDS, CURVE_VARIABLES,
                        DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, FOLLOWED_ROW,
                        PASSAGES, RATIO_SERIES, RESULT_SAMPLE_NAMES, ROW_DERIVED_OPERATIONS, SEGMENT_SAMPLINGS,
@@ -21,7 +22,7 @@ from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESUL
                        curve_variables, field_on_elements, fit_problem, is_curve_source, is_segment_3d,
                        split_curve_input, split_key)
 from .braced_text import text_names
-from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_NAMES, ExpressionError,
+from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, SWEEP_SOURCE, THREE_D_COORDINATE_NAMES, ExpressionError,
                           compile_expression, error_message, evaluate_scalar, is_identifier,
                           is_reserved_name, referenced_names)
 from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, evaluates_to, frequency_response_values,
@@ -64,7 +65,7 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, EIGENFREQ
                      soft_range_problem, solver_backend, solver_grid, solver_misfit, state_field_names,
                      subpixel_smoothing_physics, valid_every)
 from .spec import (OUTER_FACES, OUTER_FACES_3D, PART_SEPARATOR, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS,
-                   outer_faces)
+                   outer_faces, reads_sweep)
 from .periodic_sides import periodic_side_issues
 from .reference_parameters import model_parameters, unavailable_texts
 from .switches import with_switches
@@ -2366,8 +2367,8 @@ class _Validator:
             self.error(path, f'estimation must be an EstimationSpec object, got {short_repr(estimation)}')
             return
         if self.spec.study.sweep is not None:
-            self.error(path, 'estimation: a parameter estimation within a parameter sweep is not supported; remove the '
-                             'sweep or the estimation')
+            self.error(path, 'estimation: a parameter estimation within a parameter sweep is not supported, nor are '
+                             'targets across a sweep; remove the sweep or the estimation')
         if self.spec.study.adaptation is not None:
             self.error(path, 'estimation: a parameter estimation with mesh refinement levels is not supported; clear '
                              'adaptation (refine the mesh first, then estimate on it) or the estimation')
@@ -2403,11 +2404,23 @@ class _Validator:
             self.append(refusal_issue(self.spec, path, f'parameter study: {message}', consequence))
         if resolved is None:
             return
+        within = self.spec.study.sweep
+        points = 0 if within is None else len(within.point_values())
         self.info(path, f'parameter study: {len(resolved.labels):,} runs of the study'
-                        + ('' if parameter_study.reuse_build else ', each with its own build')
+                        + ('' if within is None else f', each a sweep of {points} values: {len(resolved.labels) * points:,} '
+                                                     'solves')
+                        + ('' if parameter_study.reuse_build or within is not None else ', each with its own build')
                         + (f', {KEPT_RUNS} evenly chosen ones keep their fields'
                            if parameter_study.keep_fields and len(resolved.labels) > KEPT_RUNS else ''))
-        self._check_reuse(path, parameter_study)
+        if within is None:   # else of the sweep within the runs: _check_sweep
+            self._check_reuse(path, parameter_study)
+        else:
+            judged = [item.name for item in (*self.spec.run_values(), *self.spec.derived_curves, *self.spec.analytic_curves)
+                      if item.tolerance is not None]
+            if judged:
+                self.warning(path, f"parameter study: the tolerances of {', '.join(judged)} are not compared: every run is a "
+                                   "sweep, of which the study keeps the values with the source 'sweep'; give one of these a "
+                                   'reference and a tolerance, or leave the study out to compare the points')
         if not self._sweep_base_ok():
             return
         for index in checked_runs(resolved):
@@ -2459,7 +2472,7 @@ class _Validator:
         if delta_s is not None and (isinstance(delta_s, bool) or not isinstance(delta_s, (int, float))
                                     or not math.isfinite(delta_s) or delta_s <= 0.0):
             self.error(path, f'adaptation delta_s must be null or a number > 0, got {short_repr(delta_s)}')
-        derived_names = [derived.name for derived in self.spec.derived_values]
+        derived_names = [derived.name for derived in self.spec.run_values()]
         if adaptation.target == '' and delta_s is not None:
             pass   # delta_s alone stops the refinement
         elif adaptation.target not in derived_names:
@@ -2806,7 +2819,7 @@ class _Validator:
             self.error(path, f'sweep: {problem}')
         if not sweep.peak_value:
             return
-        names = [derived.name for derived in self.spec.derived_values]
+        names = [derived.name for derived in self.spec.run_values()]
         if sweep.peak_value not in names:
             self.error(path, f'sweep peak_value {sweep.peak_value!r} is not a derived value; valid: {_name_list(names)}')
         if sweep.continue_previous is True:
@@ -3010,11 +3023,14 @@ class _Validator:
                        | frozenset(self.output_names) | frozenset(self.scalar_names))
         curve_names = [curve.name for curve in self.spec.derived_curves]
         derived_names = [derived.name for derived in self.spec.derived_values]
+        across = {derived.name for derived in self.spec.across_values()}   # one number per sweep, of no run
+        across_curves = {curve.name for curve in self.spec.across_curves()}
         for index, derived in enumerate(self.spec.derived_values):
             path = ('derived', derived.name)
             earlier_names = frozenset(name for name in derived_names[:index] if isinstance(name, str))
             self._check_derived_references(path, derived, earlier_names, frozenset(derived_names[index + 1:]),
-                                           field_names)
+                                           parameter_names if derived.name in across else field_names)
+            self._check_across_value(path, derived, across, earlier_names, across_curves)
             global_value = derived.source is None and derived.operation == GLOBAL_DERIVED_OPERATION
             interface = (interface_selection(self.spec, derived.selection)
                          if derived.source is None and not global_value else None)
@@ -3022,7 +3038,9 @@ class _Validator:
             if global_value:   # fields, coordinates and itself: _check_global_expression says why
                 available_names = available_names | {derived.name}
             source_kind = None   # result kind of the source ('xy' for a derived curve), None: none or unresolved
-            if is_curve_source(derived.source):
+            if derived.source == SWEEP_SOURCE:
+                available_names, source_kind = parameter_names | {'x'}, 'xy'
+            elif is_curve_source(derived.source):
                 if derived.source in curve_names:
                     available_names, source_kind = parameter_names | {derived.source, 'x'}, 'xy'
                 else:
@@ -3096,6 +3114,54 @@ class _Validator:
             if derived.tolerance is not None and derived.reference is None:
                 self.warning(path, 'tolerance: applies to derived_error, which needs a reference; set one or clear '
                                    'the tolerance')
+
+    def _check_across_value(self, path, derived, across, earlier_names, across_curves):
+        """Issues at path for a derived value across the sweep (ModelSpec.across_values) and, of the others, for one that
+        reads such a value."""
+        names = _referenced_or_empty(derived.expression)
+        if derived.operation in ROW_DERIVED_OPERATIONS:
+            names |= _referenced_or_empty(derived.by)
+        if derived.name not in across:
+            for name in sorted(names & earlier_names & across):
+                self.error(path, f"expression: '{name}' is one number of the whole sweep, computed after it from the "
+                                 'values of its points, so a value of one point cannot read it')
+            return
+        sweep = self.spec.study.sweep
+        if sweep is None:
+            self.warning(path, 'across a sweep: the study has no parameter sweep, so it has no value')
+            return
+        if derived.source != SWEEP_SOURCE:
+            for name in sorted(names & earlier_names - across):
+                self.error(path, f"expression: '{name}' has a value at every point of the sweep, this is one number of "
+                                 f"the whole sweep; read it in a value with the source '{SWEEP_SOURCE}' (operation at, "
+                                 'last, max ...) listed above and name that value here')
+            if derived.source is None:
+                for name in sorted(names & ({'t'} | frozenset(self.scalar_names)) - earlier_names):
+                    self.error(path, f"expression: '{name}' belongs to one run; a value across the sweep reads other "
+                                     'values across the sweep and parameters')
+        self._check_sweep_order(path, derived.source in across_curves or (
+            derived.source == SWEEP_SOURCE and derived.operation not in ORDERLESS_OPERATIONS))
+        from .sweep_reuse import live_parameter_names
+        live = live_parameter_names(self.spec, sweep.parameter)
+        fixed = {'reference': derived.reference, 'at': derived.at, 'level': derived.level,
+                 'window': derived.window if isinstance(derived.window, list) else None,
+                 'expression': derived.expression if derived.source is None else None}
+        for setting, raw in fixed.items():
+            read = frozenset().union(*(_referenced_or_empty(item) for item in (raw if isinstance(raw, list) else [raw])
+                                       if item is not None)) & live
+            if read:
+                self.error(path, f"{setting}: {_name_list(sorted(read))} changes along the sweep, this is one number of "
+                                 'the whole sweep; only the expression of a value with a source reads it per point')
+
+    def _check_sweep_order(self, path, needs_order):
+        """Error at path for a curve over, or a value that reads along, a continued sweep that turns back."""
+        sweep = self.spec.study.sweep
+        if not needs_order or sweep is None or sweep.continue_previous is not True:
+            return
+        points = [value for value, message in map(self._scalar, sweep.point_values()) if message is None]
+        if len({math.copysign(1.0, b - a) if b != a else 0.0 for a, b in zip(points, points[1:])}) > 1:
+            self.error(path, f'the sweep turns back on its way, so over {sweep.parameter} it is no single curve; across '
+                             f"it only the operations {', '.join(ORDERLESS_OPERATIONS)} have a meaning")
 
     def _check_reference_value(self, path, raw):
         """The reference of a derived value: one that cannot be read is an error, one without a finite value at these
@@ -3402,9 +3468,20 @@ class _Validator:
 
     def check_derived_curves(self):
         parameter_names = frozenset(self.vctx.parameters) | self.unavailable.keys()
+        plots = {}   # plot name -> whether its first curve is one across the sweep
         for curve in self.spec.derived_curves:
             path = ('derived_curve', curve.name)
             aliases = []
+            across = reads_sweep(curve)
+            if across:
+                self._check_across_curve(path, curve, parameter_names)
+            if curve.name == SWEEP_SOURCE:
+                self.error(path, f"name: '{SWEEP_SOURCE}' as a source means the points of the parameter sweep; choose "
+                                 'another name')
+            if plots.setdefault(curve.plot or curve.name, across) != across:
+                self.error(path, f"plot: '{curve.plot or curve.name}' also holds a curve "
+                                 + ('of one run, this is one across the sweep' if across else
+                                    'across the sweep, this is one of a run') + '; give it a plot of its own')
             if not isinstance(curve.inputs, dict) or not curve.inputs:
                 self.error(path, "inputs: give at least one alias -> 'physics.feature:sample' entry")
             else:
@@ -3417,6 +3494,8 @@ class _Validator:
                         key, _sample = split_curve_input(reference)
                     except ValueError as exc:
                         self.error(path, f'inputs {alias}: {exc}')
+                        continue
+                    if key == SWEEP_SOURCE:
                         continue
                     # the sample names of xy / table results are known only at run time (an error text then)
                     self._result_feature(path, f'inputs {alias}', key, DERIVED_RESULT_KINDS)
@@ -3435,6 +3514,24 @@ class _Validator:
             if curve.tolerance is not None and curve.reference is None:
                 self.warning(path, 'tolerance: applies to the curve_error against a reference; set one or clear '
                                    'the tolerance')
+
+    def _check_across_curve(self, path, curve, parameter_names):
+        """Issues at path for the inputs of a derived curve over the points of the sweep."""
+        from .across_sweep import sweep_sample_names
+        if any(isinstance(reference, str) and reference.partition(':')[0] != SWEEP_SOURCE
+               for reference in curve.inputs.values()):
+            self.error(path, f"inputs: a curve across the sweep reads '{SWEEP_SOURCE}:<name>' only, the results of one "
+                             'run make another curve; reduce the result to a derived value and read that')
+        sweep, known = self.spec.study.sweep, sweep_sample_names(self.spec)
+        if sweep is None:
+            self.warning(path, 'across a sweep: the study has no parameter sweep, so the curve is not drawn')
+            known |= parameter_names
+        for alias, reference in curve.inputs.items():
+            key, _, name = reference.partition(':') if isinstance(reference, str) else ('', '', '')
+            if key == SWEEP_SOURCE and name and name not in known:
+                self.error(path, f'inputs {alias}: {name!r} is no derived value of the points of the sweep and no '
+                                 f'parameter that follows it; valid: {_name_list(sorted(known))}')
+        self._check_sweep_order(path, True)
 
     def _check_tolerance(self, path, tolerance):
         """Error at path unless tolerance is None or a finite number >= 0."""

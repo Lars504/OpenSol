@@ -25,7 +25,7 @@ _MAX_STATES = 24           # stored states of a 1D field drawn as curves
 def curve_page_names(results) -> dict:
     """{name: what it shows} of the curve and table pages of a run, the default page first: the 'physics.feature'
     results of CURVE_KINDS and, named as their figures, parameter_study, sweep_derived, derived_series,
-    sweep_series_<name>, derived_<plot> and spread_<name>."""
+    sweep_series_<name>, derived_<plot>, study_<name>_vs_<parameter> and spread_<name>."""
     summary, kinds = results._data.summary, results._result_kinds()
     for value_results in results._data.sweep_results:       # a result of earlier values that the last one lacks
         for key, result in value_results.items():
@@ -42,6 +42,7 @@ def curve_page_names(results) -> dict:
                  for xy in sweep.get('derived_series') or [] if xy for name in xy['series'])
     names.update((f'derived_{plot}', 'derived curves') for plot, xy, _errors in results.derived_curves()
                  if xy is not None)
+    names.update((name, 'values of the runs of the parameter study') for name in study_plots(results))
     names.update((f'spread_{name}', 'histogram') for name, _xy in results._spread_plots())
     return names
 
@@ -63,11 +64,10 @@ def write_curve_page(results, path, what, title='', figure=None, sweep_index=Non
 
 
 def page_plots(results) -> tuple:
-    """(CurvePlots of everything curve_page_names lists but sweep_derived and the table of a parameter study, [text of
-    what failed]): derived curves first, tables last."""
-    names = curve_page_names(results)
-    for name in ('sweep_derived', 'parameter_study'):
-        names.pop(name, None)
+    """(CurvePlots of everything curve_page_names lists but sweep_derived, the table of a parameter study and its
+    study_plots, [text of what failed]): derived curves first, tables last."""
+    names, apart = curve_page_names(results), {'sweep_derived', 'parameter_study', *study_plots(results)}
+    names = {name: kind for name, kind in names.items() if name not in apart}
     derived = [name for name in names if name.startswith('derived_')]
     last = [name for name, kind in names.items() if kind == 'table']
     plots, failed = [], []
@@ -77,6 +77,14 @@ def page_plots(results) -> tuple:
         except Exception as exc:       # one result must not cost the page
             failed.append(f'{name}: {error_message(exc)}')
     return [plot for plot in plots if not _is_one_sample(plot)], failed
+
+
+def study_plots(results) -> dict:
+    """{page name: CurvePlot} of the derived values of a parameter study over its grid or over the sweep in every run."""
+    plots, temperatures = {}, derived_temperatures(results.spec, results._data.summary)
+    for name, parameter, xy in results._study_plots():
+        plots[f'study_{name}_vs_{parameter}'] = CurvePlot(f'{name} vs {parameter}', {**xy, 'temperature': name in temperatures})
+    return plots
 
 
 def _is_one_sample(plot) -> bool:
@@ -175,7 +183,7 @@ def _plots(results, what) -> list:
         units = derived_units(results.spec, summary)
         table = {'kind': 'table', 'columns': columns, 'units': [units.get(name, '') for name in columns], 'rows': rows}
         return [CurvePlot('Runs of the parameter study', table, warnings=_texts(report.get('warnings')))] + [
-            CurvePlot(f'Spread of {name}', xy) for name, xy in results._spread_plots()]
+            CurvePlot(f'Spread of {name}', xy) for name, xy in results._spread_plots()] + list(study_plots(results).values())
     if what == 'sweep_derived':
         return sweep_derived_plots(summary['sweep'], derived_units(results.spec, summary),
                                    derived_temperatures(results.spec, summary))
@@ -189,8 +197,9 @@ def _plots(results, what) -> list:
             xy = {**xy, 'series_units': dict.fromkeys(xy['series'], derived_units(results.spec, summary).get(name, '')),
                   'temperature': name in derived_temperatures(results.spec, summary)}
             return [CurvePlot(f"{name} along the study, per {sweep['parameter']}", xy, warnings=_failures(sweep))]
-    named = {**{f'derived_{plot}': CurvePlot(plot, xy) for plot, xy, _errors in results.derived_curves()
-                if xy is not None},
+    named = {**{f'derived_{plot}': CurvePlot(f"{plot} vs {xy['across']}" if 'across' in xy else plot, xy)
+                for plot, xy, _errors in results.derived_curves() if xy is not None},
+             **study_plots(results),
              **{f'spread_{name}': CurvePlot(f'Spread of {name}', xy) for name, xy in results._spread_plots()}}
     return [named[what]]
 

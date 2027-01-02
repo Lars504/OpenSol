@@ -461,7 +461,7 @@ def loaded_summary(summary):
 # summary.json slots whose every 'nan' / 'inf' / '-inf' string value is a non-finite float (their texts are labels,
 # units and names, never those words)
 _NUMERIC_SUMMARY_TREES = ('derived_curves', 'parity_sectors', 'estimation', 'optimization', 'iteration_history',
-                          'quantum', 'parameter_study')
+                          'quantum', 'parameter_study', 'across_sweep')
 
 
 def _nonfinite_tree(value):

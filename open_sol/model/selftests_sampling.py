@@ -133,9 +133,9 @@ def _check_samples(_results):
 
 
 def _check_statistics(_results):
-    """Summary statistics, the Wilson interval, the regression of an exact plane, and the report of a table with a
-    failed and a not converged run."""
-    from .parameter_study import resolve_parameter_study, study_report
+    """Summary statistics, the Wilson interval, the regression of an exact plane, the report of a table with a failed
+    and a not converged run, and the missed limit and lines of a grid."""
+    from .parameter_study import grid_plots, missed_limits_text, resolve_parameter_study, study_report
     from .sampling import linear_sensitivity, summary_statistics, wilson_interval
     checks = SubChecks()
     record = summary_statistics([5.0, 1.0, 3.0, 2.0, 4.0])
@@ -166,6 +166,23 @@ def _check_statistics(_results):
                and yields['computed']['fraction'] == 0.5 and report['statistics']['rise_max']['n'] == 2
                and report['statistics']['rise_max']['left_out'] == 2
                and table['within_limits'] == [True, True, None, None, False], report)
+
+    values = [VariedParameterSpec('k_fit', values=[1.0, 2.0]), VariedParameterSpec('Q_heat', values=[1e7, 2e7])]
+    spec = _slab_spec(ParameterStudySpec(values, 'grid', limits=[ResultLimitSpec('rise_max', upper=6.0)]))
+    resolved = resolve_parameter_study(spec, {'k_fit': _CONDUCTIVITY, 'Q_heat': _SOURCE})[0]
+    table = {'label': resolved.labels, 'kind': resolved.kinds, 'status': ['completed'] * 4,
+             'parameters': {name: resolved.values[:, index] for index, name in enumerate(resolved.names)},
+             'derived': {'rise_max': [5.0, 10.0, 2.5, 5.0]}}   # k outer, Q inner: the second run is over 6
+    report = {'method': 'grid', 'seed': None, 'names': resolved.names, 'table': table,
+              **study_report(resolved, table, False)}
+    text = missed_limits_text(report)
+    checks.add('missed limit named', text.startswith('1 of 4 runs misses a limit') and 'Q_heat = 2e+07' in text
+               and 'rise_max = 10' in text, text)
+    checks.add('random samples: no such text', missed_limits_text({**report, 'seed': 1}) == '')
+    plots = {parameter: xy for _name, parameter, xy in grid_plots(report)}
+    checks.add('a line per other value', list(plots) == ['k_fit', 'Q_heat'] and np.array_equal(
+        plots['Q_heat']['series']['k_fit = 1'], [5.0, 10.0]) and np.array_equal(
+        plots['k_fit']['series']['Q_heat = 2e+07'], [10.0, 5.0]), {name: list(xy['series']) for name, xy in plots.items()})
     return checks.result()
 
 
@@ -272,8 +289,8 @@ SAMPLING_SELFTEST_CASES = (
                  'normal, uniform, truncated normal and lognormal quantiles against closed forms (no model run)',
                  dict, _check_samples),
     SelfTestCase('parameter_study_statistics', 'Parameter study statistics',
-                 'Mean, deviation, percentiles, Wilson interval, regression of an exact plane, and the yield with '
-                 'failed and not converged runs (no model run)', dict, _check_statistics),
+                 'Mean, deviation, percentiles, Wilson interval, regression of an exact plane, the yield with '
+                 'failed and not converged runs, missed limits and lines of a grid (no model run)', dict, _check_statistics),
     SelfTestCase('parameter_study_sets', 'Parameter study sets',
                  'Corner, grid and list runs, refusals and warnings, JSON round trip, renames and the text tables '
                  'of the form (no model run)', dict, _check_sets),

@@ -58,7 +58,8 @@ class RunPage:
     """What the page shows, plain data. description: (first paragraph, the rest), safe HTML. cases [(label, part index)]
     of the field player, case_name what they differ in; field_notes, curve_notes, table_notes, footer: texts. curves: the
     part index of the curve page or None; dots [Dots]; columns [Column] and rows [[str | ByUnit | Number]] of the
-    values. temperature_unit: 'K' | 'C' the page opens with, None = the one the browser remembers (K at first)."""
+    values; across: (heading, columns, rows) of the values across a sweep, above them. temperature_unit:
+    'K' | 'C' the page opens with, None = the one the browser remembers (K at first)."""
     title: str
     facts: list = field(default_factory=list)
     description: tuple = ('', '')
@@ -73,6 +74,7 @@ class RunPage:
     columns: list = field(default_factory=list)
     rows: list = field(default_factory=list)
     table_notes: list = field(default_factory=list)
+    across: tuple = ()
     footer: list = field(default_factory=list)
     temperature_unit: str | None = None
 
@@ -87,7 +89,8 @@ def write_run_page(path, page, parts) -> str:
     head, rest = rest.split(_BODY)
     middle, after = rest.split(_PARTS)
     sections = [_header(page), _messages('error', page.errors), _messages('warning', page.warnings), _player(page),
-                _dots(page.dots), _curves(page), _values(page),
+                _dots(page.dots), _curves(page), _values(*page.across),
+                _values('Derived values', page.columns, page.rows, page.table_notes),
                 f"<footer>{_notes(page.footer, '')}</footer>" if page.footer else '']
     scripts = [f'<script type="application/json" id="opening">{data_text({"temperature": page.temperature_unit})}'
                '</script>',
@@ -215,13 +218,13 @@ def _dots(plots):
     return f"<section><div class=\"bar\"><h2>Runs compared</h2></div><div class=\"plots\">{''.join(blocks)}</div></section>"
 
 
-def _values(page):
-    if not page.rows:
+def _values(heading='', columns=(), rows=(), notes=()):
+    if not rows:
         return ''
     head = ''.join(f'<th{" class=text" if column.text else ""}>{html.escape(column.name)}'
-                   f'<small>{_text(column.small)}</small></th>' for column in page.columns)
+                   f'<small>{_text(column.small)}</small></th>' for column in columns)
     rows = ''.join('<tr>' + ''.join(
         f'<td>{_number(cell)}</td>' if isinstance(cell, Number) else f'<td class="text">{_text(cell)}</td>'
-        for cell in row) + '</tr>' for row in page.rows)
-    return (f'<section><div class="bar"><h2>Derived values</h2></div>{_notes(page.table_notes)}<div class="card scroll">'
+        for cell in row) + '</tr>' for row in rows)
+    return (f'<section><div class="bar"><h2>{html.escape(heading)}</h2></div>{_notes(notes)}<div class="card scroll">'
             f'<table class="values"><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div></section>')

@@ -5,7 +5,9 @@ import math
 
 import numpy as np
 
+from ..model.across_sweep import across_sweep
 from ..model.result_views import count_text
+from ..model.study import parameter_set_spec
 from .canvas_field import moment_text, time_text
 from .results_text import evaluation_mesh
 
@@ -407,6 +409,42 @@ def evaluate_derived_with_definitions(session, derived_specs, curves):
     by_name = {curve.name: curve for curve in curves}
     values = evaluate_derived_values(session, derived_specs, curves)
     return {derived.name: (derived_definition(derived, by_name), *values[derived.name]) for derived in derived_specs}
+
+
+def across_values_of(summary) -> dict:
+    """{name: value} of the derived values across the sweep of a study summary, those of the last run of a parameter study
+    with a sweep in every run (the run whose state the session holds)."""
+    report = (summary or {}).get('parameter_study') or {}
+    if 'sweeps' in report:
+        return {name: column[report['run_index']] for name, column in report['table']['derived'].items()}
+    return ((summary or {}).get('across_sweep') or {}).get('derived') or {}
+
+
+def evaluate_across_sweep(spec, run_spec, summary):
+    """{name: (derived_definition, value, error text or None)} of the derived values of spec (the document's) across the
+    points of the finished sweep of run_spec (of the last run of a parameter study), {} without any. They
+    read the values of the points as the run computed them: a value of the points that was edited since then gives an error."""
+    summary, values, curves = summary or {}, spec.across_values(), curves_by_name(spec)
+    sweep, report = summary.get('sweep'), summary.get('parameter_study') or {}
+    if run_spec is not None and 'sweeps' in report:
+        last = report['run_index']
+        sweep = next((kept for kept in report['sweeps'] if kept['run'] == last), None)
+        run_spec = parameter_set_spec(run_spec, {name: column[last]
+                                                 for name, column in report['table']['parameters'].items()})
+    if not values or not sweep or run_spec is None:
+        return {}
+    run_curves = curves_by_name(run_spec)
+    computed = {derived.name: derived_definition(derived, run_curves) for derived in run_spec.run_values()}
+    edited = [derived.name for derived in spec.run_values()
+              if computed.get(derived.name) != derived_definition(derived, curves)]
+    if edited:
+        problem = f"The points of the sweep were computed before {', '.join(edited)} was edited: Compute again."
+        return {derived.name: (derived_definition(derived, curves), math.nan, problem) for derived in values}
+    swept = run_spec.copy()   # its parameters, the document's definitions
+    swept.derived_values, swept.derived_curves = spec.derived_values, spec.derived_curves
+    record, texts = across_sweep(swept, sweep)
+    return {derived.name: (derived_definition(derived, curves), record['derived'][derived.name],
+                           '; '.join(text for text in texts if f"'{derived.name}'" in text) or None) for derived in values}
 
 
 def raw_result_problem(key_text, result):

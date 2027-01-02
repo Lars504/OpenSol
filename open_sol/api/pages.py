@@ -328,7 +328,8 @@ class ResultsPages:
         its curves as figure() draws them (values at the pointer, curves on / off, linear or log axes, zoom; a table:
         the columns to draw; S-parameters: dB and phase) over the sortable table of values, with CSV; of a sweep every
         swept value together. The other pages of that kind go by the names of their figures: 'sweep_derived',
-        'sweep_series_<name>', 'derived_series', 'derived_<plot>', 'spread_<name>', 'parameter_study'
+        'sweep_series_<name>', 'derived_series', 'derived_<plot>', 'spread_<name>',
+        'study_<name>_vs_<parameter>', 'parameter_study'
         (curve_page_names). A field of a 1D model is a curve per stored state. More than 20,000 rows of a table (or
         2 million numbers a page): every k-th row, and long curves by their extremes, as the page then says
         (figure: curve_viewer.CURVE_FIGURE_KEYS).

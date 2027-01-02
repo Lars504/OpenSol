@@ -512,14 +512,19 @@ def derived_rows(summaries):
     difference to the reference run (absolute and relative) and the relative error against the exact value when the
     model gives one (summary derived_error); NO_VALUE where a run has none."""
     summaries = [summary or {} for summary in summaries]
-    names = list(dict.fromkeys(name for summary in summaries for name in (summary.get('derived') or {})))
+    across = [summary.get('across_sweep') or {} for summary in summaries]   # values of a whole sweep
+    found = [{**(summary.get('derived') or {}), **(record.get('derived') or {})}
+             for summary, record in zip(summaries, across)]
+    errors = [{**(summary.get('derived_error') or {}), **(record.get('error') or {})}
+              for summary, record in zip(summaries, across)]
+    names = list(dict.fromkeys(name for derived in found for name in derived))
     rows = []
     for name in names:
-        values = [_number((summary.get('derived') or {}).get(name)) for summary in summaries]
+        values = [_number(derived.get(name)) for derived in found]
         reference = values[0]
         cells = []
-        for index, (summary, value) in enumerate(zip(summaries, values)):
-            error = _number((summary.get('derived_error') or {}).get(name))
+        for index, (error_of, value) in enumerate(zip(errors, values)):
+            error = _number(error_of.get(name))
             cell = {'value': NO_VALUE if value is None else display_number(value), 'delta': '', 'relative': '',
                     'error': '' if error is None else f'relative error against the exact value {error:.2g}'}
             if index and value is not None and reference is not None:

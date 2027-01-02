@@ -163,7 +163,7 @@ def _resolved_targets(spec, items, number, errors) -> list:
     if not isinstance(items, list):
         errors.append('targets must be a list')
         return []
-    derived_names = [derived.name for derived in spec.derived_values]
+    derived_names = [derived.name for derived in spec.run_values()]
     targets = []
     for index, item in enumerate(items):
         if not isinstance(item, EstimationTargetSpec):
@@ -229,7 +229,7 @@ def curve_source_problem(spec, source) -> str:
     if not isinstance(source, str) or not source:
         return "source must be 'physics.feature:sample' or a derived curve name"
     if is_curve_source(source):
-        curve_names = [curve.name for curve in spec.derived_curves]
+        curve_names = [curve.name for curve in spec.run_curves()]
         if source not in curve_names:
             return (f"source {source!r} is not a derived curve (derived curves: {', '.join(curve_names) or 'none'}); "
                     "a feature result is 'physics.feature:sample'")

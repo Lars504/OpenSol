@@ -161,15 +161,18 @@ def memory_tooltip_lines(header, status) -> list:
 
 def derived_values_text(summary) -> str:
     """'Derived values: a = 1.2 (reference ..., relative error ...), ...' of a study summary ('' without any)."""
-    derived = summary.get('derived') or {}
-    if not derived:
-        return ''
-    references, errors = summary.get('derived_reference') or {}, summary.get('derived_error') or {}
-    return 'Derived values: ' + ', '.join(
-        f'{name} = {value:.6g}' + ('' if name not in references else ' (reference not available)'
-                                   if math.isnan(references[name]) else
-                                   f' (reference {references[name]:.6g}, relative error {errors[name]:.6g})')
-        for name, value in derived.items())
+    def listed(heading, derived, references, errors):
+        return heading + ', '.join(
+            f'{name} = {value:.6g}' + ('' if name not in references else ' (reference not available)'
+                                       if math.isnan(references[name]) else
+                                       f' (reference {references[name]:.6g}, relative error {errors[name]:.6g})')
+            for name, value in derived.items()) if derived else ''
+    across = summary.get('across_sweep') or {}
+    return '. '.join(filter(None, (
+        listed('Derived values: ', summary.get('derived') or {}, summary.get('derived_reference') or {},
+               summary.get('derived_error') or {}),
+        listed(f"Across the sweep of {across.get('parameter')}: ", across.get('derived') or {},
+               across.get('reference') or {}, across.get('error') or {}))))
 
 
 class RunStatus:
