@@ -1,11 +1,12 @@
 """Self-test of the membrane over an electrode: small vibrations and their Duffing coefficient about the deflected film
-against independent solutions, and the energy balance of a time run with the work of the voltage source."""
+against independent solutions, the drives at which the strip switches, and the energy balance of a time run with the work
+of the voltage source."""
 import math
 
 import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
-from ...model.schema import EIGENFREQUENCY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, NONLINEAR_VIBRATION_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, scaled_worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -25,6 +26,13 @@ _STRIP = {6.0: (523417.12, 4.77325e11), 8.5: (453688.54, -7.67382e11)}
 _DRUM_BIAS, _DRUM = 10.0, (807948.00, 3.35929e11)
 _FREQUENCY_TOLERANCE, _COEFFICIENT_TOLERANCE = 2e-5, 3e-4
 _DRUM_COEFFICIENT_TOLERANCE = 1e-3
+# strip driven by its electrode at one frequency, stiffening and softening: the alternating voltages [V] at which it switches
+# on and off, from the same sine modes with a harmonic balance (static part, 3 harmonics, the drive eps0 V v / g^2 of the film at
+# rest). The study stops at the third order in the deflection: hence the tolerance near pull-in.
+# {bias [V]: (frequency [Hz], Q of the flat film, largest voltage [V], (on, off), tolerance)}
+_SWITCH = {6.0: (530e3, 400.0, 0.06, (0.0323579, 0.00898803), 2e-3),
+           8.5: (451.4e3, 1500.0, 0.005, (0.00220045, 0.000461322), 3e-2)}
+_FLAT_RATE = 2.0 * math.pi * math.sqrt(_FILM['tension'] / _FILM['areal_density']) / (2.0 * _LENGTH)     # rad/s
 # time run: bias + ac sin at the frequency of 6 V, from the equilibrium
 _TIME_AC, _TIME_PERIODS, _TIME_STEPS = 0.6, 4, 80
 _BALANCE_TOLERANCE = 1e-3      # int V dQ by the trapezoid rule: O(dt^2)
@@ -61,6 +69,12 @@ def _specs():
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, settings={'target_frequency': _DRUM[0]},
                              features=_features(['film'], 'film', {'bias_voltage': _DRUM_BIAS}, table))],
         meshes=[MeshSpec(kind=TRIANGLE_MESH, mode='uniform', dx=radius / 4)], solver_defaults=cpu_defaults(), study=modes)
+    for bias, (frequency, q_factor, largest, _, _) in _SWITCH.items():
+        study = StudySpec(type=NONLINEAR_VIBRATION_STUDY, settings={
+            'sweep': 'drive', 'frequency': frequency, 'drive_max': largest, 'n_points': 2, 'third_harmonic': False})
+        specs[f'switch at {bias:g} V'] = _strip(
+            f'strip switched by its electrode at {bias:g} V', study, {'bias_voltage': bias, 'ac_voltage': 1.0},
+            FeatureSpec(_TABLE, 'steady_states'), rayleigh_alpha=_FLAT_RATE / q_factor)
     frequency = _STRIP[6.0][0]
     specs['shaken'] = _strip(
         'strip shaken by its electrode', StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _TIME_PERIODS / frequency}),
@@ -82,6 +96,12 @@ def _check(results):
         tolerances[f'{name}: frequency'] = _FREQUENCY_TOLERANCE
         errors[f'{name}: coefficient'] = abs(row['amplitude_frequency_coefficient'] / coefficient - 1.0)
         tolerances[f'{name}: coefficient'] = tolerance
+    for bias, (*_, references, tolerance) in _SWITCH.items():
+        name = f'switch at {bias:g} V'
+        table = results[name].result(_PHYSICS, _TABLE)
+        errors[name] = max(abs(table[f'switch_{kind}_level'] / reference - 1.0)
+                           for kind, reference in zip(('on', 'off'), references))
+        tolerances[name] = tolerance
     gate = results['shaken'].result(_PHYSICS, _GATE)['series']
     energy = results['shaken'].result(_PHYSICS, 'energy')['series']
     field = 0.5 * np.asarray(gate['charge']) * np.asarray(gate['voltage'])
@@ -94,11 +114,12 @@ def _check(results):
 
 MEMBRANE_ELECTRODE_CASES = (
     SelfTestCase(
-        'membrane_electrode_bias', 'Membrane: vibrations about the shape under a bias, work of the voltage source',
+        'membrane_electrode_bias', 'Membrane: small and large vibrations under a bias, work of the voltage source',
         'A clamped strip (100 um, 2 N/m, E h = 12.5 kN/m) 1 um over an electrode at 6 and 8.5 V (pull-in 9.14 V) and a '
         f'round drum at {_DRUM_BIAS:g} V: frequency and amplitude_frequency_coefficient about the deflected film against '
         f'sine / Bessel series with harmonic balance to {_FREQUENCY_TOLERANCE:g} and {_COEFFICIENT_TOLERANCE:g} (drum '
-        f'{_DRUM_COEFFICIENT_TOLERANCE:g}). Time run of the strip from its equilibrium with an alternating voltage and '
+        f'{_DRUM_COEFFICIENT_TOLERANCE:g}). nonlinear_vibration of the strip driven by an alternating voltage: the voltages that '
+        'switch it on and off against the harmonic balance to 0.2 % at 6 V (stiffening) and 3 % at 8.5 V (softening). Time run of the strip from its equilibrium with an alternating voltage and '
         f'damping: int V dQ against the change of 1/2 C V^2, of the energy of the film and the loss to '
         f'{_BALANCE_TOLERANCE:g}.',
         _specs, _check),

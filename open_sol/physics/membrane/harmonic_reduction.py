@@ -42,12 +42,9 @@ class DrivenOperator:
     def __init__(self, system, omega_low, omega_high=None, drive_scale=None):
         self.system = system
         self.drive_scale = drive_scale
-        pencil = system.pencil
-        if pencil.fixed.size and np.any(system._fixed_value != 0.0):
+        if system.pencil.fixed.size and np.any(system._fixed_value != 0.0):
             raise ValueError(f'{system.label()}: nonlinear steady states need every hold at w = 0')
-        self.free = pencil.free
-        self.stiffness, self.mass = pencil.part('stiffness'), pencil.part('mass')
-        self.damping = pencil.part('damping') if pencil.has_damping else None
+        self._read_matrices(system)
         self.load = np.array(system.load_vector()[self.free], dtype=np.complex128)
         self.weights = np.abs(self.mass.diagonal())
         if not np.all(self.weights > 0.0):   # a dof of massless film (areal_density 0): a small weight of its own
@@ -59,6 +56,18 @@ class DrivenOperator:
         if drive_scale is not None and not self.has_ports:
             raise ValueError(f'{system.label()}: a drive given as incident power needs a port')
         self.nodes = self._nodes()
+
+    def _read_matrices(self, system) -> None:
+        pencil = system.pencil
+        self.free = pencil.free
+        self.stiffness, self.mass = pencil.part('stiffness'), pencil.part('mass')
+        self.damping = pencil.part('damping') if pencil.has_damping else None
+
+    def _stiffness_product(self, vectors):
+        return self.stiffness @ vectors
+
+    def release(self) -> None:
+        """Free what the operator factored itself (nothing here)."""
 
     def _nodes(self) -> np.ndarray:
         """Interpolation points of the port terms, their matrices and loads read there."""
@@ -121,7 +130,7 @@ class DrivenOperator:
     def at_reference(self, vectors) -> np.ndarray:
         """(K - reference^2 M) of free-dof columns, summed in extended precision (module header)."""
         wide = np.asarray(vectors).astype(np.clongdouble if np.iscomplexobj(vectors) else np.longdouble)
-        result = self.stiffness @ wide - np.longdouble(self.reference) ** 2 * (self.mass @ wide)
+        result = self._stiffness_product(wide) - np.longdouble(self.reference) ** 2 * (self.mass @ wide)
         return result.astype(np.complex128 if np.iscomplexobj(result) else np.float64)
 
     def apply(self, detuning, vector) -> np.ndarray:
@@ -291,8 +300,8 @@ class HarmonicReduction:
         self._kept = {detuning: (matrix.astype(np.complex128), derivative.astype(np.complex128), load, load_derivative)}
         return self._kept[detuning]
 
-    def stretching_terms(self, a) -> tuple:
-        """(S real, D complex) of a state (module header): F1 = S a + D conj(a)."""
+    def stretching_terms(self, a, detuning=None) -> tuple:
+        """(S real, D complex) of a state (module header): F1 = S a + D conj(a), the same at every detuning."""
         size = self.size
         x, y = a.real, a.imag
         mixed = np.outer(x, y)
@@ -305,12 +314,15 @@ class HarmonicReduction:
             double = double + 1j * (real + 1j * imaginary)
         return steady, double
 
-    def force(self, a) -> np.ndarray:
+    def force(self, a, detuning=None) -> np.ndarray:
         """F1 on the basis."""
         steady, double = self.stretching_terms(a)
         return steady @ a + double @ a.conj()
 
-    def force_and_slopes(self, a) -> tuple:
+    def force_by_detuning(self, a, detuning):
+        """dF1 / domega (None: 0)."""
+
+    def force_and_slopes(self, a, detuning=None) -> tuple:
         """(F1, dF1/dx, dF1/dy) for a = x + j y; the slopes are complex (m, m), row: equation."""
         steady, double = self.stretching_terms(a)
         size = self.size

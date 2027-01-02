@@ -6,6 +6,7 @@ from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES
 from ...model.definition_helpers import around_resonance, evaluates_to, selected_material_data
 from ...model.schema import EIGENFREQUENCY_STUDY, NONLINEAR_VIBRATION_STUDY, FeatureType, Issue, Param, feature_path
 from ...model.time_estimate import study_counts
+from .definition_electrode import ELECTRODE_FEATURE, rest_features
 from .materials import BENDING_LOSS_ARRAY, LOSS_ARRAY, SHEET_MODULUS_ARRAY, STRETCHING_LOSS_ARRAY
 
 STEADY_STATES = 'steady_states'
@@ -20,6 +21,8 @@ PORT_EFFECTS = (
 _LOADS = ('pressure_load', 'line_force', 'point_force', 'line_force_line')
 # guesses (one drum: 14 shapes, two: 25): shapes of the basis, solves beside those of the states, rounds of the states
 _SHAPES, _BASE_SOLVES, _SOLVES_PER_STATE = 20, 40, 1.5
+# about a rest shape (guesses): solves per state of a sweep of the (drive, frequency), in-plane solves (once, per state)
+_REST_SOLVES, _REST_IN_PLANE = (12.0, 40.0), (400.0, 60.0)
 
 
 def _apply(ctx, solver, feature_spec, values, selection):
@@ -63,7 +66,12 @@ STEADY_STATES_FEATURE = FeatureType(
         'decay of small vibrations. Study setting frequency_range resonance: last column detuning [linewidths f0 / Q '
         'above the resonance], extras resonance_frequency, resonance_linewidth, resonance_q, resonance_number. Powers and energy of the whole film (x 2 per mirror plane), 1D per m '
         'along y. Order: a curve along its path; with listed drive levels or frequencies by level, then size, the folds '
-        'last. Extras: switch_on_level / _power (the drive raised from rest: where branch 1 of curve 1 ends), '
+        'last. About a rest shape (electrode, static_pressure) w, energy and displacement are those beside it; per electrode '
+        '<name>_motional_current (whole film, [A], 1D [A/m]: j omega eta w, without the current j omega C v of the capacitance) '
+        'and _motional_phase; extras higher_order_share (force of the largest state that the third order in w leaves out), '
+        'alternating_share (drive terms beyond V_dc V_ac), double_resonance_share (a resonance near twice the drive frequency), '
+        'smallest_gap_share of the states; a warning above 5 %. '
+        'Extras: switch_on_level / _power (the drive raised from rest: where branch 1 of curve 1 ends), '
         'switch_off_level / _power (lowered again: the first lower fold of that curve), nan where the range holds none (a note of the '
         'log then says where beyond it the film switches); fold_levels, fold_powers, fold_frequencies, fold_kinds, '
         'fold_curves (every fold in range, refined), pulsing_starts, branch_points, n_curves, third_harmonic_ratio, '
@@ -81,8 +89,9 @@ def steady_state_issues(vctx, physics_spec, settings_values, path, study_values)
     issues = []
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     materials = [properties for _, properties, _ in selected_material_data(vctx.spec)]
-    if not any(evaluates_to(properties.get(SHEET_MODULUS_ARRAY), vctx.parameters, lambda value: value != 0.0)
-               for properties in materials):
+    if not rest_features(physics_spec) and not any(
+            evaluates_to(properties.get(SHEET_MODULUS_ARRAY), vctx.parameters, lambda value: value != 0.0)
+            for properties in materials):
         issues.append(Issue('error', path, f'a {NONLINEAR_VIBRATION_STUDY} study needs a film that stretches: set '
                                            'sheet_youngs_modulus (Young modulus x thickness) and plate_poisson_ratio in '
                                            'its materials; without them one frequency_response gives the only state'))
@@ -90,9 +99,12 @@ def steady_state_issues(vctx, physics_spec, settings_values, path, study_values)
     incident = [port for port in ports if port.params.get('incident_mode') or port.params.get('incident_modes')]
     if study_values.get('level_kind') == 'power' and not incident:
         issues.append(Issue('error', ('study',), 'level_kind power needs a port with an incident mode'))
-    if not incident and not any(feature.type in _LOADS for feature in enabled) and not any(
+    shaken = any(feature.type == ELECTRODE_FEATURE and not evaluates_to(
+        feature.params.get('ac_voltage', 0.0), vctx.parameters, lambda value: value == 0.0) for feature in enabled)
+    if not incident and not shaken and not any(feature.type in _LOADS for feature in enabled) and not any(
             coupling.enabled and coupling.target == physics_spec.name for coupling in vctx.spec.couplings):
-        issues.append(Issue('error', path, 'nothing drives the film: add an incident port mode, a pressure or a force'))
+        issues.append(Issue('error', path, 'nothing drives the film: add an incident port mode, a pressure, a force or '
+                                           'the ac_voltage of an electrode'))
     if not (ports or any(settings_values.get(f'pml_{face}') for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi'))
             or any(not evaluates_to(properties.get(name), vctx.parameters, lambda value: value == 0.0)
                    for properties in materials for name in (LOSS_ARRAY, BENDING_LOSS_ARRAY, 'rayleigh_alpha',
@@ -148,31 +160,54 @@ def _n_states(context) -> int:
         return 30
 
 
-def steady_state_memory(context, dofs, entries) -> list:
+def _band(context) -> bool:
+    settings = context.spec.study.settings
+    return isinstance(settings, dict) and settings.get('sweep') == 'frequency'
+
+
+def steady_state_memory(context, dofs, entries, film_dofs) -> list:
     """[(label, bytes)] host: the shapes, gradients kept per shape, the solutions of the states, and the copy of K in
-    extended precision that a product takes (DrivenOperator.at_reference)."""
-    return [('steady states: shapes and their stretching (float64)', 8 * _SHAPES * FLOAT64_BYTES * int(dofs)),
+    extended precision that a product takes (DrivenOperator.at_reference); about a rest shape (film_dofs of w alone) the
+    loads and answers per pair of shapes (BiasedReduction._parts)."""
+    pairs = []
+    if rest_features(getattr(context, 'physics_spec', None)):
+        lossy = 2 if context.material_sets(STRETCHING_LOSS_ARRAY) else 1
+        count = _SHAPES * (_SHAPES + 1) // 2
+        kept = lossy * (2 * FLOAT64_BYTES + (2 if _band(context) else 1) * COMPLEX128_BYTES)
+        joined = lossy * 4 * COMPLEX128_BYTES if _band(context) else 0      # _projected: vectors and their images
+        pairs = [('steady states about the rest shape: loads and answers per pair of shapes',
+                  count * (kept + joined) * int(film_dofs))]
+    return [*pairs, ('steady states: shapes and their stretching (float64)', 8 * _SHAPES * FLOAT64_BYTES * int(dofs)),
             ('steady states: displacements and residuals of the states (complex128)',
              3 * _n_states(context) * COMPLEX128_BYTES * int(dofs)),
             ('steady states: stiffness values in extended precision (transient)', 2 * COMPLEX128_BYTES * int(entries))]
 
 
-def steady_state_work(context, dofs, entries, scales, cudss, triangles, stretching_bytes) -> list:
+def steady_state_work(context, dofs, entries, scales, cudss, triangles, stretching_bytes, film_dofs,
+                      film_scales) -> list:
     """TimeEstimates of the study: two factors of the driven film (the second for the third harmonic) with the solves of
-    the basis and the states, one in-plane factor with a solve per pair of shapes and per state, the dense curve."""
+    the basis and the states, one in-plane factor with a solve per pair of shapes and per state, the dense curve; about a
+    rest shape two factors more (at rest and at twice the frequency) and the slaved motion of every pair and state."""
     states = float(_n_states(context))
     factors = 2.0 if (context.study.values or {}).get('third_harmonic', True) else 1.0
     pairs = 0.5 * _SHAPES * (_SHAPES + 1) + _SOLVES_PER_STATE * states
     if context.material_sets(STRETCHING_LOSS_ARRAY):   # N'' of each (none where one loss factor holds everywhere)
         pairs *= 2.0
+    solves = _BASE_SOLVES + _SOLVES_PER_STATE * states
+    if rest_features(getattr(context, 'physics_spec', None)):
+        band = _band(context)
+        factors += 2.0
+        solves += 0.5 * _SHAPES * (_SHAPES + 1) * (3.0 if band else 2.0) + _REST_SOLVES[band] * states
+        pairs += _REST_IN_PLANE[0] + _REST_IN_PLANE[1] * states
     parts = [context.solver_work('linear', unknowns=dofs, nnz=entries, value_bytes=16, dimensions=2,
-                                 solves=_BASE_SOLVES + _SOLVES_PER_STATE * states, solves_kind='guess',
+                                 solves=solves, solves_kind='guess',
                                  factorizations=factors, factorizations_kind='exact', device_values=cudss,
                                  **scales(cudss)),
              te.TimeEstimate((te.TimeItem('steady states: stretching of the shapes and curves', 'solve', pairs, 'guess',
                                           (te.HostStream(float(stretching_bytes)), te.PythonCalls(200))),))]
     if triangles:
-        parts.append(context.solver_work('linear', unknowns=2.0 * dofs, nnz=4.0 * entries, value_bytes=8, dimensions=2,
+        parts.append(context.solver_work('linear', unknowns=2.0 * film_dofs, nnz=4.0 * entries * (film_dofs / dofs) ** 2,
+                                         value_bytes=8, dimensions=2,
                                          solves=pairs, solves_kind='guess', factorizations=1.0,
-                                         factorizations_kind='exact', device_values=cudss, **scales(cudss)))
+                                         factorizations_kind='exact', device_values=cudss, **film_scales(cudss)))
     return parts

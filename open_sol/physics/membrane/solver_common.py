@@ -1044,10 +1044,6 @@ class MembraneBase(BiasedFilm, PhysicsSolver):
     def solve_steady_states(self, options, progress=None):
         """SteadyStatesSolver hook: the SteadyStateReport of every steady state (options: the study's params)."""
         from .steady_state_report import solve_study
-        if self.has_rest_shape:
-            raise ValueError(f'{self._label()}: nonlinear_vibration solves a film that rests flat, without electrodes and '
-                             'static_pressure: run a time_dependent study, or an eigenfrequency study for duffing_k3 about the '
-                             'rest shape')
         self.steady_states = solve_study(self, options, progress)
         self._warn_film_loss([], None)
         return self.steady_states

@@ -6,10 +6,13 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ...core.model_check import model_check_of
 from .steady_states import DRIVE, FREQUENCY, THIRD_HARMONIC_LIMIT, SteadyState, solve_steady_states
 
 _TWO_PI = 2.0 * math.pi
 _NO_POWER = 1e-9       # share of the largest port power below which a mode below its cut-off has no column
+HIGHER_ORDER_LIMIT = 0.05       # share of the nonlinear force left out above which to warn (film about a rest shape)
+CROWDING_WARN, CROWDING_REFUSE = 0.05, 0.5     # error from a resonance near twice the drive frequency
 _ROUND_SHARE = 60.0   # progress calls after which 63 % of the bar is filled (their number is not known ahead)
 
 
@@ -107,16 +110,20 @@ def solve_study(physics, options, progress=None) -> SteadyStateReport:
         middle = 0.5 * (low + high)
     system = physics._ready_system(_TWO_PI * (physics.pml_frequency or middle))
     stretching = physics.stretching(system)   # refuses a Bloch cell
-    if stretching is None:
+    rest = physics.vibration_rest()
+    if stretching is None and rest is None:
         raise ValueError(f'{physics._label()}: no film that stretches: a nonlinear_vibration study needs a material with '
                          'sheet_youngs_modulus > 0 (Young modulus x thickness) and plate_poisson_ratio')
     free = system.global_ids[system.pencil.free]
     images = physics._mirror_images(system)
+    film = free if rest is None else system.film_ids[rest.free]      # the dofs of w
     run_options = {
         'n_points': int(options['n_points']), 'follow_beyond': float(options['follow_beyond']),
         'largest_amplitude': float(options['largest_displacement']), 'tolerance': float(options['state_tolerance']),
         'max_steps': int(options['max_steps']), 'search_isolated': bool(options['search_isolated']),
-        'third_harmonic': bool(options['third_harmonic']), 'images': None if images is None else images[free]}
+        'third_harmonic': bool(options['third_harmonic']), 'images': None if images is None else images[film]}
+    if rest is not None and physics.electrodes:
+        run_options['electrode_volts'] = np.array([electrode.ac for electrode in physics.electrodes])
     if over_drive:
         def as_factor(level):   # the level is a power: factor = sqrt(level / power at factor 1)
             return _factor_of_power(physics, system, level)(_TWO_PI * middle) if in_watts else float(level)
@@ -138,14 +145,48 @@ def solve_study(physics, options, progress=None) -> SteadyStateReport:
         calls[0] += 1
         if progress is not None:
             progress(1.0 - math.exp(-calls[0] / _ROUND_SHARE), text)
-    result = solve_steady_states(system, stretching, run_options, lambda vector: float(np.max(np.abs(vector) * sizes)),
-                                 checkpoint, physics._label())
+    shown = sizes[:film.size]
+    result = solve_steady_states(system, stretching, run_options, lambda vector: float(np.max(np.abs(vector) * shown)),
+                                 checkpoint, physics._label(), rest)
     physics.n_frequency_solves += result.info['factorizations']
     if over_drive and at_rest:
         silent = np.zeros((free.size, 1), dtype=np.complex128)
         result.states.append(SteadyState(0.0, _TWO_PI * middle, 0.0, None, 1, 1, rate=result.rest_rate, energy=0.0))
         result.solutions = np.concatenate((result.solutions, silent), axis=1)
+    _judge_order(physics, result)
     return _report(physics, system, result, options, sizes)
+
+
+def _judge_order(physics, result) -> None:
+    """Of a film about a rest shape: refuse what the equation to the third order cannot describe, warn where its next order
+    counts."""
+    judged = result.neglected
+    if not judged:
+        return
+    check, label = model_check_of(physics.domain), physics._label()
+    key = (physics.name, 'steady states', physics._reruns)
+    if judged['gap'] <= 0.0:
+        check.refuse(f'{label}: the largest of the steady states swings into an electrode', 'the contact is not modelled, and the '
+                     'field is taken to the third order in the deflection: take a smaller drive, or set largest_displacement to '
+                     'stop the curve (an error then names the deflection)', key=(*key, 'contact'))
+    if judged['crowding'] > CROWDING_REFUSE:
+        check.refuse(f"{label}: a resonance lies {judged['double_distance']:.4g} Hz from twice the drive frequency",
+                     'the vibration feeds it: both then exchange energy, and the shift and the stability of the states are wrong. '
+                     'Change the bias or the frequency, or run a time_dependent study', key=(*key, 'double frequency'))
+    elif judged['crowding'] > CROWDING_WARN:
+        result.warnings.append(f"a resonance near twice the drive frequency ({judged['double_distance']:.4g} Hz off) answers "
+                               f"strongly: the shift of the largest state is uncertain by about {100.0 * judged['crowding']:.2g} %")
+    for name, text in (('higher_order', 'terms beyond the third order in the deflection, and the motion at three times the '
+                                        'drive frequency, change the force of the largest state by about'),
+                       ('alternating', 'the drive of the alternating voltage changes with the motion and with its square; '
+                                       'left out, this changes the force by about')):
+        if judged.get(name, 0.0) > HIGHER_ORDER_LIMIT:
+            share = judged[name]
+            size = f'{100.0 * share:.2g} %' if math.isfinite(share) else 'so much that the film touches the electrode'
+            if name == 'higher_order' and math.isfinite(share):     # of order W^2
+                size += (f' (less than {100.0 * HIGHER_ORDER_LIMIT:.2g} % below |w| = '
+                         f"{judged['largest'] * math.sqrt(HIGHER_ORDER_LIMIT / share):.2g} m)")
+            result.warnings.append(f'{text} {size}: such states are only approximate; check one with a time_dependent study')
 
 
 def _slopes(physics, size) -> np.ndarray:
@@ -169,6 +210,12 @@ def _report(physics, system, result, options, sizes) -> SteadyStateReport:
         for number in range(1, port.mode_count + 1):
             columns += [f'{port.name}_power_{number}', f'{port.name}_phase_{number}']
             units += ['W', 'rad']
+    currents = None
+    if physics.electrodes:
+        currents = (1j * np.array([state.omega for state in result.states]) * physics.motional_charges(result.solutions)).T
+        for electrode in physics.electrodes:
+            columns += [f'{electrode.name}_motional_current', f'{electrode.name}_motional_phase']
+            units += [physics.current_unit(), 'rad']
     resonance = options.get('resonance_window')
     if resonance is not None:
         columns.append('detuning')
@@ -196,6 +243,9 @@ def _report(physics, system, result, options, sizes) -> SteadyStateReport:
                 row += [abs(value), float(np.angle(value)) if value else math.nan]
         if ports:
             row += _port_values(system, ports, omega, vector, factor, guided)
+        if currents is not None:
+            for value in currents[index]:
+                row += [abs(value), float(np.angle(value)) if value else math.nan]
         if resonance is not None:
             row.append((frequency - resonance['frequency']) / resonance['linewidth'])
         rows.append(row)
@@ -317,6 +367,10 @@ def _add_texts(report, result, over_drive, in_watts, unit_powers, options) -> No
     if resonance is not None:
         extras.update({f'resonance_{name}': resonance[key] for name, key in (
             ('frequency', 'frequency'), ('linewidth', 'linewidth'), ('q', 'q_factor'), ('number', 'mode'))})
+    if result.neglected:
+        extras.update(higher_order_share=result.neglected.get('higher_order', math.nan),
+                      alternating_share=result.neglected.get('alternating', math.nan),
+                      double_resonance_share=result.neglected['crowding'], smallest_gap_share=result.neglected['gap'])
     report.extras = extras
     info = result.info
     n_plain = int(np.count_nonzero(report.folds == 0))
