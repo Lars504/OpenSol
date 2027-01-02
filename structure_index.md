@@ -30,25 +30,25 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/heat/: lines 1206-1261
 - open_sol/physics/magnetic/: lines 1263-1437
 - open_sol/physics/mechanics/: lines 1439-1740
-- open_sol/physics/membrane/: lines 1742-1780
-- open_sol/physics/migration/: lines 1782-1790
-- open_sol/physics/moisture/: lines 1792-1800
-- open_sol/physics/nlfd/: lines 1802-1838
-- open_sol/physics/particles/: lines 1840-1848
-- open_sol/physics/pde/: lines 1850-1862
-- open_sol/physics/potential/: lines 1864-1963
-- open_sol/physics/semiconductor/: lines 1965-2040
-- open_sol/physics/species/: lines 2042-2051
-- open_sol/physics/superfluid/: lines 2053-2183
-- open_sol/plane_wave/: lines 2185-2191
-- open_sol/quantum/: lines 2193-2210
-- open_sol/quantum_well/: lines 2212-2219
-- open_sol/rcwa/: lines 2221-2230
-- open_sol/solvers/: lines 2232-2262
-- open_sol/thin_film/: lines 2264-2270
-- open_sol/times_report/: lines 2272-2280
-- open_sol/viz/: lines 2282-2302
-- open_sol/web/: lines 2304-2343
+- open_sol/physics/membrane/: lines 1742-1785
+- open_sol/physics/migration/: lines 1787-1795
+- open_sol/physics/moisture/: lines 1797-1805
+- open_sol/physics/nlfd/: lines 1807-1843
+- open_sol/physics/particles/: lines 1845-1853
+- open_sol/physics/pde/: lines 1855-1867
+- open_sol/physics/potential/: lines 1869-1968
+- open_sol/physics/semiconductor/: lines 1970-2045
+- open_sol/physics/species/: lines 2047-2056
+- open_sol/physics/superfluid/: lines 2058-2188
+- open_sol/plane_wave/: lines 2190-2196
+- open_sol/quantum/: lines 2198-2215
+- open_sol/quantum_well/: lines 2217-2224
+- open_sol/rcwa/: lines 2226-2235
+- open_sol/solvers/: lines 2237-2267
+- open_sol/thin_film/: lines 2269-2275
+- open_sol/times_report/: lines 2277-2285
+- open_sol/viz/: lines 2287-2307
+- open_sol/web/: lines 2309-2348
 
 ## open_sol/
 
@@ -1746,10 +1746,13 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `bending_check.py`: How much of a mode's bending loss is false, judged from the solution itself on triangles: the bending that a uniform tilt of the film already causes, and the curvature that the elements do not resolve
 - `bending_fem.py`: Plate bending of the membrane on Lagrange P2 triangles: the C0 interior penalty form of D del^4 w on the isoparametric P2 map (Hessian volume term, normal-moment / slope-jump edge terms, Nitsche slope holds on clamped edges), its fem.pml ...
 - `bending_loss.py`: Loss of a film's material (bending_loss_factor eta_b), which acts through bending only: the closed-form loss terms of a film without plate elements on triangles and lines, and the check that a plate's mesh resolves the clamped edge layers
+- `biased_film.py`: Electrodes and static loads of the membrane solvers (BiasedFilm, a mixin of MembraneBase): builds the RestShape, brings the harmonic system to it, drives and records the electrodes, tables per mode, the pull-in curve.
 - `definition.py`: Model-layer definition of the 'membrane' physics type (a tensioned film, optionally with plate bending, on triangle meshes and in 1D models; settings, tension / areal density / loss / bending vocabulary, clamps, supports, loads, probes, ...
+- `definition_electrode.py`: Electrodes and static loads of the membrane in the model layer: the electrode and static_pressure features, their results and validation, the estimates of the rest shape (runtime: electrode.py, rest_shape.py, biased_film.py).
 - `definition_sparameters.py`: Model feature 'sparameters' of the membrane type: the complete S matrix between the guided modes of every port in one frequency_response run (runtime: port_sparameters.py), in the shared core.sparameters format with a Touchstone export; ...
 - `definition_steady_states.py`: The nonlinear_vibration study of the membrane (steady_state_report.py): the steady_states feature with its table, validation and the estimate items.
 - `definition_transient.py`: Time domain of the membrane in the model layer (runtime: transient.py, solver_common's time_dependent hooks): the settings (time_integration, time_step, rho_infinity, initial_state, absorbing_reflection, fitted_frequency), the ...
+- `electrode.py`: Electrodes beside the membrane as local parallel plates: pressure, its slope and curvatures in the deflection, capacitance, charge and field energy at the quadrature points of the film in front of them, and the electrical records of each ...
 - `guide_modes.py`: Numeric guide modes of the membrane ports: the film strip of a port cross-section (Lagrange on the port's edge nodes, per-element tension / density / loss), its modes at one angular frequency (real, or complex for the resonances with ...
 - `harmonic_reduction.py`: The driven film with stretching (T(omega) W + F1(W) = s f, one harmonic) on a small basis of real shapes: the operator at one frequency or over a band (DrivenOperator), the reduced matrices, the cubic force as a tensor, its exact Jacobian ...
 - `materials.py`: Material vocabulary of the membrane physics (no cupy: the definition imports it): the tension tensor [N/m], the areal density [kg/m^2], the optional in-plane shear tension, loss factor, plate bending stiffness and plate Poisson ratio, the ...
@@ -1759,8 +1762,10 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `ports.py`: Membrane ports and mode projections: the port edge scan of an outer face (a whole face or a section of it), the film port on the numeric strip modes of its cut (guide_modes: per-element tension / density / loss, exact Dirichlet-to-Neumann ...
 - `renderer.py`: Membrane field infos (the w phasor as real components (time domain: w(t)) and the time-domain velocity, tension, areal density) and MembraneLineRenderer, the window-shaped (nx, 1) renderer of a 1D membrane; triangle meshes use ...
 - `resonance_rows.py`: Columns of the membrane's resonance_table beside those of fem: the force of each mode on the clamps that have a mobility and the Q of the loss into them (clamp_columns), and how localised each mode is (extent_columns).
+- `rest_shape.py`: Rest shape of the membrane under electrodes, static pressure and its own stretching: Newton solves at given voltages or at a given deflection (through pull-in), and the operators and the Duffing terms of small motion about it.
 - `selftests.py`: Self-tests of the membrane physics against closed forms: rectangle and circular-drum modes on triangles, a rectangle split by a clamped line, the 1D strip dispersion with an axial wavenumber, the lossy string (driven response, Lorentzian ...
 - `selftests_beam_spot.py`: Self-test of the membrane beam_spot_coupling feature: a centred Gaussian spot on the fundamental drum mode of the clamped silicon nitride rectangle against the closed-form spot overlap and effective mass (m / 4 for a small spot), and the ...
+- `selftests_electrode.py`: Self-test of the membrane over an electrode: small vibrations and their Duffing coefficient about the deflected film against independent solutions, and the energy balance of a time run with the work of the voltage source.
 - `selftests_parity_sectors.py`: Self-tests of membrane parity sectors: a driven half rectangle, the half tunnelling guide with two incident modes of both parities, and the half plate rectangle's eigen sectors against the full models.
 - `selftests_plate_pml.py`: Self-tests of the plate PML: a simply supported plate strip guide ending in a PML (two-wave fit, analytic plate dispersion) and the fem.pml stretch derivative against central differences.
 - `selftests_plate_ports.py`: Self-tests of the plate ports: a simply supported plate strip between two ports (transmission 1, power balance, beta), a clamped plate step against the same step ending in a plate PML (F1), and the film limit D -> 0 of the port tunnelling ...
