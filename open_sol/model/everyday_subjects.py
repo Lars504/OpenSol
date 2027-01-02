@@ -14,11 +14,16 @@ SUBJECTS = (
      ('examples/magnetic/impedance_surface_loss_heating.json', 'examples/magnetic/induction_heating_slab.json',
       'examples/magnetic/coil_over_plate_3d.json', 'magnetic_heat_induction'), ''),
     (('phononic circuit', 'phononic logic', 'mechanical logic', 'mechanical computer', 'mechanical memory',
-      'phonon diode', 'mechanical diode', 'acoustic diode', 'phononic computer', 'majority vote', 'logic gate'),
+      'phononic computer', 'majority vote', 'logic gate'),
      ('examples/membrane/membrane_drum_bistable_switch.json', 'membrane.resonance_table', 'membrane.sparameters'),
      'The example is one switch as a field model. Circuits of many (splitters, diodes, delay lines, thermal noise, '
      'thousands of runs at once) are Python: describe CircuitNetwork; the script '
      'examples/membrane/phononic_logic_gate_circuit.py has gates and a majority vote. The diode there is ideal.'),
+    (('phonon diode', 'mechanical diode', 'acoustic diode', 'phonon isolator', 'acoustic isolator'),
+     ('membrane.electrode', 'membrane.time_domain_port', 'membrane.resonance_table'),
+     'The script examples/membrane/phonon_diode_modulated_drums.py is one that works as a field model: three drums of '
+     'a membrane over electrodes whose voltages swing one after the other. An ideal diode as a part of a circuit: '
+     'isolator() in describe CircuitNetwork.'),
     (('metal detector', 'eddy current testing', 'eddy current sensor'),
      ('examples/magnetic/coil_over_plate_3d.json', 'magnetic_fields_ac.impedance_matrix'),
      'The metal changes the resistance and inductance of the coil.'),
