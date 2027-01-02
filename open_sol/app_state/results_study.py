@@ -239,12 +239,17 @@ ESTIMATION_STOP_REASON_TEXTS = {'converged': 'converged', 'max_evaluations': 'st
                                 'failed': 'stopped: a run failed', 'cancelled': 'stopped by the user'}
 RUN_AXIS = 'Run of the search'
 ESTIMATION_LINE_SERIES = ('lowest so far', 'fitted value')   # drawn as lines; every other history series with points
-PARAMETER_COLUMNS = ('Parameter', 'Fitted', 'Standard error', 'Relative error', 'Start', 'Lower bound', 'Upper bound')
+PARAMETER_COLUMNS = ('Parameter', 'Fitted', 'Standard error', 'Relative error', 'Start', 'Lower bound', 'Upper bound',
+                     'Own share')
 DATA_COLUMNS = ('Measured data', 'Measured', 'Model', 'Sigma', 'Residual / sigma')
 PARAMETERS_TABLE_TIP = ('Fitted value of each estimated parameter (the best run) with its standard error: one '
                         'standard deviation from the curvature of the misfit at the fit.\n\n'
                         'With an uncertainty given for every measured value and curve, the standard errors follow '
-                        'from them; otherwise they are scaled by the scatter of the residuals.')
+                        'from them; otherwise they are scaled by the scatter of the residuals.\n\n'
+                        'Own share: the part of the effect of a parameter on the compared values that the other '
+                        'parameters cannot copy. 1: nothing else acts like it. Close to 0: another value of it, '
+                        'together with other values of the rest, fits as well, so fix one of them or add data of '
+                        'another kind.')
 DATA_TABLE_TIP = ('Measured values: measured, computed at the fitted parameters, the uncertainty and (model - '
                   'measured) / sigma.\n\n'
                   'Measured curves: the number of samples and the RMS and largest |residual / sigma| over them.')
@@ -314,7 +319,7 @@ def estimation_statistics_text(report) -> str:
         parts.append('standard errors from the given uncertainties' if report.get('absolute_sigma')
                      else 'standard errors scaled by the residual scatter (not every uncertainty is given)')
     if report.get('statistics_note'):
-        parts.append(f"no standard errors: {report['statistics_note']}")
+        parts.append(('' if report.get('standard_errors') else 'no standard errors: ') + report['statistics_note'])
     names = list(report.get('parameters') or [])
     correlation = report.get('correlation')
     if correlation and len(names) > 1:
@@ -325,10 +330,11 @@ def estimation_statistics_text(report) -> str:
 
 
 def estimation_parameter_rows(report) -> list:
-    """PARAMETER_COLUMNS rows: fitted value, standard error, relative error, start and bounds per parameter."""
+    """PARAMETER_COLUMNS rows: fitted value, standard and relative error, start, bounds and own share per parameter."""
     if not report:
         return []
     fitted, errors = report.get('fitted') or {}, report.get('standard_errors') or {}
+    shares = report.get('own_shares') or {}
     rows = []
     for name in report.get('parameters') or []:
         value, error = fitted.get(name), errors.get(name)
@@ -337,7 +343,8 @@ def estimation_parameter_rows(report) -> list:
         rows.append([name, table_number(value, 8), table_number(error, 3), table_number(relative, 3),
                      table_number((report.get('initial') or {}).get(name)),
                      table_number((report.get('lower') or {}).get(name)) or 'none',
-                     table_number((report.get('upper') or {}).get(name)) or 'none'])
+                     table_number((report.get('upper') or {}).get(name)) or 'none',
+                     table_number(shares.get(name), 2)])
     return rows
 
 

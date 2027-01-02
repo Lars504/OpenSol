@@ -1,0 +1,91 @@
+{
+  "title": "Conductivity and heat capacity of a steel slab from a measured heating curve (parameter estimation)",
+  "description": "Fits two material values to a measured temperature curve: a slab is heated on its front face by a known heat flux and held cold on the back, and a thermocouple just below the front gives 30 readings. The readings are made up from the exact solution with a known answer, so the fit can be checked.\n\n### Model\n- 1D slab of thickness `L_slab` at 20 C; from t = 0 the flux `q_front` enters at x = 0, x = `L_slab` stays at 20 C.\n- `thermocouple` (a temperature probe) reads the temperature 1.05 mm below the front every `dt_step`.\n- Study, parameter estimation: `k_fit` and `cp_fit` start at 25 W/(m K) and 300 J/(kg K) and are changed until the curve `heat.thermocouple:values` runs through the 30 readings (least squares). Each try is a full run of the heating.\n\n### The made-up readings\nT(x, t) = T_cold + (q / k) [L - x - sum over n of 2 / (L m_n^2) cos(m_n x) exp(-m_n^2 k t / (rho cp))], m_n = (2 n - 1) pi / (2 L), with k = 14.6 W/(m K) and cp = 500 J/(kg K), plus random errors of 0.05 K (normal, numpy default_rng(1)), rounded to 0.01 K.\n\n### What to look at\n- Estimation tab, or the lines `k_fit = ... +- ...` of the command line: the fitted values with their standard errors, which follow from the uncertainty of 0.05 K given with the readings. The true values lie within about two standard errors.\n- The curve settles at q (L - x) / k, which gives k; how fast it gets there gives cp.\n\n### Derived values tab\n`k_found` and `cp_found` with the true values as references.\n\n### Try\n- Let `q_front` be fitted too (a third entry under parameters of the estimation): a slab with twice the flux, conductivity and heat capacity heats in the same way, so no reading can tell the three apart. The run then warns to check them; one known value or data of another kind is needed.\n- Use only the first 2 s of readings: the curve has not begun to level off and the errors grow.\n- Your own data: put them in `x` and `y` of the curve, in s and K.\n- About 3 s on the CPU.",
+  "version": 2,
+  "parameters": [
+    {"name": "k_fit", "expression": 14.0,
+     "description": "thermal conductivity [W/(m K)]: fitted (the value here is used when the estimation is off)"},
+    {"name": "cp_fit", "expression": 480.0, "description": "specific heat [J/(kg K)]: fitted"},
+    {"name": "rho_steel", "expression": 7900.0, "description": "density [kg/m^3], known from weighing"},
+    {"name": "q_front", "expression": 20000.0,
+     "description": "heat flux into the front face [W/m^2], known from the heater"},
+    {"name": "T_cold", "expression": 293.15, "description": "start temperature and temperature of the back face [K]"},
+    {"name": "L_slab", "expression": "10*mm", "description": "thickness of the slab [m]"},
+    {"name": "dx_cell", "expression": "0.1*mm", "description": "cell size [m]"},
+    {"name": "x_probe", "expression": "1.05*mm", "description": "depth of the thermocouple [m], a cell centre"},
+    {"name": "dt_step", "expression": 0.02,
+     "description": "time step [s]; the error of a step of this size stays below 0.01 K"},
+    {"name": "t_end", "expression": 30.0,
+     "description": "length of the measurement [s], about 2.7 times the slowest time constant"}
+  ],
+  "domain": {"size_x": "L_slab", "size_y": null, "size_z": null, "coordinates": "cartesian", "radius_min": 0.0,
+    "angle_min": 0.0, "angle_wrap": "none"},
+  "geometry": [{"name": "probe_point", "kind": "point", "params": {"x": "x_probe", "y": 0.0}}],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null, "properties": {"k": "k_fit", "rho": "rho_steel", "cp": "cp_fit"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"time_mode": "transient", "time_step": "dt_step", "T0": "T_cold"},
+      "features": [
+        {"name": "heater", "type": "heat_flux", "selection": ["x_lo"], "params": {"flux": "q_front"}, "enabled": true},
+        {"name": "cold_face", "type": "temperature", "selection": ["x_hi"], "params": {"temperature": "T_cold"},
+         "enabled": true},
+        {"name": "thermocouple", "type": "temperature_probe", "selection": ["probe_point"], "params": {},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "mesh", "kind": "tensor", "mode": "uniform", "dx": "dx_cell", "max_ratio": null, "wavelength_min": null,
+     "points_per_wavelength": null, "refinements": [], "outer_dx": null, "outer_ratio": null, "axes": [], "h_min": null,
+     "curvature_factor": 0.3, "mesher": "builtin", "sweep_axis": "none", "polar_segments": 0, "geometry_order": 1,
+     "pml_layers": null, "mirror_x": false, "mirror_y": false, "size_points": [], "face_sizes": [],
+     "boundary_layers": [], "film_only": false}
+  ],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "precision": "auto", "subpixel_smoothing": false, "conformal_boundaries": false,
+    "memory_check": "error", "model_check": "error"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end"}, "stored_fields": ["heat.T"], "sweep": null,
+    "stored_cuts": [], "adaptation": null,
+    "estimation": {
+      "parameters": [
+        {"name": "k_fit", "initial": 25.0, "lower": 1.0, "upper": 100.0},
+        {"name": "cp_fit", "initial": 300.0, "lower": 100.0, "upper": 2000.0}
+      ],
+      "targets": [],
+      "curves": [
+        {"source": "heat.thermocouple:values",
+         "x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0,
+           20.0, 21.0, 22.0, 23.0, 24.0, 25.0, 26.0, 27.0, 28.0, 29.0, 30.0],
+         "y": [294.92, 296.11, 297.0, 297.7, 298.5, 299.09, 299.6, 300.16, 300.61, 301.02, 301.4, 301.77, 302.03,
+           302.35, 302.6, 302.89, 303.09, 303.27, 303.43, 303.63, 303.8, 303.92, 304.13, 304.23, 304.15, 304.29, 304.47,
+           304.54, 304.64, 304.71],
+         "sigma": 0.05}
+      ],
+      "method": "least_squares",
+      "max_evaluations": 40,
+      "diff_step": 0.01,
+      "tolerance": 1e-06
+    },
+    "solved_physics": [], "parameter_study": null},
+  "derived_values": [
+    {"name": "k_found", "expression": "k_fit", "selection": [], "operation": "expression", "source": null, "at": null,
+     "reference": 14.6, "tolerance": 0.01, "window": [], "wavelength": null, "fit": "", "degree": 1, "point": "",
+     "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null, "level": null, "unit": ""},
+    {"name": "cp_found", "expression": "cp_fit", "selection": [], "operation": "expression", "source": null, "at": null,
+     "reference": 500.0, "tolerance": 0.01, "window": [], "wavelength": null, "fit": "", "degree": 1, "point": "",
+     "by": "", "over_time": "", "exceeded_size": null, "exceeded_fraction": null, "level": null, "unit": ""}
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

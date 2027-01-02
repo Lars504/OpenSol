@@ -23,12 +23,14 @@ from .io.results_io import json_safe, load_summary, write_json
 from .io.run_status import ENDED as RUN_ENDED
 from .io.run_status import read_run_status, run_status_lines
 from .model.describe import SELFTEST_ABOUT, SHORT_VIEW_CHARS, UnknownTopicError, package_source, reference_files
+from .model.estimation import value_with_error
 from .model.expressions import error_message, evaluate_parameters, follow_on_groups, follow_on_text
 from .model.layout_rules import RULES, rule_of_text, violation_text
 from .model.parameter_study import SAMPLING_METHODS, yield_text
 from .model.process_stack import UNLISTED_CHOICES
 from .model.result_views import count_text
 from .model.schema import get_registry
+from .model.shape_starts import starts_table
 from .model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, structure_index_text
 from .model.study import cells_text
 from .viz.common import plane_text
@@ -1604,6 +1606,7 @@ def _summary_lines(summary):
                       f' (reference {_number(references[name])}, relative error {_number(errors.get(name))})')
         return f"{name} = {_number(value)}{units.get(name, '')}{comparison}"
     lines += [value_line(name, value, references, errors) for name, value in (summary.get('derived') or {}).items()]
+    lines += _fit_lines(summary.get('estimation')) + _shape_search_lines(summary)
     for name, record in (summary.get('curve_error') or {}).items():
         lines.append(f'curve {name}: {_curve_error_text(record)}')
     for name, record in (summary.get('derived_curves') or {}).items():
@@ -1652,6 +1655,44 @@ def _summary_lines(summary):
     figures = files.get('figures') or []
     if written or figures:
         lines.append('files: ' + ', '.join(written + ([f'{len(figures)} figures'] if figures else [])))
+    return lines
+
+
+def _fit_lines(report):
+    """How a parameter estimation ended, 'k = 14.584 +- 0.017' per fitted parameter (the value alone where there is no
+    standard error) and the note on them."""
+    if not report:
+        return []
+    errors = report.get('standard_errors') or {}
+    lines = [f"fit ({report['method'].replace('_', ' ')}): {report['stop_reason'].replace('_', ' ')} after "
+             f"{report['evaluations']} evaluations, cost {_number(report['cost'])} (start "
+             f"{_number(report['cost_initial'])})"]
+    lines += [f'  {name} = {value_with_error(value, errors.get(name))}' for name, value in report['fitted'].items()]
+    if errors:
+        origin = ('from the given uncertainties' if report['absolute_sigma'] else
+                  'scaled by the scatter of the residuals')
+        lines.append(f'  (+- one standard deviation, {origin})')
+    return lines + ([f"  note: {report['statistics_note']}"] if report.get('statistics_note') else [])
+
+
+def _shape_search_lines(summary):
+    """J of an optimization study, its shape parameters on a bound and the starts of a shape search."""
+    record = summary.get('optimization')
+    if not record:
+        return []
+    last = ', last sweep value' if summary.get('sweep') else ''
+    lines = [f"optimization{last}: J {_number(record['objective_initial'])} -> {_number(record['objective_final'])} in "
+             f"{record['iterations']} iterations, {record['evaluations']} evaluations"]
+    if record.get('at_bounds'):
+        lines.append('  on a bound: ' + ', '.join(f'{name} ({side})' for name, side in record['at_bounds'].items()))
+    table = starts_table(record)
+    if table:
+        heading, columns, rows = table
+        lines.append(f"  {heading[0].lower()}{heading[1:]}: {' | '.join(columns)}")
+        lines += ['    ' + ' | '.join(cell if isinstance(cell, str) else _number(cell) for cell in row)
+                  for row in rows[:_MAX_RUN_LINES]]
+        if len(rows) > _MAX_RUN_LINES:
+            lines.append(f'    and {len(rows) - _MAX_RUN_LINES} more starts: summary.json, optimization, starts')
     return lines
 
 
