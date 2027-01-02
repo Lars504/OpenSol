@@ -1052,8 +1052,11 @@ def _field_body(body):
 
 
 def _plane_json(centres):
-    """{axes: [{axis, text}], positions: {axis: [{text, position}]}} of the cut-plane choices."""
-    return {'axes': [{'axis': axis, 'text': PLANE_AXIS_LABELS[axis]} for axis in 'xyz' if centres.get(axis)],
+    """{axes: [{axis, text}], positions: {axis: [{text, position}]}, start: axis of the first cut shown} of the
+    cut-plane choices."""
+    from ..model.field_data import layer_axis
+    return {'start': layer_axis([len(centres.get(axis) or ()) for axis in 'xyz']) or 'z',
+            'axes': [{'axis': axis, 'text': PLANE_AXIS_LABELS[axis]} for axis in 'xyz' if centres.get(axis)],
             'positions': {axis: [{'text': text, 'position': position} for text, position in
                                  plane_choices(centres, axis)] for axis in 'xyz'}}
 

@@ -46,7 +46,7 @@ def run_pictures(results, key, record, region) -> list:
                 kept.append(picture_record(session, cut))
         return entry, cut
 
-    for index, plane in enumerate(stored_cut_planes(session.spec, session.parameters)):
+    for index, plane in enumerate(stored_cut_planes(session)):
         add(plane, None if snapshot is None or index >= len(snapshot.cuts) else snapshot.cuts[index].get(key))
     if all(entry['outside'] for entry in found):    # none stored, or all of them beside the field
         structure = next((plane for plane in results._default_cut_planes(key) if plane[0] == 'z'), None)

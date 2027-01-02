@@ -33,6 +33,7 @@ from ..physics.em.materials import PERMITTIVITY_ARRAY_AXES, poles_along
 from ..viz.display_reduce import reduction_temporaries
 from .expressions import ExpressionError, evaluate_scalar
 from .field_access import DISPLAY_MAX_PIXELS
+from .field_data import layer_axis
 from .geometry import (GEOMETRY_KINDS, SHEET_KIND, axis_parallel_faces, bounding_box,
                        domain_map, domain_size, domain_size_z, expand_entities, is_plain, line_orientation,
                        material_selections, paint_material_index, rasterize_window, resolve_geometry,
@@ -3126,7 +3127,7 @@ def _model_arrays_estimate(spec, registry, mesh, present_types, names=None, park
     if mesh.z_edges is not None:
         counts = {'x': mesh.nx, 'y': mesh.ny, 'z': mesh.nz}
         cut_axes = {cut[0] for cut in spec.study.stored_cuts
-                    if isinstance(cut, (list, tuple)) and cut and cut[0] in counts}
+                    if isinstance(cut, (list, tuple)) and cut and cut[0] in counts} | _layer_axes(mesh)
         cut_cells = max((n_cells // int(counts[axis]) for axis in cut_axes), default=0)
     display = _display_read_elements(spec, mesh)
     cut_bytes = 0   # the finer pictures of the cut planes: their located points, kept for the next snapshot
@@ -3157,6 +3158,12 @@ def _model_arrays_estimate(spec, registry, mesh, present_types, names=None, park
     )).labelled('model')
 
 
+def _layer_axes(mesh) -> set:
+    """The normal of the cut that study.stored_cut_planes adds to a 3D tensor window one cell thick, as a set."""
+    layer = layer_axis(mesh.window_axis_cells) if mesh.kind == TENSOR_MESH and mesh.domain_map is None else None
+    return set() if layer is None else {layer}
+
+
 def _display_read_elements(spec, mesh):
     """Device elements of the largest display read of a run on a tensor mesh (a live frame or a sampled snapshot's
     display image, Session.display_field / stored_field at DISPLAY_MAX_PIXELS = the study's _LIVE_PIXELS and
@@ -3169,7 +3176,7 @@ def _display_read_elements(spec, mesh):
     axes = {'z'}
     if mesh.z_edges is not None:
         axes |= {cut[0] for cut in spec.study.stored_cuts
-                 if isinstance(cut, (list, tuple)) and cut and cut[0] in planes}
+                 if isinstance(cut, (list, tuple)) and cut and cut[0] in planes} | _layer_axes(mesh)
     reads = []
     for axis in axes:
         u_edges, v_edges = (mesh.window_edges(plane_axis) for plane_axis in planes[axis])

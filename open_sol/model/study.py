@@ -49,6 +49,7 @@ from .schema import (FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MODE_ANAL
                      STATIONARY_STUDY, TIME_DEPENDENT_STUDY, Issue, Param, StudyType, get_registry, known_physics,
                      memory_check_level, node_label, resolve_values, solver_backend)
 from ..core import host_memory
+from .field_data import layer_axis
 from .session import (LIVE_SOLUTION, ScalarNotReported, SelectedSolution, Snapshot, StoredSolution, blank_field,
                       earlier_derived_names, live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .repeated_warnings import RepeatedWarnings
@@ -3316,7 +3317,7 @@ class _SnapshotRecorder:
                 self._series[derived.name] = []
         self._series_failed = set()   # derived value names whose evaluation failed (warned once)
         self._start_tick = session.runner.tick
-        self._cuts = [(axis, position) for axis, position in stored_cut_planes(session.spec, session.parameters)]
+        self._cuts = stored_cut_planes(session)
         available = {(physics, info.name) for physics, info in session.available_fields()}
         self._fields = []   # (key, physics, component, native per cut: [default cut, *stored cuts])
         for key in _stored_field_keys(session):
@@ -3533,14 +3534,18 @@ def _segment_curves(session, available, emit):
     return segments
 
 
-def stored_cut_planes(spec, parameters):
-    """[(axis, position [m])] of StudySpec.stored_cuts (the Session.field planes snapshots add); ValueError on a bad
-    entry (validate reports it first)."""
-    planes = []
-    for cut in spec.study.stored_cuts:
+def stored_cut_planes(session):
+    """[(axis, position [m])] of StudySpec.stored_cuts (the Session.field planes snapshots add) and, unless they have
+    it, the cut through a window one cell thick (layer_axis); ValueError on a bad entry (validate reports it first)."""
+    planes, parameters = [], session.parameters
+    for cut in session.spec.study.stored_cuts:
         if not (isinstance(cut, (list, tuple)) and len(cut) == 2 and cut[0] in ('x', 'y', 'z')):
             raise ValueError(f"stored cut must be ['x' | 'y' | 'z', position in m], got {cut!r}")
         planes.append((cut[0], evaluate_scalar(cut[1], parameters)))
+    layer = layer_axis(session.window_shape())
+    centres = session.cut_centers(layer) if layer is not None else ()   # none in a cylindrical sector: z cuts only
+    if centres and all(axis != layer for axis, _ in planes):
+        planes.append((layer, float(centres[0])))
     return planes
 
 

@@ -41,7 +41,7 @@ from ..model.session import (PICTURE_READ, VOLUME_MAX_BYTES, analysis_data, disp
 from ..model.study import LogEvent, not_solved_text, parameter_set_spec, release_session
 from ..model.study_sectors import ordered_sector_specs
 from ..model.surrogate_study import surrogate_from_report
-from ..viz.common import line_profile, plane_text
+from ..viz.common import field_line, line_profile, plane_text
 from ..viz.film_figure import film_pictures, save_film_figure
 from ..viz.film_scene import FilmScene
 from ..viz.result_plots import (VECTOR_STYLES, far_field_wavelengths, save_field_figure, save_line_profile_figure,
@@ -752,7 +752,8 @@ class Results(ResultsPages):
         data = self._data
         available = set(data.fields)
         field_vectors = {key: vectors if vectors is not None
-                         and flow_plan(self.spec, key, available, any_type=True) is not None else None
+                         and flow_plan(self.spec, key, available, any_type=True) is not None
+                         and field_line(data.fields[key].field_data()) is None else None
                          for key in data.fields}
         curves = [] if self.spec is None else self.spec.analytic_curves
         films = {key.partition('.')[0]: FilmScene.from_arrays(result['scene']) for key, result in data.results.items()
@@ -1298,6 +1299,8 @@ class Results(ResultsPages):
             return save_field_figure(shown, path, title=title, show_mesh=several_meshes)
         if vectors not in VECTOR_STYLES:
             raise ValueError(f'vectors must be one of {VECTOR_STYLES} or None, got {vectors!r}')
+        if field_line(shown) is not None:
+            raise ValueError(f'field {key!r} lies on one row of cells and is drawn as a curve: no {vectors} over it')
         plan = flow_plan(self.spec, key, set(self.field_names()), any_type=True)
         if plan is None:
             raise ValueError(f'field {key!r} has no in-plane vector to draw as {vectors} (2D Cartesian models only: '

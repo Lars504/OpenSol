@@ -302,14 +302,51 @@ def _stepped_ticks(value_range, entry, scale):
     return AxisTicks(major=major, major_labels=tuple(axis_tick_strings(major, scale, step)))
 
 
+def _save_line_figure(app, path, line, info, title, view, fixed_low, fixed_high, log):
+    """save_field_figure of a field on one row of cells (viz.common.FieldLine): the colour limits and the log scale are
+    those of the value axis."""
+    from ..viz.common import CELSIUS, ZERO_CELSIUS, length_unit
+    style = app.app_settings.plot_style('canvas_plot_style')
+    metres, unit = length_unit(line.ends[1] - line.ends[0]) if line.unit == 'm' else (1.0, line.unit)
+    values, value_unit = np.asarray(line.values, dtype=np.float64), info.shown_unit
+    if info.temperature and style.temperature_unit == 'C' and not log:
+        values, value_unit = values - ZERO_CELSIUS, CELSIUS
+    if log:
+        values = np.where(values > 0.0, values, np.nan)
+    shown = values[np.isfinite(values)]
+    value_range = None
+    if shown.size and (fixed_low is not None or fixed_high is not None):
+        value_range = (float(shown.min()) if fixed_low is None or log and fixed_low <= 0.0 else fixed_low,
+                       float(shown.max()) if fixed_high is None else fixed_high)
+        if not value_range[0] < value_range[1]:
+            raise ValueError(f'the limits of the values must rise, got {value_range}')
+    along = _limited(style.axis_view.get(line.axis), *line.ends)
+    axes = AxesData(x_label=f'{line.axis} ({unit})',
+                    y_label=f'{info.label} ({value_unit})' if value_unit not in ('', '1') else info.label,
+                    y_log=bool(log and shown.size), x_range=along, y_range=value_range, x_scale=1.0 / metres,
+                    x_ticks=_stepped_ticks(along, style.axis_view.get(line.axis), 1.0 / metres))
+    if not style.title:
+        style.title = title
+    size = [_positive(view.get(key, default), f'view.{key}') / CSS_PX_PER_INCH
+            for key, default in zip(('width', 'height'), FIELD_FIGURE_SIZE)]
+    try:
+        save_curve_figure(path, [CurveData(line.centres, values, None, '#2166AC')], axes, style, tuple(size))
+    except OSError as exc:
+        raise ValueError(f'cannot write {path}: {exc}') from exc
+
+
 def save_field_figure(app, path, field, title, cmap, levels, view, fixed_low=None, fixed_high=None, color_log=False):
     """Write a field map in the colours of the canvas: its display image coloured by cmap over levels [low, high] (the
     field's own or a replay's fixed limits) with the Figure box's colour limits and log scale on top (canvas_field
     .color_scale, as the canvas), the colour bar, equal aspect, the shown view range (view: {xrange, yrange, width,
     height} in m / CSS px; missing: the style's axis limits, else the whole field) and the canvas plot style
-    (app_settings 'canvas_plot_style': tick steps, temperature unit)."""
+    (app_settings 'canvas_plot_style': tick steps, temperature unit). On one row of cells: the curve of the values."""
     from ..app_state.canvas_scene import display_grid
-    from ..viz.common import length_unit
+    from ..viz.common import field_line, length_unit
+    line = field_line(field)
+    if line is not None:
+        _save_line_figure(app, path, line, field.info, title, view, fixed_low, fixed_high, color_log)
+        return
     values, extent, native = display_grid(field)
     if not levels[1] > levels[0]:
         raise ValueError(f'colour limits must rise, got {levels}')

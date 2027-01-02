@@ -9,8 +9,8 @@ import numpy as np
 from ..core.constants import C0, FACES, TENSOR_MESH
 from ..core.mesh import has_uniform_spacing
 from ..core.renderer import primary_field_info
-from .common import (color_limits, edges_from_centers, length_unit, nearly_uniform, normalised_db, probe_spectrum,
-                     safe_ratio, time_unit)
+from .common import (color_limits, edges_from_centers, field_line, grid_line, length_unit, nearly_uniform, normalised_db,
+                     probe_spectrum, safe_ratio, time_unit)
 
 def _new_figure(figsize):
     """A Figure outside pyplot: never switches the user's backend or joins pyplot's registry (garbage-collected when
@@ -491,6 +491,18 @@ def _draw_map(ax, values, extent, scale_and_unit, cmap, limits, colorbar_label, 
     ax.set_title(title)
 
 
+def _draw_field_line(ax, line, label, title, value_scale=1.0):
+    """Curve of a field on one row of cells (common.FieldLine), its values / value_scale over the window."""
+    scale, unit = _ascii_unit(length_unit(line.ends[1] - line.ends[0])) if line.unit == 'm' else (1.0, line.unit)
+    ax.plot(line.centres / scale, line.values.astype(np.float64) / value_scale, '-', linewidth=1.4, color='#2166AC')
+    ax.set_xlim(line.ends[0] / scale, line.ends[1] / scale)
+    ax.set_xlabel(f'{line.axis} ({unit})')
+    ax.set_ylabel(label)
+    ax.set_title(title)
+    ax.ticklabel_format(axis='y', useOffset=False)
+    ax.grid(True, alpha=0.2)
+
+
 def field_data_axes(field_data) -> tuple:
     """Value axes of a FieldData for map labels; ValueError for native polar / spherical cells (an angle axis in rad
     cannot share the length scale: plot the containing-cell image, field(native=False), instead)."""
@@ -578,8 +590,16 @@ def plot_field_array(values, extent=None, info=None, title='', filename=None, x_
     """Plot a 2D field ([i, j] = x, y) over extent (x0, x1, y0, y1) [m] styled by a FieldInfo, or a FieldData alone
     (extent None: its extent, info unless given, native cell edges; a triangle-mesh FieldData by tripcolor over its
     triangulation, `contours` lines). Cell edges [m] draw non-uniform cells (None: uniform cells over the extent);
-    `vmax` overrides the colour limit."""
+    `vmax` overrides the colour limit. A field one cell wide is drawn as a curve."""
     triangulation, axes = None, ('x', 'y')
+    line = field_line(values) if extent is None else grid_line(
+        values, extent, [None if edges is None else 0.5 * (np.asarray(edges)[1:] + np.asarray(edges)[:-1])
+                         for edges in (x_edges, y_edges)])
+    if line is not None:
+        info = info or values.info
+        fig = _new_figure((9, 4))
+        _draw_field_line(fig.subplots(), line, _field_label(info), title or info.label)
+        return _finish(fig, filename)
     if extent is None:
         field_data = values
         axes = field_data_axes(field_data)

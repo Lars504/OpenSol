@@ -32,6 +32,49 @@ def plane_text(plane) -> str:
     return f"{plane[0]} = {float(plane[1]) / scale:.6g} {unit.replace('µ', 'u')}"
 
 
+@dataclass(frozen=True, eq=False)
+class FieldLine:
+    """A field on one row of cells: the axis it runs along, the cell centres and ends (low, high) of the window on it in
+    `unit` ('m', an angle 'rad'), and its values (n,)."""
+    axis: str
+    unit: str
+    centres: np.ndarray
+    ends: tuple
+    values: np.ndarray
+
+
+def grid_line(values, extent, centres=(None, None), axes=('x', 'y')):
+    """FieldLine of cell values (nu, nv) over extent (u0, u1, v0, v1) where the grid is one cell wide, None for a map.
+    centres: those of the cells along u and v (None: of equal size)."""
+    values = np.asarray(values)
+    if values.ndim != 2 or min(values.shape) > 1:
+        return None
+    along = 0 if values.shape[1] == 1 else 1
+    low, high = (float(edge) for edge in extent[2 * along:2 * along + 2])
+    count, places = values.shape[along], centres[along]
+    places = (low + (np.arange(count) + 0.5) * (high - low) / count if places is None
+              else np.asarray(places, dtype=np.float64).reshape(-1))
+    return FieldLine(str(axes[along]), 'rad' if axes[along] in ('phi', 'theta') else 'm', places, (low, high),
+                     values.reshape(-1))
+
+
+def field_line(field_data):
+    """grid_line of a FieldData: a 1D model, a strip one cell wide, a cut of a 3D window one cell thick. Every picture
+    of a field asks here whether it is a curve."""
+    if getattr(field_data, 'triangulation', None) is not None:
+        return None
+    return grid_line(field_data.values, field_data.extent,
+                     (getattr(field_data, 'x_centers', None), getattr(field_data, 'y_centers', None)),
+                     getattr(field_data, 'axes', None) or ('x', 'y'))
+
+
+def drawn_cuts(cuts) -> list:
+    """Indices of the cuts of a 3D field that are worth a picture: the maps, without the edge views of a window one cell
+    thick; where the window is one row of cells, the cut with the most of them."""
+    maps = [index for index, cut in enumerate(cuts) if field_line(cut) is None]
+    return maps or [max(range(len(cuts)), key=lambda index: np.size(cuts[index].values))]
+
+
 def time_unit(t_s):
     """(scale [s], unit) for times of about t_s: s, ms, µs, ns, ps or fs."""
     for scale, unit in ((1.0, 's'), (1e-3, 'ms'), (1e-6, 'µs'), (1e-9, 'ns'), (1e-12, 'ps')):

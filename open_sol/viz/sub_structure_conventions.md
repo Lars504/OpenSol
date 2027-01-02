@@ -24,6 +24,9 @@ rules: web sub file (Plots: Export plot), app_state sub file (sharing of PlotSty
   time.
 - Legends of lines with user names get explicit (line, label) pairs: matplotlib's automatic legend drops labels that
   start with '_', a valid name.
+- Whether a field is a curve (1D model, strip one cell wide, cut of a 3D window one cell thick) is asked of
+  `common.field_line` only, and which cuts of a 3D window get a picture of `common.drawn_cuts`: a new picture of a field
+  asks them first, never `spec.dimensions` or a shape of its own.
 - Reductions per pixel live in `display_reduce` only, also for the cut planes of scene_figure: never a strided pick.
   Open: `_draw_cells` still draws native arrays without a peak reduction.
 - Every cell map goes through `_draw_cells` (pcolorfast), never pcolormesh, whose cost follows the cells. Graded cells
