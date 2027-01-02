@@ -26,8 +26,8 @@ def _wrapped_test(solid, periodic_spans):
     return test
 
 
-def wall_link_fractions(fluid, x_centres, y_centres, solid, periodic_spans=(None, None)):
-    """(int32 (wx, wy) row per window cell, -1 without a solid link; float32 (rows, 8) wall fraction delta of links
+def wall_link_fractions(fluid, x_centres, y_centres, solid, periodic_spans=(None, None), dtype=np.float32):
+    """(int32 (wx, wy) row per window cell, -1 without a solid link; `dtype` (rows, 8) wall fraction delta of links
     q = 1..8: wall distance from the fluid centre toward its solid neighbour n - c_q over the link length, HALFWAY on
     links without a solid in-window neighbour or without a crossing). solid(x, y) -> bool is the drawn solid region;
     periodic_spans: per axis the window (lo, hi) edges of a periodic axis (links wrap across it, as the kernel), else
@@ -56,7 +56,7 @@ def wall_link_fractions(fluid, x_centres, y_centres, solid, periodic_spans=(None
     direction, i, j, source_i, source_j, shift_x, shift_y = (np.concatenate(values) for values in zip(*links))
     rows = np.full((wx, wy), -1, dtype=np.int32)
     if direction.size == 0:
-        return rows, np.zeros((0, N_DIRECTIONS - 1), dtype=np.float32)
+        return rows, np.zeros((0, N_DIRECTIONS - 1), dtype=dtype)
     cell = i * wy + j
     owners = np.unique(cell)
     rows.ravel()[owners] = np.arange(owners.size, dtype=np.int32)
@@ -69,7 +69,7 @@ def wall_link_fractions(fluid, x_centres, y_centres, solid, periodic_spans=(None
     if straddles.any():
         delta[straddles] = crossing_fractions(solid, start_x[straddles], start_y[straddles], end_x[straddles],
                                               end_y[straddles], start_solid[straddles])
-    fractions = np.full((owners.size, N_DIRECTIONS - 1), HALFWAY, dtype=np.float32)
+    fractions = np.full((owners.size, N_DIRECTIONS - 1), HALFWAY, dtype=dtype)
     fractions[rows.ravel()[cell], direction - 1] = np.clip(delta, 0.0, 1.0)
     return rows, fractions
 
@@ -115,9 +115,9 @@ def mirrored_wall_links_3d(fluid, faces, periodic=(False, False, False)):
     return np.concatenate(cells), directions, np.asarray(DIRECTIONS_3D, dtype=np.int64)[directions].T
 
 
-def wall_links_3d(fluid, centres=None, solid=None, periodic_spans=(None, None, None)):
+def wall_links_3d(fluid, centres=None, solid=None, periodic_spans=(None, None, None), dtype=np.float32):
     """D3Q19 wall links of a host bool window fluid mask: (int32 window rows, -1 without a solid link; int32 (n_rows,)
-    flat window index (C order, the kernels' n) of each row, ascending; float32 (n_rows, N_LINKS_3D) wall fraction delta
+    flat window index (C order, the kernels' n) of each row, ascending; `dtype` (n_rows, N_LINKS_3D) wall fraction delta
     of links q = 1..18, the wall distance from the fluid centre toward its solid source n - c_q over the link length,
     HALFWAY on links without a solid in-window source or without a located crossing). centres: per axis float64 window
     cell centres; solid(x, y, z) -> bool the drawn solid region (None: every fraction HALFWAY, the rows alone serve the
@@ -136,7 +136,7 @@ def wall_links_3d(fluid, centres=None, solid=None, periodic_spans=(None, None, N
     del walled
     rows = np.full(shape, -1, dtype=np.int32)
     rows.ravel()[cells] = np.arange(cells.size, dtype=np.int32)
-    fractions = np.full((cells.size, N_LINKS_3D), HALFWAY, dtype=np.float32)
+    fractions = np.full((cells.size, N_LINKS_3D), HALFWAY, dtype=dtype)
     if solid is None or cells.size == 0:
         return rows, cells, fractions
     solid = _wrapped_test(solid, periodic_spans)

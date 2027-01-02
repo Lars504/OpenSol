@@ -688,19 +688,28 @@ EXPLICIT_KERNELS_PARAMS = (
     Param('precision', 'choice', 'single', label='Solver precision', choices=explicit_kernels.PRECISIONS,
           choice_labels=(('single', 'Single precision'), ('double', 'Double precision'),
                          ('half_storage', 'Half-precision storage')),
-          help='single: float32 fields and arithmetic (every engine). double (em_fdtd_ez / em_fdtd_hz): float64 '
-               'fields, coefficients and arithmetic, about 2x the field memory and time, for long or high-Q '
+          help='single: float32 fields and arithmetic (every engine). double (em_fdtd_ez / em_fdtd_hz, laminar_flow, '
+               'fluid_flow_3d, compressible_flow): float64 fields, coefficients and arithmetic, about 2x the memory of '
+               'the stepped fields and 2x the time (more on graphics cards with slow float64). em_fdtd_ez / '
+               'em_fdtd_hz: for long or high-Q '
                'ring-downs where float32 coefficient rounding (~1e-7 of the mode frequency) drifts the phase; '
                'materials, coupling slots, absorbed power, probe traces and DFT spectra stay float32 / complex64; '
-               'refused with nonlinear_medium and gain_medium. half_storage (em_fdtd_3d, elastic_waves, transient '
-               'laminar_flow): fp16 storage, float32 arithmetic, about half the field memory and up to ~1.5-2x '
-               'faster; results carry a ~1e-3 relative noise floor (-60 dB): flux spectra with deep nulls, harmonic '
-               'inversion / Q values and steady states are refused or unusable (validation says so), decaying tails '
-               'below ~1e-7 of the peak flush to zero.',
+               'refused with nonlinear_medium and gain_medium. compressible_flow: for weak sound in a gas, slow leaks '
+               'and other small pressure differences, below ~2e-4 of the absolute pressure, which float32 rounding '
+               'hides (read them as pressure_gauge: its setting reference_pressure). laminar_flow and fluid_flow_3d, '
+               'two-phase flow (multiphase phase_field) included: for steady flows on many cells across a channel, '
+               'where the rounding of every step adds up to a bias that grows as the cell count squared, and for very '
+               'slow flows and long runs; refused with a turbulence model (its own error is far larger). The output '
+               'fields and probes of every engine stay float32. half_storage '
+               '(em_fdtd_3d, elastic_waves, transient laminar_flow): fp16 storage, float32 arithmetic, about half the '
+               'field memory and up to ~1.5-2x faster; results carry a ~1e-3 relative noise floor (-60 dB): flux '
+               'spectra with deep nulls, harmonic inversion / Q values and steady states are refused or '
+               'unusable (validation says so), decaying tails below ~1e-7 of the peak flush to zero.',
           tip='Number precision of the time stepping.\n\n'
-              '- Single precision: suits every model.\n'
-              '- Double precision: about twice the memory and time, for long runs and sharp resonances of 2D light '
-              'models.\n'
+              '- Single precision: suits almost every model.\n'
+              '- Double precision: about twice the memory and time. For long runs and sharp resonances of 2D light '
+              'models, for weak sound and other small pressure differences in a compressible gas, and for slow or '
+              'finely meshed laminar and two-phase flow.\n'
               '- Half-precision storage: fits about twice the cells in the same graphics memory and runs faster, '
               'with about three correct digits; for large 3D light, elastic wave or transient flow models.'),
     Param('spectrum_precision', 'choice', 'double', label='Spectrum precision',
@@ -734,8 +743,8 @@ def _create_explicit_kernels(ctx, request):
 EXPLICIT_KERNELS = SolverType(
     'explicit_kernels', 'Explicit time stepping', roles=('stepper',), params=EXPLICIT_KERNELS_PARAMS,
     description='The fused GPU kernels of an explicit time-stepping engine (em_fdtd_ez / em_fdtd_hz / em_fdtd_3d, '
-                'elastic_waves, laminar_flow); precision and spectrum_precision (em_fdtd_3d monitor spectra): see the '
-                'settings. On the CPU backend the same steps run as '
+                'elastic_waves, laminar_flow, fluid_flow_3d, compressible_flow); precision and spectrum_precision '
+                '(em_fdtd_3d monitor spectra): see the settings. On the CPU backend the same steps run as '
                 'numpy twins of the kernels, numba-compiled when numba is installed (OPEN_SOL_CPU_KERNELS=numpy keeps '
                 'numpy); single or double there, several times slower than a GPU: small 2D models and tests.',
     summary='Time stepping on the graphics card (or the processor for small 2D light models), in single or double '

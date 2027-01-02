@@ -8,8 +8,9 @@ from .constants import DTYPE
 
 @dataclass(frozen=True, eq=False)
 class BoxValues:
-    """`values` (float32 backend array, box-shaped) on the full-grid cells `box` (one slice per axis); defined only
-    inside the box, so a consumer reads them under a mask inside it (eval_field: the box is the mask's bounding box)."""
+    """`values` (float32 or float64 backend array, box-shaped) on the full-grid cells `box` (one slice per axis);
+    defined only inside the box, so a consumer reads them under a mask inside it (eval_field: the box is the mask's
+    bounding box)."""
     box: tuple
     values: object
 

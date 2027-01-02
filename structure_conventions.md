@@ -95,7 +95,9 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - Code shared by both backends takes `xp` from `domain.xp` or `core.backend.array_module_of`, never `cp`.
 - Exceptions to float32: a 'half_storage' stepper stores scaled float16, which only its own kernels may touch (core sub
   file "Half storage"); a 'double' stepper steps float64, and code adding to its fields takes the engine's dtype (em
-  sub file "Stepper precision"). Renderers and results return float32 physical values always.
+  sub file "Stepper precision"). Its initial values come from `eval_field(..., dtype=)`, which then evaluates in float64
+  too. Renderers and results return float32 physical values always: a small difference on a large background is an
+  output of its own, subtracted before the cast.
 - Material values and nonuniform widths are float32 even in a float64 solve, so they differ from the spec by up to 6e-8
   relative. An exact check (1e-9) uses float32-representable inputs or the values the model reports.
 - A numpy scalar in text for another program goes through `float(value)` or `.tolist()`: numpy 2 prints

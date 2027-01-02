@@ -1,5 +1,5 @@
 """Conservative Allen-Cahn phase field of FluidPhysics3D (fluid_flow_3d multiphase), lattice units (dx = dt = 1), as
-three fused kernels per lattice step (core.kernels raw twins: RawKernel + numpy twin):
+three fused kernels per lattice step (core.kernels real raw twins: a RawKernel per real type + numpy twin):
 
     d phi / dt + div(phi u) = div(M (grad phi - (4 / W) phi (1 - phi) n)),   n = grad phi / |grad phi|,
 
@@ -25,8 +25,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ...core.backend import cp
-from ...core.kernels import raw_twin
+from ...core.kernels import real_raw_twin
 from .lattice import FACE_PERIODIC, FACE_SLIP, FACE_WALL
 from .lattice3d import (DIRECTIONS_3D, HOST_CELL_BLOCK, N_DIRECTIONS_3D, WEIGHTS_3D, host_index_dtype,
                         kept_host_map)
@@ -39,9 +38,9 @@ _LINKS = tuple((tuple(int(value) for value in DIRECTIONS_3D[q]), float(WEIGHTS_3
                for q in range(1, N_DIRECTIONS_3D))
 
 _PHASE_SOURCE = r'''
-__device__ __forceinline__ float wetting_value(const float phi, const float wetting)
+__device__ __forceinline__ real_t wetting_value(const real_t phi, const real_t wetting)
 {
-    const float c = fminf(fmaxf(phi, 0.f), 1.f);
+    const real_t c = fminf(fmaxf(phi, 0.f), 1.f);
     return phi + wetting * c * (1.f - c);
 }
 
@@ -54,13 +53,13 @@ __device__ __forceinline__ int wrap_axis(const int index, const int size)
     const int cx[19] = {0, 1, -1, 0, 0, 0, 0, 1, -1, 1, -1, 1, -1, 1, -1, 0, 0, 0, 0}; \
     const int cy[19] = {0, 0, 0, 1, -1, 0, 0, 1, -1, -1, 1, 0, 0, 0, 0, 1, -1, 1, -1}; \
     const int cz[19] = {0, 0, 0, 0, 0, 1, -1, 0, 0, 0, 0, 1, -1, -1, 1, 1, -1, -1, 1}; \
-    const float w[19] = {1.f / 3.f, 1.f / 18.f, 1.f / 18.f, 1.f / 18.f, 1.f / 18.f, 1.f / 18.f, 1.f / 18.f, \
+    const real_t w[19] = {1.f / 3.f, 1.f / 18.f, 1.f / 18.f, 1.f / 18.f, 1.f / 18.f, 1.f / 18.f, 1.f / 18.f, \
                          1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f, \
                          1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f};
 
 extern "C" __global__
-void phase_extend(const float* __restrict__ phase, const bool* __restrict__ fluid, const int* __restrict__ face_kind,
-                  const float wetting, const int wx, const int wy, const int wz, float* __restrict__ extended)
+void phase_extend(const real_t* __restrict__ phase, const bool* __restrict__ fluid, const int* __restrict__ face_kind,
+                  const real_t wetting, const int wx, const int wy, const int wz, real_t* __restrict__ extended)
 {
     const int n = blockDim.x * blockIdx.x + threadIdx.x;
     if (n >= wx * wy * wz) return;
@@ -69,7 +68,7 @@ void phase_extend(const float* __restrict__ phase, const bool* __restrict__ flui
     const int k = n % wz, j = (n / wz) % wy, i = n / (wy * wz);
     const int size[3] = {wx, wy, wz};
     const bool periodic[3] = {face_kind[0] == 4, face_kind[2] == 4, face_kind[4] == 4};
-    float total = 0.f, weight = 0.f;
+    real_t total = 0.f, weight = 0.f;
 #pragma unroll
     for (int q = 1; q < 19; ++q) {
         int t[3] = {i + cx[q], j + cy[q], k + cz[q]};
@@ -90,9 +89,9 @@ void phase_extend(const float* __restrict__ phase, const bool* __restrict__ flui
 }
 
 extern "C" __global__
-void phase_derivatives(const float* __restrict__ extended, const bool* __restrict__ fluid,
-                       const int* __restrict__ face_kind, const float wetting, const int wx, const int wy,
-                       const int wz, float* __restrict__ derivatives)
+void phase_derivatives(const real_t* __restrict__ extended, const bool* __restrict__ fluid,
+                       const int* __restrict__ face_kind, const real_t wetting, const int wx, const int wy,
+                       const int wz, real_t* __restrict__ derivatives)
 {
     const int n = blockDim.x * blockIdx.x + threadIdx.x;
     const int n_cells = wx * wy * wz;
@@ -106,8 +105,8 @@ void phase_derivatives(const float* __restrict__ extended, const bool* __restric
     const int k = n % wz, j = (n / wz) % wy, i = n / (wy * wz);
     const int size[3] = {wx, wy, wz};
     const bool periodic[3] = {face_kind[0] == 4, face_kind[2] == 4, face_kind[4] == 4};
-    const float centre = extended[n];
-    float gx = 0.f, gy = 0.f, gz = 0.f, lap = 0.f;
+    const real_t centre = extended[n];
+    real_t gx = 0.f, gy = 0.f, gz = 0.f, lap = 0.f;
 #pragma unroll
     for (int q = 1; q < 19; ++q) {
         int t[3] = {i + cx[q], j + cy[q], k + cz[q]};
@@ -123,7 +122,7 @@ void phase_derivatives(const float* __restrict__ extended, const bool* __restric
                 }
             }
         }
-        float value = extended[(t[0] * wy + t[1]) * wz + t[2]];
+        real_t value = extended[(t[0] * wy + t[1]) * wz + t[2]];
         if (wall) value = wetting_value(value, wetting);
         gx += 3.f * w[q] * cx[q] * value;
         gy += 3.f * w[q] * cy[q] * value;
@@ -136,33 +135,33 @@ void phase_derivatives(const float* __restrict__ extended, const bool* __restric
     derivatives[3 * n_cells + n] = lap;
 }
 
-__device__ __forceinline__ float sharpened(const float* __restrict__ phase, const float* __restrict__ derivatives,
-                                           const int c, const int axis, const int n_cells, const float sharpen)
+__device__ __forceinline__ real_t sharpened(const real_t* __restrict__ phase, const real_t* __restrict__ derivatives,
+                                           const int c, const int axis, const int n_cells, const real_t sharpen)
 {
-    const float gx = derivatives[c], gy = derivatives[n_cells + c], gz = derivatives[2 * n_cells + c];
-    float norm = sqrtf(gx * gx + gy * gy + gz * gz);
+    const real_t gx = derivatives[c], gy = derivatives[n_cells + c], gz = derivatives[2 * n_cells + c];
+    real_t norm = sqrtf(gx * gx + gy * gy + gz * gz);
     norm = norm > 1e-12f ? norm : 1.f;
-    const float p = fminf(fmaxf(phase[c], 0.f), 1.f);
+    const real_t p = fminf(fmaxf(phase[c], 0.f), 1.f);
     return p * (1.f - p) * sharpen / norm * derivatives[axis * n_cells + c];
 }
 
-__device__ __forceinline__ float face_flux(const float* __restrict__ phase, const float* __restrict__ velocity,
-                                           const float* __restrict__ derivatives, const int lo, const int hi,
-                                           const int axis, const int n_cells, const float mobility,
-                                           const float sharpen)
+__device__ __forceinline__ real_t face_flux(const real_t* __restrict__ phase, const real_t* __restrict__ velocity,
+                                           const real_t* __restrict__ derivatives, const int lo, const int hi,
+                                           const int axis, const int n_cells, const real_t mobility,
+                                           const real_t sharpen)
 {
-    const float phi_lo = phase[lo], phi_hi = phase[hi];
-    const float u = 0.5f * (velocity[axis * n_cells + lo] + velocity[axis * n_cells + hi]);
-    const float psi = 0.5f * (sharpened(phase, derivatives, lo, axis, n_cells, sharpen)
+    const real_t phi_lo = phase[lo], phi_hi = phase[hi];
+    const real_t u = 0.5f * (velocity[axis * n_cells + lo] + velocity[axis * n_cells + hi]);
+    const real_t psi = 0.5f * (sharpened(phase, derivatives, lo, axis, n_cells, sharpen)
                               + sharpened(phase, derivatives, hi, axis, n_cells, sharpen));
     return 0.5f * (phi_lo + phi_hi) * u + mobility * (psi - (phi_hi - phi_lo));
 }
 
 extern "C" __global__
-void phase_advance(const float* __restrict__ phase, const float* __restrict__ velocity,
-                   const float* __restrict__ derivatives, const bool* __restrict__ fluid,
-                   const int* __restrict__ face_kind, const float mobility, const float sharpen, const int wx,
-                   const int wy, const int wz, float* __restrict__ phase_out)
+void phase_advance(const real_t* __restrict__ phase, const real_t* __restrict__ velocity,
+                   const real_t* __restrict__ derivatives, const bool* __restrict__ fluid,
+                   const int* __restrict__ face_kind, const real_t mobility, const real_t sharpen, const int wx,
+                   const int wy, const int wz, real_t* __restrict__ phase_out)
 {
     const int n = blockDim.x * blockIdx.x + threadIdx.x;
     const int n_cells = wx * wy * wz;
@@ -172,14 +171,14 @@ void phase_advance(const float* __restrict__ phase, const float* __restrict__ ve
     const int index[3] = {i, j, k};
     const int size[3] = {wx, wy, wz};
     const int stride[3] = {wy * wz, wz, 1};
-    float outflow = 0.f;
+    real_t outflow = 0.f;
 #pragma unroll
     for (int a = 0; a < 3; ++a) {
 #pragma unroll
         for (int side = 0; side < 2; ++side) {
             const int step = side ? 1 : -1;
             int t = index[a] + step;
-            float flux;   // along +axis through the face on this side
+            real_t flux;   // along +axis through the face on this side
             if (t < 0 || t >= size[a]) {
                 if (face_kind[2 * a] == 4) {
                     t = t < 0 ? t + size[a] : t - size[a];
@@ -204,9 +203,10 @@ void phase_advance(const float* __restrict__ phase, const float* __restrict__ ve
 
 # ---- numpy twins (the kernels' arithmetic, the 18 links / 3 axes of a step batched through one index map) ----
 _LINK_OFFSETS = np.array([offset for offset, _ in _LINKS])    # (18, 3); links 0 .. 5: +x, -x, +y, -y, +z, -z
-_LINK_WEIGHTS = np.array([weight for _, weight in _LINKS], dtype=np.float32)
-_DERIVATIVE_ROWS = np.array([*(3.0 * WEIGHTS_3D[1:] * _LINK_OFFSETS.T), 6.0 * WEIGHTS_3D[1:]],
-                            dtype=np.float32)                                     # (4, 18): d/dx, d/dy, d/dz, Laplacian
+_REAL_DTYPES = (np.dtype(np.float32), np.dtype(np.float64))
+_LINK_WEIGHTS = {real: np.array([weight for _, weight in _LINKS], dtype=real) for real in _REAL_DTYPES}
+_DERIVATIVE_ROWS = {real: np.array([*(3.0 * WEIGHTS_3D[1:] * _LINK_OFFSETS.T), 6.0 * WEIGHTS_3D[1:]], dtype=real)
+                    for real in _REAL_DTYPES}                                     # (4, 18): d/dx, d/dy, d/dz, Laplacian
 _ZERO, _HALF, _ONE = np.float32(0.0), np.float32(0.5), np.float32(1.0)
 
 
@@ -273,7 +273,7 @@ def _build_phase_map(shape, kinds):
 
 def _wetting_host(phi, wetting):
     clipped = np.minimum(np.maximum(phi, _ZERO), _ONE)
-    return phi + np.float32(wetting) * clipped * (_ONE - clipped)
+    return phi + phi.dtype.type(wetting) * clipped * (_ONE - clipped)
 
 
 def _phase_extend_host(phase, fluid, face_kind, wetting, wx, wy, wz, extended):
@@ -287,7 +287,7 @@ def _phase_extend_host(phase, fluid, face_kind, wetting, wx, wy, wz, extended):
         cells = solid[start:start + HOST_CELL_BLOCK]
         neighbours = maps.index[:, cells]
         counted = maps.inside[:, cells] & fluid_cells[neighbours]
-        weights = _LINK_WEIGHTS[:, None] * counted
+        weights = _LINK_WEIGHTS[phase.dtype][:, None] * counted
         total = np.add.reduce(weights * _wetting_host(phase[neighbours], wetting), axis=0)
         weight = np.add.reduce(weights, axis=0)
         has_fluid = weight > _ZERO
@@ -305,7 +305,7 @@ def _phase_derivatives_host(extended, fluid, face_kind, wetting, wx, wy, wz, der
             flat = values.reshape(-1)
             flat[crossing] = _wetting_host(flat[crossing], wetting)
         values -= extended[cells]     # sum w c = 0: the gradient of the differences is exactly 0 in a uniform phase
-        derivatives[:, cells] = np.matmul(_DERIVATIVE_ROWS, values)
+        derivatives[:, cells] = np.matmul(_DERIVATIVE_ROWS[values.dtype], values)
     if not fluid.all():
         derivatives[:, ~fluid] = _ZERO
 
@@ -322,9 +322,9 @@ def _phase_advance_host(phase, velocity, derivatives, fluid, face_kind, mobility
     phase, fluid, phase_out = phase.reshape(-1), fluid.reshape(-1), phase_out.reshape(-1)
     velocity, gradient = velocity.reshape(3, -1), derivatives.reshape(4, -1)[:3]
     norm = np.sqrt(np.add.reduce(gradient * gradient, axis=0))
-    norm = np.where(norm > np.float32(_NORM_FLOOR), norm, _ONE)
+    norm = np.where(norm > norm.dtype.type(_NORM_FLOOR), norm, _ONE)
     clipped = np.minimum(np.maximum(phase, _ZERO), _ONE)
-    sharpened = clipped * (_ONE - clipped) * np.float32(sharpen) / norm * gradient
+    sharpened = clipped * (_ONE - clipped) * phase.dtype.type(sharpen) / norm * gradient
     phase_high = phase.take(maps.high)
     advected = phase + phase_high
     advected *= _HALF
@@ -332,7 +332,7 @@ def _phase_advance_host(phase, velocity, derivatives, fluid, face_kind, mobility
     flux = sharpened + sharpened.take(maps.high_component)
     flux *= _HALF
     flux -= phase_high - phase
-    flux *= np.float32(mobility)
+    flux *= phase.dtype.type(mobility)
     flux += advected
     all_fluid = bool(fluid.all())
     if not all_fluid:
@@ -346,7 +346,9 @@ def _phase_advance_host(phase, velocity, derivatives, fluid, face_kind, mobility
         phase_out[~fluid] = _ZERO
 
 
-phase_extend = raw_twin('fluid.phase_extend', cp.RawKernel(_PHASE_SOURCE, 'phase_extend'), _phase_extend_host)
-phase_derivatives = raw_twin('fluid.phase_derivatives', cp.RawKernel(_PHASE_SOURCE, 'phase_derivatives'),
-                             _phase_derivatives_host)
-phase_advance = raw_twin('fluid.phase_advance', cp.RawKernel(_PHASE_SOURCE, 'phase_advance'), _phase_advance_host)
+phase_extend = real_raw_twin('fluid.phase_extend', _PHASE_SOURCE, 'phase_extend', _phase_extend_host,
+                             float_literals=True)
+phase_derivatives = real_raw_twin('fluid.phase_derivatives', _PHASE_SOURCE, 'phase_derivatives',
+                                  _phase_derivatives_host, float_literals=True)
+phase_advance = real_raw_twin('fluid.phase_advance', _PHASE_SOURCE, 'phase_advance', _phase_advance_host,
+                              float_literals=True)

@@ -3,6 +3,7 @@ optional numba twin, built lazily when numba imports), so engine code is one pat
 the cupy kernel for cupy arrays and the host twin for numpy arrays. Imports numpy and core.backend only."""
 import importlib.util
 import os
+import re
 import warnings
 
 import numpy as np
@@ -156,18 +157,47 @@ def axis_first_reduce(kernel, *args, combine=None):
     return partials.sum() if combine is None else combine(partials)
 
 
-# real dtype -> C type of real_t in a RealRawKernel (the 2D FDTD stepper precisions single / double)
+# real dtype -> C type of real_t in a RealRawKernel (the stepper precisions single / double)
 REAL_C_TYPES = {np.dtype(np.float32): 'float', np.dtype(np.float64): 'double'}
+
+
+# literals with an f suffix and the float math functions of a CUDA source: what keeps double arithmetic at float32
+# accuracy without an error (1.f / 9.f is a float quotient, sqrtf(double) rounds its argument)
+_FLOAT_LITERAL = re.compile(r'(?<![\w.])((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)[fF]\b')
+_FLOAT_FUNCTION = re.compile(r'\b(sqrt|rsqrt|cbrt|fabs|fmin|fmax|pow|exp|expm1|log|log1p|sin|cos|tanh|floor|ceil)f\b')
+_FLOAT_CALL = re.compile(r'\b(?!(?:if|sizeof)\b)[A-Za-z_]\w*f\s*\(')
+
+
+def double_literals(source) -> str:
+    """CUDA `source` with double literals (4.5f -> 4.5) and double math functions (sqrtf -> sqrt): the float64 variant
+    of a kernel written for float32. ValueError at any other function named ...f( (a float function not listed)."""
+    source = _FLOAT_FUNCTION.sub(r'\1', _FLOAT_LITERAL.sub(
+        lambda match: match[1] if re.search(r'[.eE]', match[1]) else match[1] + '.0', source))
+    unknown = _FLOAT_CALL.search(source)
+    if unknown:
+        raise ValueError(f"no double form known of the float function '{unknown[0]}' (kernels._FLOAT_FUNCTION)")
+    return source
+
+
+def real_source(source, dtype, float_literals=False) -> str:
+    """The CUDA text a real_t `source` compiles as for float32 / float64 `dtype`: the real_t typedef and REAL_IS_DOUBLE
+    before it; float_literals: the source writes float literals and functions, made double by double_literals."""
+    c_type = REAL_C_TYPES[np.dtype(dtype)]
+    is_double = c_type == 'double'
+    preamble = f'typedef {c_type} real_t;\n#define REAL_IS_DOUBLE {int(is_double)}\n'
+    return preamble + (double_literals(source) if is_double and float_literals else source)
 
 
 class RealRawKernel:
     """RawKernel compiled per real type: the CUDA source writes real_t (and may test REAL_IS_DOUBLE); a call
-    kernel(grid, block, args) compiles / picks the variant of args[dtype_argument].dtype (float32 or float64)."""
+    kernel(grid, block, args) compiles / picks the variant of args[dtype_argument].dtype (float32 or float64).
+    float_literals: see real_source."""
 
-    def __init__(self, source, name, dtype_argument=0):
+    def __init__(self, source, name, dtype_argument=0, float_literals=False):
         self.source = source
         self.name = name
         self.dtype_argument = int(dtype_argument)
+        self.float_literals = bool(float_literals)
         self._compiled = {}
 
     def __call__(self, grid, block, args, **kwargs):
@@ -176,16 +206,15 @@ class RealRawKernel:
         if kernel is None:
             if dtype not in REAL_C_TYPES:
                 raise TypeError(f"kernel '{self.name}' runs on float32 or float64 arrays, got {dtype.name}")
-            c_type = REAL_C_TYPES[dtype]
-            preamble = f'typedef {c_type} real_t;\n#define REAL_IS_DOUBLE {int(c_type == "double")}\n'
-            kernel = self._compiled[dtype] = cp.RawKernel(preamble + self.source, self.name)
+            kernel = self._compiled[dtype] = cp.RawKernel(real_source(self.source, dtype, self.float_literals),
+                                                          self.name)
         return kernel(grid, block, args, **kwargs)
 
 
-def real_raw_twin(name, source, entry, cpu, numba=None, dtype_argument=0):
+def real_raw_twin(name, source, entry, cpu, numba=None, dtype_argument=0, float_literals=False):
     """raw_twin of a RealRawKernel (CUDA `source` with real_t, kernel `entry`): float32 and float64 arrays alike; the
     numpy / numba twins follow the dtype of their arrays."""
-    return raw_twin(name, RealRawKernel(source, entry, dtype_argument), cpu, numba=numba)
+    return raw_twin(name, RealRawKernel(source, entry, dtype_argument, float_literals), cpu, numba=numba)
 
 
 def host_kinds() -> dict:

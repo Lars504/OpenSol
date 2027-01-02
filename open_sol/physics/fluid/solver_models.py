@@ -4,7 +4,8 @@ faces, steady only), generalized Newtonian viscosities ('power_law', 'carreau', 
 media (add_porous_medium: Guo-Zhao Brinkman-Darcy-Forchheimer with a diagonal permeability). The step is
 lattice_models.model_step_kernel (the lattice.py step plus the local relaxation / porous macros), k-epsilon the
 rans3d.ke_update twin on the window as a one-cell-deep 3D box (z faces slip, u_z = 0: the 2D arithmetic exactly).
-Stepper precision 'single' only. definition._create_flow builds it when a model setting or a porous_medium feature asks
+Stepper precision 'single' or 'double' ('double' without a turbulence closure, refuse_turbulence_precision).
+definition._create_flow builds it when a model setting or a porous_medium feature asks
 for one (else the plain FluidPhysics)."""
 import math
 
@@ -13,14 +14,14 @@ import numpy as np
 from ...core.backend import array_module_of, host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, FACES
 from ...core.model_check import model_check_of
-from .lattice import (FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FACE_WALL, MAGIC_LAMBDA, N_DIRECTIONS,
-                      velocity_check)
+from .lattice import (FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FACE_WALL, MAGIC_LAMBDA, MAXIMA_DTYPES,
+                      N_DIRECTIONS, velocity_check)
 from .lattice_models import N_POROUS_VALUES_2D, model_step_kernel
 from .rans3d import KE_MODE_INITIALIZE, KE_MODE_MIXING, KE_MODE_TRANSPORT, N_KE_PARAMS, ke_params, ke_update
 from .solver import (_AXIS_FACES, GRAPH_STEPS, MACH_LIMIT, MACH_WARNING, MIN_TAU_OFFSET, STORE_LATTICE,
                      TAU_OFFSET_WARNING, FluidPhysics, refuse_mach)
 from .solver3d import (KARMAN_CONSTANT, N_MODEL_PARAMS, TAU_CEILING, TURBULENCE_MODELS, VISCOSITY_MODELS,
-                       FluidPhysics3D)
+                       FluidPhysics3D, refuse_turbulence_precision)
 
 # DIRECTION tables of the wall points (lattice.DIRECTION_X / _Y order)
 _LINK_X = (0, 1, 0, -1, 0, 1, -1, -1, 1)
@@ -38,9 +39,9 @@ class FluidModelPhysics(FluidPhysics):
                  viscosity_model: str = 'newtonian', consistency_index: float = 0.0, flow_index: float = 1.0,
                  carreau_time: float = 0.0, viscosity_infinity: float = 0.0, yield_stress: float = 0.0,
                  regularisation_time: float = 0.0):
-        if precision != 'single':
-            raise ValueError(f"laminar flow with a turbulence closure, viscosity model or porous medium runs the "
-                             f"single-precision model step only, got stepper precision {precision!r} (no half_storage)")
+        if precision == 'half_storage':
+            raise ValueError('laminar flow with a turbulence closure, viscosity model or porous medium runs no '
+                             "half_storage model step (stepper precision 'single' or 'double')")
         if turbulence_model not in TURBULENCE_MODELS:
             raise ValueError(f"turbulence_model must be one of {tuple(TURBULENCE_MODELS)}, got {turbulence_model!r}")
         if not smagorinsky_constant > 0.0 or not mixing_length_max >= 0.0:
@@ -49,6 +50,7 @@ class FluidModelPhysics(FluidPhysics):
         if turbulence_model == 'k_epsilon' and time_mode != 'stationary':
             raise ValueError("turbulence_model 'k_epsilon' needs time_mode 'stationary' (steady RANS: the k-epsilon "
                              'transport uses a local pseudo time step)')
+        refuse_turbulence_precision(turbulence_model, precision)
         self.turbulence_model = turbulence_model
         self.smagorinsky_constant = float(smagorinsky_constant)
         self.mixing_length_max = float(mixing_length_max)
@@ -87,35 +89,38 @@ class FluidModelPhysics(FluidPhysics):
         super().prepare(domain)
         xp = self.xp
         shape = self.window_shape
-        placeholder = xp.zeros(1, dtype=DTYPE)
-        # [0:3] velocity check maxima (velocity_check writes them), [3] the clamp counter of the model step / ke_update
-        self._counters = xp.zeros(4, dtype=np.uint32)
-        self._check_maxima = self._counters[:3]
-        self._clamp_count = self._counters[3:]
-        self._omega_effective = xp.ones(shape, dtype=DTYPE) if self._local_relaxation else placeholder
-        self._turbulence_field = (xp.zeros(shape, dtype=DTYPE) if self.turbulence_model in ('mixing_length',
+        placeholder = xp.zeros(1, dtype=self.dtype)
+        # the 3 velocity check maxima (bits of the lattice values, velocity_check writes them), then the uint32 clamp
+        # counter of the model step / ke_update
+        bits = np.dtype(MAXIMA_DTYPES[np.dtype(self.dtype)])
+        self._maxima_words = 3 * bits.itemsize // 4
+        self._counters = xp.zeros(self._maxima_words + bits.itemsize // 4, dtype=np.uint32)
+        self._check_maxima = self._counters[:self._maxima_words].view(bits)
+        self._clamp_count = self._counters[self._maxima_words:]
+        self._omega_effective = xp.ones(shape, dtype=self.dtype) if self._local_relaxation else placeholder
+        self._turbulence_field = (xp.zeros(shape, dtype=self.dtype) if self.turbulence_model in ('mixing_length',
                                                                                             'k_epsilon')
                                   else placeholder)
-        self._model_params = xp.zeros(N_MODEL_PARAMS, dtype=DTYPE)
+        self._model_params = xp.zeros(N_MODEL_PARAMS, dtype=self.dtype)
         ke = self._k_epsilon
         if ke:
             # ke_update reads the velocity as (3, wx, wy): the lattice macros become views of it, u_z stays 0
-            self._ke_velocity = xp.zeros((3,) + shape, dtype=DTYPE)
+            self._ke_velocity = xp.zeros((3,) + shape, dtype=self.dtype)
             self._lattice_x, self._lattice_y = self._ke_velocity[0], self._ke_velocity[1]
         else:
             self._ke_velocity = None
-        self._ke_k = [xp.zeros(shape, dtype=DTYPE) for _ in range(2)] if ke else None
-        self._ke_eps = [xp.ones(shape, dtype=DTYPE) for _ in range(2)] if ke else None
-        self._eddy_viscosity = xp.zeros(shape, dtype=DTYPE) if ke else placeholder
-        self._ke_force = xp.zeros((3,) + shape, dtype=DTYPE) if ke else None   # body + wall shear: the step's force
-        self._ke_body = xp.zeros((3,) + shape, dtype=DTYPE) if ke else None    # lattice body force (ke_update input)
-        self._ke_params = xp.zeros(N_KE_PARAMS, dtype=DTYPE) if ke else None
+        self._ke_k = [xp.zeros(shape, dtype=self.dtype) for _ in range(2)] if ke else None
+        self._ke_eps = [xp.ones(shape, dtype=self.dtype) for _ in range(2)] if ke else None
+        self._eddy_viscosity = xp.zeros(shape, dtype=self.dtype) if ke else placeholder
+        self._ke_force = xp.zeros((3,) + shape, dtype=self.dtype) if ke else None   # step force: body + wall shear
+        self._ke_body = xp.zeros((3,) + shape, dtype=self.dtype) if ke else None    # lattice body force
+        self._ke_params = xp.zeros(N_KE_PARAMS, dtype=self.dtype) if ke else None
         self._ke_face_kind = xp.zeros(len(FACES) + 2, dtype=np.int32) if ke else None   # + z faces (slip)
         self._ke_mode = KE_MODE_MIXING
         if self._porous_fields is not None and (self._porous_fields[0].shape != shape
                                                 or array_module_of(self._porous_fields[0]) is not xp):
             self._porous_fields = None
-        self._porous = (xp.zeros((N_POROUS_VALUES_2D,) + shape, dtype=DTYPE) if self._porous_fields is not None
+        self._porous = (xp.zeros((N_POROUS_VALUES_2D,) + shape, dtype=self.dtype) if self._porous_fields is not None
                         else placeholder)
         self._porous_dirty = self._porous_fields is not None
 
@@ -159,15 +164,15 @@ class FluidModelPhysics(FluidPhysics):
         mask_window = mask[self.window]
         if self._porous_fields is None:
             shape = self.window_shape
-            self._porous_fields = (xp.full(shape, np.inf, dtype=DTYPE), xp.full(shape, np.inf, dtype=DTYPE),
-                                   xp.ones(shape, dtype=DTYPE), xp.zeros(shape, dtype=DTYPE))
-            self._porous = xp.zeros((N_POROUS_VALUES_2D,) + shape, dtype=DTYPE)
+            self._porous_fields = (xp.full(shape, np.inf, dtype=self.dtype), xp.full(shape, np.inf, dtype=self.dtype),
+                                   xp.ones(shape, dtype=self.dtype), xp.zeros(shape, dtype=self.dtype))
+            self._porous = xp.zeros((N_POROUS_VALUES_2D,) + shape, dtype=self.dtype)
 
         def isotropic_axis(value):
             return np.ndim(value) == 0 and array_module_of(value) is np and float(value) == 0.0
         axes = tuple(permeability if isotropic_axis(value) else value for value in (permeability_x, permeability_y))
         for target, value in zip(self._porous_fields, (*axes, porosity, forchheimer)):
-            values = xp.asarray(value, dtype=DTYPE)
+            values = xp.asarray(value, dtype=self.dtype)
             if values.ndim and values.shape != (self.fields.nx, self.fields.ny):
                 raise ValueError(f'porous medium values must be scalars or full-grid arrays, got shape {values.shape}')
             xp.copyto(target, values[self.window] if values.ndim else values, where=mask_window)
@@ -189,9 +194,9 @@ class FluidModelPhysics(FluidPhysics):
         if not self._local_relaxation or self._lattice_dt is None:
             return super().effective_viscosity_window()
         xp = self.xp
-        scale = DTYPE(self.dx ** 2 / (3.0 * self._lattice_dt))
-        return xp.where(self._fluid, self._mass_density * (DTYPE(1.0) / self._omega_effective - DTYPE(0.5)) * scale,
-                        DTYPE(0.0))
+        scale = self.dtype(self.dx ** 2 / (3.0 * self._lattice_dt))
+        tau_offset = self.dtype(1.0) / self._omega_effective - self.dtype(0.5)
+        return xp.where(self._fluid, self._mass_density * tau_offset * scale, self.dtype(0.0)).astype(DTYPE, copy=False)
 
     def solve_summary(self) -> str:
         closure = f', {self._local_model_label}' if self._local_relaxation else ''
@@ -231,7 +236,7 @@ class FluidModelPhysics(FluidPhysics):
         xp = self.xp
         density = self._mass_density
         rho_min, rho_max = (float(value) for value in to_host(xp.stack([
-            xp.where(self._fluid, density, DTYPE(np.inf)).min(), density.max()])))
+            xp.where(self._fluid, density, self.dtype(np.inf)).min(), density.max()])))
         if self._uniform_viscosity is None or rho_min != rho_max:
             model = "turbulence_model 'k_epsilon'" if self._k_epsilon else f'viscosity_model {self.viscosity_model!r}'
             raise ValueError(f"laminar flow '{self.name}': {model} needs one fluid material (uniform viscosity and "
@@ -264,7 +269,7 @@ class FluidModelPhysics(FluidPhysics):
             length[fluid] = KARMAN_CONSTANT * distance
             if cap > 0.0:
                 np.minimum(length, cap, out=length)
-        write_host_into(self._turbulence_field, np.where(fluid, length * length, 0.0).astype(DTYPE))
+        write_host_into(self._turbulence_field, np.where(fluid, length * length, 0.0).astype(self.dtype))
 
     def _wall_points(self, fluid):
         """(P, 2) float64 wall sample points in cell units (cell (i, j) centred at (i, j)): fluid cell - delta c_q on
@@ -336,8 +341,8 @@ class FluidModelPhysics(FluidPhysics):
                     f'molecular lattice relaxation time 0.5 + {smallest:.3g} (k_epsilon): stable only where the eddy '
                     f'viscosity lifts tau+ above 0.5 + {MIN_TAU_OFFSET:g}; cells below are clamped (counted in the '
                     'summary): a high-Reynolds-number RANS run on a coarse mesh')
-            self._uniform_omega_plus.fill(DTYPE(1.0 / (0.5 + smallest)))
-            self._uniform_omega_minus.fill(DTYPE(1.0 / (0.5 + MAGIC_LAMBDA / smallest)))
+            self._uniform_omega_plus.fill(self.dtype(1.0 / (0.5 + smallest)))
+            self._uniform_omega_minus.fill(self.dtype(1.0 / (0.5 + MAGIC_LAMBDA / smallest)))
             self._drop_cell_arrays('_omega_plus', '_omega_minus')
             self._relaxation_stride = np.int32(0)
             self._relaxation_dt = dt
@@ -347,7 +352,7 @@ class FluidModelPhysics(FluidPhysics):
         # the lagged rate starts at the molecular one (the first step's pressure faces and GNF guess)
         xp = self.xp
         xp.copyto(self._omega_effective, self._omega_plus if self._relaxation_stride else self._uniform_omega_plus)
-        params = np.zeros(N_MODEL_PARAMS, dtype=DTYPE)
+        params = np.zeros(N_MODEL_PARAMS, dtype=self.dtype)
         params[0] = self.smagorinsky_constant ** 2
         params[1] = 0.5 + MIN_TAU_OFFSET
         params[2] = TAU_CEILING
@@ -363,10 +368,10 @@ class FluidModelPhysics(FluidPhysics):
         kinematic *= dt
         kinematic *= porosity
         for axis, values in enumerate((permeability_x, permeability_y)):
-            xp.copyto(self._porous[axis], (kinematic / values).astype(DTYPE))
+            xp.copyto(self._porous[axis], (kinematic / values).astype(self.dtype))
         del kinematic
         mean = xp.sqrt(permeability_x.astype(np.float64) * permeability_y)
-        xp.copyto(self._porous[2], (porosity * forchheimer * self.dx / xp.sqrt(mean)).astype(DTYPE))
+        xp.copyto(self._porous[2], (porosity * forchheimer * self.dx / xp.sqrt(mean)).astype(self.dtype))
         del mean
         xp.copyto(self._porous[3], porosity)
         self._porous_dirty = False
@@ -518,21 +523,22 @@ class FluidModelPhysics(FluidPhysics):
         self.total_steps += 1
 
     def _velocity_change(self):
-        """FluidPhysics._velocity_change with the clamp counter read in the same 16-byte host read (one warning)."""
+        """FluidPhysics._velocity_change with the clamp counter read in the same host read (one warning)."""
         counters = self._counters
         self._check_maxima.fill(0)
         velocity_check(*self._check_launch, (self._lattice_x, self._lattice_y, self._saved_x, self._saved_y,
                                              self._check_maxima, np.int32(self._lattice_x.size)))
         values = np.array(to_host(counters))
-        change_x, change_y, speed_squared = (float(value) for value in values[:3].view(np.float32))
+        change_x, change_y, speed_squared = (float(value) for value in values[:self._maxima_words].view(self.dtype))
         self._last_check_step = self.total_steps
-        if values[3]:
+        n_clamped = int(values[self._maxima_words])
+        if n_clamped:
             self._clamp_count.fill(0)
-            self.n_clamped += int(values[3])
+            self.n_clamped += n_clamped
             if not self._clamp_warned:
                 self._clamp_warned = True
                 self.runtime_warnings.append(
-                    f'{int(values[3])} cell-steps of the {self._local_model_label} had their local relaxation time '
+                    f'{n_clamped} cell-steps of the {self._local_model_label} had their local relaxation time '
                     f'(or k-epsilon eddy viscosity) clamped to [0.5 + {MIN_TAU_OFFSET:g}, {TAU_CEILING:g}] (a local '
                     'viscosity too small for the lattice, e.g. a power law thinning below the stable limit, or a '
                     "blow-up): the flow there is not the model's; raise relaxation_time, lower the drive or refine "
@@ -540,7 +546,7 @@ class FluidModelPhysics(FluidPhysics):
         if not (math.isfinite(change_x) and math.isfinite(change_y) and math.isfinite(speed_squared)):
             raise RuntimeError(f"laminar flow '{self.name}' diverged (NaN / inf velocity after {self.total_steps} "
                                'lattice steps): lower the inlet velocities, pressures or forces, or relaxation_time')
-        change, peak = max(change_x, change_y), float(np.sqrt(np.float32(speed_squared)))
+        change, peak = max(change_x, change_y), float(np.sqrt(self.dtype(speed_squared)))
         mach = math.sqrt(3.0) * peak
         self.peak_mach = max(self.peak_mach, mach)
         if mach > MACH_LIMIT:

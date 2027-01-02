@@ -3,21 +3,19 @@ face rules, Bouzidi links, store modes, He-Luo / Guo / TRT arithmetic) with a lo
 closures: Smagorinsky LES, mixing length, the k-epsilon eddy viscosity; or a generalized Newtonian viscosity: power
 law, Carreau, Bingham-Papanastasiou) or a porous medium (POROUS: the Guo-Zhao generalized model with per-cell porosity
 and diagonal (anisotropic) Darcy / Forchheimer drag). The 2D counterpart of lattice3d's TURBULENCE / VISCOSITY_MODEL /
-POROUS step (same constants, closed forms and passes). core.kernels raw twin: RawKernel + numpy twin (no numba twin:
-the cpu backend runs the numpy twin), stepper precision 'single' only (no half_storage)."""
+POROUS step (same constants, closed forms and passes). core.kernels real raw twin: a RawKernel per real type + numpy
+twin (no numba twin: the cpu backend runs the numpy twin); no half_storage, the turbulence closures in 'single' only."""
 import numpy as np
 
-from ...core.backend import cp
-from ...core.half_storage import storage_preamble
-from ...core.kernels import raw_twin
-from .lattice import (_CX, _CY, _OPPOSITE, _PAIR_FIRST, _WEIGHTS32, FACE_PERIODIC, FACE_PRESSURE, N_DIRECTIONS,
-                      STEP_HELPERS_SOURCE, _face_link_values, _padded, _publish_window_host, _shifted,
-                      _stride_expanded)
+from ...core.kernels import real_raw_twin
+from .lattice import (_CX, _CY, _OPPOSITE, _PAIR_FIRST, _WEIGHTS_OF, FACE_PERIODIC, FACE_PRESSURE, N_DIRECTIONS,
+                      REAL_POPULATIONS, STEP_HELPERS_SOURCE, _face_link_values, _padded, _publish_window_host,
+                      _shifted, _stride_expanded)
 from .lattice3d import POROUS_NEWTON_PASSES
 
 N_POROUS_VALUES_2D = 4   # porous argument per cell: lattice drag D_x, D_y, Forchheimer E, porosity eps
 
-# Kernel extras after the lbm_trt_step arguments: omega_effective (wx, wy) float32 = the rate each cell relaxed with in
+# Kernel extras after the lbm_trt_step arguments: omega_effective (wx, wy) real_t = the rate each cell relaxed with in
 # the latest step (written by every LOCAL_RELAXATION step, read back lagged by the pressure faces' TRT shear term and
 # the GNF fixed point's first guess), turbulence_field (wx, wy) = l^2 [cells^2] of mixing_length or the lattice eddy
 # viscosity nu_t of k-epsilon (TURBULENCE 3, rans3d.ke_update), model_params (solver3d.N_MODEL_PARAMS: [0] C_s^2,
@@ -29,21 +27,21 @@ N_POROUS_VALUES_2D = 4   # porous argument per cell: lattice drag D_x, D_y, Forc
 _MODEL_STEP_SOURCE = STEP_HELPERS_SOURCE + r'''
 extern "C" __global__
 void lbm_model_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
-                    float* __restrict__ velocity_x, float* __restrict__ velocity_y,
-                    float* __restrict__ density_deviation, const bool* __restrict__ fluid,
-                    const float* __restrict__ omega_plus, const float* __restrict__ omega_minus,
-                    const float* __restrict__ force_x, const float* __restrict__ force_y,
-                    const int* __restrict__ face_kind, const float* __restrict__ face_values,
+                    real_t* __restrict__ velocity_x, real_t* __restrict__ velocity_y,
+                    real_t* __restrict__ density_deviation, const bool* __restrict__ fluid,
+                    const real_t* __restrict__ omega_plus, const real_t* __restrict__ omega_minus,
+                    const real_t* __restrict__ force_x, const real_t* __restrict__ force_y,
+                    const int* __restrict__ face_kind, const real_t* __restrict__ face_values,
                     const int wx, const int wy, const int face_length,
-                    const int* __restrict__ wall_row, const float* __restrict__ wall_fraction,
+                    const int* __restrict__ wall_row, const real_t* __restrict__ wall_fraction,
                     const int relaxation_stride, const int force_stride, const int store_mode,
                     float* __restrict__ published_x, float* __restrict__ published_y,
                     float* __restrict__ published_speed, float* __restrict__ published_pressure,
-                    const float* __restrict__ mass_density, const int field_ny, const int window_x0,
-                    const int window_y0, const float velocity_scale, const float pressure_scale,
-                    float* __restrict__ omega_effective, const float* __restrict__ turbulence_field,
-                    const float* __restrict__ model_params, unsigned int* __restrict__ clamped,
-                    const float* __restrict__ porous)
+                    const real_t* __restrict__ mass_density, const int field_ny, const int window_x0,
+                    const int window_y0, const real_t velocity_scale, const real_t pressure_scale,
+                    real_t* __restrict__ omega_effective, const real_t* __restrict__ turbulence_field,
+                    const real_t* __restrict__ model_params, unsigned int* __restrict__ clamped,
+                    const real_t* __restrict__ porous)
 {
     const int n = blockDim.x * blockIdx.x + threadIdx.x;
     const int n_cells = wx * wy;
@@ -60,18 +58,18 @@ void lbm_model_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
     const int cx[9] = {0, 1, 0, -1, 0, 1, -1, -1, 1};
     const int cy[9] = {0, 0, 1, 0, -1, 1, 1, -1, -1};
     const int opposite[9] = {0, 3, 4, 1, 2, 7, 8, 5, 6};
-    const float w[9] = {4.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f,
+    const real_t w[9] = {4.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f, 1.f / 9.f,
                         1.f / 36.f, 1.f / 36.f, 1.f / 36.f, 1.f / 36.f};
     const bool periodic_x = face_kind[0] == 4;
     const bool periodic_y = face_kind[2] == 4;
-    float wp = omega_plus[n * relaxation_stride];
-    float wm = omega_minus[n * relaxation_stride];
+    real_t wp = omega_plus[n * relaxation_stride];
+    real_t wm = omega_minus[n * relaxation_stride];
 #if LOCAL_RELAXATION
-    const float face_omega = omega_effective[n];   // the rate of the previous step (pressure faces' shear term)
+    const real_t face_omega = omega_effective[n];   // the rate of the previous step (pressure faces' shear term)
 #else
-    const float face_omega = wp;
+    const real_t face_omega = wp;
 #endif
-    float g[9];
+    real_t g[9];
 #pragma unroll
     for (int q = 0; q < 9; ++q) {
         int si = i - cx[q];
@@ -83,7 +81,7 @@ void lbm_model_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
             if (fluid[s]) {
                 g[q] = POP_LOAD(g_in[q * n_cells + s]);
             } else {
-                const float bounce = POP_LOAD(g_in[opposite[q] * n_cells + n]);
+                const real_t bounce = POP_LOAD(g_in[opposite[q] * n_cells + n]);
 #if BOUZIDI
                 g[q] = bouzidi_link(g_in, fluid, wall_row, wall_fraction, q, i, j, n, wx, wy, periodic_x, periodic_y,
                                     bounce);
@@ -97,7 +95,7 @@ void lbm_model_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
                              periodic_y);
         }
     }
-    float deviation = 0.f, momentum_x = 0.f, momentum_y = 0.f;
+    real_t deviation = 0.f, momentum_x = 0.f, momentum_y = 0.f;
 #pragma unroll
     for (int q = 0; q < 9; ++q) {
         deviation += g[q];
@@ -108,74 +106,74 @@ void lbm_model_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
     // Guo-Zhao generalized LBM, diagonal permeability (lattice3d's POROUS branch in 2D): v = m + eps G / 2,
     // u_a = v_a / (b_a + c s), b_a = 1 + D_a / 2, c = E / 2, s = |u| from the closed form of the mean b, then
     // POROUS_NEWTON Newton passes; total force a_a = eps G_a - (D_a + E s) u_a, 1/eps on the second-order terms
-    const float eps = porous[3 * n_cells + n];
-    const float drag_x = porous[n];
-    const float drag_y = porous[n_cells + n];
-    const float bx = 1.f + 0.5f * drag_x;
-    const float by = 1.f + 0.5f * drag_y;
-    const float half_inertial = 0.5f * porous[2 * n_cells + n];
-    const float gx = force_x[n * force_stride];
-    const float gy = force_y[n * force_stride];
-    const float vx = momentum_x + 0.5f * eps * gx;
-    const float vy = momentum_y + 0.5f * eps * gy;
-    const float v_norm = sqrtf(vx * vx + vy * vy);
-    const float b_mean = 0.5f * (bx + by);
-    float speed = 2.f * v_norm / (b_mean + sqrtf(b_mean * b_mean + 4.f * half_inertial * v_norm));
+    const real_t eps = porous[3 * n_cells + n];
+    const real_t drag_x = porous[n];
+    const real_t drag_y = porous[n_cells + n];
+    const real_t bx = 1.f + 0.5f * drag_x;
+    const real_t by = 1.f + 0.5f * drag_y;
+    const real_t half_inertial = 0.5f * porous[2 * n_cells + n];
+    const real_t gx = force_x[n * force_stride];
+    const real_t gy = force_y[n * force_stride];
+    const real_t vx = momentum_x + 0.5f * eps * gx;
+    const real_t vy = momentum_y + 0.5f * eps * gy;
+    const real_t v_norm = sqrtf(vx * vx + vy * vy);
+    const real_t b_mean = 0.5f * (bx + by);
+    real_t speed = 2.f * v_norm / (b_mean + sqrtf(b_mean * b_mean + 4.f * half_inertial * v_norm));
 #pragma unroll
     for (int pass = 0; pass < POROUS_NEWTON; ++pass) {
-        const float qx = 1.f / (bx + half_inertial * speed);
-        const float qy = 1.f / (by + half_inertial * speed);
-        const float wx2 = vx * vx * qx * qx, wy2 = vy * vy * qy * qy;
-        const float u_norm = sqrtf(wx2 + wy2);
-        const float slope = u_norm > 0.f ? 1.f + half_inertial * (wx2 * qx + wy2 * qy) / u_norm : 1.f;
+        const real_t qx = 1.f / (bx + half_inertial * speed);
+        const real_t qy = 1.f / (by + half_inertial * speed);
+        const real_t wx2 = vx * vx * qx * qx, wy2 = vy * vy * qy * qy;
+        const real_t u_norm = sqrtf(wx2 + wy2);
+        const real_t slope = u_norm > 0.f ? 1.f + half_inertial * (wx2 * qx + wy2 * qy) / u_norm : 1.f;
         speed = fmaxf(speed - (speed - u_norm) / slope, 0.f);
     }
-    const float ux = vx / (bx + half_inertial * speed);
-    const float uy = vy / (by + half_inertial * speed);
-    const float inertial_drag = 2.f * half_inertial * speed;
-    const float fx = eps * gx - (drag_x + inertial_drag) * ux;
-    const float fy = eps * gy - (drag_y + inertial_drag) * uy;
-    const float inverse_porosity = 1.f / eps;
+    const real_t ux = vx / (bx + half_inertial * speed);
+    const real_t uy = vy / (by + half_inertial * speed);
+    const real_t inertial_drag = 2.f * half_inertial * speed;
+    const real_t fx = eps * gx - (drag_x + inertial_drag) * ux;
+    const real_t fy = eps * gy - (drag_y + inertial_drag) * uy;
+    const real_t inverse_porosity = 1.f / eps;
 #else
-    const float fx = force_x[n * force_stride];
-    const float fy = force_y[n * force_stride];
-    const float ux = momentum_x + 0.5f * fx;
-    const float uy = momentum_y + 0.5f * fy;
-    const float inverse_porosity = 1.f;
+    const real_t fx = force_x[n * force_stride];
+    const real_t fy = force_y[n * force_stride];
+    const real_t ux = momentum_x + 0.5f * fx;
+    const real_t uy = momentum_y + 0.5f * fy;
+    const real_t inverse_porosity = 1.f;
 #endif
-    const float u_squared = ux * ux + uy * uy;
-    const float u_dot_force = ux * fx + uy * fy;
+    const real_t u_squared = ux * ux + uy * uy;
+    const real_t u_dot_force = ux * fx + uy * fy;
 #if LOCAL_RELAXATION
     {
         // Q = |Pi| of the Guo-corrected non-equilibrium second moment Pi = sum c c g - dev/3 I - u u + (a u + u a) / 2
-        const float third = deviation / 3.f;
-        const float pxx = g[1] + g[3] + g[5] + g[6] + g[7] + g[8] - third - ux * ux + fx * ux;
-        const float pyy = g[2] + g[4] + g[5] + g[6] + g[7] + g[8] - third - uy * uy + fy * uy;
-        const float pxy = g[5] - g[6] + g[7] - g[8] - ux * uy + 0.5f * (fx * uy + fy * ux);
-        const float pi_norm = sqrtf(pxx * pxx + pyy * pyy + 2.f * pxy * pxy);
-        float tau = 1.f / wp;
+        const real_t third = deviation / 3.f;
+        const real_t pxx = g[1] + g[3] + g[5] + g[6] + g[7] + g[8] - third - ux * ux + fx * ux;
+        const real_t pyy = g[2] + g[4] + g[5] + g[6] + g[7] + g[8] - third - uy * uy + fy * uy;
+        const real_t pxy = g[5] - g[6] + g[7] - g[8] - ux * uy + 0.5f * (fx * uy + fy * ux);
+        const real_t pi_norm = sqrtf(pxx * pxx + pyy * pyy + 2.f * pxy * pxy);
+        real_t tau = 1.f / wp;
 #if TURBULENCE == 3
         tau += 3.f * turbulence_field[n];   // k-epsilon: the lattice eddy viscosity of ke_update
 #elif TURBULENCE
-        const float length_sq = TURBULENCE == 1 ? model_params[0] : turbulence_field[n];
+        const real_t length_sq = TURBULENCE == 1 ? model_params[0] : turbulence_field[n];
         tau = 0.5f * (tau + sqrtf(tau * tau + 25.455844f * length_sq * pi_norm));
 #endif
 #if VISCOSITY_MODEL
         {
-            const float nu_base = (tau - 0.5f) / 3.f;
-            float tau_guess = 1.f / face_omega;
+            const real_t nu_base = (tau - 0.5f) / 3.f;
+            real_t tau_guess = 1.f / face_omega;
 #pragma unroll
             for (int pass = 0; pass < 2; ++pass) {
-                const float rate = 2.12132034f * pi_norm / tau_guess;
+                const real_t rate = 2.1213203435596424f * pi_norm / tau_guess;
 #if VISCOSITY_MODEL == 1
-                const float nu = fminf(model_params[3] * powf(fmaxf(rate, 1e-30f), model_params[4] - 1.f), nu_base);
+                const real_t nu = fminf(model_params[3] * powf(fmaxf(rate, 1e-30f), model_params[4] - 1.f), nu_base);
 #elif VISCOSITY_MODEL == 2
-                const float lr = model_params[5] * rate;
-                const float nu = model_params[3] + (nu_base - model_params[3])
+                const real_t lr = model_params[5] * rate;
+                const real_t nu = model_params[3] + (nu_base - model_params[3])
                                  * powf(1.f + lr * lr, 0.5f * (model_params[4] - 1.f));
 #else
-                const float x = model_params[5] * rate;
-                const float nu = nu_base + model_params[3] * (x > 1e-6f ? -expm1f(-x) / rate
+                const real_t x = model_params[5] * rate;
+                const real_t nu = nu_base + model_params[3] * (x > 1e-6f ? -expm1f(-x) / rate
                                                                         : model_params[5] * (1.f - 0.5f * x));
 #endif
                 tau_guess = 0.5f + 3.f * nu;
@@ -190,8 +188,8 @@ void lbm_model_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
         omega_effective[n] = wp;
     }
 #endif
-    const float force_scale_plus = 1.f - 0.5f * wp;
-    const float force_scale_minus = 1.f - 0.5f * wm;
+    const real_t force_scale_plus = 1.f - 0.5f * wp;
+    const real_t force_scale_minus = 1.f - 0.5f * wm;
     g_out[n] = POP_STORE(g[0] - wp * (g[0] - w[0] * (deviation - 1.5f * u_squared * inverse_porosity))
                          + force_scale_plus * w[0] * (-3.f * u_dot_force * inverse_porosity));
     const int pair_first[4] = {1, 2, 5, 6};
@@ -199,14 +197,14 @@ void lbm_model_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
     for (int k = 0; k < 4; ++k) {
         const int q = pair_first[k];
         const int o = opposite[q];
-        const float cu = cx[q] * ux + cy[q] * uy;
-        const float cf = cx[q] * fx + cy[q] * fy;
-        const float equilibrium_plus = w[q] * (deviation + 4.5f * cu * cu * inverse_porosity
+        const real_t cu = cx[q] * ux + cy[q] * uy;
+        const real_t cf = cx[q] * fx + cy[q] * fy;
+        const real_t equilibrium_plus = w[q] * (deviation + 4.5f * cu * cu * inverse_porosity
                                                - 1.5f * u_squared * inverse_porosity);
-        const float equilibrium_minus = w[q] * 3.f * cu;
-        const float relax_plus = -wp * (0.5f * (g[q] + g[o]) - equilibrium_plus)
+        const real_t equilibrium_minus = w[q] * 3.f * cu;
+        const real_t relax_plus = -wp * (0.5f * (g[q] + g[o]) - equilibrium_plus)
                                  + force_scale_plus * w[q] * (9.f * cu * cf - 3.f * u_dot_force) * inverse_porosity;
-        const float relax_minus = -wm * (0.5f * (g[q] - g[o]) - equilibrium_minus)
+        const real_t relax_minus = -wm * (0.5f * (g[q] - g[o]) - equilibrium_minus)
                                   + force_scale_minus * w[q] * 3.f * cf;
         g_out[q * n_cells + n] = POP_STORE(g[q] + relax_plus + relax_minus);
         g_out[o * n_cells + n] = POP_STORE(g[o] + relax_plus - relax_minus);
@@ -218,8 +216,8 @@ void lbm_model_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
     }
     if (store_mode == 2) {
         const int f = (i + window_x0) * field_ny + j + window_y0;
-        const float scaled_x = ux * velocity_scale;
-        const float scaled_y = uy * velocity_scale;
+        const real_t scaled_x = ux * velocity_scale;
+        const real_t scaled_y = uy * velocity_scale;
         published_x[f] = scaled_x;
         published_y[f] = scaled_y;
         published_speed[f] = sqrtf(scaled_x * scaled_x + scaled_y * scaled_y);
@@ -232,7 +230,7 @@ void lbm_model_step(const pop_t* __restrict__ g_in, pop_t* __restrict__ g_out,
 # ---- numpy twin (vectorised over the window; lattice._step_host's gather, lattice3d's model arithmetic) ----
 def _gather_host(populations, fluid, kinds, face_values, velocity_x, velocity_y, face_omega, force_x, force_y,
                  wall_row, wall_fraction, bouzidi, periodic_x, periodic_y):
-    """(9, wx, wy) float32 pulled populations of lbm_model_step (lattice._step_host's gather: halfway / Bouzidi links
+    """(9, wx, wy) pulled populations of lbm_model_step (lattice._step_host's gather: halfway / Bouzidi links
     off solids, the face rules with the pressure faces' TRT shear term at face_omega)."""
     wx, wy = fluid.shape
     lattice_velocity = None
@@ -246,7 +244,7 @@ def _gather_host(populations, fluid, kinds, face_values, velocity_x, velocity_y,
         has_row = wall_row >= 0
         link_fractions = wall_fraction.reshape(-1, N_DIRECTIONS - 1)[np.maximum(wall_row, 0)]
     rows, columns = np.arange(wx), np.arange(wy)
-    gathered = np.empty((N_DIRECTIONS, wx, wy), dtype=np.float32)
+    gathered = np.empty((N_DIRECTIONS, wx, wy), dtype=populations.dtype)
     for q in range(N_DIRECTIONS):
         cx, cy, opposite = _CX[q], _CY[q], _OPPOSITE[q]
         bounce = populations[opposite]
@@ -345,11 +343,12 @@ def _model_step_host(turbulence, viscosity_model, porous_media, bouzidi):
         half = np.float32(0.5)
         scale_plus = np.float32(1.0) - half * wp
         scale_minus = np.float32(1.0) - half * wm
-        w0 = _WEIGHTS32[0]
+        weights = _WEIGHTS_OF[g_in.dtype]
+        w0 = weights[0]
         g_out[0][fluid] = (g[0] - wp * (g[0] - w0 * (deviation - 1.5 * u_squared * inverse_porosity))
                            + scale_plus * w0 * (-3.0 * u_dot_force * inverse_porosity))[fluid]
         for q in _PAIR_FIRST:
-            o, cx, cy, weight = _OPPOSITE[q], _CX[q], _CY[q], _WEIGHTS32[q]
+            o, cx, cy, weight = _OPPOSITE[q], _CX[q], _CY[q], weights[q]
             cu = cx * ux + cy * uy
             cf = cx * fx + cy * fy
             equilibrium_plus = weight * (deviation + 4.5 * cu * cu * inverse_porosity
@@ -374,7 +373,7 @@ _MODEL_STEP_KERNELS = {}
 
 
 def model_step_kernel(turbulence=0, viscosity_model=0, porous_media=0, bouzidi=False):
-    """lbm_model_step twin (RawKernel + numpy twin, precision 'single') of a turbulence closure (0 none, 1 Smagorinsky
+    """lbm_model_step twin (a RawKernel per real type + numpy twin) of a turbulence closure (0 none, 1 Smagorinsky
     with l^2 = model_params[0], 2 mixing length with the per-cell l^2, 3 k-epsilon with the per-cell lattice nu_t, both
     in turbulence_field) or a generalized Newtonian viscosity (1 power law, 2 Carreau, 3 Bingham-Papanastasiou; not
     both), or porous media (porous_media 1: the per-cell (D_x, D_y, E, eps); no local relaxation with it), with the
@@ -390,10 +389,8 @@ def model_step_kernel(turbulence=0, viscosity_model=0, porous_media=0, bouzidi=F
         defines = (f'#define TURBULENCE {key[0]}\n#define VISCOSITY_MODEL {key[1]}\n'
                    f'#define LOCAL_RELAXATION {int(bool(key[0] or key[1]))}\n#define POROUS {key[2]}\n'
                    f'#define POROUS_NEWTON {POROUS_NEWTON_PASSES}\n#define BOUZIDI {int(key[3])}\n')
-        preamble = storage_preamble('single', 'pop_t', 'POP_LOAD', 'POP_STORE')
         name = (f'fluid.lbm_model_step_t{key[0]}_v{key[1]}' + ('_p1' if key[2] else '')
                 + ('_bouzidi' if key[3] else ''))
-        _MODEL_STEP_KERNELS[key] = raw_twin(name, cp.RawKernel(defines + preamble + _MODEL_STEP_SOURCE,
-                                                               'lbm_model_step'),
-                                            _model_step_host(*key))
+        _MODEL_STEP_KERNELS[key] = real_raw_twin(name, defines + REAL_POPULATIONS + _MODEL_STEP_SOURCE,
+                                                 'lbm_model_step', _model_step_host(*key), float_literals=True)
     return _MODEL_STEP_KERNELS[key]

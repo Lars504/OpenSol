@@ -2,6 +2,7 @@
 plus the selftests (fluid_heat_convection: coupling/definitions_fluid.py). Loaded lazily by the registry
 (physics/fluid/__init__.py must not import it)."""
 import math
+from dataclasses import replace
 
 from ...core.constants import FACES, TENSOR_MESH
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine, window_cell_count
@@ -10,7 +11,7 @@ from ...core.model_check import ERROR
 from ...core.monitors import probe_result
 from ...core.solve_method import MethodStep, SolveMethod
 from ...core.time_estimate import HostStream, TimeEstimate, TimeItem, explicit_step_estimate, explicit_step_label
-from ...model.definition_helpers import (HALF_STORAGE_STEPPER_ROLE, evaluates_to, face_conflicts, is_gas_or_vacuum,
+from ...model.definition_helpers import (STEPPER_ROLE, evaluates_to, face_conflicts, is_gas_or_vacuum,
                                          mirror_feature_issues, optional_material_param, own_mirror_face_conflicts,
                                          plain_number, point_cells, reports_model_checks, resolved_stepper_precision,
                                          selected_material_data, uses_time, validate_points_inside)
@@ -21,8 +22,9 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
                               solver_backend)
 from .definition_models import (POROUS_FEATURE_2D, TURBULENCE_SETTINGS_2D, VISCOSITY_MODEL_SETTINGS_2D,
                                 model_arguments, model_issues, model_memory_items, uses_models)
-from .definition_phase import (INITIAL_PHASE_FEATURE, PHASE_FIELD_SETTINGS, phase_arguments, phase_field_issues,
-                               phase_kinematic, phase_memory_items, phase_method_text, uses_phase_field)
+from .definition_phase import (INITIAL_PHASE_FEATURE, PHASE_FIELD_SETTINGS, lattice_real, phase_arguments,
+                               phase_field_issues, phase_kinematic, phase_memory_items, phase_method_text,
+                               uses_phase_field)
 from .lattice import N_DIRECTIONS
 from .lattice3d import N_DIRECTIONS_3D
 from .phase_field import PHASE_FIELD_LAUNCHES
@@ -35,9 +37,12 @@ from .solver_models import FluidModelPhysics
 from .solver_phase import TwoPhaseFluidPhysics
 
 FLUID_TYPE_NAME = 'laminar_flow'   # = selftests.FLUID_TYPE_NAME (selftests never import the definition)
-# window float32 temporaries beside the lattice of one refresh / dt change, counted from the code (the largest of):
-# solver._kinematic_viscosity (float64 window in place + float32 / float64 density: 5), _update_relaxation's per-cell
-# rates (two float64 windows: 4) and _store_equilibrium (u^2, c.u, the previous direction, 3 expression temporaries: 6)
+# the lattice in float32 or float64, or fp16 populations (transient flow without models)
+STEPPER_ROLE_2D = replace(STEPPER_ROLE, precisions=('single', 'double', 'half_storage'))
+# window temporaries (values of the lattice) beside the lattice of one refresh / dt change, counted from the code (the
+# largest of): solver._kinematic_viscosity (float64 window in place + its density divisor: at most 5),
+# _update_relaxation's per-cell rates (two float64 windows: 4) and _store_equilibrium (u^2, c.u, the
+# previous direction, 3 expression temporaries: 6)
 _REFRESH_TEMPORARY_FLOATS = 6
 _BOUNDARY_FEATURES = frozenset({'wall', 'slip_wall', 'inlet_velocity', 'pressure', 'periodic'})
 # core.mirror.MIRROR_FEATURES['laminar_flow']: the slip face kind (the exact even mirror of the lattice) whose outer
@@ -84,12 +89,15 @@ _SETTINGS = (
                'Steady results do not depend on tau (weakly with conformal_boundaries: interpolated walls).'),
     Param('tolerance', 'float', 1e-6, label='Steady-state tolerance', unit='1', min=0.0, min_exclusive=True,
           tip='How close to the final steady flow each steady solve gets, relative to the peak speed.\n\n'
-              'Keep 1e-6. The single-precision solver cannot get much closer: smaller values stop at its rounding '
-              'limit instead.',
+              'Keep 1e-6 in single precision, which cannot get much closer: smaller values stop at its rounding '
+              'limit instead. An explicit solver of double precision reaches about 1e-12.',
           help='A steady march stops when the remaining velocity change, extrapolated from the geometric decay between '
                'checks (rate r: change * r / (1 - r)), is <= tolerance * peak lattice speed on two checks in a row, or '
-               'when the change stops decreasing below 1e-5 of the peak (float32 noise floor ~1e-7..1e-6: a smaller '
-               'tolerance stops there). Error ~ tolerance.'),
+               'when the change stops decreasing at the rounding noise: below 1e-5 of the peak in single precision '
+               '(float32 noise ~1e-7..1e-6: a smaller tolerance stops there), below 2e-14 in double (explicit_kernels '
+               "precision 'double': set the tolerance to the accuracy wanted). Error ~ tolerance; rounding adds to it "
+               'in single precision, more on finer meshes (measured in channels: ~2e-6 of the peak at 16 cells across, '
+               '4e-5 at 96).'),
     Param('max_steps', 'int', 0, label='Lattice step limit', min=0,
           tip='Largest number of solver steps per steady solve; 0 picks a limit from the grid size.\n\n'
               'A solve that reaches the limit keeps its unfinished flow and logs a warning.',
@@ -144,7 +152,7 @@ def _face_value(ctx, solver, feature_spec, faces, value, param_name, set_face):
     """set_face(face, value) on every face: scalars, or full-grid arrays (x, y expressions) whose window boundary row
     the solver takes; a value of t: set_face at t = 0, then solver.set_face_value before every step (follow_time)."""
     if not uses_time(value):
-        evaluated = ctx.eval_field(value)
+        evaluated = ctx.eval_field(value, dtype=solver.dtype)
         for face in faces:
             set_face(face, evaluated)
         return
@@ -197,7 +205,7 @@ def _apply_body_force(ctx, solver, feature_spec, values, selection):
     for component in ('x', 'y'):
         value = values[f'f_{component}']
         if not uses_time(value):
-            constant[component] = ctx.eval_field(value, mask=mask)
+            constant[component] = ctx.eval_field(value, mask=mask, dtype=solver.dtype)
             continue
         constant[component] = 0.0
         applied = [0.0]   # this component's force already in body_force_*_ext
@@ -216,15 +224,16 @@ def _apply_body_force(ctx, solver, feature_spec, values, selection):
 def _apply_initial_velocity(ctx, solver, feature_spec, values, selection):
     """Initial u_x, u_y and pressure on the selected cells (applied by the solver at finalize)."""
     mask = ctx.domain_mask(selection.entities)
-    solver.set_initial_flow(mask, *(ctx.eval_field(values[name], mask=mask) for name in ('u_x', 'u_y', 'pressure')))
+    solver.set_initial_flow(mask, *(ctx.eval_field(values[name], mask=mask, dtype=solver.dtype)
+                                    for name in ('u_x', 'u_y', 'pressure')))
     return None
 
 
-def _initial_velocity_memory(values, n_selected_cells, mesh):
+def _initial_velocity_memory(values, n_selected_cells, mesh, context):
     """Build peak: the three window input arrays (kept until finalize starts the flow, freed before its equilibrium)
-    over the lattice refresh temporaries of finalize beside them (3 + _REFRESH_TEMPORARY_FLOATS x float32)."""
-    return MemoryEstimate.from_items(
-        (), build_extra=(3 + _REFRESH_TEMPORARY_FLOATS) * FLOAT32_BYTES * window_cell_count(mesh))
+    over the lattice refresh temporaries of finalize beside them (3 + _REFRESH_TEMPORARY_FLOATS lattice values)."""
+    return MemoryEstimate.from_items((), build_extra=(3 + _REFRESH_TEMPORARY_FLOATS) * lattice_real(context.solvers)[1]
+                                     * window_cell_count(mesh))
 
 
 def _apply_flow_probe(ctx, solver, feature_spec, values, selection):
@@ -442,7 +451,8 @@ def _validate_flow(vctx, physics_spec, settings_values):
     elif resolved_stepper_precision(vctx.solvers(physics_spec)) == 'half_storage':
         issues.append(Issue('error', path, "half_storage (fp16 populations) runs transient flow only (time_mode "
                                            "'transient' in a time_dependent study): the steady march already sits at "
-                                           'the float32 rounding floor; use a single-precision stepper solver'))
+                                           'the float32 rounding floor; use a stepper solver of precision single '
+                                           'or double'))
     if reports_model_checks(vctx, physics_spec, FLUID_TYPE_NAME):
         if not fluids:
             issues.append(Issue('error', path, 'no selected material has a viscosity > 0, so there is no fluid: set '
@@ -470,7 +480,7 @@ def _create_flow(ctx, physics_spec, values):
     common = dict(time_mode=_time_mode(ctx, values), relaxation_time=values['relaxation_time'],
                   tolerance=values['tolerance'], max_steps=values['max_steps'],
                   precision=stepper_precision(ctx.solvers(physics_spec.name)))
-    if uses_phase_field(values):   # two fluids: the phase-field subclass (transient, single precision: it checks)
+    if uses_phase_field(values):   # two fluids: the phase-field subclass (transient, no half_storage: it checks)
         return TwoPhaseFluidPhysics(ctx.domain, **common, **phase_arguments(values))
     if uses_models(values, physics_spec):
         return FluidModelPhysics(ctx.domain, **common, **model_arguments(values))
@@ -575,7 +585,8 @@ _MODEL_STEP_NUMPY_CALLS = 920
 _PHASE_STEP_NUMPY_CALLS = 960
 _PHASE_FIELD_NUMPY_CALLS = 400
 KE_UPDATE_NUMPY_CALLS = 560
-_TWIN_BYTES_PER_CALL = 8   # per window cell: ~12 of a float32 binary operation, 0 of the views and wall-link gathers
+_TWIN_BYTES_PER_CALL = 8   # per window cell in float32 (double: twice): ~12 of a binary operation, 0 of the views and
+                           # wall-link gathers
 
 
 def numpy_twin_step(context, label, dt_limit, calls, bytes_per_cell, cells, counter):
@@ -605,7 +616,8 @@ def _time_estimate(settings_values, mesh, context):
         if context.backend == 'cpu' and (phase_field or uses_models(settings_values, context.physics_spec)):
             calls = (_PHASE_STEP_NUMPY_CALLS + _PHASE_FIELD_NUMPY_CALLS if phase_field else
                      _MODEL_STEP_NUMPY_CALLS + (KE_UPDATE_NUMPY_CALLS if k_epsilon else 0))
-            return numpy_twin_step(context, _LATTICE, dt_limit, calls, _TWIN_BYTES_PER_CALL * calls,
+            real_scale = lattice_real(context.solvers)[1] / FLOAT32_BYTES
+            return numpy_twin_step(context, _LATTICE, dt_limit, calls, _TWIN_BYTES_PER_CALL * real_scale * calls,
                                    math.prod(plan['window_shape']), counter)
         return explicit_step_estimate(context, _LATTICE, dt_limit, launches=launches, counter=counter)
     if transient:
@@ -948,7 +960,7 @@ def lattice_step_teaching(settings_values, plan) -> dict:
                   r'\mathbf{F} \right) - 3 \, \mathbf{u} \cdot \mathbf{F} \right) \\ \tau^{+} &= \frac{1}{2} + '
                   r'\frac{3 ' + nu + r' \Delta t}{\Delta x^{2}}, \quad \left( \tau^{+} - \frac{1}{2} \right) \left( '
                   r'\tau^{-} - \frac{1}{2} \right) = \frac{3}{16}, \quad \omega^{\pm} = \frac{1}{\tau^{\pm}}'),
-        symbols=((r'g_{q}', f'population q minus its rest weight (f_q - w_q, kept small for float32 accuracy): the '
+        symbols=((r'g_{q}', f'population q minus its rest weight (f_q - w_q: small numbers, small rounding): the '
                             f'share of the fluid in a cell moving along direction q ({directions[0]} per cell)'),
                  (r'\mathbf{c}_{q}', f'direction q: {directions[1]} (one cell per lattice step)'),
                  (r'w_{q}', f'weight of direction q: {directions[2]}'),
@@ -968,19 +980,21 @@ def lattice_step_teaching(settings_values, plan) -> dict:
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """Full-grid SI fields (8 x float32) plus the window lattice: 2 x 9 populations, lattice macros and mass density
-    (4 x float32), fluid mask, as FluidPhysics.prepare keeps them: the saved velocity of the steady march (stationary
-    only), per-cell relaxation rates (cpu, or fluids of several / unknown kinematic viscosities: the gpu reads 1-element
-    rates of one) and lattice forces (cpu, or a body_force feature / a coupling into the flow; a steady force uniform on
-    the fluid frees them after its refresh): kept on the cpu (prepare), run items on the gpu (the first step's
+    """Full-grid SI fields (8 x float32; the 2 applied force arrays in the lattice dtype, lattice_real) plus the
+    window lattice in that dtype: 2 x 9 populations (half_storage: float16), lattice macros and mass density (4),
+    fluid mask, as FluidPhysics.prepare keeps them: the saved velocity of the steady march (stationary only),
+    per-cell relaxation rates (cpu, or fluids of several / unknown kinematic viscosities: the gpu reads 1-element
+    rates of one) and lattice forces (cpu, or a body_force feature / a coupling into the flow; a steady force uniform
+    on the fluid frees them after its refresh): kept on the cpu (prepare), run items on the gpu (the first step's
     _prepare_lattice allocates them); the Bouzidi wall-row table (conformal boundaries; its (rows, 8) fractions, wall
-    cells only, not counted); refresh temporaries (_REFRESH_TEMPORARY_FLOATS window float32: the float64 kinematic
+    cells only, not counted); refresh temporaries (_REFRESH_TEMPORARY_FLOATS lattice values: the float64 kinematic
     viscosity rebuilt in place, never kept, or the per-direction equilibrium of a dt change) in the build (finalize's
     refresh) and in the run (a materials change, a new lattice dt: the dt rescale); the vorticity buffer of the first
     request (run)."""
     window_cells = window_cell_count(mesh)
     half = resolved_stepper_precision(context.solvers) == 'half_storage'
-    population_bytes = 2 if half else FLOAT32_BYTES
+    real_name, real_bytes = real = lattice_real(context.solvers)
+    population_bytes = 2 if half else real_bytes
     conformal = getattr(context.spec.solver_defaults, 'conformal_boundaries', False) is True
     host = solver_backend(context.spec) == 'cpu'
     stationary = not (context.spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient')
@@ -991,28 +1005,29 @@ def _memory_estimate(settings_values, mesh, context):
     physics_spec = context.physics_spec
     forced = host or any(feature.enabled and feature.type == 'body_force' for feature in physics_spec.features) or any(
         coupling.enabled and coupling.target == physics_spec.name for coupling in context.spec.couplings)
-    fields = MemoryEstimate.from_items((('fields u, u_abs, pressure, body forces (8 x float32)',
-                                         8 * FLOAT32_BYTES * int(mesh.n_cells)),))
-    pair_bytes = 2 * FLOAT32_BYTES * window_cells
-    cell_arrays = (('per-cell relaxation rates (2 x float32)', pair_bytes if per_cell_rates else 0),
-                   ('per-cell lattice forces (2 x float32)', pair_bytes if forced else 0))
-    refresh_bytes = _REFRESH_TEMPORARY_FLOATS * FLOAT32_BYTES * window_cells
+    counts = '8 x float32' if real_bytes == FLOAT32_BYTES else f'6 x float32, 2 x {real_name}'
+    fields = MemoryEstimate.from_items(((f'fields u, u_abs, pressure, body forces ({counts})',
+                                         (6 * FLOAT32_BYTES + 2 * real_bytes) * int(mesh.n_cells)),))
+    pair_bytes = 2 * real_bytes * window_cells
+    cell_arrays = ((f'per-cell relaxation rates (2 x {real_name})', pair_bytes if per_cell_rates else 0),
+                   (f'per-cell lattice forces (2 x {real_name})', pair_bytes if forced else 0))
+    refresh_bytes = _REFRESH_TEMPORARY_FLOATS * real_bytes * window_cells
     vorticity_item = ('vorticity (float32)', FLOAT32_BYTES * window_cells)
     plan = _march_plan(settings_values, mesh, context)
     lattice = MemoryEstimate.from_items(
-        ((f"populations (2 x {N_DIRECTIONS} x {'float16' if half else 'float32'})",
+        ((f"populations (2 x {N_DIRECTIONS} x {'float16' if half else real_name})",
           2 * N_DIRECTIONS * population_bytes * window_cells),
-         ('lattice macros, mass density (4 x float32 + bool)', (4 * FLOAT32_BYTES + BOOL_BYTES) * window_cells),
-         ('saved velocity of the steady march (2 x float32)', 2 * FLOAT32_BYTES * window_cells if stationary else 0),
+         (f'lattice macros, mass density (4 x {real_name} + bool)', (4 * real_bytes + BOOL_BYTES) * window_cells),
+         (f'saved velocity of the steady march (2 x {real_name})', 2 * real_bytes * window_cells if stationary else 0),
          *(cell_arrays if host else ()),
          ('Bouzidi wall rows (int32)', 4 * window_cells if conformal else 0),
-         *phase_memory_items(settings_values, window_cells),
+         *phase_memory_items(settings_values, window_cells, real),
          *((label, int(bytes_per_cell * window_cells))
-           for label, bytes_per_cell in model_memory_items(settings_values, physics_spec))),
+           for label, bytes_per_cell in model_memory_items(settings_values, physics_spec, real))),
         build_extra=refresh_bytes,
         run_items=(vorticity_item, *(() if host else cell_arrays)),
         transient_items=(('fluid lattice refresh',
-                          f'lattice refresh temporaries ({_REFRESH_TEMPORARY_FLOATS} x float32)', refresh_bytes),),
+                          f'lattice refresh temporaries ({_REFRESH_TEMPORARY_FLOATS} x {real_name})', refresh_bytes),),
         methods=() if plan is None else (_flow_method(settings_values, context, plan, conformal, vorticity_item[0]),))
     return combine((fields, lattice))
 
@@ -1139,7 +1154,8 @@ _FEATURES = (
                             '(u_x, u_y, pressure) instead of rest (a later feature wins its cells; solid cells stay at '
                             'rest). Keep the velocity divergence free: a divergent start relaxes through sound waves. '
                             'Stationary flow only starts its first steady march from it.',
-                apply=_apply_initial_velocity, memory_estimate=_initial_velocity_memory),
+                apply=_apply_initial_velocity, memory_estimate=_initial_velocity_memory,
+                memory_estimate_context=True),
     POROUS_FEATURE_2D,
     FeatureType('flow_probe', 'Flow probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 result_kind='timeseries',
@@ -1176,6 +1192,7 @@ LAMINAR_FLOW = PhysicsType(
                 'otherwise; valid at lattice Mach < 0.2 and laminar Reynolds numbers. A steady solve needs ~ L^2 '
                 'lattice steps (L = longest window axis in cells; a 500-cell axis ~1e6), each one GPU kernel (cpu '
                 'backend: the numba twin when installed, else the far slower numpy twin; half_storage GPU only). '
+                'The lattice runs in float32 or float64 (explicit_kernels precision); the outputs are float32. '
                 'pressure is gauge pressure. Heat: fluid_heat_convection (a lagged source into heat) or '
                 'fluid_heat_fluid_velocity (the implicit convection of heat_fluid); Boussinesq buoyancy of heat / '
                 'heat_fluid T: heat_flow_buoyancy into body_force_x / _y (one fluid only). Two immiscible fluids '
@@ -1184,8 +1201,9 @@ LAMINAR_FLOW = PhysicsType(
                 'gravity and a wetting contact angle on walls and solids (initial_phase places them; output phase); '
                 'with it: one fluid material, no pressure faces, no conformal_boundaries, '
                 'no half_storage, no turbulence / viscosity model or porous medium, numpy twins on the cpu. Models '
-                '(the fluid_flow_3d ones on the D2Q9 lattice, single-precision model step: no half_storage, cpu numpy '
-                'twin without numba): turbulence_model les_smagorinsky (LES, constant C_s, no wall damping; 2D has no '
+                '(the fluid_flow_3d ones on the D2Q9 lattice; no half_storage, turbulence closures in single '
+                'precision only, cpu numpy twin without numba): turbulence_model '
+                'les_smagorinsky (LES, constant C_s, no wall damping; 2D has no '
                 'vortex stretching), mixing_length (algebraic RANS, wall distance to halfway or interpolated walls, no '
                 'van Driest damping), k_epsilon (standard RANS, equilibrium wall functions on the wall faces only, '
                 'steady only, walls at rest, no velocity inlets); viscosity_model power_law, carreau, bingham '
@@ -1215,7 +1233,7 @@ LAMINAR_FLOW = PhysicsType(
     validate=_validate_flow,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    solver_roles={'stepper': HALF_STORAGE_STEPPER_ROLE},
+    solver_roles={'stepper': STEPPER_ROLE_2D},
     conformal_boundaries=True,
     backends=('gpu', 'cpu'),   # core.kernels twins on the cpu (numba step); half_storage refused there (explicit_kernels)
     indicator_fields=('u_x', 'u_y'),   # velocity components (u_abs kinks where u passes through 0)
@@ -1228,9 +1246,10 @@ def _selftest_cases():
     from .selftests_backend import FLUID_BACKEND_SELFTEST_CASES
     from .selftests_models import MODEL_SELFTEST_CASES
     from .selftests_phase import PHASE_SELFTEST_CASES
+    from .selftests_precision import PRECISION_SELFTEST_CASES
     from .selftests_time import TIME_SELFTEST_CASES
     return (*SELFTEST_CASES, *TIME_SELFTEST_CASES, *FLUID_BACKEND_SELFTEST_CASES, *PHASE_SELFTEST_CASES,
-            *MODEL_SELFTEST_CASES)
+            *MODEL_SELFTEST_CASES, *PRECISION_SELFTEST_CASES)
 
 
 def register(registry):
