@@ -5,6 +5,7 @@ permeability and remanence); a pair on the same physics and entities is the stat
 directions of one energy; discovered and registered by definitions.register."""
 from ..model.definition_helpers import build_refusal_issues, is_axisymmetric
 from ..model.schema import CouplingType, Issue, Param, refusal_issue
+from ..model.varied_values import stays_idle
 from ..physics.magnetic.magnetoelastic_writers import (CUBIC, ISOTROPIC, SYMMETRIES, MagnetoelasticPermeability,
                                                        MagnetoelasticStress)
 from ..physics.magnetic.materials import REMANENCE_3D_ARRAYS, SATURATION_ARRAY
@@ -164,9 +165,8 @@ def _validate(vctx, coupling_spec, values, magnetic, solid):
             issues.extend(build_refusal_issues(   # overridden: the writers report it (_LawWriter.check_geometry)
                 vctx.spec, path, 'an axisymmetric model needs symmetry isotropic (a cubic crystal is not symmetric '
                                  'about the axis)'))
-    strain = (values.get('magnetostriction') if values.get('symmetry') == ISOTROPIC
-              else values.get('lambda_100') or values.get('lambda_111'))
-    if not strain:
+    strains = ('magnetostriction',) if values.get('symmetry') == ISOTROPIC else ('lambda_100', 'lambda_111')
+    if not any(values.get(name) for name in strains) and stays_idle(vctx, coupling_spec.params, strains):
         issues.append(Issue('warning', path, 'the magnetostriction is 0: the law adds only its own saturation'))
     entities = tuple(values.get('entities') or ())
     for other in vctx.spec.couplings:

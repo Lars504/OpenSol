@@ -10,7 +10,8 @@ import numpy as np
 
 from .app_layout import (app_layout, check_input, discrete_values, input_widget, layout_plain, layout_problems,
                          snap_choice, widget_problems)
-from .expressions import ExpressionError, evaluate_parameters, evaluate_scalar, is_identifier
+from .expressions import ExpressionError, evaluate_scalar, is_identifier
+from .reference_parameters import model_parameters
 from .schema import Issue
 from .spec import AppInputSpec, AppOutputSpec
 
@@ -187,7 +188,7 @@ def app_defaults(spec) -> dict:
     """{parameter: value} of every app input: its parameter's evaluated value (ValueError when the parameters fail)."""
     app = require_app(spec)
     try:
-        values = evaluate_parameters(spec.parameters)
+        values = model_parameters(spec)
     except ExpressionError as exc:
         raise ValueError(f'the model parameters do not evaluate: {exc}') from None
     return {app_input.parameter: float(values[app_input.parameter]) for app_input in app.inputs}
@@ -202,7 +203,7 @@ def app_values(spec, values=None) -> dict:
     if not values:
         return result
     inputs = {app_input.parameter: app_input for app_input in app.inputs}
-    base = evaluate_parameters(spec.parameters)
+    base = model_parameters(spec)
     for name, value in values.items():
         if name not in inputs:
             raise ValueError(f"{name!r} is not an app input; inputs: {', '.join(inputs) or 'none'}")

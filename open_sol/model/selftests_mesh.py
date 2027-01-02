@@ -11,8 +11,9 @@ from ..core.constants import TENSOR_MESH, TRIANGLE_MESH
 from .schema import STATIONARY_STUDY, THERMAL_NOISE_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks
 from .spec import (AdaptationSpec, AnalyticCurveSpec, CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec,
-                   GeometrySpec, MaterialSpec, MeshAxisSpec, MeshBandSpec, MeshSegmentSpec, MeshSpec, ModelSpec,
-                   ParameterSpec, PhysicsSpec, RefinementSpec, SolverDefaultsSpec, SolverSpec, StudySpec, SweepSpec)
+                   GeometrySpec, MaterialSpec, MeshAxisSpec, MeshBandSpec, MeshBoundaryLayerSpec, MeshSegmentSpec,
+                   MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, SolverDefaultsSpec, SolverSpec,
+                   StudySpec, SweepSpec)
 
 _SIZE = (10e-6, 4e-6)                # m
 _BASE, _FINE, _BAND = 100e-9, 20e-9, 25e-9   # m
@@ -273,8 +274,9 @@ _ESTIMATE_RTOL = 0.15   # triangle element estimate / builtin-mesher elements
 
 
 def _check_triangle_estimate(results_by_name):
-    """Estimate / built element ratios of the builtin mesher (uniform, refined circle, thin film, thin plate and rounded
-    rectangle at the plain element size, rib window and PML ring); measured = the largest |ratio - 1|."""
+    """Estimate / built element ratios of the builtin mesher (uniform, refined circle, thin film, strip
+    refined to its own thickness, graded layers at a wall, thin plate and rounded rectangle at the plain element size,
+    rib window and PML ring); measured = the largest |ratio - 1|."""
     from .expressions import evaluate_parameters
     from .meshing import estimate_mesh
     from .schema import get_registry
@@ -290,6 +292,11 @@ def _check_triangle_estimate(results_by_name):
     film = GeometrySpec('film', 'rectangle', {'x0': 0.0, 'y0': 2.005e-6, 'x1': _SIZE[0], 'y1': 2.015e-6})
     thin_film = _meshes_spec([], [MeshSpec(kind=TRIANGLE_MESH, mode='nonuniform', dx=_TRIANGLE_H,
                                            refinements=[RefinementSpec('film', 10e-9)])], geometry=[film])
+    strip = GeometrySpec('strip', 'rectangle', {'x0': 3e-6, 'y0': 1.9e-6, 'x1': 7e-6, 'y1': 1.96e-6})
+    thin_strip = _meshes_spec([], [MeshSpec(kind=TRIANGLE_MESH, mode='nonuniform', dx=_TRIANGLE_H,
+                                            refinements=[RefinementSpec('strip', 60e-9)])], geometry=[strip])
+    wall_layers = _meshes_spec([], [MeshSpec(kind=TRIANGLE_MESH, dx=_TRIANGLE_H, boundary_layers=[
+        MeshBoundaryLayerSpec('y_lo', 20e-9, 1.3, 6)])])
     # no size rule at a sharp thin plate (the angle rule splits its sides); fine corner arcs, coarse sides
     plate = GeometrySpec('plate', 'rectangle', {'x0': 2e-6, 'y0': 2e-6, 'x1': 8e-6, 'y1': 2.03e-6})
     thin_plate = _meshes_spec([], [MeshSpec(kind=TRIANGLE_MESH, dx=_TRIANGLE_H)], geometry=[plate])
@@ -301,7 +308,8 @@ def _check_triangle_estimate(results_by_name):
     walled.physics[0].settings.update(bc_x_hi='pec', bc_y_lo='pec', bc_y_hi='pec')
     ratios, counts = {}, {}
     for name, spec in (('uniform', plain), ('refined_circle', refined), ('thin_film', thin_film),
-                       ('thin_plate', thin_plate), ('rounded_corners', rounded)):
+                       ('thin_strip', thin_strip), ('wall_layers', wall_layers), ('thin_plate', thin_plate),
+                       ('rounded_corners', rounded)):
         built = triangulate(spec, {}, registry).n_elements
         estimate = estimate_mesh(spec, {}, registry).n_elements
         ratios[name], counts[name] = estimate / built, {'estimate': estimate, 'built': built}
@@ -480,10 +488,12 @@ MESH_SELFTEST_CASES = (
     SelfTestCase(
         name='mesh_triangle_estimate',
         label='Triangle meshes: element-count estimate vs the builtin mesher',
-        description='CPU (no build, no GPU): the raster element estimate (meshing.TRIANGLE_FILL / TRIANGLE_EDGE_FILL) '
+        description='CPU (no build, no GPU): the element estimate from the size field of the mesher '
+                    '(meshing.TRIANGLE_FILL / TRIANGLE_EDGE_FILL) '
                     'against the elements fem.mesher builds for a physics-free 10 x 4 um window at h 250 nm, the same '
                     'with a 0.5 um circle refined to h / 4 (graded), the same with a 10 nm film across the window '
-                    'refined to 10 nm (no raster pixel centre inside it: the pixel-mean band density), an '
+                    'refined to 10 nm (thinner than a pixel of the estimate), with a strip of 4 x 0.06 um refined to its '
+                    'own thickness (one whole row), with six graded layers from 20 nm at a wall, an '
                     'unrefined sharp plate of 6 x 0.03 um and a 6 x 1 um bar with corners of 50 nm, and the TFLN '
                     'rib of adaptation_rib_modes at h 100 nm with its cpml faces: window elements (estimate of the '
                     'pec-walled twin) and PML ring elements apart. measured = the largest |estimate / built - 1|; '

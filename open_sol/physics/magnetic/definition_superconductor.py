@@ -8,6 +8,7 @@ from ...core.backend import to_host
 from ...core.model_check import model_check_of
 from ...model.expressions import Expression
 from ...model.schema import FIELD_COORDINATE_NAMES, FeatureType, Issue, Param, feature_path
+from ...model.varied_values import stays_idle
 from .superconductor import (REGULARISATION, SUPERCONDUCTOR_FEATURE, SUPERCONDUCTOR_SCALAR_KEYS,
                              CriticalCurrentTable, ElementNames, ElementValue, EllipticKim, table_problem)
 
@@ -265,7 +266,8 @@ def _validate_superconductor(vctx, physics_spec, feature_spec, values):
     if problem is not None:
         issues.append(Issue('error', path, problem))
     dependence = values['field_dependence']
-    if dependence == ELLIPTIC_KIM and not (values['kim_field'] or values['kim_field_along']):
+    if (dependence == ELLIPTIC_KIM and not (values['kim_field'] or values['kim_field_along'])
+            and stays_idle(vctx, feature_spec.params, ('kim_field', 'kim_field_along'))):
         issues.append(Issue('warning', path, 'elliptic_kim with kim_field and kim_field_along 0: the critical current '
                                              'does not depend on the field; set the field of at least one of them'))
     if dependence == TABLE:

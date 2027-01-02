@@ -1582,8 +1582,9 @@ def _summary_lines(summary):
     references, errors = summary.get('derived_reference') or {}, summary.get('derived_error') or {}
     units = {name: f' {unit}' for name, unit in (summary.get('derived_units') or {}).items()}
     for name, value in (summary.get('derived') or {}).items():
-        comparison = (f' (reference {_number(references[name])}, relative error {_number(errors.get(name))})'
-                      if name in references else '')
+        comparison = ('' if name not in references else ' (reference not available)'
+                      if _number(references[name]) == 'nan' else
+                      f' (reference {_number(references[name])}, relative error {_number(errors.get(name))})')
         lines.append(f"{name} = {_number(value)}{units.get(name, '')}{comparison}")
     for name, record in (summary.get('curve_error') or {}).items():
         lines.append(f'curve {name}: {_curve_error_text(record)}')
@@ -1688,21 +1689,23 @@ def _digest_text(digest):
         digest = {**digest, 'unit': _unit_text(digest)}
     return ', '.join(f'{key} {_number(value)}' for key, value in digest.items()
                      if key not in ('kind', 'physics', 'component', 'label', 'normalised', 'temperature')
-                     and not isinstance(value, (list, dict)))
+                     and (key, value) != ('unit', '1') and not isinstance(value, (list, dict)))
 
 
 def _unit_text(digest):
     """'m'; of a mode shape 'm at peak |u| = 1 m (a mode shape, no amplitude)'."""
+    unit = '' if digest['unit'] == '1' else digest['unit']
     if not digest.get('normalised'):
-        return digest['unit']
-    return f"{digest['unit']} at {digest['normalised']} (a mode shape, no amplitude)".lstrip()
+        return unit
+    return f"{unit} at {digest['normalised']} (a mode shape, no amplitude)".lstrip()
 
 
 def _field_text(digest):
     """Line of a field digest with a 'region': the range over the whole field first, then what its picture shows."""
     region, plane, pictures = digest['region'], digest.get('plane'), digest.get('pictures') or []
     place = ', '.join(_number(value) for value in region['abs_max_at'])
-    whole = (f"unit {_unit_text(digest)}, min {_number(region['min'])}, max {_number(region['max'])}, "
+    unit = _unit_text(digest)
+    whole = (f"{f'unit {unit}, ' if unit else ''}min {_number(region['min'])}, max {_number(region['max'])}, "
              f"largest at ({place}) m "
              f"(all {region['where']} of the {'mesh' if region['cut_outside'] is None else 'field'})")
     picture = 'picture' if plane is None else f'cut {plane[0]} = {_number(plane[1])} m'

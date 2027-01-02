@@ -14,7 +14,7 @@ from ..core.solver_base import ResultNotApplicable, ResultNotSolved, drop_attrib
 from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, derived_names, is_curve_source, result_value, split_key
 from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export
 from .exceeded_level import FEW_CELLS, AllowedPart, few_cells_text
-from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar
+from .expressions import ExpressionError, compile_expression, evaluate_scalar
 from .field_access import DISPLAY_MAX_PIXELS, cut_plane, sharp_corner_text
 from .field_access_tensor import LineAccess, MappedAccess, TensorAccess
 from .field_access_tetrahedra import TetrahedraAccess
@@ -23,6 +23,7 @@ from .field_data import (PLANE_AXES, FieldData, LineProfile, VolumeData,  # noqa
                          analysis_data, blank_field, display_data)  # noqa: F401 (re-exported)
 from .geometry import domain_map
 from .mode_scale import mode_scale
+from .reference_parameters import model_parameters
 from .result_views import plain_scalars
 from .schema import FIELD_DERIVED_OPERATIONS, GLOBAL_DERIVED_OPERATION, output_field_names, scalar_output_names
 from .solver_hooks import ScalarFeature
@@ -343,7 +344,7 @@ class Session:
         root = self._parent or self
         for name, value in values.items():
             root.spec.parameter(name).expression = repr(float(value))
-        parameters = with_switches(root.spec, evaluate_parameters(root.spec.parameters))
+        parameters = with_switches(root.spec, model_parameters(root.spec))
         root.parameters.clear()
         root.parameters.update(parameters)
         for follower in root.context.parameter_followers:

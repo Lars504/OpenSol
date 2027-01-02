@@ -215,13 +215,15 @@ def _run_text_checks(add):
 
     import numpy as np
 
-    from .result_views import plain_scalars
+    from .result_views import plain_scalars, rate_text
     from .study import BuildFailed, Progress, SweepStep, distinct_errors, lost_run_text
     lines = [str(Progress(0.42, 0.0, 0.0, 3, 1.0, 2.0, 'Solving', stages=('a', 'b'), stage_index=1,
                           stage_fraction=0.5)), str(SweepStep(0, 3, 'P', 2.0)), str(BuildFailed('no mesh', 'long', []))]
     add('event_lines', lines == ['   42% [stage 2/2 b 50%] Solving', 'sweep 1/3: P = 2',
                                  '[error] build failed: no mesh'],
         lines)
+    rates = [rate_text(rate, 'step') for rate in (1234.0, 1.5, 0.4, 0.004, 0.0)]
+    add('rates', rates == ['1234 steps/s', '1.5 steps/s', '2.5 s per step', '4.17 min per step', ''], rates)
     build = 'build failed: no mesh'
     lost = [lost_run_text('sweep P =', value, text) for value, text in ((1, build), (2, build), (3, 'singular'))]
     errors = distinct_errors([build, lost[0], build, lost[1], lost[2], f'study failed: none; first error: {build}'])

@@ -26,7 +26,7 @@ from ..materials import effective_material_data
 from ..simulation import Simulation
 from ..solvers.roles import SolverRequest
 from .expressions import (FIELD_COORDINATE_NAMES, THREE_D_COORDINATE_NAMES, TIME_NAMES, Expression, ExpressionError,
-                          compile_expression, error_message, evaluate_parameters, evaluate_scalar,
+                          compile_expression, error_message, evaluate_scalar,
                           follow_on_groups, follow_on_text)
 from .build_masks import mesh_masks
 from .definition_helpers import uses_time
@@ -38,6 +38,7 @@ from .meshing import make_domain, mesh_material_types, optional_material_arrays,
 from .mesh_transfer import make_transfer, transfer_kind, transform_side
 from .own_permittivity import own_permittivity_arrays
 from .boundary_locator import geometry_locator
+from .reference_parameters import model_parameters
 from .schema import (Issue, ResolvedSolver, conformal_boundaries_physics, effective_coupling_every, fill_defaults,
                      get_registry, interface_cells_physics, model_check_level, node_label, param_visible,
                      resolve_values, resolved_solvers, soft_bound_problem, solver_backend, state_field_names,
@@ -817,7 +818,7 @@ def _warm_cudss(spec, registry):
     if not cudss_available():
         return
     try:
-        parameters = evaluate_parameters(spec.parameters)
+        parameters = model_parameters(spec)
         uses_cudss = any(resolved.values.get(key) in CUDSS_BACK_ENDS
                          for physics_spec in spec.physics
                          for resolved in resolved_solvers(spec, registry, physics_spec, spec.study.type,

@@ -20,6 +20,7 @@ from ...model.definition_shape import (SHAPE_DESCRIPTION, SHAPE_PARAMS, SHAPE_RE
 from ...model.geometry import expand_entities
 from ...model.schema import (OPTIMIZATION_STUDY, PORT_SWEEP_STUDY, FeatureType, Issue, Param, feature_path,
                              subpixel_smoothing_physics)
+from ...model.varied_values import stays_equal, stays_idle
 from ..em.definition_common import _monitor_wavelengths, _q_accum_referenced, object_result
 from ..em.definition_design import _PARAMS as _PLANAR_DESIGN_PARAMS, design_object_materials
 from ..em.definition_sparameters import _feature_values
@@ -256,7 +257,7 @@ def _material_issues(vctx, path, names) -> list:
 def _validate_design_region(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if values['eps_min'] == values['eps_max']:
+    if values['eps_min'] == values['eps_max'] and stays_equal(vctx, feature_spec.params, ('eps_min', 'eps_max')):
         issues.append(Issue('warning', path, f"eps_min equals eps_max ({values['eps_min']!r}): the density does not "
                                              'change the permittivity, so there is nothing to optimise'))
     if vctx.study_type != OPTIMIZATION_STUDY:
@@ -364,7 +365,7 @@ def _validate_objective(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', path, f"no enabled design_region or shape_region on '{physics_spec.name}': the "
                                            'objective has no design to change (add one to this physics or disable '
                                            'it)'))
-    if values['weight'] == 0.0:
+    if values['weight'] == 0.0 and stays_idle(vctx, feature_spec.params, ('weight',)):
         issues.append(Issue('info', path, 'weight 0: the objective is only recorded'))
     wavelengths = values['wavelengths']
     if not wavelengths:

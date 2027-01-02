@@ -5,13 +5,13 @@ import math
 from ..core.constants import TENSOR_MESH
 from .analytic import parameters_with
 from .expressions import ExpressionError, evaluate_scalar
-from .reference_check import EXACT_ERROR, comparison_entries, worst_error
+from .reference_check import EXACT_ERROR, NO_REFERENCE, comparison_entries, worst_error
 from .schema import MESH_KIND_DEFAULTS
 
 ANALYTIC_REPORT_FILE = 'selftest_report_analytic.json'   # each example once, on its own backend
 EXAMPLE_STATUSES = ('passed', 'failed', 'error', 'no_tolerance')
-FLAGS = ('over_tolerance', 'nonfinite', 'not_compared', 'suspicious_exact', 'sweep_not_converging')
-_FAILING_FLAGS = ('over_tolerance', 'nonfinite', 'not_compared')   # fail an entry that has a tolerance
+FLAGS = ('over_tolerance', 'nonfinite', 'not_compared', NO_REFERENCE, 'suspicious_exact', 'sweep_not_converging')
+_FAILING_FLAGS = ('over_tolerance', 'nonfinite', 'not_compared', NO_REFERENCE)   # fail an entry that has a tolerance
 
 
 def has_analytic_comparison(spec):

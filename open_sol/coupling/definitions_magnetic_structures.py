@@ -31,6 +31,7 @@ from ..model.definition_helpers import is_axisymmetric, mesh_kind_of
 from ..model.geometry import expand_entities
 from ..model.schema import (EIGENFREQUENCY_STUDY, LINEAR_BUCKLING_STUDY, TIME_DEPENDENT_STUDY, CouplingType, Issue,
                             Param)
+from ..model.varied_values import stays_idle
 from ..physics.magnetic.magnetoelastic import make_maxwell_force_transforms
 from .coupling_term import CouplingGroup, CouplingTerm, state_revisions
 from .index_terms import after_source_step, physics_and_type
@@ -405,7 +406,8 @@ def _validate_sheet_lorentz(vctx, coupling_spec, values):
                                              f'({structure_spec.type}) cannot take: that part is dropped (use a shell, '
                                              'or a plane stress solid whose stress solid_membrane_tension hands to the '
                                              'membrane)'))
-    if magnetic_spec is None and not magnetic_issues and not any(flux):
+    if (magnetic_spec is None and not magnetic_issues and not any(flux)
+            and stays_idle(vctx, coupling_spec.params, _FLUX_COMPONENTS)):
         issues.append(Issue('warning', path, f'no magnetic field ({MAGNETIC_PARAM} empty, B_x = B_y = B_z = 0): the '
                                              'force is zero'))
     if (structure_spec.type == MEMBRANE_TYPE_NAME and vctx.study_type == TIME_DEPENDENT_STUDY

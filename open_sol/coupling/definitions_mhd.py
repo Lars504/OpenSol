@@ -38,6 +38,7 @@ from ..core.mirror import mirror_faces
 from ..core.model_check import model_check_of
 from ..model.definition_helpers import is_axisymmetric, mesh_kind_of, plain_number
 from ..model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, Issue, Param
+from ..model.varied_values import stays_idle
 from ..physics.fluid.definition import fluid_materials
 from ..physics.potential.mhd import (EMF_COUPLING, FORCE_COUPLING, FORCE_FIELDS, FORCE_FIELDS_3D, MHD_SCALARS,
                                      MOTIONAL_DRIVE_ROWS, MOTIONAL_DRIVE_SLOT, OUT_OF_PLANE_CIRCUITS)
@@ -355,7 +356,8 @@ def _hartmann_issues(vctx, path, values, flux, magnetic_name, flow_spec, flow_ty
     fluids = fluid_materials(vctx)
     for name, properties in fluids:
         sigma = plain_number(properties.get(_CONDUCTIVITY), vctx.parameters)
-        if sigma is not None and sigma <= 0.0 or properties.get(_CONDUCTIVITY) is None:
+        if ((sigma is not None and sigma <= 0.0 or properties.get(_CONDUCTIVITY) is None)
+                and stays_idle(vctx, properties, (_CONDUCTIVITY,))):
             issues.append(Issue('warning', path, f"fluid material '{name}' has no sigma_dc > 0: no current is induced "
                                                  'in it (set the conductivity of the electrically conducting fluid)'))
     if magnetic_name:   # B is solved: Ha reported by the run (hartmann_number scalar)
@@ -475,7 +477,7 @@ def _validate_emf(vctx, coupling_spec, values):
             issues.append(Issue('error', path, 'B_z together with an in-plane B: the in-plane current B_z drives '
                                                'crosses the in-plane B into an out-of-plane force the planar flow '
                                                'cannot take; use one orientation'))
-    if not any(flux) and not magnetic_name:
+    if not any(flux) and not magnetic_name and stays_idle(vctx, coupling_spec.params, _FLUX_COMPONENTS):
         issues.append(Issue('warning', path, 'B is 0 (no magnetic physics, B_x = B_y = B_z = 0): no current is '
                                              'induced'))
     issues.extend(_hartmann_issues(vctx, path, values, flux, magnetic_name, flow_spec, flow_type))

@@ -43,6 +43,7 @@ from .definition_helpers import SNAPSHOT_BYTE_LIMIT, SNAPSHOT_PIXELS, around_res
 from .expressions import evaluate_parameters, evaluate_scalar
 from .field_access import cut_plane
 from .kept_fields import KeptFields, snapshot_bytes
+from .reference_parameters import model_parameters
 from .schema import (FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS,
                      STATIONARY_STUDY, TIME_DEPENDENT_STUDY, Issue, Param, StudyType, get_registry, known_physics,
                      memory_check_level, node_label, resolve_values, solver_backend)
@@ -50,7 +51,7 @@ from ..core import host_memory
 from .session import (LIVE_SOLUTION, ScalarNotReported, SelectedSolution, Snapshot, StoredSolution, blank_field,
                       earlier_derived_names, live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .repeated_warnings import RepeatedWarnings
-from .result_views import count_text
+from .result_views import count_text, rate_text
 from .solver_hooks import (AbsorptionReporter, BiasedSolver, EigenProgressSolver, FinishedRunReporter,
                            HarmonicFrequencyPlanner, HarmonicSolver, JointModeSolver, ModeSolver, PrestressSolver,
                            PulsedHarmonicSolver, ReducedWavelengthSolver, SettlingSolver, SolutionStateSolver,
@@ -59,6 +60,7 @@ from .switches import switches_of
 from .run_extremes import LevelNotReached, RunExtremes, followed_values
 from .time_corners import corner_issues
 from .time_stages import STAGES_PARAM, Stage, plan_stages, stage_issues
+from .varied_values import varied_values
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
 
 __all__ = [
@@ -131,16 +133,16 @@ class Progress:
     counted: tuple = ()
 
     def __str__(self):
-        """'  42% t = ... / ... s, 1234 steps/s' (time-dependent) or '  42% <message>' (build, stationary); a run of
-        several stages adds '[stage 2/3 <name> 45%]' after the run percentage."""
+        """'  42% t = ... / ... s, 1234 steps/s' (time-dependent; slow steps: '2.4 s per step') or '  42% <message>'
+        (build, stationary); a run of several stages adds '[stage 2/3 <name> 45%]' after the run percentage."""
         percent = f'{100.0 * self.fraction:3.0f}%'
         if len(self.stages) > 1 and 0 <= self.stage_index < len(self.stages):
             stage_percent = 100.0 * (self.fraction if self.stage_fraction is None else self.stage_fraction)
             percent += (f' [stage {self.stage_index + 1}/{len(self.stages)} {self.stages[self.stage_index]} '
                         f'{stage_percent:.0f}%]')
         if self.t_end > 0.0:
-            text = (f'{percent} t = {self.t:.4g} / {self.t_end:.4g} s, '
-                    f'{self.ticks_per_second:.0f} {self.tick_unit}s/s')
+            rate = rate_text(self.ticks_per_second, self.tick_unit)
+            text = f'{percent} t = {self.t:.4g} / {self.t_end:.4g} s' + (f', {rate}' if rate else '')
             return f'  {text}' + (f'  {self.message}' if self.message else '')
         return f'  {percent} {self.message}'
 
@@ -700,7 +702,7 @@ def _parity_sectors_requested(spec, registry):
     (the build then reports the problem)."""
     try:
         study_type = registry.study_type(spec.study.type)
-        values = resolve_values(study_type.params, spec.study.settings, evaluate_parameters(spec.parameters))
+        values = resolve_values(study_type.params, spec.study.settings, model_parameters(spec))
     except Exception:   # reported by the build's validation
         return False
     return bool(values.get('parity_sectors'))
@@ -716,7 +718,7 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
     try:
         parameter, sweep_values = sweep_values_of(spec)
         study_values = resolve_values(registry.study_type(spec.study.type).params, spec.study.settings,
-                                      evaluate_parameters(spec.parameters))
+                                      model_parameters(spec))
         warm_start = bool(study_values.get('warm_start'))   # absent (time_dependent) = cold
         reuse_build = spec.study.sweep.reuse_build is True   # build once, re-set the following loads per value
         goes_on = spec.study.sweep.continue_previous is True   # hysteresis: from the previous value's state
@@ -1069,6 +1071,7 @@ def parameter_set_spec(spec, values):
     for name, value in values.items():
         value_spec.parameter(name).expression = repr(float(value))
     study = value_spec.study
+    study.varied = varied_values(spec)
     varied = study.sweep if study.sweep is not None else study.parameter_study
     if varied is not None and (varied.reuse_build is True or getattr(varied, 'continue_previous', False) is True):
         study.reused_sweep = varied
@@ -1082,7 +1085,7 @@ def sweep_values_of(spec):
     parameter is unknown or the list empty."""
     parameter = spec.study.sweep.parameter
     spec.parameter(parameter)   # KeyError naming the known parameters
-    base_parameters = evaluate_parameters(spec.parameters)
+    base_parameters = model_parameters(spec)
     values = [evaluate_scalar(value, base_parameters) for value in spec.study.sweep.point_values()]
     if not values:
         raise ValueError(f"the sweep over '{parameter}' has no values")

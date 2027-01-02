@@ -7,6 +7,7 @@ from ...core.backend import to_host
 from ...core.memory_estimate import FLOAT64_BYTES, INT32_BYTES, MemoryEstimate
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, feature_path)
+from ...model.varied_values import stays_idle
 from .definition_common import RIGID_CONNECTOR_FEATURE, SUPPORT_FEATURES
 from .definition_fracture import CRACK_FEATURE
 from .definition_interface_layer import LAYER_FEATURE
@@ -146,7 +147,8 @@ def _validate(dimensions):
         if dimensions == 3 and 2.0 * max(inertia) > sum(inertia) * (1.0 + 1e-9):
             issues.append(Issue('error', path, 'rigid_connector: no body has one moment of inertia larger than the '
                                                'other two together'))
-        if any(values[f'mass_centre_{axis}'] is not None for axis in _AXES[:dimensions]) and not values['mass']:
+        if (any(values[f'mass_centre_{axis}'] is not None for axis in _AXES[:dimensions]) and not values['mass']
+                and stays_idle(vctx, feature_spec.params, ('mass',))):
             issues.append(Issue('warning', path, 'mass_centre_* is set but mass is 0'))
         return issues
     return validate

@@ -4,7 +4,8 @@
 The mesher halves an outline edge while the triangle across the gap has an angle below fem.mesher.MIN_ANGLE: an edge of
 length l over a gap g needs l <= g / tan(MIN_ANGLE); an edge is never longer than the straight piece it lies on. From
 there the elements grow back to the size field. Counted per outline sample as a source of size l that grows by
-FEATURE_GROWTH x distance to both sides, up to the middle of a gap, minus what the size field alone gives there."""
+FEATURE_GROWTH x distance to both sides, up to the middle of a gap, minus what the size field alone gives there. A gap
+too wide to split edges still holds whole rows of elements: two in a film as thick as its element size."""
 import math
 
 import numpy as np
@@ -17,25 +18,27 @@ from .geometry import GEOMETRY_KINDS
 FEATURE_GROWTH = 0.75
 _FACING = 0.5             # |cos| of (nearest point direction, own normal) above which two pieces face each other: below
 #                           it they meet at 60 deg (mesher.SMALL_INPUT_ANGLE) or more, or lie in one line
+_ROW_HEIGHT = 0.5 * math.sqrt(3.0)   # of an equilateral triangle / its edge
 _MIN_ARC_CHORDS = 4       # chords of a curve at least
 
 
-def narrow_feature_counts(shapes, window, size_field, sizing, sample_step, count_density) -> tuple:
+def narrow_feature_counts(shapes, window, size_field, sizing, sample_step, count_density, edge_fill) -> tuple:
     """((n, 2) places [m], (n,) extra triangles there, smallest edge length [m]) of the outlines in shapes (the plain
     2D domain shapes and the lines) inside the window (x0, y0, x1, y1): size_field = the mesher's, sample_step [m]
-    along the outlines, count_density = triangles x h^2 per area of the size-field count."""
+    along the outlines, count_density = triangles x h^2 per area of the size-field count, edge_fill = edges per h along a
+    side."""
     pieces = _outline_pieces(shapes, window, sizing, sample_step)
     points, piece, counted, own_length = _samples(pieces, window, sample_step)
     empty = np.zeros((0, 2)), np.zeros(0), math.inf
     if not counted.any():
         return empty
     normals = pieces['normals'][piece]
-    gaps, repeated = _side_gaps(points, piece, pieces, window_inset(window), sizing.h_min)
+    gaps, shared, repeated = _side_gaps(points, piece, pieces, window_inset(window), sizing.h_min)
     counted &= ~repeated
     if not counted.any():
         return empty
-    points, piece, normals, own_length, gaps = (values[counted] for values in
-                                                (points, piece, normals, own_length, gaps))
+    points, piece, normals, own_length, gaps, shared = (values[counted] for values in
+                                                        (points, piece, normals, own_length, gaps, shared))
     size = size_field(points)                                  # the target size where nothing is narrow
     lengths = pieces['lengths'][piece]
     straight = ~pieces['curved'][piece]                        # a straight piece is cut into equal edges
@@ -48,6 +51,11 @@ def narrow_feature_counts(shapes, window, size_field, sizing, sample_step, count
     depth = np.minimum((np.maximum(size - edge, 0.0) / FEATURE_GROWTH)[:, None], 0.5 * gaps)
     beside = depth / (edge[:, None] * (edge[:, None] + FEATURE_GROWTH * depth)) - depth / size[:, None] ** 2
     extra = count_density * own_length[:, None] * beside
+    # rows of elements across a gap, no higher than an equilateral triangle of the size there
+    crossed = (halvings == 0)[:, None] & np.isfinite(gaps)
+    across = np.where(crossed, gaps, 0.0) / size[:, None]
+    missing = 2.0 * edge_fill * np.ceil(across / _ROW_HEIGHT * (1.0 - 1e-9)) - count_density * across
+    extra += np.maximum(missing, 0.0) * (own_length / size)[:, None] * np.where(shared, 0.5, 1.0)
     # triangles on an edge below h_min keep their small angles, nothing grows from it: one per side
     short = straight & (lengths < sizing.h_min)
     extra[short] = (own_length[short] / lengths[short])[:, None]
@@ -120,10 +128,10 @@ def _samples(pieces, window, sample_step) -> tuple:
 
 def _side_gaps(points, piece, pieces, tolerance, h_min) -> tuple:
     """((n, 2) distance [m] of each sample to the nearest piece facing it on its left and right side, inf without one;
-    (n,) True where an earlier piece runs along the same line there). Not counted: a gap below h_min between two pieces
-    exactly opposite each other (the long sides of a plate): their nodes match, the mesher keeps its stretched
-    triangles. Candidates: the pieces of the Delaunay neighbours of the samples, so the work grows with the outlines,
-    not with their pairs."""
+    (n, 2) True where that piece is counted too, so the gap is seen from both sides; (n,) True where an earlier piece
+    runs along the same line there). Not counted: a gap below h_min between two pieces exactly opposite each
+    other (the long sides of a plate): their nodes match, the mesher keeps its stretched triangles. Candidates: the
+    pieces of the Delaunay neighbours of the samples, so the work grows with the outlines, not with their pairs."""
     from scipy.spatial import Delaunay
 
     low, high = points.min(axis=0), points.max(axis=0)
@@ -154,9 +162,10 @@ def _side_gaps(points, piece, pieces, tolerance, h_min) -> tuple:
     opposite = ((np.linalg.norm(middles[own] - middles[other], axis=1) <= distance + tolerance)
                 & (np.abs(pieces['lengths'][own] - pieces['lengths'][other]) <= tolerance))
     facing &= ~(opposite & (distance < h_min))
-    gaps = np.full((len(points), 2), np.inf)
-    np.minimum.at(gaps, (sample[facing], (towards[facing] < 0.0).astype(np.int64)), distance[facing])
-    return gaps, repeated
+    gaps, counted_gaps = np.full((len(points), 2), np.inf), np.full((len(points), 2), np.inf)
+    for nearest, rows in ((gaps, facing), (counted_gaps, facing & pieces['counted'][other])):
+        np.minimum.at(nearest, (sample[rows], (towards[rows] < 0.0).astype(np.int64)), distance[rows])
+    return gaps, counted_gaps <= gaps, repeated
 
 
 def _corner_counts(pieces, piece, edge, size, depth, count_density) -> tuple:

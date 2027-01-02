@@ -237,6 +237,7 @@ def _check_derived_units(checks):
         DerivedValueSpec('hottest', 'T', [], 'max'), DerivedValueSpec('rise', 'T - 300', [], 'max'),
         DerivedValueSpec('loss', 'T*2', [], 'integral', unit='W/m'), DerivedValueSpec('last', 'values', [], 'last', 'heat.probe'),
         DerivedValueSpec('change', 'values - 300', [], 'last', 'heat.probe', unit='K'),
+        DerivedValueSpec('ratio', 'T/300', [], 'max', unit='1'),   # no unit is written
         DerivedValueSpec('reached', 'T', [], 'max', over_time='rises_to', level=310.0),
         DerivedValueSpec('crossed', 'values', [], 'rises_to', 'heat.probe', level=310.0)])
     summary = {'results': {'heat.probe': {'kind': 'timeseries', 'unit': 'K', 'temperature': True}}}

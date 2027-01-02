@@ -16,7 +16,8 @@ def derived_units(spec, summary) -> dict:
     """{derived value: unit} where it is known: DerivedValueSpec.unit, an output of the app, or the unit of the field,
     result or derived curve whose value it is unchanged, or of the time or x axis where a level is reached (PASSAGES).
     summary: a run's summary.json content, of which 'fields' and 'results' are read (the digests, or results
-    themselves); {}: what the model alone says. A value of unknown unit is not in it, nor one of a mode shape."""
+    themselves); {}: what the model alone says. A value of unknown unit is not in it, nor a dimensionless one
+    ('1') or one of a mode shape."""
     if spec is None:
         return {}
     units = {name: unit for name, (unit, _temperature) in _unchanged(spec, summary).items() if unit}
@@ -24,7 +25,7 @@ def derived_units(spec, summary) -> dict:
         if output.kind == 'value' and output.unit:
             units[output.source] = output.unit
     units.update({derived.name: derived.unit.strip() for derived in spec.derived_values if derived.unit.strip()})
-    return units
+    return {name: unit for name, unit in units.items() if unit != '1'}
 
 
 def derived_temperatures(spec, summary) -> set:

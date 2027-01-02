@@ -9,6 +9,7 @@ from ..core.constants import C0, DTYPE
 from ..model.definition_helpers import merged_materials
 from ..model.expressions import ExpressionError, compile_expression
 from ..model.schema import CouplingType, Issue, Param
+from ..model.varied_values import stays_idle
 from ..physics.semiconductor.couplings import (PLASMA_ELECTRON_COEFFICIENT, PLASMA_HOLE_COEFFICIENT,
                                                PLASMA_HOLE_EXPONENT)
 from .coupling_term import CouplingTerm
@@ -91,7 +92,8 @@ def _validate_two_photon(vctx, coupling_spec, values):
     issues = _pump_depleted_issues(vctx, coupling_spec, source_spec, source_type,
                                    'which computes no two-photon absorption')
     absorbing, own_carriers = two_photon_media(vctx, source_spec, source_type)
-    if not absorbing:
+    if not absorbing and all(stays_idle(vctx, feature.params, ('tpa_beta', 'chi3_imag'))
+                             for feature in source_spec.features if feature.enabled):
         issues.append(Issue('warning', path, f"no chi3_medium of '{source_spec.name}' absorbs two photons (tpa_beta > "
                                              '0 or chi3_imag < 0): the generation is 0'))
     if own_carriers:

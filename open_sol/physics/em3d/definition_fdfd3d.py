@@ -26,6 +26,7 @@ from ...model.definition_periodic import periodic_shift_of, periodic_shift_param
 from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, DomainRequirements,
                              FeatureType, Issue, Param, PhysicsType, SolverRole, coupling_reads_absorbed_power,
                              refusal_issue, solver_backend)
+from ...model.varied_values import stays_idle
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS)
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, SELF_GUARDED_BACK_ENDS,
@@ -521,7 +522,8 @@ def _validate_volume_current(vctx, physics_spec, feature_spec, values):
     issues = _driven_feature_study_issues(vctx, physics_spec, feature_spec)
     if 'all' in feature_spec.selection:
         issues.append(Issue('error', path, "volume_current selects 'all': select the source objects"))
-    if all(values[f'current_density_{axis}'] == 0.0 for axis in AXES):
+    names = [f'current_density_{axis}' for axis in AXES]
+    if all(values[name] == 0.0 for name in names) and stays_idle(vctx, feature_spec.params, names):
         issues.append(Issue('warning', path, 'every current density component is 0: the source drives nothing'))
     return issues
 

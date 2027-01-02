@@ -13,6 +13,7 @@ from ...core.constants import TRIANGLE_MESH
 from ...coupling.index_terms import physics_and_type
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, CouplingType, FeatureType, Issue, Param,
                              feature_path)
+from ...model.varied_values import stays_idle
 from .coupling import STRUCTURE_TIMING_TEXT, heat_to_structure
 from .definition_common import plain_value
 from .definition_constant_loads import CONSTANT_LAYER_PARAM, CONSTANT_LOAD, CONSTANT_LOAD_PARAM
@@ -405,7 +406,8 @@ def _validate_layer(vctx, physics_spec, feature_spec, values):
     except (ValueError, ZeroDivisionError) as exc:
         issues.append(Issue('error', path, f'{exc}'))
     kind = values['piezoelectric']
-    if kind != 'none' and not any(values[name] for name in (('d_31', 'd_32') if kind == 'd31' else ('e_31f', 'e_32f'))):
+    names = ('d_31', 'd_32') if kind == 'd31' else ('e_31f', 'e_32f')
+    if kind != 'none' and not any(values[name] for name in names) and stays_idle(vctx, feature_spec.params, names):
         issues.append(Issue('warning', path, 'the piezoelectric constants are 0: the voltage does nothing'))
     return issues
 

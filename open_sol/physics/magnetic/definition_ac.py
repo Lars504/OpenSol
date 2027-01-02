@@ -26,6 +26,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_periodic import closed_axes
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
+from ...model.varied_values import SIGMA_DC_ENTRIES, stays_idle
 from ...solvers.direct_estimates import grid_fill, mesh_factor_entries, size_issue
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, scipy_available
 from ..circuit_feature import circuit_port_count, external_circuit_feature, validate_circuit_drive
@@ -387,7 +388,8 @@ def _material_issues(vctx, physics_spec, path, nonlinearity=NO_NONLINEARITY):
                                 f"material '{material.name}' sets {' and '.join(saturation_names)}, which "
                                 f"magnetic_fields_ac '{physics_spec.name}' ignores (ac_nonlinearity 'none': linear "
                                 "phasors at mu_dc; set 'effective_curve' or 'small_signal' to use the curve)"))
-    if not any_conductor:
+    if not any_conductor and all(stays_idle(vctx, properties, SIGMA_DC_ENTRIES)
+                                 for _, properties, _ in selected_material_data(vctx.spec)):
         issues.append(Issue('info', path, 'no selected material sets sigma_dc > 0: without conductors the solve is '
                                           'magnetostatics at phase 0 (no eddy currents; solid coils need sigma_dc)'))
     return issues
