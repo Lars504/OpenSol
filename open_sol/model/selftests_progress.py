@@ -163,12 +163,48 @@ def _build_line_checks(add):
         (32.0, 'Building: long done in 28 s'), (42.0, 'Building: step 2, 2 s so far')], lines)
 
 
+def _time_left_checks(add):
+    """api.time_left on made-up clocks: a line once the frequencies go on at one pace, the second at half the rest, the
+    sweep's values before the frequencies inside them; growing costs, pieces that are not counted and a peak search
+    give no time."""
+    from ..api.time_left import TimeLeft
+    from .study import Progress, SweepStep
+
+    def told(durations, event):
+        now = [0.0]
+        time_left, lines = TimeLeft(clock=lambda: now[0]), []
+        for done, seconds in enumerate([*durations, 0.0]):
+            lines.append(time_left(event(done, len(durations), now[0])))
+            now[0] += seconds
+        return [line.strip() for line in lines if line is not None]
+
+    def frequency(done, total, now):
+        return Progress(done / total, 0.0, 0.0, done, now, 1.0, counted=(done, total, 'frequencies'))
+    even = [18.0] + [12.0] * 20
+    found = {
+        'frequencies': told(even, frequency), 'growing': told([3.0 * n for n in range(1, 21)], frequency),
+        'not_counted': told(even, lambda done, total, now: Progress(done / total, 0.0, 0.0, done, now, 1.0)),
+        'sweep': told([100.0, 90.0, 90.0], lambda done, total, now: SweepStep(min(done, 2), total, 'P', 1.0)),
+        'peak_search': told(even, lambda done, total, now: SweepStep(done, total, 'P', 1.0, searching=True))}
+    add('time_left', found == {
+        'frequencies': ['about 4 min left (measured from the first 2 of 21 frequencies)',
+                        'about 2 min left (measured from the first 12 of 21 frequencies)',
+                        'about 50 s left (measured from the first 17 of 21 frequencies)',
+                        'about 20 s left (measured from the first 19 of 21 frequencies)'],
+        'growing': ['no time left is told: the frequencies take longer and longer (4 of 20 done, the last in 12 s)'],
+        'not_counted': [], 'sweep': [
+            'about 3 min left (measured from the first 1 of 3 values of the sweep)',
+            'about 2 min left (measured from the first 2 of 3 values of the sweep)'],
+        'peak_search': []}, found)
+
+
 def _check_progress_pause(_results_by_name):
     """Failed sub-checks (error = their count, tolerance 0)."""
     checks = SubChecks()
     _build_line_checks(checks.add)
     _clock_checks(checks.add)
     _status_checks(checks.add)
+    _time_left_checks(checks.add)
     _run_checks(checks.add)
     return checks.result()
 
@@ -520,7 +556,8 @@ PROGRESS_SELFTEST_CASES = (
                     'summary wall_time and ticks_per_second = tick / wall_elapsed (5 %), and warnings its results give '
                     'afterwards are in its log once; app_state RunStatus on a '
                     'fake clock gives a sweep the time remaining of the running time (paused spans, closed and open, '
-                    'left out). error = number of failed sub-checks, tolerance 0.',
+                    "left out); the terminal's line about the time left on made-up paces (even, growing, of a sweep, "
+                    'nothing for a peak search or uncounted pieces). error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_progress_pause,
         backends=('cpu',),

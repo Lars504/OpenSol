@@ -87,6 +87,12 @@ _BOUNDARY_FEATURES = frozenset({'temperature', 'heat_flux', 'convection'})
 _HELD_FEATURES = frozenset({'temperature', 'fixed_temperature_domain'})   # pin cells (object perimeters / interiors)
 _PERIMETER_FEATURES = frozenset({'heat_flux', 'convection', 'radiation'})   # act on object perimeter cells, ignored
 # where held
+# how one outer face gets two of them (face_conflicts)
+BOTH_ON_A_FACE = {
+    frozenset({'convection', 'heat_flux'}): 'a flux q beside a fixed h is one convection with T_ext + q / h',
+    frozenset({'convection'}): 'one convection with h = h1 + h2 and T_ext = (h1 T1 + h2 T2) / h (fixed h)',
+    frozenset({'heat_flux'}): 'one heat_flux with the sum',
+}
 _FACE_FEATURES = _BOUNDARY_FEATURES | {'radiation'}   # act on outer faces (radiation adds to the face condition)
 _RADIATING_FEATURES = frozenset({'radiation', _S2S_FEATURE})   # T^4 losses: re-linearised per solve
 # a cut face left insulated cannot be told from an insulated surface: said here, no warning
@@ -1423,7 +1429,7 @@ def _validate_heat(vctx, physics_spec, settings_values):
                             'feature (otherwise the temperature level is undetermined)'))
     issues.extend(cg_solver_issues(vctx, physics_spec, path, all_cell_sink=_has_all_cell_sink(vctx, physics_spec)))
     issues.extend(_cadence_issues(vctx, physics_spec, settings_values, steady, path))
-    issues.extend(face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, path))
+    issues.extend(face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, path, both=BOTH_ON_A_FACE))
     own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)
     issues.extend(own_mirror_face_conflicts(vctx, physics_spec, _FACE_FEATURES, own_mirrors))
     issues.extend(mirror_face_issues(
@@ -2877,8 +2883,8 @@ HEAT_PHYSICS = PhysicsType(
                 'stencil with k_zz; object surfaces = the voxel faces of the object union, convection / heat_flux / '
                 'radiation weighted by the smoothed normal, no k_xy, no out_of_plane_convection): '
                 'steady state or implicit-Euler transient (time_mode), on the physical window (T edge-extended into '
-                'an EM PML ring). Unreferenced outer faces are insulated (a later boundary feature on a face wins). A '
-                'steady solve needs an anchor: a temperature, h > 0 convection, radiation '
+                'an EM PML ring). Unreferenced outer faces are insulated (two boundary features on a face are refused). '
+                'A steady solve needs an anchor: a temperature, h > 0 convection, radiation '
                 '(surface_to_surface_radiation: an open enclosure), a fixed-temperature domain '
                 'or out-of-plane convection. With EM in a time-dependent study set every to a few hundred EM steps '
                 f'(validation warns below {MIN_EM_STEPS_PER_SOLVE}). Triangle meshes (planar or axisymmetric): '

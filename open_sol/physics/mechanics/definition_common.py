@@ -5,7 +5,7 @@ resonance_table / frequency_probe / thermoelastic_damping / duffing_coefficients
 import math
 from dataclasses import replace
 
-from ...core.constants import FACES, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.constants import FACES, FACES_3D, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import MemoryEstimate, host_lu_bytes
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (MODAL_NONLINEARITY_FEATURES, conducting_fraction, element_order,
@@ -17,7 +17,7 @@ from ...model.expressions import ExpressionError, evaluate_scalar
 from ...model.geometry import bounding_box, expand_entities, material_selections
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
                              OPTOMECHANICAL_STUDIES, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType,
-                             Issue, Param, feature_path, resolve_values)
+                             Issue, Param, feature_path, refusal_issue, resolve_values)
 from ...solvers.direct_estimates import mesh_superlu_bytes
 from ...solvers.pcg import resolve_max_iterations
 from .material_params import (PHOTOELASTIC_P11_PARAM, PHOTOELASTIC_P12_PARAM, POISSON_RATIO_PARAM,
@@ -630,6 +630,46 @@ def support_holders(vctx, physics_spec, held_components):
             for key in held_components(vctx, feature):
                 holders.setdefault(key, []).append(feature.name)
     return holders
+
+
+_ZERO_HOLDS = ('fixed', 'fixed_domain')
+_VALUED_HOLDS = ('displacement', 'prescribed_displacement_domain')
+_HOLDS = {*_ZERO_HOLDS, *_VALUED_HOLDS, *ROLLER_FEATURES}
+
+
+def support_conflicts(vctx, physics_spec, path) -> list:
+    """Refusal (refusal_issue) where two enabled supports hold one displacement component of an outer face or named
+    object at different values: only the last would act. The same value twice (a Roller beside a Fixed) is fine."""
+    type_params = vctx.registry.physics_type(physics_spec.type)
+    holds = {}   # (face or object, component) -> [(feature, value)] in feature order
+    for feature, entities in enabled_feature_entities(vctx, physics_spec, _HOLDS):
+        values = vctx.values(type_params.feature_type(feature.type).params, feature.params)
+        if values is None:   # reported at the feature
+            continue
+        for entity in entities:
+            if entity not in FACES_3D and entity not in vctx.shapes:
+                continue
+            for axis in 'xyz':
+                if feature.type in _VALUED_HOLDS:
+                    value = values.get(f'u_{axis}')
+                    if value is not None and not isinstance(value, (int, float)):   # an expression: compared as text
+                        value = str(feature.params[f'u_{axis}'])
+                else:
+                    value = 0.0 if feature.type in _ZERO_HOLDS or entity[0] == axis else None
+                if value is not None:
+                    holds.setdefault((entity, axis), []).append((feature, value))
+    clashes = {}   # (kept name, its value, dropped name, its value) -> places
+    for (entity, axis), holders in holds.items():
+        kept, kept_value = holders[-1]
+        for feature, value in holders[:-1]:
+            if value != kept_value:
+                place = f"u_{axis} on {'outer face ' if entity in FACES_3D else ''}{entity}"
+                clashes.setdefault((kept.name, kept_value, feature.name, value), []).append(place)
+    return [refusal_issue(vctx.spec, path,
+                          f"'{dropped}' holds {', '.join(places)} at {value} m and '{kept}' at {kept_value} m: a "
+                          f"support has one value, so '{dropped}' would be dropped there. Select different places, "
+                          'leave the component empty in one of them or disable one', f"only '{kept}' acts there")
+            for (kept, kept_value, dropped, value), places in clashes.items()]
 
 
 _SHEAR_PRESTRESS_NAMES = ('initial_stress_xy', 'initial_stress_xz', 'initial_stress_yz')

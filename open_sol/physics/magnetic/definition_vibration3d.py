@@ -319,7 +319,7 @@ _FEATURES = (
                 summary='Applies a tangential magnetic field on outer faces.',
                 description='Natural load n x H = n x H_applied on the selected outer faces (only the tangential '
                             'component acts); not on a mirror plane. Features of different `tone` add up on a shared '
-                            'face, bias included; of one tone the last one wins there.',
+                            'face, bias included; two of one tone are refused there.',
                 apply=_apply_magnetic_field, grids=_GRIDS),
     FeatureType('external_field', 'External magnetic field', 'domain_condition', 'domain', max_entities=1,
                 params=small_signal_params(tuple((f'B_{axis}', 'T', f'B {axis}') for axis in _AXES),

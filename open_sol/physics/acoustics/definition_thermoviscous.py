@@ -205,7 +205,8 @@ def _validate(vctx, physics_spec, settings_values):
     enabled = [feature.type for feature in physics_spec.features if feature.enabled]
     if not any(kind in _DRIVE_FEATURES for kind in enabled):
         issues.append(Issue('warning', path, 'nothing drives the field: add a pressure port or a velocity wall'))
-    issues.extend(face_conflicts(vctx, physics_spec, ('wall', 'slip_wall', 'velocity', 'symmetry'), path))
+    issues.extend(face_conflicts(vctx, physics_spec, ('wall', 'slip_wall', 'velocity', 'symmetry'), path,
+                                 holds=lambda feature: True))
     issues.extend(held_face_issues(vctx, physics_spec, ('wall', 'slip_wall', 'velocity', 'symmetry'), ('pressure',),
                                    'the velocity'))
     issues.extend(_material_issues(vctx, physics_spec, path))

@@ -53,6 +53,15 @@ TYPE_NAME = 'pressure_acoustics'       # = selftests_harmonic.TYPE_NAME (selftes
 INSTANCE_NAME = 'pressure_acoustics'
 _WALL_LAYER = 'thermoviscous_boundary_layer'   # adds to the condition of its face; of the others the last one acts
 _BOUNDARY_FEATURES = ('sound_hard', 'sound_soft', 'prescribed_pressure', 'impedance', 'vibrating_boundary', _WALL_LAYER)
+# of two conditions on one outer face only the last one acts; on an object's outline the held pressure, else they add up
+HELD_PRESSURES = ('sound_soft', 'prescribed_pressure')
+BOTH_ON_A_FACE = {   # definition_helpers.face_conflicts
+    frozenset({'impedance', 'vibrating_boundary'}): 'draw the wall as a rigid_obstacle at the face and select its '
+                                                    'object in both: on an outline they add up (a wall moving behind the '
+                                                    'absorber)',
+    frozenset({'impedance'}): 'one impedance 1 / (1 / Z1 + 1 / Z2)',
+    frozenset({'vibrating_boundary'}): 'one vibrating_boundary with the sum of the motions',
+}
 # core.mirror.MIRROR_FEATURES['pressure_acoustics'] (symmetry +1, antisymmetry -1): their outer faces are model mirror
 # planes; symmetry = the sound-hard face (p even), antisymmetry = sound soft (p odd)
 _SYMMETRY, _ANTISYMMETRY = 'symmetry', 'antisymmetry'
@@ -750,15 +759,16 @@ def _point_source_mirror_issues(vctx, physics_spec, planes, coordinates):
 
 
 def _mirror_issues(vctx, physics_spec, settings_values, path):
-    """Two boundary features on one face (warning). Mirror planes: a boundary feature on an own symmetry
-    / antisymmetry face (error), two of those on one face (warning: the last wins), boundary features (warning) and
+    """Two boundary features on one face (refused). Mirror planes: a boundary feature on an own symmetry
+    / antisymmetry face (error), two of those on one face (refused), boundary features (warning) and
     PML (error) on the mirror planes of other physics (own
     faces with a PML: _pml_issues), the background wave and point sources against every plane."""
     own = feature_mirror_faces(vctx.spec, physics_spec)
     issues = own_mirror_face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, own)
     issues += face_conflicts(vctx, physics_spec, _MIRROR_FEATURE_TYPES, path)
-    issues += face_conflicts(vctx, physics_spec, [kind for kind in _BOUNDARY_FEATURES if kind != _WALL_LAYER], path)
-    issues += held_face_issues(vctx, physics_spec, ('sound_soft', 'prescribed_pressure'), (_WALL_LAYER,),
+    issues += face_conflicts(vctx, physics_spec, [kind for kind in _BOUNDARY_FEATURES if kind != _WALL_LAYER], path,
+                             holds=lambda feature: feature.type in HELD_PRESSURES, both=BOTH_ON_A_FACE)
+    issues += held_face_issues(vctx, physics_spec, HELD_PRESSURES, (_WALL_LAYER,),
                                'the pressure')
     others = [face for face in mirror_faces(vctx.spec) if face not in own]
     issues += mirror_face_issues(vctx, physics_spec, _BOUNDARY_FEATURES, path, _MIRROR_FACE_CONSEQUENCE, faces=others)
@@ -795,9 +805,12 @@ def _validate(vctx, physics_spec, settings_values):
     backgrounds = [feature for feature in physics_spec.features
                    if feature.enabled and feature.type == 'background_pressure_field']
     if len(backgrounds) > 1:
-        issues.append(Issue('warning', feature_path(physics_spec, backgrounds[-1]),
-                            f"{len(backgrounds)} background_pressure_field features: the last one ('"
-                            f"{backgrounds[-1].name}') is the background, the others are ignored"))
+        names = ', '.join(f"'{feature.name}'" for feature in backgrounds)
+        issues.append(refusal_issue(
+            vctx.spec, feature_path(physics_spec, backgrounds[-1]),
+            f'background_pressure_field features {names}: the model has one background wave. Solve one at a time '
+            "(disable the others), or give their sum in one with wave 'expression'",
+            f"only '{backgrounds[-1].name}' is the background, the others are dropped"))
     issues.extend(_material_issues(vctx, physics_spec, path))
     issues.extend(_resolution_issues(vctx, physics_spec, settings_values, path, band))
     if is_axisymmetric(settings_values) and not vctx.spec.is_3d:
@@ -1298,9 +1311,9 @@ _FEATURES = (
                             'is only where the model differs: elements of other material (the contrast), '
                             'rigid_obstacle outlines (n . grad p_s = -n . grad p_b), outer faces (every non-PML face '
                             'is a total-field condition: 0 for a symmetry plane of p_b, e.g. the floor of a standing '
-                            'wave) and total-field impedance / held values (p_s = given - p_b). One per physics (the '
-                            'last wins). Probes and surface results add p_b exactly; p_* fields hold the nodal p_s + '
-                            'p_b, p_s_* the scattered part.'),
+                            'wave) and total-field impedance / held values (p_s = given - p_b). One per physics '
+                            '(several are refused). Probes and surface results add p_b exactly; p_* fields hold the nodal '
+                            'p_s + p_b, p_s_* the scattered part.'),
     FeatureType('rigid_obstacle', 'Rigid obstacle', 'domain_condition', 'domain', apply=_apply_obstacle, grids=_GRIDS,
                 summary='Makes the selected domains immovable and impenetrable for sound; sound reflects from their '
                         'surface.',
@@ -1312,8 +1325,8 @@ _FEATURES = (
                 summary='A rigid wall: no air moves through it. Every outer edge is a sound-hard wall unless something '
                         'else is set there.',
                 description='n . grad p = 0 (total field): the default of every outer face without a PML or other '
-                            'condition (the symmetry feature makes such a face a model mirror plane). A later feature '
-                            'on the same face wins, so this resets an earlier one.'),
+                            'condition (the symmetry feature makes such a face a model mirror plane). Two '
+                            'conditions on one outer face are refused.'),
     FeatureType('sound_soft', 'Sound soft boundary', 'boundary_condition', 'boundary',
                 apply=_make_boundary_apply('soft'), grids=_GRIDS,
                 summary='A pressure-release surface where the sound pressure is zero, like the surface of water seen '
@@ -1358,8 +1371,7 @@ _FEATURES = (
                             "the x_lo axis (it unfolds without a feature) and the x_hi cylinder r = r_max (no mirror "
                             "image) of geometry 'axisymmetric', a polar domain, another physics with mirror bc "
                             'settings (EM) that does not set the face symmetric / antisymmetric. parity_sectors swaps '
-                            'it with antisymmetry. symmetry and antisymmetry on one face: the last one wins '
-                            '(warning).'),
+                            'it with antisymmetry. symmetry and antisymmetry on one face are refused.'),
     FeatureType(_ANTISYMMETRY, 'Antisymmetry', 'boundary_condition', 'boundary', allow_interior=False,
                 apply=_make_boundary_apply('soft'), validate=_validate_mirror_feature, grids=_GRIDS,
                 summary='Makes the selected domain edges mirror planes across which the sound pressure changes sign, '

@@ -3,6 +3,7 @@ settings, features (coefficients, Dirichlet, flux, initial values, probe, eigenv
 coefficient expressions, the memory estimate and the selftests. Loaded lazily by the registry
 (physics/pde/__init__.py must not import it)."""
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -11,7 +12,7 @@ from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_EN
 from ...core.monitors import probe_result
 from ...fem.diffusion import lagrange_entries_per_dof, window_face_edges
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, element_order, eigen_role, validate_points_inside,
-                                         held_face_issues)
+                                         face_conflicts, held_face_issues)
 from ...model.expressions import FIELD_COORDINATE_NAMES, ExpressionError, compile_expression, error_message
 from ...model.schema import (EIGENFREQUENCY_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
@@ -242,6 +243,15 @@ def held_flux_issues(vctx, physics_spec) -> list:
                                                        == flux.params.get('equation', 1)))
 
 
+def held_value_conflicts(vctx, physics_spec, path) -> list:
+    """Two dirichlet features of one equation on one outer face or object outline (face_conflicts)."""
+    held = [feature for feature in physics_spec.features if feature.type == 'dirichlet']
+    return [issue for equation in dict.fromkeys(feature.params.get('equation', 1) for feature in held)
+            for issue in face_conflicts(vctx, replace(physics_spec, features=[
+                feature for feature in held if feature.params.get('equation', 1) == equation]), ('dirichlet',), path,
+                holds=lambda feature: True)]
+
+
 def _validate_initial_values(vctx, physics_spec, feature_spec, values):
     issues, _ = _equation_issues(vctx, physics_spec, feature_spec, values)
     allowed = set(vctx.parameters) | set(FIELD_COORDINATE_NAMES if vctx.spec.is_3d else ('x', 'y'))
@@ -264,8 +274,8 @@ def _validate_probe(vctx, physics_spec, feature_spec, values):
 def _validate(vctx, physics_spec, settings_values):
     """Mesh kind, a coefficients feature per equation, name clashes with parameters, the time / eigen terms the
     study needs."""
-    issues = held_flux_issues(vctx, physics_spec)
     path = ('physics', physics_spec.name)
+    issues = held_flux_issues(vctx, physics_spec) + held_value_conflicts(vctx, physics_spec, path)
     mesh_spec = vctx.spec.find_mesh(physics_spec)
     if mesh_spec is not None and mesh_spec.kind not in _GRIDS:
         issues.append(Issue('error', path, f"{TYPE_NAME} needs a triangle (2D) or tetrahedron (3D) mesh; mesh "

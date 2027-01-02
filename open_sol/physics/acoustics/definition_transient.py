@@ -23,6 +23,7 @@ from .definition import ELASTIC_WAVES
 from .definition_coupling import FEATURE as COUPLING_FEATURE
 from .definition_coupling import SOLID_PHYSICS_PARAMS as _COUPLING_SOLID_PARAMS
 from .definition_coupling import coupled, coupled_factor, coupled_size, validate_coupling, validate_impedance
+from .definition_harmonic import BOTH_ON_A_FACE, HELD_PRESSURES
 from .signals import SIGNAL_KINDS, Signal
 from .solver_harmonic_fem import ACOUSTIC_HARMONIC_SCHEMA
 from .solver_transient_fem import FIELD_INFOS, MOTION_QUANTITIES, SCHEMES, STATE_NAMES
@@ -395,7 +396,8 @@ def _validate(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, 'the newmark scheme factorises with scipy (host SuperLU) or cuDSS on host '
                                            'operators, and scipy is not installed: pip install scipy'))
     issues.extend(face_conflicts(vctx, physics_spec, ('sound_hard', 'sound_soft', 'prescribed_pressure', 'impedance',
-                                                      'vibrating_boundary'), path))
+                                                      'vibrating_boundary'), path,
+                                 holds=lambda feature: feature.type in HELD_PRESSURES, both=BOTH_ON_A_FACE))
     issues.extend(_material_issues(vctx, physics_spec, path))
     issues.extend(_resolution_issues(vctx, physics_spec, settings_values, path))
     if is_axisymmetric(settings_values) and not vctx.spec.is_3d:
@@ -523,7 +525,7 @@ _FEATURES = (
                 apply=_make_boundary_apply('hard'), grids=_GRIDS,
                 summary='A rigid wall: no air moves through it. Every outer edge is a sound-hard wall unless something '
                         'else is set there.',
-                description='n . grad p = 0: the default of every outer face; a later feature on a face wins.'),
+                description='n . grad p = 0: the default of every outer face; two conditions on one are refused.'),
     FeatureType('sound_soft', 'Sound soft boundary', 'boundary_condition', 'boundary',
                 apply=_make_boundary_apply('soft'), grids=_GRIDS,
                 summary='A pressure-release surface where the sound pressure stays zero.',
