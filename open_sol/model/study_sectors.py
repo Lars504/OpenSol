@@ -69,11 +69,11 @@ def _run_sectors(spec, registry, build, emit, control, service, on_session, prev
     _SectorRuns; a failed build or run stops."""
     sectors = ordered_sector_specs(spec)
     sector_emit = emit if len(sectors) == 1 else _fraction_share(emit, 0.0, 1.0)   # its pieces are not the whole run's
-    runs, unavailable, status, builds = [], set(), 'completed', 0
+    runs, status, builds = [], 'completed', 0
     session = previous_session
 
     def finish(run_session, summary):   # feature results of a sector run (none of a cancelled one)
-        return {} if summary['status'] == 'cancelled' else _feature_results(run_session, emit, unavailable, summary)
+        return {} if summary['status'] == 'cancelled' else _feature_results(run_session, emit, summary)
 
     for index, (label, sector_spec) in enumerate(sectors):
         if index > 0 and control.checkpoint_cancelled(service):
@@ -140,7 +140,7 @@ def _run_sector_sweep(spec, parameter, sweep_values, registry, build, emit, cont
             break
         sectors = summary['parity_sectors']
         sweep.append(index, value, value_spec, summary,
-                     {} if not sectors['results'] else dict(sectors['results'][-1]), session,
+                     {} if not sectors['results'] else dict(sectors['results'][-1]), session.snapshots,
                      sector_derived={name: list(values) for name, values in sectors['derived'].items()})
     return sweep.finish(status, session, on_session)
 

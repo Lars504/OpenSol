@@ -21,7 +21,7 @@ from .meshing import remember_element_meshes
 from .schema import Issue, solver_backend
 from .study import (
     BuildFailed, Built, Cancelled, LiveFrame, LiveResults, LogEvent, Progress, RunControl, StudyFailed,
-    StudyFinished, StudyStarted, SweepStep, SweepValueDone, build_session, checked_timing_runs, release_session,
+    StudyFinished, StudyStarted, SweepStep, SweepValueDone, build_session, checked_jobs, checked_timing_runs, release_session,
     run_study,
 )
 
@@ -64,7 +64,7 @@ class BackendWorker:
         self.session = None                    # worker-thread use only
         self._session_serial = 0               # number of the newest session (worker thread; reported in Built)
         self._condition = threading.Condition()
-        self._jobs = collections.deque()       # ('build' | 'run', spec copy, timing level, timing runs)
+        self._jobs = collections.deque()       # ('build', spec copy) | ('run', spec copy, timing level, timing runs, jobs)
         self._calls = collections.deque()      # (task_id, fn, expected session serial or None, needs_session)
         self._task_ids = itertools.count(1)
         self._running_job = None               # kind of the job being executed, None between jobs
@@ -99,10 +99,11 @@ class BackendWorker:
         """Queue a build of a copy of `spec` (taken now); the job closes the previous session first."""
         self._submit('build', spec.copy())
 
-    def run(self, spec, timing='basic', timing_runs=1):
+    def run(self, spec, timing='basic', timing_runs=1, jobs=None):
         """Queue a study run of a copy of `spec` (taken now): control.reset(), then run_study; timing: level of the
-        run's times (core.run_times.LEVELS), timing_runs: runs in a row to compare them (study.RunControl)."""
-        self._submit('run', spec.copy(), checked_level(timing), checked_timing_runs(timing_runs))
+        run's times (core.run_times.LEVELS), timing_runs: runs in a row to compare them, jobs: cases beside each other
+        (study.RunControl)."""
+        self._submit('run', spec.copy(), checked_level(timing), checked_timing_runs(timing_runs), checked_jobs(jobs))
 
     def call(self, fn, session_serial=None, needs_session=True):
         """Queue fn(session) -> CPU-only value (cupy data fails the task; between jobs and at study checkpoints); with
@@ -158,10 +159,10 @@ class BackendWorker:
         self._thread.join(timeout)
         return not self._thread.is_alive()
 
-    def _submit(self, kind, spec, timing='basic', timing_runs=1):
+    def _submit(self, kind, spec, *run_options):
         with self._condition:
             self._require_running()
-            self._jobs.append((kind, spec, timing, timing_runs))
+            self._jobs.append((kind, spec, *run_options))
             self._condition.notify()
 
     def _require_running(self):
@@ -233,7 +234,7 @@ class BackendWorker:
         except Exception as exc:
             self._emit(LogEvent('error', f'GPU start-up: {type(exc).__name__}: {exc}'))
 
-    def _run_job(self, kind, spec, timing='basic', timing_runs=1):
+    def _run_job(self, kind, spec, timing='basic', timing_runs=1, jobs=None):
         """Close the previous session, recompute the GPU budget, then execute one queued job; a budget failure and
         errors escaping run_study / build_session become BuildFailed / StudyFailed."""
         failure = None   # (message, traceback text, out_of_memory, memory_shortage): the exception itself is not kept
@@ -246,7 +247,7 @@ class BackendWorker:
             elif kind == 'build':
                 build_session(spec, self._emit, self._set_session)
             else:
-                self.control.timing, self.control.timing_runs = timing, timing_runs
+                self.control.timing, self.control.timing_runs, self.control.jobs = timing, timing_runs, jobs
                 run_study(spec, self._emit, self.control, service=self._checkpoint_service,
                           on_session=self._set_session)
         except Exception as exc:
@@ -325,7 +326,8 @@ class BackendWorker:
 
     def _emit(self, event):
         if type(event) is Built:   # emitted right after on_session(session): the serial is the new session's
-            event = dataclasses.replace(event, session_serial=self._session_serial)
+            event = (LogEvent('info', str(event)) if event.elsewhere else   # no session of this thread
+                     dataclasses.replace(event, session_serial=self._session_serial))
         slot = _LATEST_SLOTS.get(type(event))
         if slot is None:
             self.events.put(event)
