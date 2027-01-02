@@ -70,6 +70,7 @@ import ctypes
 import functools
 import importlib.metadata
 import importlib.util
+import math
 import os
 import platform
 import sys
@@ -172,8 +173,9 @@ def _scale_numba(numba):
         for prange_row in numba.prange(indptr.size - 1):
             row = np.int64(prange_row)
             factor = row_factor[row]
-            for position in range(indptr[row], indptr[row + 1]):
-                out[position] = values[position] * (factor * row_scale[indices[position]])
+            for position in range(indptr[row], indptr[row + 1]):   # rounded as _scale_host: numba may be loaded or not
+                out[position] = values[position] * factor
+                out[position] = out[position] * row_scale[indices[position]]
     return scale
 
 
@@ -601,6 +603,44 @@ def limited_blas_threads(threads):
         yield
 
 
+_HELD_THREADS = {'count': None}   # held_threads: what PARDISO may use at most, None for its own rule
+
+
+@contextlib.contextmanager
+def held_threads(count):
+    """Context holding every thread pool of this process (BLAS, OpenMP, MKL, numba) at `count` threads at most, restored
+    on exit: a study beside whose cases others run in processes of their own (model.parallel_cases). The libraries are
+    loaded first, since one that comes later starts with its own count. Without threadpoolctl PARDISO and numba only."""
+    import scipy.linalg   # noqa: F401 (its BLAS)
+    from ..core.kernels import numba_available
+    if host_direct_available('mumps'):
+        import mumps   # noqa: F401
+    if host_direct_available('pardiso'):
+        os.environ.setdefault('MKL_CBWR', 'AUTO')   # as _PardisoFactor: MKL reads it at its first call
+        import pydiso.mkl_solver   # noqa: F401
+    numba_threads = None
+    if numba_available():
+        import numba
+        numba_threads = numba.get_num_threads()
+        numba.set_num_threads(min(numba_threads, count))
+    limited = contextlib.nullcontext()
+    try:
+        import threadpoolctl
+        pools = threadpoolctl.ThreadpoolController()
+        limited = pools.limit(limits={pool.prefix: count for pool in pools.lib_controllers if pool.num_threads > count})
+    except Exception:   # not installed, or a library it cannot read: no limit
+        pass
+    earlier = _HELD_THREADS['count']
+    _HELD_THREADS['count'] = count
+    try:
+        with limited:
+            yield
+    finally:
+        _HELD_THREADS['count'] = earlier
+        if numba_threads is not None:
+            numba.set_num_threads(numba_threads)
+
+
 def _openblas_quiet(method):
     """HostDirectFactorization method run inside quiet_openblas of its library."""
     @functools.wraps(method)
@@ -658,6 +698,14 @@ def host_analyses_kept():
         yield
     finally:
         entries, _kept_analyses = _kept_analyses, None
+        _release_kept(entries)
+
+
+def forget_host_analyses() -> None:
+    """Release what host_analyses_kept has parked: the next factor is analysed on its own values, whatever ran before."""
+    global _kept_analyses
+    if _kept_analyses:
+        entries, _kept_analyses = _kept_analyses, []
         _release_kept(entries)
 
 
@@ -1649,14 +1697,16 @@ class _PardisoFactor:
 
     @contextlib.contextmanager
     def _capped_threads(self):
-        """PARDISO threads held at PARDISO_MAX_THREADS for one phase unless an MKL thread variable chose; MKL's PARDISO
-        domain count is process-wide, so the earlier count comes back after the phase."""
-        previous = None
+        """PARDISO threads held at PARDISO_MAX_THREADS for one phase unless an MKL thread variable chose, and at those of
+        held_threads; MKL's PARDISO domain count is process-wide, so the earlier count comes back after the phase."""
+        previous, most = None, _HELD_THREADS['count'] or math.inf
         if not any(os.environ.get(name) for name in _MKL_THREAD_VARIABLES):
+            most = min(most, PARDISO_MAX_THREADS)
+        if most < math.inf:
             count = int(self._module.get_mkl_pardiso_max_threads())
-            if count > PARDISO_MAX_THREADS:
+            if count > most:
                 previous = count
-                self._module.set_mkl_pardiso_threads(PARDISO_MAX_THREADS)
+                self._module.set_mkl_pardiso_threads(most)
         try:
             yield
         finally:

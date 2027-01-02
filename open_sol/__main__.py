@@ -141,6 +141,12 @@ def _build_parser():
                             help="what summary 'run_times' measures: basic (the seconds of every step of the solve "
                                  'flow), split (exact on the graphics card too, but slower) or functions (a table of '
                                  'the program functions per step and of the whole run: slower)')
+    run_parser.add_argument('--jobs', metavar='N', type=_jobs,
+                            help='run the cases of a parameter study or sweep in parallel on the cpu, each in a process '
+                                 'of its own: a number, or auto = as many as the cores and the free memory allow. '
+                                 'Results and files are the same as one after another (the default: the log says when '
+                                 'auto would save much time). Cases that need the one before, and the graphics card, '
+                                 'stay one after another')
     _add_set_argument(run_parser)
     run_parser.add_argument('--no-history', action='store_true',
                             help='do not add this run to the run history (times --history)')
@@ -665,6 +671,15 @@ def _profile(args):
     return 0
 
 
+def _jobs(text):
+    """argparse type of --jobs: 'auto' or a whole number >= 1."""
+    if text == 'auto':
+        return text
+    if not text.isdecimal() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is neither a whole number >= 1 nor 'auto'")
+    return int(text)
+
+
 def _run(args):
     """run: blocking api.run with progress lines; the Results is closed before exiting (exit 0 only if completed,
     NO_MEMORY_EXIT when only too little free memory stopped it)."""
@@ -684,7 +699,7 @@ def _run(args):
                           progress=api.ProgressPrinter(stream), figures=args.figures, save_arrays=not args.no_arrays,
                           parameters=overrides, backend=args.backend,
                           html=args.html is not None and (args.html or True), raise_on_failure=False,
-                          timing=args.timing, history=not args.no_history)
+                          timing=args.timing, history=not args.no_history, jobs=args.jobs)
     except KeyboardInterrupt:   # api.run has closed the session and written its minimal report
         print(f'interrupted; the partial report is in {out_dir}', file=sys.stderr)
         return 1
@@ -728,7 +743,7 @@ def _run_module(args):
     from .method_compare.module_series import RunSeries, default_folder
     from .times_report import history_output
     given = [name for name, value in (('--figures', args.figures), ('--html', args.html is not None), ('--set', args.overrides),
-                                      ('--no-history', args.no_history)) if value]
+                                      ('--jobs', args.jobs), ('--no-history', args.no_history)) if value]
     if given:
         return _usage_error(f"{', '.join(given)}: for a single model, not for --module")
     stream = sys.stderr if args.json else sys.stdout

@@ -123,7 +123,7 @@ def _status_checks(add):
     now[0] = 80.0
     progress = SimpleNamespace(fraction=0.5, t=0.0, t_end=0.0, tick=5, wall_elapsed=20.0, ticks_per_second=0.25,
                                message='', tick_unit='step', stages=(), stage_index=0, stage_fraction=None,
-                               stage_elapsed=None)
+                               stage_elapsed=None, at_once=0)
     status.progress(progress, False)   # 20 s running: 10 before the pause, 10 after it
     shown = [status.fields['eta']]
     now[0] = 90.0

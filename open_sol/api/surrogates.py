@@ -34,13 +34,14 @@ def load_surrogate(path, model_check=SCRIPT_STRICT) -> Surrogate:
 
 def optimize_parameters(spec, bounds, result, out_dir, goal='minimize', limits=None, evaluations=40, initial=None,
                         batch=1, tolerance=1e-3, kernel=MATERN, log=(), start=None, seed=0, reuse_build=False,
-                        backend=None, progress=None) -> dict:
+                        backend=None, progress=None, jobs=None) -> dict:
     """Lowest or highest ('maximize') derived value `result` of a model over bounds {parameter: (lower, upper)} in at
     most `evaluations` runs, the derived values of limits {name: (lower or None, upper or None)} kept inside them:
     model.surrogate_search.SurrogateSearch proposes, run() computes (blocking, on this thread; the GPU rules of run).
 
     initial: runs of the first, space-filling design (default 4 per parameter, at least 2 more than a fit needs); then
-    batch runs per proposal step (1 is best: the runs follow each other anyway). It ends early when two steps in a row
+    batch runs per proposal step (1 is best where the runs follow each other). jobs as for run: the runs of the first
+    design and of a batch beside each other on the cpu. It ends early when two steps in a row
     expect a gain below tolerance x the spread of the runs. log: results > 0 whose logarithm is modelled. start: a
     parameter study report (Results.parameter_study()) or an earlier record (search.json, its path or dict) of the same
     model whose runs inside bounds count as done and are not repeated; they are no part of `evaluations`. A failed run
@@ -66,7 +67,8 @@ def optimize_parameters(spec, bounds, result, out_dir, goal='minimize', limits=N
             raise ValueError(f"{name!r} is no parameter of the model; it has: {', '.join(known) or 'none'}")
     spec.study.sweep = spec.study.estimation = spec.study.adaptation = None
     return _optimize(search, lambda rows, step: _run_rows(spec, search.names, rows, derived_names,
-                                                          out_dir / f'step_{step:03d}', reuse_build, backend, progress),
+                                                          out_dir / f'step_{step:03d}', reuse_build, backend, progress,
+                                                          jobs),
                      derived_names, evaluations, None, batch, start, out_dir)
 
 
@@ -202,7 +204,7 @@ def _take_over(search, table, start, known):
     _tell(search, table, taken)
 
 
-def _run_rows(spec, names, rows, derived_names, directory, reuse_build, backend, progress) -> list:
+def _run_rows(spec, names, rows, derived_names, directory, reuse_build, backend, progress, jobs) -> list:
     """[(status, message, {derived value: number})] per row: one parameter study of method 'list'. A study refused as a
     whole (a value of one row that validation rejects) is repeated row by row."""
     study_spec = spec.copy()
@@ -210,7 +212,7 @@ def _run_rows(spec, names, rows, derived_names, directory, reuse_build, backend,
         [VariedParameterSpec(name, values=[float(value) for value in rows[:, index]])
          for index, name in enumerate(names)], LIST, reuse_build=reuse_build, keep_fields=False)
     results = run(study_spec, out_dir=directory, save_arrays=False, snapshots=False, backend=backend,
-                  progress=progress, raise_on_failure=False)
+                  progress=progress, raise_on_failure=False, jobs=jobs)
     try:
         summary, failed = results.summary(), results.status == 'failed'
     finally:
@@ -220,7 +222,7 @@ def _run_rows(spec, names, rows, derived_names, directory, reuse_build, backend,
         if len(rows) == 1:
             return [(_FAILED, str(summary.get('message') or 'the run failed'), {})]
         return [_run_rows(spec, names, rows[index:index + 1], derived_names, directory / f'run_{index + 1}',
-                          reuse_build, backend, progress)[0] for index in range(len(rows))]
+                          reuse_build, backend, progress, None)[0] for index in range(len(rows))]
     table = report['table']
     outcomes = [(status, message, {name: float(table['derived'][name][index]) for name in derived_names})
                 for index, (status, message) in enumerate(zip(table['status'], table['message']))]

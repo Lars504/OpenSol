@@ -706,17 +706,18 @@ class BuildContext:
         return evaluate
 
 
-def build(spec, registry=None, log=None, live_parameters=(), on_estimates=None) -> Session:
+def build(spec, registry=None, log=None, live_parameters=(), on_estimates=None, host_budget=None) -> Session:
     """Validate and build spec into a Session (GPU); ModelError lists the problems at their node paths.
     live_parameters: a reused sweep build's swept parameter and its dependents (BuildContext.follow_parameters).
-    on_estimates(ModelEstimates): called with the final estimates, before the memory is judged and used."""
+    on_estimates(ModelEstimates): called with the final estimates, before the memory is judged and used. host_budget:
+    the host memory [bytes] to judge with and to choose the solvers by (None: what is free now)."""
     from .meshing import element_meshes_kept
     # an element mesh made for the memory judgement is the one the domain stage uses
     with element_meshes_kept(), BuildProgress(log if log is not None else _print_log) as progress:
-        return _build(spec, registry, progress, live_parameters, on_estimates)
+        return _build(spec, registry, progress, live_parameters, on_estimates, host_budget)
 
 
-def _build(spec, registry, progress, live_parameters, on_estimates=None):
+def _build(spec, registry, progress, live_parameters, on_estimates=None, host_budget=None):
     """build() inside its element mesh scope and with its progress lines."""
     from .validate import validate
     start = time.perf_counter()
@@ -733,7 +734,7 @@ def _build(spec, registry, progress, live_parameters, on_estimates=None):
         budget = gpu_memory.budget_bytes()
         if budget is not None:   # arrays of other live sessions (an earlier api Results) already hold part of the pool
             budget = max(budget - gpu_memory.pool_used_bytes(), 0)
-        host_budget = host_memory.available_bytes()
+        host_budget = host_memory.available_bytes() if host_budget is None else host_budget
         # refuse a model that does not fit; the available RAM already excludes what live sessions hold on the host.
         # One estimate_model (parameters and geometry once; D1 4b: a study default whose kept direct factor exceeds the
         # GPU / host budget resolves as the other studies' Automatic) serves validate, the ledger check and the time /

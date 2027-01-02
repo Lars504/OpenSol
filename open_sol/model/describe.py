@@ -448,13 +448,14 @@ _SPEC_FIELD_HELP = {
                                '(principal stresses, ...: name them to store them); snapshots past 1 GB keep only the '
                                'final state.',
     'StudySpec.sweep': 'Optional parameter sweep (SweepSpec): one build and run per value of one parameter; null = no '
-                       'sweep. For more than one parameter, or named cases, use parameter_study.',
+                       'sweep. For more than one parameter, or named cases, use parameter_study. run --jobs auto runs '
+                       'the values in parallel on the CPU.',
     'StudySpec.parameter_study': 'Optional parameter study (ParameterStudySpec): one build and run per set of several '
                                  'parameters (named cases, a grid or a list of values, random samples of their '
                                  'tolerances); reports every run, the spread of every derived value and which runs '
                                  'pass its limits (summary parameter_study). null = one run. Any study type but '
                                  'optimization; no sweep, adaptation or estimation; parity_sectors run every '
-                                 'sector per set.',
+                                 'sector per set. run --jobs auto runs the sets in parallel on the CPU.',
     'ParameterStudySpec.parameters': 'Varied parameters (VariedParameterSpec, >= 1), every one that a case sets; for '
                                      'named cases [{"name": "t_ins"}, ...] is enough. A run sets them as numbers; '
                                      'parameters depending on them follow. Nominal = the value in the model.',
@@ -1201,7 +1202,7 @@ _RESULTS_NOTES = (
         'overrides the folder); default every available backend (cpu, and gpu when a CUDA device answers); prints '
         'each task\'s wall time and the stored profile\'s.',
         'run MODEL.json [--out DIR] [--figures] [--html [FILE]] [--max-wall-time S] [--no-arrays] '
-        '[--timing basic|split|functions] '
+        '[--timing basic|split|functions] [--jobs N|auto] '
         '[--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--no-history] [--json]: build and run on the model\'s backend (GPU or CPU) -> summary.json, log.txt, '
         'results.npz (not with --no-arrays), model.json (the model as given) and '
         'figures/*.png (with --figures: <key>.png per saved field and feature result, <key>_<axis>_<position>.png per '
@@ -1220,6 +1221,15 @@ _RESULTS_NOTES = (
         '--max-wall-time stops cleanly with status timeout and '
         'partial results; --timing: what summary run_times measures: basic (default: seconds per step of the solve '
         'flow), split (exact on the GPU too, slower) or functions (a table of program functions per step, slower). '
+        '--jobs: run the cases of a parameter study or sweep in parallel on the CPU, each case in a process of its own: a '
+        'number, or auto = as many as the processor cores and the free memory allow (counted for each case once its mesh '
+        'is built; 10 % of the memory stays free). Results, files and log are as one after another, but for rounding in '
+        'the last digits where the number of threads matters: the cores are shared among the cases. One after another '
+        'stays the default (one case then uses all cores); the log says when auto would save more than a minute. It serves from '
+        '3 cases of a few seconds on. One after another all the same, with the reason in the log: on the GPU, and where '
+        'a case needs the one before (continue_previous, warm_start, reuse_build, peak_value, a followed mode or '
+        'resonance, estimation, refinement levels, a sweep with parity sectors). A case that fails or is ended by the '
+        'system for its memory is a failed row; the others go on. '
         'The run joins the run history (times --history) unless --no-history.',
         'run --module NAME [--max-wall-time S (default 600)] [--timing ...] [--backend ...] [--out DIR] [--yes] [--reset] '
         "[--json]: every example of a module once (a folder of examples/, 'all', or a pattern as 'heat/slab*'), each in "
@@ -1476,7 +1486,9 @@ _RESULTS_NOTES = (
         '{build | study | output: {seconds, not_covered_seconds}}, steps {box of the solve flow, e.g. '
         'solver:heat:linear: {seconds, phases {name: {calls, seconds, build_seconds, clock (exact | synced | queued: '
         'the time to start work on the graphics card, not to do it)}}}}, passes [{label, runs, seconds, reused_build, '
-        'steps {box: seconds}}] of a repeated study, memory, machine, first_call, functions, repeats}: where the wall '
+        'steps {box: seconds}}] of a repeated study, memory, machine, first_call, functions, parallel (null, or '
+        'with --jobs {processes, threads, cases, seconds, peak_bytes} of the cases in other processes: their times are '
+        'in passes, not in steps), repeats}: where the wall '
         'time went, also of a failed run; no time is counted twice, so the steps and not_covered_seconds add up to '
         'wall_seconds; null when the run never started; '
         'time_check (null without a machine profile) the run-time estimate against the runs, merged over sweep values '
@@ -2232,7 +2244,7 @@ _RESULTS_NOTES = (
         'never cut. progress(done, total). check_circuit(circuit, with_variation=True) checks without a run.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
         "parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None, timing='basic', "
-        'timing_runs=1, history=True) -> Results: '
+        'timing_runs=1, history=True, jobs=None) -> Results: '
         'spec: a ModelSpec, a dict in the form of the model file or the path of one, as for check; '
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '
         'solver_defaults.backend, kept in model.json); snapshots=False stores only the final state (time_dependent: '
@@ -2243,6 +2255,8 @@ _RESULTS_NOTES = (
         'line per event; progress(event) receives every event except live frames, str(event) is its line. '
         "timing is the level of summary run_times: 'basic', 'split' (waits for the graphics card at every timed part: "
         "slower) or 'functions' (a table of Python functions per step: slower); the results are the same. "
+        "jobs: how many cases of a parameter study or sweep run in parallel on the CPU, a number or 'auto' (run --jobs; "
+        'a script needs no __main__ guard for it); None: one after another. '
         'timing_runs > 1 runs the model so often in a row (run_times repeats). history: a run of a model file (its path as '
         'spec, or as history for a ModelSpec) joins the run history of this machine (times --history); False: not. '
         'With out_dir it always writes summary.json and log.txt (before them running.json, which stays when the system '
@@ -2593,11 +2607,12 @@ _RESULTS_NOTES = (
         "kind='max', shape='line', tolerance=0.01, max_runs=20): the same for any function(x).",
         "optimize_parameters(spec, bounds, result, out_dir, goal='minimize', limits=None, evaluations=40, "
         "initial=None, batch=1, tolerance=0.001, kernel='matern52', log=(), start=None, seed=0, reuse_build=False, "
-        'backend=None, progress=None) -> record: Bayesian optimisation of the derived value result over bounds '
+        'backend=None, progress=None, jobs=None) -> record: Bayesian optimisation of the derived value result over bounds '
         '{parameter: (lower, upper)} with at most evaluations full runs, for a few parameters (up to about 10) and no'
         ' gradient; limits {derived value: (lower or None, upper or None)} are kept in probability while searching '
         'and exactly for best. After an initial Latin hypercube each run is where a surrogate expects the largest '
-        'gain; it stops when two steps in a row expect less than tolerance x the spread of the runs. start: a '
+        'gain; it stops when two steps in a row expect less than tolerance x the spread of the runs. jobs (as for run): '
+        'the runs of the first design, and with batch > 1 those of a step, in parallel on the CPU. start: a '
         'Results.parameter_study() report or an earlier record whose runs count as done. Writes out_dir/step_<k> run '
         'directories, search.json (the record: table, best {run, parameters, values}, evaluations, converged, '
         'stop_reason, expected_gain) after every step and surrogate.json. Density or outline optimisation with '

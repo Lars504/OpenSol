@@ -5,7 +5,6 @@ is all that report.py reads."""
 # choice that is certainly what the model uses is not run twice.
 # With a checkout every case runs in that folder's open_sol first and then in this one: the pair is judged.
 # The child leads its own process group (Windows: its own process tree): stopping it ends what it started, too.
-import atexit
 import datetime
 import fnmatch
 import json
@@ -21,6 +20,7 @@ from pathlib import Path
 
 from .. import __version__
 from ..core import host_memory, run_times
+from ..core.child_process import output_environment, start_process, stop_process
 from ..core.gpu_memory import format_bytes
 from ..core.time_estimate import format_seconds
 from ..io.model_io import save_model
@@ -50,7 +50,6 @@ _HOPELESS = {'not_converged': 'did not converge', 'failed': 'failed', 'crashed':
              'out_of_memory': 'out of memory', 'killed': 'was killed', 'timeout': 'over the time limit',
              'slower': 'much slower'}
 _POLL_SECONDS = 0.05
-_LIVE = set()                          # child processes to end when this process ends
 
 
 @dataclass
@@ -297,10 +296,9 @@ class Comparison:
         started = time.perf_counter()
         ended_by, peak, disturbed = '', 0, False
         with open(folder / LOG_FILE, 'wb') as log:
-            process = subprocess.Popen(self._command(folder / CASE_FILE), stdin=subprocess.DEVNULL, stdout=log,
-                                       stderr=subprocess.STDOUT, env=child_environment(foreign), **own_group())
+            process = start_process(self._command(folder / CASE_FILE), stdin=subprocess.DEVNULL, stdout=log,
+                                    stderr=subprocess.STDOUT, env=child_environment(foreign))
             self._process = process
-            _LIVE.add(process)
             try:
                 while process.poll() is None:
                     peak = max(peak, _peak_bytes(process.pid) or 0)
@@ -313,7 +311,6 @@ class Comparison:
                         break
             finally:   # also on KeyboardInterrupt
                 stop_process(process)
-                _LIVE.discard(process)
                 self._process = None
         return {'returncode': process.returncode, 'seconds': time.perf_counter() - started, 'ended_by': ended_by,
                 'peak_bytes': peak, 'disturbed': disturbed}
@@ -537,40 +534,6 @@ def child_environment(foreign=False) -> dict:
     return {**os.environ, 'OPEN_SOL_RUN_HISTORY': 'off',   # the runner records the runs
             **output_environment(),
             **({'PYTHONDONTWRITEBYTECODE': '1'} if foreign else {})}
-
-
-def output_environment() -> dict:
-    return {'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1'}
-
-
-def own_group() -> dict:
-    if sys.platform == 'win32':
-        return {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
-    return {'start_new_session': True}
-
-
-def stop_process(process) -> None:
-    """End a child and everything it started; returns when it is gone. Nothing for one that has ended by itself."""
-    if process.poll() is not None:
-        return
-    if sys.platform == 'win32':   # a venv's python.exe is a launcher: the interpreter is its child
-        subprocess.run(['taskkill', '/F', '/T', '/PID', str(process.pid)], capture_output=True, check=False,
-                       creationflags=subprocess.CREATE_NO_WINDOW)
-        if process.poll() is None:
-            process.kill()
-    else:
-        import signal
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:   # it has just ended
-            pass
-    process.wait()
-
-
-@atexit.register
-def _stop_live() -> None:
-    for process in list(_LIVE):
-        stop_process(process)
 
 
 def _peak_bytes(pid):
