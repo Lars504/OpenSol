@@ -1,0 +1,256 @@
+{
+  "title": "Resonant wireless power transfer: two coupled coils whose capacitors tune themselves, over the coil radius (magnetic fields AC, axisymmetric, analytic)",
+  "description": "Two coupled coils pass power across an air gap, each in series with a capacitor that tunes itself to the coil in every design of the sweep; capacitors, currents, power and efficiency against the two-port equations.\n\n### Model\n- `magnetic_fields_ac`, axisymmetric (x = r, y = z), quadratic triangles of `h_el` (about 500): a slice of height `l_slice` of two long coaxial solenoids, as in `coaxial_solenoids_impedance_matrix_ac`. `transmitter` on `a1` < r < `a1` + `t1`, `receiver` around it on `a2` < r < `a2` + `t2`, both stranded copper windings.\n- Faces: `symmetry` on the top and bottom of the slice; the outer face r = `R_t` keeps the default magnetic insulation, a flux-tight tube. The two symmetry faces are model mirror planes: every coil value counts the slice and its images (x 4, `m_mirror`).\n- `circuit` (external_circuit): a source of `V_s` at `f0`, the capacitor C1 and the transmitter in series; the receiver, the load `R_L` and the capacitor C2 in series.\n- The capacitors have no value in the netlist but `TUNED_AT={f0} COIL=X1` (X2): the solve takes the inductance of that coil at `f0`, the other coil open, and sets C = 1 / (w^2 L). No inductance is typed in, so every radius of the sweep is a tuned design.\n- Parameter sweep of the transmitter radius `a1`, cpu.\n\n### Analytic\n- L11, L22, M, R11, R22: the closed forms of the flux-tight long solenoids (see `coaxial_solenoids_impedance_matrix_ac`).\n- Each capacitor cancels the reactance of its own coil, w = 2 pi f0: the receiver circuit is left with R22 + R_L, and the transmitter sees it as the resistance R_r = w^2 M^2 / (R22 + R_L).\n- Currents I1 = V_s / (R11 + R_r), I2 = w M I1 / (R22 + R_L); power in the load R_L I2^2 / 2; efficiency R_r / (R11 + R_r) x R_L / (R22 + R_L).\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `C1`, `C2` | the capacitances found [F] (scalar outputs `magnetic_C1_capacitance`, `magnetic_C2_capacitance`) | below 1e-6 (tolerance 1e-3) |\n| `I1`, `I2` | current amplitudes [A] | below 1e-6 (tolerance 2e-3) |\n| `P_load` | mean power in the load [W] | below 1e-6 (tolerance 4e-3) |\n| `efficiency` | load power over source power | below 1e-6 (tolerance 1e-3) |\n\n### Sweep tab\n`C1` falls as the transmitter grows, `C2` stays. `P_load` falls while `efficiency` rises with the radius: a well-coupled receiver reflects a larger resistance, which a voltage source feeds with less current.\n\n### Curves & tables\n`magnetic.circuit` lists voltage and current of every element: at resonance the voltages of a capacitor and its coil cancel, and each can be several times `V_s`, which decides the rating of the capacitor.\n\n### Notes\n- To study what happens off resonance, sweep the frequency of the physics on its own parameter and leave TUNED_AT at `f0`: the capacitors keep the values of `f0`.\n- A receiver capacitor across the coil (parallel compensation) takes `TYPE=PARALLEL`.\n- Well under a second on a CPU per design.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "f0",
+      "expression": "100*kHz",
+      "description": "operating frequency, to which both capacitors are tuned [Hz]"
+    },
+    {"name": "a1", "expression": "8*mm", "description": "inner radius of the transmitter coil [m]; swept 5 - 9 mm"},
+    {"name": "V_s", "expression": 1.0, "description": "source voltage amplitude [V]"},
+    {"name": "R_L", "expression": 50, "description": "load resistance of the receiver [Ohm]"},
+    {"name": "N1", "expression": 20, "description": "turns of the transmitter in the drawn slice"},
+    {"name": "N2", "expression": 10, "description": "turns of the receiver in the drawn slice"},
+    {"name": "t1", "expression": "1*mm", "description": "radial thickness of the transmitter [m]"},
+    {"name": "a2", "expression": "12*mm", "description": "inner radius of the receiver [m]"},
+    {"name": "t2", "expression": "1*mm", "description": "radial thickness of the receiver [m]"},
+    {"name": "R_t", "expression": "15*mm", "description": "radius of the flux-tight tube (domain width) [m]"},
+    {"name": "l_slice", "expression": "1*mm", "description": "height of the modelled slice [m]"},
+    {"name": "h_el", "expression": "0.25*mm", "description": "triangle size [m]"},
+    {"name": "sigma_cu", "expression": 58000000.0, "description": "electrical conductivity of the copper wire [S/m]"},
+    {"name": "fill", "expression": 0.6, "description": "copper share of the winding cross-sections"},
+    {"name": "m_mirror", "expression": 4, "description": "mirror factor of the two symmetry planes (x 2 each)"},
+    {"name": "omega", "expression": "2*pi*f0", "description": "angular frequency [rad/s]"},
+    {
+      "name": "q1",
+      "expression": "(a1**2 + a1*(a1 + t1) + (a1 + t1)**2)/3",
+      "description": "mean squared radius of the transmitter [m^2]"
+    },
+    {
+      "name": "q2",
+      "expression": "(a2**2 + a2*(a2 + t2) + (a2 + t2)**2)/3",
+      "description": "mean squared radius of the receiver [m^2]"
+    },
+    {
+      "name": "s1",
+      "expression": "a1**2 + 2*a1*t1/3 + t1**2/6",
+      "description": "own-linkage mean of the transmitter [m^2]"
+    },
+    {
+      "name": "s2",
+      "expression": "a2**2 + 2*a2*t2/3 + t2**2/6",
+      "description": "own-linkage mean of the receiver [m^2]"
+    },
+    {
+      "name": "L11_exact",
+      "expression": "m_mirror*pi*mu0_const*N1**2/l_slice*(s1 - q1**2/R_t**2)",
+      "description": "self inductance of the transmitter [H]; derived: 4 pi mu0 N1^2 / l (s1 - q1^2 / R^2)"
+    },
+    {
+      "name": "L22_exact",
+      "expression": "m_mirror*pi*mu0_const*N2**2/l_slice*(s2 - q2**2/R_t**2)",
+      "description": "self inductance of the receiver [H]; derived: 4 pi mu0 N2^2 / l (s2 - q2^2 / R^2)"
+    },
+    {
+      "name": "M_exact",
+      "expression": "m_mirror*pi*mu0_const*N1*N2/l_slice*(q1 - q1*q2/R_t**2)",
+      "description": "mutual inductance [H]; derived: 4 pi mu0 N1 N2 / l (q1 - q1 q2 / R^2)"
+    },
+    {
+      "name": "R11_exact",
+      "expression": "m_mirror*2*pi*N1**2*(a1 + t1/2)/(fill*sigma_cu*t1*l_slice)",
+      "description": "resistance of the transmitter [Ohm]; derived: 4 2 pi N1^2 (a1 + t1 / 2) / (fill sigma t1 l)"
+    },
+    {
+      "name": "R22_exact",
+      "expression": "m_mirror*2*pi*N2**2*(a2 + t2/2)/(fill*sigma_cu*t2*l_slice)",
+      "description": "resistance of the receiver [Ohm]; derived: 4 2 pi N2^2 (a2 + t2 / 2) / (fill sigma t2 l)"
+    },
+    {
+      "name": "C1_exact",
+      "expression": "1/(omega**2*L11_exact)",
+      "description": "capacitor of the transmitter [F]; derived: 1 / (w^2 L11)"
+    },
+    {
+      "name": "C2_exact",
+      "expression": "1/(omega**2*L22_exact)",
+      "description": "capacitor of the receiver [F]; derived: 1 / (w^2 L22)"
+    },
+    {
+      "name": "R_reflected",
+      "expression": "omega**2*M_exact**2/(R22_exact + R_L)",
+      "description": "the receiver as the transmitter sees it at resonance [Ohm]; derived: w^2 M^2 / (R22 + R_L)"
+    },
+    {
+      "name": "I1_exact",
+      "expression": "V_s/(R11_exact + R_reflected)",
+      "description": "transmitter current amplitude [A]"
+    },
+    {
+      "name": "I2_exact",
+      "expression": "omega*M_exact*I1_exact/(R22_exact + R_L)",
+      "description": "receiver current amplitude [A]"
+    }
+  ],
+  "domain": {"size_x": "R_t", "size_y": "l_slice"},
+  "geometry": [
+    {"name": "transmitter", "kind": "rectangle", "params": {"x0": "a1", "y0": 0.0, "x1": "a1 + t1", "y1": "l_slice"}},
+    {"name": "receiver", "kind": "rectangle", "params": {"x0": "a2", "y0": 0.0, "x1": "a2 + t2", "y1": "l_slice"}}
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "copper",
+      "library": null,
+      "properties": {"mu_dc": 1.0, "sigma_dc": "sigma_cu"},
+      "dispersion": null,
+      "selection": ["transmitter", "receiver"]
+    }
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_ac",
+      "settings": {"geometry": "axisymmetric", "frequency": "f0", "discretization": "quadratic"},
+      "features": [
+        {"name": "ends", "type": "symmetry", "selection": ["y_lo", "y_hi"], "params": {}, "enabled": true},
+        {
+          "name": "transmitter",
+          "type": "coil",
+          "selection": ["transmitter"],
+          "params": {"conductor": "stranded", "drive": "circuit", "turns": "N1", "fill_factor": "fill"},
+          "enabled": true
+        },
+        {
+          "name": "receiver",
+          "type": "coil",
+          "selection": ["receiver"],
+          "params": {"conductor": "stranded", "drive": "circuit", "turns": "N2", "fill_factor": "fill"},
+          "enabled": true
+        },
+        {
+          "name": "circuit",
+          "type": "external_circuit",
+          "selection": [],
+          "params": {
+            "netlist": "V1 in 0 AC {V_s}\nC1 in a TUNED_AT={f0} COIL=X1\nX1 a 0 transmitter\n* receiver side\nX2 b 0 receiver\nRload b c {R_L}\nC2 c 0 TUNED_AT={f0} COIL=X2"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {
+    "type": "stationary",
+    "settings": {},
+    "stored_fields": ["magnetic.B_abs"],
+    "sweep": {"parameter": "a1", "values": [0.005, 0.006, 0.007, 0.008, 0.009]}
+  },
+  "derived_values": [
+    {
+      "name": "C1",
+      "expression": "magnetic_C1_capacitance",
+      "selection": [],
+      "operation": "expression",
+      "reference": "C1_exact",
+      "tolerance": 0.001
+    },
+    {
+      "name": "C2",
+      "expression": "magnetic_C2_capacitance",
+      "selection": [],
+      "operation": "expression",
+      "reference": "C2_exact",
+      "tolerance": 0.001
+    },
+    {
+      "name": "I1_re",
+      "expression": "current_re",
+      "selection": [],
+      "operation": "at",
+      "source": "magnetic.circuit",
+      "at": 2
+    },
+    {
+      "name": "I1_im",
+      "expression": "current_im",
+      "selection": [],
+      "operation": "at",
+      "source": "magnetic.circuit",
+      "at": 2
+    },
+    {
+      "name": "I2_re",
+      "expression": "current_re",
+      "selection": [],
+      "operation": "at",
+      "source": "magnetic.circuit",
+      "at": 3
+    },
+    {
+      "name": "I2_im",
+      "expression": "current_im",
+      "selection": [],
+      "operation": "at",
+      "source": "magnetic.circuit",
+      "at": 3
+    },
+    {
+      "name": "I1",
+      "expression": "sqrt(I1_re**2 + I1_im**2)",
+      "selection": [],
+      "operation": "expression",
+      "reference": "I1_exact",
+      "tolerance": 0.002
+    },
+    {
+      "name": "I2",
+      "expression": "sqrt(I2_re**2 + I2_im**2)",
+      "selection": [],
+      "operation": "expression",
+      "reference": "I2_exact",
+      "tolerance": 0.002
+    },
+    {
+      "name": "P_load",
+      "expression": "R_L*I2**2/2",
+      "selection": [],
+      "operation": "expression",
+      "reference": "R_L*I2_exact**2/2",
+      "tolerance": 0.004
+    },
+    {
+      "name": "efficiency",
+      "expression": "2*P_load/(V_s*I1_re)",
+      "selection": [],
+      "operation": "expression",
+      "reference": "R_reflected/(R11_exact + R_reflected)*R_L/(R22_exact + R_L)",
+      "tolerance": 0.001
+    }
+  ],
+  "analytic_curves": [
+    {"name": "C1_curve", "target": "sweep", "series": "C1", "expression": "C1_exact", "tolerance": 0.001},
+    {
+      "name": "P_load_curve",
+      "target": "sweep",
+      "series": "P_load",
+      "expression": "R_L*I2_exact**2/2",
+      "tolerance": 0.004
+    },
+    {
+      "name": "efficiency_curve",
+      "target": "sweep",
+      "series": "efficiency",
+      "expression": "R_reflected/(R11_exact + R_reflected)*R_L/(R22_exact + R_L)",
+      "tolerance": 0.001
+    }
+  ]
+}

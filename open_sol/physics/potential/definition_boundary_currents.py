@@ -9,7 +9,7 @@ from ...core.memory_estimate import FLOAT64_BYTES, INT64_BYTES, MemoryEstimate
 from ...model.definition_helpers import is_axisymmetric
 from ...model.definition_infinite import INFINITE_ELEMENTS_FEATURE
 from ...model.geometry import expand_entities
-from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...model.schema import SURFACE_KINDS, FeatureType, Issue, Param, feature_path
 from .definition_contact_layers import CONTACT_LAYER_FEATURE, facet_guess
 from .fields_ac import SOURCE_RESULT_KEYS, SOURCE_RESULT_UNITS
 from .fields_transient import TRANSIENT_SOURCE_KEYS
@@ -18,6 +18,16 @@ CURRENT_DENSITY_FEATURE = 'current_density'
 CURRENT_SOURCE_FEATURE = 'current_source'
 GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 KINDS = ('ac', 'transient')
+# description sentences of the boundary features that take FeatureType.surface_kinds (electrodes, boundary charges and
+# currents of all potential types)
+SURFACE_TEXT = (
+    ' An electrode on part of a face (wall, edge): on triangles select a line object lying on it, on tetrahedra a sheet '
+    'object (rectangle or polygon) in it; the mesh gets nodes on its ends, the rest of the face keeps its own condition '
+    '(insulated without one). Inside the domain such a line or sheet is an electrode or a charge of zero thickness with '
+    'both sides counted. At the ends of an electrode part the field is singular (as 1 / sqrt(distance)): its peak grows '
+    'with every refinement and means nothing, while charge, current, capacitance and resistance converge; refine the '
+    'mesh on the line (or sheet) and at its ends.')
+SURFACE_SUMMARY = ' For a part of an edge draw a line (3D: a sheet) on it.'
 # a current density on a mirror plane another physics makes (definition_helpers.mirror_face_issues)
 MIRROR_SOURCE_CONSEQUENCE = (
     'the unfolded model then holds a sheet current source in the plane that feeds both sides (its current and power x '
@@ -225,9 +235,10 @@ def current_density_feature(kind, drive_param=None, apply=None, result=None, val
                           + '; negative values draw current out.\n\nIt does not set the voltage level, so a ground or '
                             'a voltage terminal is still needed.'),
                 _PHASE_PARAM if kind == 'ac' else drive_param),
+        surface_kinds=SURFACE_KINDS,
         summary='Feeds a given current per area in through the selected domain edges or object boundaries. The current '
-                'must leave through a ground or terminal.',
-        description=_DENSITY_DESCRIPTION.format(level=_DENSITY_LEVEL[kind], result=_DENSITY_RESULT[kind]),
+                'must leave through a ground or terminal.' + SURFACE_SUMMARY,
+        description=_DENSITY_DESCRIPTION.format(level=_DENSITY_LEVEL[kind], result=_DENSITY_RESULT[kind]) + SURFACE_TEXT,
         apply=apply or _apply_ac_density, result=result or _ac_result, validate=validate_drive,
         memory_estimate=_density_memory, grids=GRIDS)
 

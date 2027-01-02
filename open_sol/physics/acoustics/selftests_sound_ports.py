@@ -1,6 +1,7 @@
 """Self-test of the sound ports and periodic faces of pressure_acoustics where no example reaches: Bloch orders of two
-axes on tetrahedra, several diffracted orders of a rigid grating and the section modes of a round pipe (the coupled
-panel is the example acoustics/panel_sound_transmission_loss). CPU backend, well under a second of solves."""
+axes on tetrahedra, several diffracted orders of a rigid grating, the section modes of a round pipe and a cell one
+element wide (the coupled panel is the example acoustics/panel_sound_transmission_loss). CPU backend, well under a
+second of solves."""
 import math
 
 import numpy as np
@@ -24,6 +25,9 @@ _PIPE_RADIUS = 0.02                              # m
 _PIPE_FREQUENCIES = (8e3, 15e3)   # Hz: 1 and 2 modes (the second starts at 3.832 c / (2 pi R) = 10.5 kHz)
 _PIPE_MODES = (1, 2)
 _PIPE_INTENSITY = 1.0                            # W/m^2
+_WIDE_CELL, _WIDE_LAYER = 0.02, (2400.0, 3500.0)  # m: width, element size and layer thickness; its density, speed
+_WIDE_FREQUENCIES = (200.0, 1000.0)              # Hz
+_WIDE_TOLERANCE = 2e-5                           # relative, of a transmission of 1e-5 to 1e-4; 2e-6 reached
 _BALANCE_TOLERANCE = 1e-10                       # R + T = 1 holds for the discrete equations, whatever the mesh
 _STEP_TOLERANCE = 1e-5                           # 2e-7 at the higher frequency
 
@@ -67,7 +71,15 @@ def _specs():
          _port('receiver', 'z_lo', role='receiving', evanescent_orders=1)],
         {'periodic_x': True, 'periodic_y': True},
         MeshSpec(name='fluid', kind=TETRAHEDRON_MESH, mode='uniform', dx=3e-3, mesher='builtin'), _STEP_FREQUENCIES)
-    return {'step': step,
+    size = _WIDE_CELL
+    wide = _model('Sound ports: layer in a cell one element wide', DomainSpec(size, 3.0 * size),
+                  [GeometrySpec('layer', 'rectangle', {'x0': 0.0, 'y0': size, 'x1': size, 'y1': 2.0 * size})],
+                  [_air(['all']), MaterialSpec('heavy', properties={'rho': _WIDE_LAYER[0],
+                                                                    'sound_speed': _WIDE_LAYER[1]},
+                                               selection=['layer'])],
+                  [_port('source', 'y_hi'), _port('receiver', 'y_lo', role='receiving')], {'periodic_x': True},
+                  MeshSpec(name='air', kind=TRIANGLE_MESH, mode='uniform', dx=size), _WIDE_FREQUENCIES)
+    return {'step': step, 'wide': wide,
             'grating': _obstacle_model('Sound ports: rigid grating', {'periodic_x': True}, {'theta': _GRATING_THETA},
                                        _GRATING_FREQUENCIES),
             'pipe': _obstacle_model('Sound ports: ring in a round pipe', {'geometry': 'axisymmetric'},
@@ -86,7 +98,7 @@ def _check(results_by_name):
     def grade(item, error, tolerance):
         errors[item], tolerances[item] = float(error), tolerance
 
-    for run, orders in (('step', (1, 1)), ('grating', _GRATING_ORDERS), ('pipe', _PIPE_MODES)):
+    for run, orders in (('step', (1, 1)), ('wide', (1, 1)), ('grating', _GRATING_ORDERS), ('pipe', _PIPE_MODES)):
         source = results_by_name[run].result('sound', 'source')['series']
         receiver = results_by_name[run].result('sound', 'receiver')['series']
         grade(f'{run} power balance', np.abs(source['reflection'] + source['transmission'] - 1.0).max(),
@@ -104,6 +116,11 @@ def _check(results_by_name):
     grade('step reflection', np.abs(source['reflection'] - expected).max(), _STEP_TOLERANCE)
     grade('step theta', np.abs(receiver['theta_x0_y0'] - math.degrees(math.asin(sine))).max(), 1e-6)
     grade('step phi', np.abs(receiver['phi_x0_y0'] - _STEP_PHI).max(), 1e-6)
+    thickness = 2.0 * math.pi * np.array(_WIDE_FREQUENCIES) / _WIDE_LAYER[1] * _WIDE_CELL
+    ratio = _WIDE_LAYER[0] * _WIDE_LAYER[1] / (_DENSITY * _SPEED)
+    expected = 1.0 / (np.cos(thickness) ** 2 + 0.25 * (ratio + 1.0 / ratio) ** 2 * np.sin(thickness) ** 2)
+    through = results_by_name['wide'].result('sound', 'source')['series']['transmission']
+    grade('wide transmission', np.abs(through / expected - 1.0).max(), _WIDE_TOLERANCE)
     power = _PIPE_INTENSITY * math.pi * _PIPE_RADIUS ** 2
     incident = results_by_name['pipe'].result('sound', 'source')['series']['incident_power']
     grade('pipe incident power', np.abs(incident / power - 1.0).max(), 1e-6)
@@ -119,7 +136,9 @@ SOUND_PORT_CASES = (
                      f'cos(theta), within {_STEP_TOLERANCE:g}, angles of the transmitted order by the law of '
                      f'refraction. grating: a rigid bar per 20 mm period, {_GRATING_THETA:g} deg, 1, 2 and 4 orders '
                      'carrying power. pipe: a rigid ring in a round pipe (axisymmetric section modes) driven by an '
-                     'intensity, 1 and 2 modes; the incident power is intensity x pi R^2. In each run R + T = 1 within '
+                     'intensity, 1 and 2 modes; the incident power is intensity x pi R^2. wide: a heavy '
+                     'fluid layer in a periodic cell one element wide against the exact transmission of a layer: the '
+                     'decaying orders must leave a uniform pressure alone. In each run R + T = 1 within '
                      f'{_BALANCE_TOLERANCE:g} and the number of carrying orders per frequency is exact. measured = '
                      'error = the worst item in tolerance units, tolerance 1.'),
         specs=_specs, check=_check),

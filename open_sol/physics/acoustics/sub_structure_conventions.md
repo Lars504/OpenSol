@@ -92,14 +92,22 @@ only what spans files. Time convention exp(+j omega t) everywhere.
 - Waves carry exp(-j k_t . r_t) and peak 1. The test functions carry the conjugate phase: P^H A P, never P^T A P.
 - Ports are a border of one unknown per wave, never a dense block on the face: the order puts it last. With real phases
   the waves are turned into real ones (`real_waves`), otherwise the matrix is no longer symmetric.
-- The number of waves follows the highest frequency of the sweep (`omega_max`), and `_tied` keeps entries that cancel
-  (a scipy product drops them): the pattern stays, so orders and analyses are reused. Keep both.
+- The number of waves follows the highest frequency of the sweep (`omega_max`), and `JoinedPencil` keeps entries that
+  cancel (a scipy product drops them): the pattern stays, so orders and analyses are reused. Keep both.
 - The fluid's `CellTerms` owns the Bloch wave vector. The coupled solid takes it from there and its own `bloch_k` is not
   read; nothing calls `set_bloch_k` in a coupled solve.
+- Integrals of a wave over the port face are exact (`wave_degree`), never on the few points of an element load. With
+  exact ones any number of decaying orders is right on any face mesh, so there is no limit for them.
+- What a port has to say of all frequencies is one line in `port_result`, never a warning per record.
 - A held value on a periodic side must carry the phase of the tie (`check_held`); only 0 always does.
 - The feature rules stand twice, as build refusals and in `port_and_cell_issues`: change both.
-- Joined frequencies take the host route (`factorize_host`): no device pencil, no reduced sweep. `_joined_memory` and
-  `_time_estimate` mirror it.
+- Joined frequencies take the host route (`factorize_host`): no device pencil. `_joined_memory` and `_time_estimate`
+  mirror it.
+- A new term of the fluid or the solid must reach `JoinedPencil` as a fixed matrix times a function of omega (times a
+  phase). One that is not raises in `JoinedSweep.check_split`, in adaptive sweeps only.
+- The adaptive sweep is one model for both physics: `plan_sweep` trains it at the first call, the second physics gets
+  its info with `shared_with`. Results come from the ordinary solution path, so a new record needs nothing here.
+- While it trains, the port orders are frozen at the top frequency (`CellTerms.frozen`): derivatives sample above it.
 
 ## Thermoviscous losses of pressure_acoustics (`thermoviscous.py`)
 - A loss is a fixed matrix X_k times a complex c_k(omega), added per frequency by `frequency_terms`, never assembled
@@ -188,10 +196,10 @@ only what spans files. Time convention exp(+j omega t) everywhere.
 - elastic_waves on triangles: decided against. They would pay only for curved free surfaces, whose modes and response
   solid_mechanics has. If needed: explicit P1 on `fem/elasticity.py` with lumped mass; P2 needs a lumped P2 + bubble.
 - pressure_acoustics: eigenfrequency study (also the Bloch bands of a cell), m > 0, thin rigid sheets inside (need
-  doubled dofs). Sound ports: fluid with losses or a second fluid on the port face, reduced sweeps.
+  doubled dofs). Sound ports: fluid with losses or a second fluid on the port face.
 - pressure_acoustics_transient: PML or sponge (needs auxiliary fields; rho c impedance is the only absorber), explicit
   P2, symmetry features, thermoviscous losses, amplitudes that vary in space, coupling slots, stepping on the device.
-- structure_coupling: piezoelectric or mixed u-p solids, several solids, m > 0, reduced sweeps, an energy balance,
+- structure_coupling: piezoelectric or mixed u-p solids, several solids, m > 0, an energy balance,
   periodic faces in 3D (small: `_ties` with the tetrahedron cell and the refusals of the 3D solid); in time also
   the explicit scheme, damping, an initial state of the solid.
 - Boundary elements: fast multipole or H-matrix, half space, interior problems, coupling to FEM, axisymmetric (needs

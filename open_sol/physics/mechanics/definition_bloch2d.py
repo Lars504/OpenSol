@@ -1,9 +1,12 @@
 """Model-layer pieces of the 2D solid's Bloch / Floquet unit cells (solid_mechanics settings periodic_x / periodic_y,
 bloch_kx / bloch_ky): the settings, their validation rules and the estimator flags; definition.py wires them into the
 type (the 3D twins live in definition3d)."""
+import math
+
 from ...core.constants import FACES
 from ...model.definition_helpers import is_axisymmetric
 from ...model.definition_periodic import periodic_shift_issues, periodic_shift_param
+from ...model.geometry import domain_size
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, Issue, Param, feature_path
 from .definition_common import (EIGENFREQUENCY_STUDY, REUSED_SWEEP_HELP, STATIC_CELL_HELP, STATIC_CELL_STUDIES,
                                 SUPPORT_FEATURES,
@@ -97,6 +100,13 @@ def driven_periodic_cell(vctx, settings_values, triangles) -> bool:
                 and vctx.study_type == FREQUENCY_RESPONSE_STUDY)
 
 
+def _real_phases(vctx, settings_values, periodic) -> bool:
+    """Every phase step of the cell is +1 or -1 (real ties: fem.periodic_constraints)."""
+    lengths = domain_size(vctx.spec, vctx.parameters)
+    return all(abs(math.sin(bloch_wavenumber_2d(settings_values, axis) * lengths[AXES_2D.index(axis)])) <= 1e-15
+               for axis in periodic)
+
+
 def sound_coupled_cell(vctx, physics_spec, settings_values, triangles) -> bool:
     """A cell on triangles whose frequency response is solved with the fluid of a pressure_acoustics physics (its
     structure_coupling names this solid): the fluid ties both and sets the Bloch wave vector."""
@@ -144,6 +154,10 @@ def bloch_issues_2d(vctx, physics_spec, settings_values, path, held_components, 
     if refused:
         issues.append(Issue('error', path, f"periodic axes ({names}) are not available with {', '.join(refused)}: turn "
                                            'those off'))
+    if (driven_periodic_cell(vctx, settings_values, triangles) and not _real_phases(vctx, settings_values, periodic)
+            and (vctx.spec.study.settings or {}).get('sweep_method', 'direct') != 'direct'):
+        issues.append(Issue('error', path, 'a reduced frequency sweep needs bloch_k times the cell length to be a '
+                                           "multiple of pi: use sweep_method 'direct'"))
     if static:
         issues.extend(static_cell_issues(vctx, physics_spec, settings_values, path, held_components, AXES_2D))
     on_pml = [face for face in pml_faces if face[0] in periodic]

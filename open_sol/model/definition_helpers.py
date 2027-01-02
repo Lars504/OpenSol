@@ -968,16 +968,19 @@ def shown_field_items(context, mesh, order, n_states) -> list:
              report + (_SAMPLING_BYTES_PER_PIXEL * raster + _SAMPLING_BYTES_PER_ELEMENT * elements if stored else 0))]
 
 
-def frequency_sweep_counts(context) -> dict:
+def frequency_sweep_counts(context, expansions=None) -> dict:
     """Run-time counts of a frequency_response study for a physics' time recipe (StudyType.time_counts + settings):
     method, points, factorizations (+ _kind), back substitutions solves (+ _kind), field_points (frequencies whose fields
     are built, fem.reduced_outputs.wants_fields: every one with snapshots 'all', else the last, direct sweeps too),
-    eigenpairs of the modal basis (0 otherwise) and basis (reduced basis bound, 0 direct)."""
+    eigenpairs of the modal basis (0 otherwise) and basis (reduced basis bound, 0 direct). expansions: the most of an
+    adaptive sweep when the physics allows fewer than rom_max_points."""
     values = context.study.values or {}
     points = float(context.count('harmonic_points', 1) or 1)
     factorizations = float(context.count('harmonic_factorizations', points) or points)
     method = values.get('sweep_method', 'direct')
     if method == 'adaptive':   # moments + 1 vectors per expansion, the verification one solve
+        if expansions is not None:
+            factorizations = min(factorizations, expansions + 1.0)
         basis = max(factorizations - 1.0, 1.0) * (int(values.get('rom_moments', 4)) + 1)
         solves, kind, eigenpairs = basis + 1.0, 'bounded', 0
     elif method == 'modal':    # the modes, the static correction per load (up to 3) and the verification
@@ -1008,10 +1011,11 @@ def moves_with_a_film(context, physics_spec) -> bool:
                for coupling in context.spec.couplings)
 
 
-def reduced_sweep_memory_items(context, unknowns, csr_entries) -> list:
+def reduced_sweep_memory_items(context, unknowns, csr_entries, expansions=None) -> list:
     """Host (label, bytes) items of a frequency_response reduced sweep (sweep_method adaptive / modal) on `unknowns`
     unknowns and `csr_entries` pencil entries (MemoryContext: spec, registry, parameters): the basis at its largest
-    (x 2: orthogonalisation temporaries), the adjoint term copies, the residual sketch and a modal search basis."""
+    (x 2: orthogonalisation temporaries), the adjoint term copies, the residual sketch and a modal search basis.
+    expansions: as in frequency_sweep_counts."""
     from ..solvers.arpack_shift_invert import arnoldi_basis_size
     from .schema import resolve_values
     study = context.spec.study
@@ -1024,7 +1028,8 @@ def reduced_sweep_memory_items(context, unknowns, csr_entries) -> list:
         return []
     method = values.get('sweep_method', 'direct')
     if method == 'adaptive':
-        basis = int(values.get('rom_max_points', 40)) * (int(values.get('rom_moments', 4)) + 1)
+        points = int(values.get('rom_max_points', 40))
+        basis = (points if expansions is None else min(points, expansions)) * (int(values.get('rom_moments', 4)) + 1)
     elif method == 'modal':
         basis = int(values.get('modal_count', 20)) + 4
     else:
@@ -2143,7 +2148,9 @@ def axisymmetric_issues(vctx, physics_spec, path, type_text, cross_prefix=None, 
     issues = []
     mapped = vctx.domain_map is not None and vctx.domain_map.mapped
     for feature, entities in enabled_feature_entities(vctx, physics_spec) if not mapped else ():
-        if 'x_lo' in entities:
+        if 'x_lo' in entities or any(name in vctx.shapes and vctx.shapes[name].kind == 'line'
+                                     and vctx.shapes[name].values['x0'] == vctx.shapes[name].values['x1'] == 0.0
+                                     for name in entities):
             issues.append(Issue(axis_severity, feature_path(physics_spec, feature),
                                 f'x_lo is the symmetry axis (r = 0) in axisymmetric geometry: {axis_consequence}'))
     if cross_prefix is not None and not mapped:

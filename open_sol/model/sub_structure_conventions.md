@@ -315,7 +315,10 @@ Masks and paint order:
   edits of the file into the element-mesh key.
 - Relative paths start at `ModelSpec.source_folder`, a class attribute: `copy()` keeps it, `dataclasses.replace` and
   `from_dict` drop it. Code that rebuilds a spec carries it over.
-- A `sheet` has its own entity kind: no selection kind, material, region or raster. Code that walks objects by entity
+- A 'boundary' feature with `FeatureType.surface_kinds` also takes lines (2D) and sheets (3D), on an outer face or inside:
+  they stand in `selection.objects`, `ctx.boundary_edges` / `boundary_faces` return their facets. Element meshes only
+  (validation refuses rectangular cells); named boundary selections do not hold them.
+- A `sheet` has its own entity kind: no selection kind of its own, material, region or raster. Code that walks objects by entity
   kind skips it unless it draws it. Its refinements become SizedFaces (`meshing._sheet_sized_faces`), popped from the
   object sizes, whose rasters would test points in it.
 - `validate._check_gmsh_only_object` mirrors the refusals of `tetrahedralize`: change both.

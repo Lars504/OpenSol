@@ -14,7 +14,12 @@ amplitude of each. Host numpy, scipy inside functions; joined_solve puts the por
 # along a periodic axis (x from the model's origin), cos(pi m (x - x_lo) / L) between rigid walls (PlaneWaves); on
 # any other section of a rigid duct (part of the face behind an obstacle, a rotationally symmetric pipe) the modes of
 # K_t psi = k_t^2 M_t psi on the face's own elements (SectionModes). Each has the largest value 1, so an amplitude is
-# the peak pressure of its wave. Power of an amplitude: |a|^2 Re(kn) N / (2 omega rho) (x 2 pi axisymmetric, x 2 per
+# the peak pressure of its wave.
+# The integrals u of plane waves have to be exact (wave_degree): with a few points per element a uniform pressure is not
+# orthogonal to a wave that is short against the element, and a decaying one reflects it with its large |kn|. Exact ones
+# make the decaying waves harmless however coarse the face is; a wave that carries power and that the face's elements
+# cannot follow (CARRIED_MISFIT) is refused.
+# Power of an amplitude: |a|^2 Re(kn) N / (2 omega rho) (x 2 pi axisymmetric, x 2 per
 # even mirror plane beside the face); these add up to the driven power balance exactly.
 import math
 
@@ -26,6 +31,9 @@ ROLES = ('incident', 'incident_fixed_k', 'receiving')
 INCIDENT_ROLES = ('incident', 'incident_fixed_k')
 GRAZING = 1e-9                 # |kn| / k below which an order counts as grazing
 UNIFORM_RTOL = 1e-6            # relative spread of rho and c on the face that still counts as one fluid (float32)
+INTEGRAL_RTOL = 1e-12          # of the integrals of plane waves over an element of the face
+CARRIED_MISFIT = 0.05          # power share of a wave the face's elements miss: 1.4 quadratic ones per wavelength
+CHUNK_VALUES = 2 ** 22         # wave values at quadrature points evaluated at once (64 MB)
 EDGE_SHARE = 0.02              # amplitude of the last listed decaying orders over the largest one: above it a warning
 MAX_SECTION_DOFS = 5000        # pressure unknowns on the face of a dense section mode solve (about a minute)
 MAX_WAVES = 400                # waves of one port: more means a cell of many wavelengths, a dense border
@@ -36,15 +44,43 @@ def order_tag(numbers, axes) -> str:
     return '_'.join(f"{axis}{'n' if number < 0 else ''}{abs(number)}" for axis, number in zip(axes, numbers))
 
 
-class PlaneWaves:
-    """Products of Bloch waves and duct cosines over a whole rectangular face (module header)."""
+def wave_degree(phase) -> int:
+    """Degree of the polynomial that follows e^{j s}, |s| <= phase, to INTEGRAL_RTOL."""
+    degree, error = 0, phase
+    while error > INTEGRAL_RTOL:   # 2 (phase / 2)^(d + 1) / (d + 1)!
+        degree += 1
+        error *= 0.5 * phase / (degree + 1)
+    return degree
 
-    def __init__(self, axes, low, lengths, periodic, points, trace):
+
+class PlaneWaves:
+    """Products of Bloch waves and duct cosines over a whole rectangular face (module header). trace_of(degree): (q,
+    axes) face quadrature points and CSR (face dofs x q), exact to that degree; reach [m]: the largest distance of a
+    point of an element of the face from its centre; mass: the face's mass matrix; label: of the port."""
+
+    def __init__(self, axes, low, lengths, periodic, trace_of, reach, mass, label):
         self.axes, self.low, self.lengths = tuple(axes), tuple(low), tuple(lengths)
         self.periodic = tuple(periodic)
-        self.points, self.trace = points, trace      # (q, axes) face quadrature points, CSR (face dofs x q)
+        self.trace_of, self.reach, self.mass, self.label = trace_of, float(reach), mass, label
         self.numbers = None
-        self._ranges = None
+        self._ranges = self._trace = self._checked = None
+
+    def check(self, k, bloch) -> None:
+        """ValueError when a wave that carries power at wavenumber k [rad/m] does not fit the elements of the face."""
+        if self._checked == (k, tuple(bloch)):
+            return
+        from scipy.sparse.linalg import splu
+        wavenumbers, vectors, norms = self.at(bloch)
+        carrying = np.sum(wavenumbers ** 2, axis=1) < k * k
+        vectors = vectors[:, carrying].astype(np.complex128)
+        kept = np.sum(vectors.conj() * splu(self.mass.tocsc().astype(np.complex128)).solve(vectors), axis=0).real
+        missed = 1.0 - kept / norms[carrying]
+        if missed.size and missed.max() > CARRIED_MISFIT:
+            tag = np.array(self.tags)[carrying][int(np.argmax(missed))]
+            raise ValueError(f'{self.label}: the elements of the face cannot follow the wave {tag}, which carries '
+                             f'sound at the highest frequency (they miss {100.0 * missed.max():.0f} % of its power): '
+                             'refine the mesh at the port')
+        self._checked = (k, tuple(bloch))
 
     def select(self, k, bloch, extra) -> None:
         """Widen the order numbers to every propagating one at wavenumber k [rad/m] and `extra` more on each side."""
@@ -84,21 +120,36 @@ class PlaneWaves:
     def at(self, bloch) -> tuple:
         """(k_t (h, axes) [rad/m], vectors u (face dofs, h), norms N (h,)) at the Bloch wavenumbers of the axes."""
         wavenumbers = np.empty(self.numbers.shape)
-        values = np.ones((len(self.points), len(self.numbers)), dtype=np.complex128 if any(self.periodic) else float)
         norms = np.ones(len(self.numbers))
+        factors = []
         for axis, (low, length, wraps) in enumerate(zip(self.low, self.lengths, self.periodic)):
             numbers, place = np.unique(self.numbers[:, axis], return_inverse=True)   # the factors of one axis once
             if wraps:
                 k = bloch[axis] + 2.0 * math.pi * numbers / length
-                factor = np.exp(-1j * np.outer(self.points[:, axis], k))
                 norms *= length
             else:
                 k = math.pi * numbers / length
-                factor = np.cos(np.outer(self.points[:, axis] - low, k))
                 norms *= np.where(self.numbers[:, axis] == 0, length, 0.5 * length)
             wavenumbers[:, axis] = k[place]
-            values = values * factor[:, place]
-        return wavenumbers, self.trace @ values, norms
+            factors.append((low, wraps, k, place))
+        return wavenumbers, self._integrals(wavenumbers, factors), norms
+
+    def _integrals(self, wavenumbers, factors) -> np.ndarray:
+        """int phi_i psi_h ds (face dofs, h): psi_h the product over the axes of e^{-j k x} or cos(k (x - low))."""
+        degree = wave_degree(self.reach * float(np.sqrt(np.sum(wavenumbers ** 2, axis=1).max())))
+        if self._trace is None or degree > self._trace[0]:
+            points, trace = self.trace_of(degree)
+            self._trace = (degree, points, trace.tocsc())
+        _, points, trace = self._trace
+        size = max(1, CHUNK_VALUES // len(wavenumbers))
+        total = 0.0
+        for start in range(0, len(points), size):
+            part, values = points[start:start + size], 1.0
+            for axis, (low, wraps, k, place) in enumerate(factors):
+                angles = np.outer(part[:, axis] - (0.0 if wraps else low), k)
+                values = values * (np.exp(-1j * angles) if wraps else np.cos(angles))[:, place]
+            total = total + trace[:, start:start + size] @ values
+        return total
 
 
 class SectionModes:
@@ -110,12 +161,18 @@ class SectionModes:
         self.stiffness, self.mass, self.label = stiffness, mass, label
         self._squares = self._shapes = None
 
+    def _count(self, wanted) -> int:
+        """wanted, at most the lower half of the discrete modes: the upper half is no mode of the section."""
+        return min(wanted, (self.mass.shape[0] + 1) // 2)
+
+    def check(self, k, bloch) -> None:
+        """select refuses what the face cannot carry."""
+
     def select(self, k, bloch, extra) -> None:
         """Every propagating mode at wavenumber k [rad/m] and `extra` decaying ones; one dense solve, kept while it
         holds enough."""
         if self._squares is not None:
-            needed = int(np.count_nonzero(self._squares < k * k)) + extra
-            if needed <= self._squares.size or self._squares.size == self.mass.shape[0]:
+            if self._count(int(np.count_nonzero(self._squares < k * k)) + extra) <= self._squares.size:
                 return
         from scipy.linalg import eigh
         size = self.mass.shape[0]
@@ -128,10 +185,11 @@ class SectionModes:
         if size > 1 and squares[1] <= 1e-9 * scale:
             raise ValueError(f'{self.label}: the fluid meets the port face in several separate pieces, each a duct of '
                              'its own: put the ports of separate ducts on separate faces')
-        count = min(int(np.count_nonzero(squares < k * k)) + extra, size)
-        if 2 * count > size + 1:
-            raise ValueError(f'{self.label}: {count} waves on a face of {size} pressure unknowns: refine the mesh '
-                             'there or lower evanescent_orders')
+        carrying = int(np.count_nonzero(squares < k * k))
+        if carrying > (size + 1) // 2:
+            raise ValueError(f'{self.label}: {carrying} waves carry sound through a face of {size} pressure unknowns, '
+                             'which cannot follow them: refine the mesh there')
+        count = self._count(carrying + extra)
         shapes = shapes[:, :count]
         peaks = shapes[np.argmax(np.abs(shapes), axis=0), np.arange(count)]
         self._squares, self._shapes = np.maximum(squares[:count], 0.0), shapes / peaks
@@ -166,7 +224,7 @@ class SoundPort:
         self.intensity = None if intensity is None else float(intensity)   # [W/m^2] along the wave's direction
         self.theta, self.phi = math.radians(float(theta)), math.radians(float(phi))
         self.evanescent_orders = int(evanescent_orders)
-        self.records, self.warnings = [], []
+        self.records = []
         self.waves = None
         self._state = None
 
@@ -179,7 +237,7 @@ class SoundPort:
 
     def clear(self) -> None:
         """Forget the records of an earlier run."""
-        self.records, self.warnings = [], []
+        self.records = []
 
     # --- set-up on a built system ---------------------------------------------
     def bind(self, physics, system) -> None:
@@ -210,7 +268,7 @@ class SoundPort:
         bounds = np.asarray(physics.mesh.window, dtype=np.float64).reshape(2, -1)
         low, lengths = bounds[0, transverse], (bounds[1] - bounds[0])[transverse]
         periodic = tuple(bool(physics.periodic_axes[axis]) for axis in transverse)
-        points, trace = physics._entity_trace(entities)
+        trace = physics._entity_trace(entities)[1]
         positions = np.flatnonzero(np.diff(trace.indptr))            # full-numbering dofs of the face
         rows = np.searchsorted(system.global_ids, positions)
         if not np.array_equal(system.global_ids[np.minimum(rows, system.global_ids.size - 1)], positions):
@@ -223,7 +281,13 @@ class SoundPort:
         area = float(trace.sum())                                     # the Lagrange functions sum to 1
         whole = not physics.axisymmetric and abs(area - float(np.prod(lengths))) <= 1e-6 * float(np.prod(lengths))
         if whole:
-            self.waves = PlaneWaves(self.axes, low, lengths, periodic, points[:, transverse], trace[positions])
+            def trace_of(degree):
+                points, integrals = physics._entity_trace(entities, degree)
+                return points[:, transverse], integrals[positions]
+            corners = physics._entity_corners(entities)
+            reach = float(np.linalg.norm(corners - corners.mean(axis=1, keepdims=True), axis=2).max())
+            self.waves = PlaneWaves(self.axes, low, lengths, periodic, trace_of, reach,
+                                    physics._wall_mass(entities)[positions][:, positions], label)
         elif any(periodic):
             raise ValueError(f'{label}: in a periodic cell the port needs fluid over the whole face (an obstacle or a '
                              'solid touches it): leave a layer of fluid along the face')
@@ -259,13 +323,17 @@ class SoundPort:
         return tuple(vector)
 
     # --- per frequency --------------------------------------------------------
-    def prepare(self, omega, wave_vector, top) -> PortBlock:
-        """The port's waves at omega [rad/s] and the cell's Bloch wave vector as border block; top = (omega, wave
-        vector) at the highest frequency, whose orders are listed from the start (one matrix pattern over a sweep)."""
+    def select(self, omega, wave_vector, top) -> None:
+        """List the orders of omega [rad/s] and of top = (omega, wave vector) at the highest frequency, those from the
+        start (one matrix pattern over a sweep)."""
+        for one, vector in (top, (omega, wave_vector)):
+            self.waves.select(one / self.speed, [vector[axis] for axis in self.transverse], self.evanescent_orders)
+        self.waves.check(top[0] / self.speed, [top[1][axis] for axis in self.transverse])
+
+    def prepare(self, omega, wave_vector) -> PortBlock:
+        """The listed waves at omega [rad/s] and the cell's Bloch wave vector as border block."""
         k = omega / self.speed
         bloch = [wave_vector[axis] for axis in self.transverse]
-        self.waves.select(top[0] / self.speed, [top[1][axis] for axis in self.transverse], self.evanescent_orders)
-        self.waves.select(k, bloch, self.evanescent_orders)
         wavenumbers, vectors, norms = self.waves.at(bloch)
         count = norms.size
         if count > MAX_WAVES:
@@ -290,6 +358,18 @@ class SoundPort:
         phase = self.amplitude / abs(self.amplitude) if self.amplitude else 1.0
         return phase * math.sqrt(2.0 * self.density * self.speed * self.intensity)
 
+    def observed(self) -> tuple:
+        """(weights, arriving) at the prepared frequency: weights x int p psi* ds - arriving are the waves that leave,
+        as root powers [W^0.5]; the decaying ones are 0."""
+        state = self._state
+        root = np.sqrt(self._flow(state))
+        return root / state['norms'], root * state['arriving']
+
+    def _flow(self, state) -> np.ndarray:
+        """Power [W; planar 2D W per metre of depth] of each wave per Pa^2."""
+        return (self.power_scale * np.where(state['propagating'], state['normal'].real, 0.0) * state['norms']
+                / (2.0 * state['omega'] * self.density))
+
     def load(self):
         """Complex system-numbering load of the arriving wave (None for a receiving port)."""
         if not self.incident:
@@ -305,15 +385,11 @@ class SoundPort:
         state = self._state
         total = (state['vectors'].conj().T @ solution[self.rows]) / state['norms']
         leaving = total - state['arriving']
-        flow = (self.power_scale * np.where(state['propagating'], state['normal'].real, 0.0) * state['norms']
-                / (2.0 * state['omega'] * self.density))                      # [W (/m)] per Pa^2
+        flow = self._flow(state)
         tags = self.waves.tags
         largest = max(float(np.abs(total).max()), float(np.abs(state['arriving']).max()))
         edge = self.waves.outermost & ~state['propagating']
         share = float(np.abs(leaving[edge]).max()) / largest if edge.any() and largest > 0.0 else 0.0
-        if share > EDGE_SHARE:
-            self.warnings.append(f'{frequency:.6g} Hz: the last decaying orders listed still reach {share:.2g} of the '
-                                 'largest: raise evanescent_orders or move the port away from the structure')
         entry = {'frequency': float(frequency), 'tags': tags, 'zero': tags[self.waves.zero], 'leaving': leaving,
                  'arriving': state['arriving'], 'flow': flow, 'propagating': state['propagating'],
                  'wavenumbers': state['wavenumbers'], 'k': state['k'], 'edge_share': share}
@@ -347,7 +423,12 @@ def port_result(port, ports, power_unit) -> dict:
     def add(name, values, unit):
         series[name], units[name] = np.asarray(values, dtype=np.float64), unit
     own = np.array([powers[id(port)][frequency][1] for frequency in frequencies])
-    warnings = list(port.warnings)
+    shares = np.array([entry['edge_share'] for entry in entries])
+    warnings, reaching = [], int(np.count_nonzero(shares > EDGE_SHARE))
+    if reaching:
+        warnings.append(f'the last decaying orders listed still reach {shares.max():.2g} of the largest at '
+                        f'{frequencies[int(np.argmax(shares))]:.6g} Hz, and more than {EDGE_SHARE:g} at {reaching} of '
+                        f'{count} frequencies: raise evanescent_orders or move the port away from the structure')
     sent = None
     if source is not None:
         sent = np.array([powers[id(source)][frequency][0] for frequency in frequencies])
@@ -406,4 +487,4 @@ def port_result(port, ports, power_unit) -> dict:
     return {'kind': 'xy', 'x': frequencies, 'x_label': 'Frequency', 'x_unit': 'Hz', 'y_label': 'Share of incident power'
             if source is not None else 'Sound power', 'series': series, 'series_units': units, 'orders': tags,
             'listed_orders': list(listed), 'incident_port': None if source is None else source.name,
-            'decaying_share': np.array([entry['edge_share'] for entry in entries]), 'warnings': warnings}
+            'decaying_share': shares, 'warnings': warnings}

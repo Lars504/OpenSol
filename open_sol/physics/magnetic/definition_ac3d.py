@@ -52,6 +52,7 @@ from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .definition_curie import CURIE_PARAMS, curie_issues
+from .definition_tuning import TUNED_SCALARS_HELP, tuned_scalar_names, tuning_issues
 from .definition_unset import AC_UNSET_VALUES
 from .definition_windings import winding_feature
 from .definition_winding_capacitance import (WINDING_CAPACITANCE, WINDING_CAPACITANCE_FEATURE,
@@ -1076,6 +1077,7 @@ def _scalar_outputs(settings_values, physics_spec):
         elif feature.enabled and feature.type in ('impedance_boundary', 'thin_layer'):
             names.append(f'{feature.name}_loss')
     return tuple(names + winding_capacitance_scalar_names(physics_spec) + core_loss_scalar_names(physics_spec)
+                 + tuned_scalar_names(physics_spec)
                  + moving_scalar_names_3d(physics_spec))
 
 
@@ -1202,7 +1204,7 @@ _SCALARS_HELP = (
     'with moving_conductor features mechanical_power [W]: the time average of int v . (J x B) dV over them (the '
     "field's work rate on them: negative for a drag), and per feature <feature>_power, _loss, _force_x .. _torque_z "
     '[N, N m] and, rotating, _axis_torque [N m] as its table result; '
-    + CORE_LOSS_SCALARS_HELP + ' [W].')
+    + CORE_LOSS_SCALARS_HELP + ' [W]; ' + TUNED_SCALARS_HELP + '.')
 _PHYSICS_DESCRIPTION = (
     '3D quasi-static time-harmonic magnetic fields (eddy currents) by the vector potential: curl(nu curl A) + j omega '
     'sigma_dc A = J_coil, nu = 1 / (mu0 (mu_dc - j mu_dc_loss)) per axis, phasors exp(+j omega t) of peak amplitude, '
@@ -1359,7 +1361,7 @@ MAGNETIC_AC_3D_FEATURES = (
                 summary='Records the flux density or current density amplitude at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
-    external_circuit_feature(_DEVICE_FEATURES, _GRIDS, analyses=('harmonic',)),
+    external_circuit_feature(_DEVICE_FEATURES, _GRIDS, analyses=('harmonic',), tuning_issues=tuning_issues),
     core_loss_feature(_GRIDS, False, 'W', 'time averages in W'),
     impedance_matrix_feature(_GRIDS, False),
     winding_feature(_GRIDS, False),

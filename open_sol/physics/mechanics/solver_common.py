@@ -989,6 +989,10 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
         frequencies = np.asarray(frequencies, dtype=np.float64).ravel()
         if not (frequencies.size and np.all(np.isfinite(frequencies)) and np.all(frequencies > 0.0)):
             raise ValueError(f'{self._label()}: a reduced frequency sweep needs frequencies > 0 Hz')
+        if self.harmonic_coupling is not None:   # one reduced model of the joined system, for both physics
+            self.reduced_sweep = self._plan_coupled_sweep(2.0 * math.pi * frequencies, options)
+            self._field_policy = field_policy(options, frequencies)
+            return self.reduced_sweep
         load, operators = self._harmonic_inputs()
         reduced = dict(tolerance=options.get('tolerance', 1e-6), moments=options.get('moments', 4),
                        max_points=options.get('max_points', 40), modal_count=options.get('modal_count', 20),
@@ -997,6 +1001,14 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
         self._field_policy = field_policy(options, frequencies)
         self.reduced_sweep = info
         return info
+
+    def _plan_coupled_sweep(self, omegas, options) -> dict:
+        """The plan of a harmonic_coupling that reduces the joined system: plan_sweep(omegas, options, name) -> info."""
+        plan = getattr(self.harmonic_coupling, 'plan_sweep', None)
+        if plan is None:
+            raise ValueError(f"{self._label()}: sweep_method '{options['method']}' reduces this physics alone, but it "
+                             "is solved in one system with another one: use sweep_method 'direct'")
+        return plan(omegas, options, self.name)
 
     def publish_frequency_response(self):
         """ReducedSweepSolver hook: show the last solved frequency when the field policy skipped it (the kept direct

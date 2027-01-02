@@ -69,7 +69,7 @@ from ...solvers.host_direct import host_library_remedy
 from ...solvers.sparse_direct import SparseDirectSolver
 from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_source, check_settings,
                            effective_curves, effective_iteration, loss_factor, run_effective_loop)
-from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
+from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values, tune_circuit
 from .coils_general3d import coil_per_ampere, open_terminal
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
 from .displacement import (BREAKDOWN_LIMIT, BREAKDOWN_WARNING, CONDUCTORS_ONLY, DISPLACEMENT_REGIONS, EVERYWHERE,
@@ -461,6 +461,8 @@ class MagneticACFEMPhysics3D(WindingList, NedelecMagnetics3D):
                         self.displacement and not names.isdisjoint(PERMITTIVITY_3D_ARRAYS)) or (
                             self.superconductivity and LONDON_ARRAY in names):
             self._host_dirty = True
+            if self.circuit is not None:
+                self.circuit.forget_tuning()
         if names & (PERMEABILITY_3D_ARRAYS | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._nonlinear_stale = True
         if self.winding_capacitances and names & (frozenset(PERMITTIVITY_3D_ARRAYS) | CONDUCTIVITY_3D_ARRAYS):
@@ -496,6 +498,8 @@ class MagneticACFEMPhysics3D(WindingList, NedelecMagnetics3D):
                              f"'{self.bias_physics}' saturates (the full-tensor curl blocks have no curved form)")
         self._bias = (bias, bias.bias_revision(), elements, pairs)
         self._host_dirty = True
+        if self.circuit is not None:
+            self.circuit.forget_tuning()
         return [('info', bias_text(f"'{self.bias_physics}'", elements.size, flux))]
 
     def set_frequency(self, frequency) -> None:
@@ -531,13 +535,19 @@ class MagneticACFEMPhysics3D(WindingList, NedelecMagnetics3D):
         if self._effective is not None:
             self._solve_effective()
         else:
-            if self._host_dirty:
-                self._build_host()
+            tune_circuit(self, self._present_host)
+            self._present_host()
             self._solve()
         self._publish()
         self._source_dirty = False
         if self.winding_capacitances:
             self._warn_capacitance_limits()
+
+    def _present_host(self):
+        """The host system of the present materials and frequency (built when anything changed)."""
+        if self._host_dirty:
+            self._build_host()
+        return self._host
 
     def _check_bias(self) -> None:
         """RuntimeError unless bind_bias ran after the bias physics' latest solve."""
@@ -628,7 +638,8 @@ class MagneticACFEMPhysics3D(WindingList, NedelecMagnetics3D):
         motion3d.harmonic_scalars; per coil and solid conductor COIL_RESULT_KEYS (unfolded), per conductor <name>_loss;
         per winding_capacitance CAPACITANCE_RESULT_KEYS and per winding_capacitance_matrix its matrix_value_names; per
         core_loss region and per impedance_boundary / thin_layer <name>_loss (the surface energies and the thin gaps'
-        (1/4) Re a^H K a join energy); {} before a solve."""
+        (1/4) Re a^H K a join energy); per TUNED_AT capacitor of the circuit its value and inductance; {} before a
+        solve."""
         if self._n_harmonic_solves == 0:
             return {}
         factor = self.window_mirror_factor
@@ -655,6 +666,8 @@ class MagneticACFEMPhysics3D(WindingList, NedelecMagnetics3D):
         for item in self.winding_capacitance_matrices:
             values.update({f'{item.name}_{key}': value for key, value in item.values().items()})
         values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
+        if self.circuit is not None:
+            values.update(self.circuit.tuned_scalars())
         return values
 
     def work_counters(self) -> dict:
@@ -1343,6 +1356,7 @@ class MagneticACFEMPhysics3D(WindingList, NedelecMagnetics3D):
                  'totals': dict(self._totals),
                  'core_totals': [dict(region.totals) for region in self._core_losses.regions],
                  'circuit_currents': [coil.circuit_current for coil in self.coils],
+                 'tuned': {} if self.circuit is None else self.circuit.tuned_values,
                  'conductors': [(conductor.voltage, conductor.current, conductor.circuit_current)
                                 for conductor in self.conductors],
                  'moving': [(region.power, region.loss, region.force.copy(), region.moment.copy())
@@ -1375,6 +1389,8 @@ class MagneticACFEMPhysics3D(WindingList, NedelecMagnetics3D):
             region.totals = dict(totals)
         for coil, current in zip(self.coils, state['circuit_currents']):
             coil.circuit_current = current
+        if self.circuit is not None:
+            self.circuit.set_tuned(state['tuned'])
         for conductor, (voltage, current, circuit_current) in zip(self.conductors, state['conductors']):
             conductor.voltage, conductor.current, conductor.circuit_current = voltage, current, circuit_current
         xp = self.xp

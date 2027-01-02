@@ -35,8 +35,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
 from ...model.expressions import is_identifier
 from ...model.geometry import expand_entities
 from ...model.definition_diffusion_design import diffusion_design_features, diffusion_optimization_iterations
-from ...model.schema import (FREE_MESH_KINDS, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType,
-                             Issue, Param, PhysicsType, feature_path, refusal_issue)
+from ...model.schema import (FREE_MESH_KINDS, OPTIMIZATION_STUDY, STATIONARY_STUDY, SURFACE_KINDS, TIME_DEPENDENT_STUDY,
+                             FeatureType, Issue, Param, PhysicsType, feature_path, refusal_issue)
 from ...model.definition_force import FORCE_FEATURE, force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
 from ...model.field_laws import FIELD_MAGNITUDE, field_laws
@@ -83,11 +83,13 @@ from .definition_space_charge import (CURRENTS_SPACE_CHARGE_SCHEMA, hand_materia
 from .definition_hall import HALL_SLOT_DOC, enabled_hall, hall_coupled, hall_features, hall_slot_memory
 from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
                                 with_shell_build_time)
+from .definition_boundary_currents import SURFACE_SUMMARY, SURFACE_TEXT
 from .definition_terminals import (DRIVE_PARAM, MATRIX_FEATURES, TIME_DRIVE_TEXT, anchors, apply_drive_region,
                                    design_refusal, drive_features, drive_of, drive_param, drive_solve_text,
                                    drive_value, follow_drive, held_voltage,
                                    matrix_feature_type, target_param, terminal_memory_estimate,
-                                   terminal_time_estimate, with_drive_validation)
+                                   terminal_time_estimate, with_drive_validation,
+                                   surface_gap_issues)
 from .definition_unset import CURRENTS_UNSET_VALUES, ELECTROSTATICS_UNSET_VALUES
 from .breakdown import (BREAKDOWN_FEATURE_TYPE, BREAKDOWN_SCALARS_HELP, with_breakdown_scalars,
                         with_breakdown_time)
@@ -730,7 +732,7 @@ def _validate_electrostatic_voltage(vctx, physics_spec, feature_spec, values):
             objects = []
         if objects:
             issues.append(Issue('error', feature_path(physics_spec, feature_spec),
-                                f"a Stern layer (stern_thickness > 0) applies to outer faces only, not to the objects "
+                                f"a Stern layer (stern_thickness > 0) applies to whole outer faces only, not to the objects "
                                 f"{', '.join(objects)}: select the domain edges, or set stern_thickness 0"))
     return issues
 
@@ -1136,6 +1138,7 @@ def _make_validate(kind):
         issues.extend(mirror_face_issues(vctx, physics_spec, boundary_features, path, _MIRROR_FACE_CONSEQUENCE,
                                          faces=[face for face in mirror_faces(vctx.spec) if face not in own_mirrors]))
         issues.extend(held_object_conflicts(vctx, physics_spec, held_features, frozenset({flux_feature}), path))
+        issues.extend(surface_gap_issues(vctx, physics_spec))
         issues.extend(_material_issues(vctx, physics_spec, kind, path))
         issues.extend(_field_law_issues(vctx, physics_spec, kind, path))
         issues.extend(ferroelectric_refusal(vctx, physics_spec, names.type_name))   # electric_currents_transient only
@@ -2036,31 +2039,34 @@ def _potential_physics_type(kind):
     held_result = _make_held_result(kind)
     if kind == 'currents':
         flux_feature_type = FeatureType(
-            'current_density', 'Current density', 'boundary_condition', 'boundary',
+            'current_density', 'Current density', 'boundary_condition', 'boundary', surface_kinds=SURFACE_KINDS,
             params=(Param('current_density', 'float', 1e4, label='Inward current density', unit='A/m^2',
                           help='> 0 injects current into the domain or the object, < 0 extracts it.',
                           tip='Current per area flowing into the domain or object; negative values draw current '
                               'out.\n\nIt does not set the voltage level, so a voltage or terminal is still needed.'),),
             summary='Feeds a given current per area in through the selected domain edges or object boundaries. The '
-                    'current must leave through a voltage or terminal.',
+                    'current must leave through a voltage or terminal.' + SURFACE_SUMMARY,
             description='Prescribed normal current density. Outer faces: a Neumann condition; object perimeters: '
                         'current_density * perimeter length / cell area into the boundary cells inside the object '
                         '(true perimeter length to ~2 %; conformal_boundaries: per cut-cell chord of the drawn '
-                        'outline). Does not anchor the solve: the current must leave through a voltage or terminal.',
+                        'outline). Does not anchor the solve: the current must leave through a voltage or terminal.'
+                        + SURFACE_TEXT,
             apply=make_apply_inward_flux('current_density'), grids=_FEM_GRIDS)
     else:
         flux_feature_type = FeatureType(
-            'surface_charge', 'Surface charge', 'boundary_condition', 'boundary',
+            'surface_charge', 'Surface charge', 'boundary_condition', 'boundary', surface_kinds=SURFACE_KINDS,
             params=(Param('surface_charge', 'float', 1e-6, label='Surface charge', unit='C/m^2',
                           help='> 0 raises V.',
                           tip='Charge per area on the selected domain edges or object boundaries; positive charge '
                               'raises the potential.\n\n'
                               'It does not set the potential level, so a voltage or terminal is still needed.'),),
-            summary='Places a fixed charge per area on the selected domain edges or object boundaries.',
+            summary='Places a fixed charge per area on the selected domain edges or object boundaries.'
+                    + SURFACE_SUMMARY,
             description='Prescribed surface charge. Outer faces: a Neumann condition D.n = surface_charge into the '
                         'domain (nothing beyond the face); object perimeters: surface_charge * perimeter length / cell '
                         'area in the boundary cells inside the object (true perimeter length to ~2 %; '
-                        'conformal_boundaries: per cut-cell chord of the drawn outline). Does not anchor the solve.',
+                        'conformal_boundaries: per cut-cell chord of the drawn outline). Does not anchor the solve.'
+                        + SURFACE_TEXT,
             apply=make_apply_inward_flux('surface_charge'), grids=_FEM_GRIDS)
     source_feature_type = FeatureType(
         'current_source' if kind == 'currents' else 'charge_density',
@@ -2076,7 +2082,7 @@ def _potential_physics_type(kind):
     stern_params = _STERN_PARAMS if spec.with_ions else ()   # electrostatics only
     drive_params = (drive_param(kind),)   # definition_terminals: voltage | floating | charge / current
     features = (
-        FeatureType('voltage', 'Voltage', 'boundary_condition', 'boundary',
+        FeatureType('voltage', 'Voltage', 'boundary_condition', 'boundary', surface_kinds=SURFACE_KINDS,
                     params=drive_params + (_voltage_param(kind, 'Held on the selected outer faces or in the '
                                                           'boundary cells inside the selected objects.',
                                                           'Potential held on the selected domain edges, or in the '
@@ -2084,12 +2090,12 @@ def _potential_physics_type(kind):
                                            target_param(kind)) + driven_params + stern_params,
                     validate=with_drive_validation(kind, _validate_electrostatic_voltage if spec.with_ions else None),
                     result_kind='table',
-                    summary=_VOLTAGE_SUMMARIES[kind],
+                    summary=_VOLTAGE_SUMMARIES[kind] + SURFACE_SUMMARY,
                     description='Fixed potential (Dirichlet): outer faces at the face (half-cell conductance 2 '
                                 f'{coefficient} / dx); on object perimeters the boundary cells inside the object are '
                                 'held, the value on their faces toward the free cells (the window edge is no '
                                 f'perimeter: select the outer face). Anchors the solve. {_DRIVE_TEXT[kind]} '
-                                f'{_HELD_RESULT_TEXT[kind]}',
+                                f'{_HELD_RESULT_TEXT[kind]}{SURFACE_TEXT}',
                     apply=_apply_voltage, result=held_result, grids=_FEM_GRIDS),
         FeatureType('terminal', 'Terminal', 'domain_condition', 'domain',
                     params=drive_params + (_voltage_param(kind, 'Held in every selected cell (times the waveform '

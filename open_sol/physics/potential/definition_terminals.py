@@ -16,7 +16,7 @@ from ...model.definition_helpers import (EXPORT_CLASH_NOTE, apply_matrix_marker,
 from ...model.definition_periodic import enabled_periodic, periodic_faces
 from ...model.expressions import evaluate_scalar
 from ...model.geometry import bounding_box, expand_entities, z_extent
-from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...model.schema import SURFACE_KINDS, FeatureType, Issue, Param, feature_path, refusal_issue
 from ...model.shape_contact import contact_of
 from .definition_matrices import MATRIX_SOLVE_PHASE, matrix_tables, node_subckt_export, subckt_pin_issues
 from .solver import HELD_DRIVES, HeldRegion
@@ -290,6 +290,52 @@ def _contact_issues(vctx, physics_spec, feature_spec, entities, faces, boxes, wi
                                                  'build, rectangular cells hold both at their own potentials one cell '
                                                  'apart); keep a gap'))
     return issues
+
+
+def surface_gap_issues(vctx, physics_spec) -> list:
+    """A line / sheet electrode (FeatureType.surface_kinds) without a gap to a region held at another voltage, per pair
+    of voltage-driven features: in an outer face the other one holds as a whole, one of them would be dropped (refusal);
+    touching it or its objects, the charge there grows without limit under refinement (warning)."""
+    held = [(feature, entities, *_faces_and_boxes(vctx, entities),
+             [name for name in entities if name in vctx.shapes and vctx.shapes[name].kind in SURFACE_KINDS])
+            for feature, entities in enabled_feature_entities(vctx, physics_spec, HELD_FEATURES)
+            if drive_of(feature) == 'voltage']
+    window = _window(vctx)
+    if window is None or not any(surfaces for *_, surfaces in held):
+        return []
+    issues = []
+    for index, first in enumerate(held):
+        for second in held[index + 1:]:
+            if first[0].params.get('voltage') == second[0].params.get('voltage'):
+                continue
+            pair = f"'{first[0].name}' and '{second[0].name}' hold different voltages"
+            covered = [(face, name) for one, other in ((first, second), (second, first)) for face in other[2]
+                       for name in one[4] if _lies_in(vctx, name, face, window)]
+            if covered:
+                face, name = covered[0]
+                issues.append(refusal_issue(
+                    vctx.spec, feature_path(physics_spec, second[0]),
+                    f"{pair}, but the {vctx.shapes[name].kind} '{name}' lies in the outer face {face}, which the other "
+                    'holds as a whole: draw the other one as a part of the face too, with a gap between them',
+                    'the later one holds the whole face'))
+                continue
+            reached = any(_box_reaches(box, face, window) for one, other in ((first, second), (second, first))
+                          if first[4] or second[4] for box in one[3] for face in other[2])
+            met = contact_of(vctx, first[1], second[1]) if first[4] or second[4] else None
+            if reached or (met is not None and met.kind == 'touch'):
+                issues.append(Issue('warning', feature_path(physics_spec, second[0]),
+                                    f'{pair} and touch: without a gap the charge or current between them grows without '
+                                    'limit as the mesh is refined. Leave a gap'))
+    return issues
+
+
+def _lies_in(vctx, name, face, window) -> bool:
+    """Whether the line / sheet `name` lies in the plane of an outer face."""
+    _, boxes = _faces_and_boxes(vctx, [name])
+    axis = 'xyz'.index(face[0])
+    plane = window[axis][1 if face.endswith('hi') else 0]
+    return bool(boxes) and all(abs(end - plane) <= 1e-9 * (window[axis][1] - window[axis][0])
+                               for end in boxes[0][axis])
 
 
 def _faces_and_boxes(vctx, entities):

@@ -11,7 +11,8 @@ from ..model.analytic import split_curve_input
 from ..model.braced_text import text_names
 from ..model.expressions import ExpressionError, evaluate_scalar, is_identifier, referenced_names
 from ..model.geometry import (GEOMETRY_KINDS, VARIED_KIND, boundary_entities, domain_entities, interface_entities,
-                              line_entities, object_parts, point_entities, selected_parts, value_parameters)
+                              line_entities, object_parts, point_entities, selected_parts, surface_entities,
+                              value_parameters)
 from ..model.schema import check_value, model_check_level, reference_names, soft_range_problem
 from ..model.switches import with_switches
 
@@ -354,10 +355,11 @@ def _part_entries(spec, kind) -> list:
     return entries
 
 
-def selection_entries(spec, kind, allow_outer_faces=True, allow_interior=True, object_kinds=(), exclude=()):
+def selection_entries(spec, kind, allow_outer_faces=True, allow_interior=True, object_kinds=(), surface_kinds=(),
+                      exclude=()):
     """[(entity, label, tooltip)] a selection of `kind` may hold: eligible outer faces / 'all' / unconsumed
-    objects (filtered by object_kinds and the boundary flags) and their parts, then named selections of the same
-    kind."""
+    objects (filtered by object_kinds and the boundary flags) and their parts, the lines / sheets of surface_kinds,
+    then named selections of the same kind."""
     if kind not in ENTITY_LISTERS:
         raise ValueError(f"unknown selection kind {kind!r}; valid: {', '.join(ENTITY_LISTERS)}")
     geometry_kind_of = {obj.name: obj.kind for obj in spec.geometry}
@@ -381,6 +383,10 @@ def selection_entries(spec, kind, allow_outer_faces=True, allow_interior=True, o
             entries.append((name, label, ''))
     if kind in ('domain', 'boundary', 'interface') and not object_kinds and (kind != 'boundary' or allow_interior):
         entries += _part_entries(spec, kind)
+    if kind == 'boundary':
+        entries += [(name, f'{name}  ({GEOMETRY_KINDS[geometry_kind_of[name]].label.lower()})',
+                     'Part of an outer face, or a thin film inside the region.')
+                    for name in surface_entities(spec, surface_kinds)]
     excluded = set(exclude)
     for selection in spec.selections:
         if selection.kind == kind and selection.name not in excluded:

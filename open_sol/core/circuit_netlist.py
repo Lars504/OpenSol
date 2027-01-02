@@ -10,6 +10,9 @@ meg g t, trailing unit letters ignored) or parameter references (below).
     R<name> n+ n- value           R, L and C > 0 (a negative one: refused, or a warning with model_check 'warning')
     L<name> n+ n- value [IC=i0]   initial current (from n+ through L to n-) of a transient run; default 0
     C<name> n+ n- value [IC=v0]   initial voltage v(n+) - v(n-) of a transient run; default 0
+    C<name> n+ n- TUNED_AT=f COIL=X<coil> [TYPE=SERIES | PARALLEL]   a capacitor whose value the field solve finds: the
+                                  one that cancels the reactance of that field device at f [Hz], every other device
+                                  open (core.circuit.tuned_capacitance; harmonic field circuits only, not in a .subckt)
     K<name> L<a> L<b> k           mutual inductance M = k sqrt(La Lb), 0 < |k| <= 1 (dots at each inductor's n+); the
                                   K of three or more coupled inductors must form a passive set (_check_passive:
                                   else refused, or a warning with model_check 'warning')
@@ -68,6 +71,7 @@ shadows the feature. Field devices may sit inside a subcircuit (their element na
 not; a feature named twice raises)."""
 import math
 import re
+from collections import namedtuple
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -90,6 +94,11 @@ RESERVED_NAMES = frozenset(('DC', 'AC', 'SIN', 'PWL', 'PULSE', 'PWM', 'IC', 'PAR
 SWITCH_ON_LEVEL = 0.5      # a time-controlled switch is on while its waveform exceeds this
 MAX_SUBCKT_DEPTH = 32      # subcircuit instances nested deeper raise (a guard; recursion raises on its own)
 DEFAULT_WAVELENGTHS = 0.25   # NL of a T element given by F
+SERIES, PARALLEL = 'SERIES', 'PARALLEL'
+TUNED_TYPES = (SERIES, PARALLEL)   # where a TUNED_AT capacitor stands: in series with its coil, or across it
+Tuning = namedtuple('Tuning', 'frequency port kind')
+Tuning.__doc__ = """How a capacitor is tuned: frequency [Hz], the name of the X element whose reactance it cancels, kind
+of TUNED_TYPES."""
 _PASSIVE_ROUNDING = 1e-12  # smallest eigenvalue of a coupling matrix taken as 0 (perfect coupling, |k| = 1), x its size
 
 _EQUALS = re.compile(r'\s*=\s*')
@@ -97,6 +106,7 @@ _IDENTIFIER = re.compile(r'[A-Za-z_]\w*')
 _BRACED = re.compile(r'\{\s*([A-Za-z_]\w*)\s*\}')
 _REFERENCE = re.compile(r'\{\s*([A-Za-z_]\w*)\s*\}|(?<![\w.])([A-Za-z_]\w*)')   # {name} or a bare identifier
 _ANY_BRACES = re.compile(r'\{([^{}]*)\}')
+_TUNED_LINE = re.compile(r'^[ \t]*(C\w*)[ \t]+\S+[ \t]+\S+[ \t]+TUNED_AT[ \t]*=', re.IGNORECASE | re.MULTILINE)
 _DECLARED = re.compile(r'([A-Za-z_]\w*)\s*=')   # the names of NAME=value assignments
 _MODEL_TEXT = re.compile(r'([A-Za-z]\w*)\s*(?:\((.*)\))?\s*(.*)', re.DOTALL)
 _SWITCH_WAVEFORM = re.compile(r'(PULSE|PWM)\s*\([^()]*\)', re.IGNORECASE)
@@ -106,6 +116,11 @@ _SWITCH_CONTROL = re.compile(r'(\bCONTROL\s*\(\s*)([A-Za-z_]\w*)(\s*\))', re.IGN
 def control_names(text) -> frozenset:
     """Names of the outside switches a netlist text names (S ... CONTROL(<name>)); comments count too."""
     return frozenset(match.group(2) for match in _SWITCH_CONTROL.finditer(text))
+
+
+def tuned_names(text) -> list:
+    """Names of the TUNED_AT capacitors a netlist text holds (the text may still have braces)."""
+    return [match.group(1) for match in _TUNED_LINE.finditer(text)]
 
 
 def event_switches(netlist) -> list:
@@ -181,7 +196,8 @@ class Element:
     control (E / G and voltage-controlled S: the controlling node pair), controller (F / H: the controlling branch
     element's flattened name; K: the two inductor names), model (D / S / M / Q / J: the circuit_devices.make_model
     record), model_name (as written on the .model card), ic (C: initial voltage, L: initial current; NaN = none), delay
-    (T: TD [s]; NaN otherwise)."""
+    (T: TD [s]; NaN otherwise), tuning (Tuning of a C with TUNED_AT, whose value is NaN until the field has given
+    it)."""
     name: str
     kind: str
     nodes: tuple
@@ -194,6 +210,7 @@ class Element:
     model_name: str = ''
     ic: float = math.nan
     delay: float = math.nan
+    tuning: Tuning | None = None
 
 
 @dataclass(frozen=True)
@@ -220,6 +237,11 @@ class Netlist:
     def nonlinear_elements(self) -> tuple:
         """D / S / M / Q / J elements (NONLINEAR_KINDS) in netlist order."""
         return tuple(element for element in self.elements if element.kind in NONLINEAR_KINDS)
+
+    @property
+    def tuned(self) -> tuple:
+        """C elements with TUNED_AT in netlist order."""
+        return tuple(element for element in self.elements if element.tuning is not None)
 
     @property
     def lines(self) -> tuple:
@@ -560,7 +582,9 @@ class _Flattener:
         if count < 3:
             raise ValueError(f'{where}: {full} needs two nodes')
         nodes = pair(1, 'connects')
-        if kind in 'RLC':
+        if kind == 'C' and tokens[3].upper().startswith('TUNED_AT='):
+            self.elements.append(self.tuned_element(where, tokens, full, prefix, nodes, number))
+        elif kind in 'RLC':
             ic = math.nan
             if kind != 'R' and count == 5 and tokens[4].upper().startswith('IC='):
                 ic = number(tokens[4][3:], ' IC')
@@ -594,6 +618,22 @@ class _Flattener:
                                  '.subckt last (an instance); no .subckt is named '
                                  f'{[t for t in tokens if "=" not in t][-1]!r}')
             self.elements.append(Element(full, kind, nodes, device=tokens[3]))
+
+    def tuned_element(self, where, tokens, full, prefix, nodes, number) -> Element:
+        if prefix:
+            raise ValueError(f'{where}: {full}: a tuned capacitor (TUNED_AT) stands at the top level of the netlist, '
+                             'not in a .subckt')
+        if any(token.upper().startswith('IC=') for token in tokens):
+            raise ValueError(f'{where}: {full}: a tuned capacitor takes no IC= (a harmonic solve has no start)')
+        values = dict(_assignments(tokens[3:], where, full))
+        kind = values.get('TYPE', SERIES).upper()
+        if not (values.keys() <= {'TUNED_AT', 'COIL', 'TYPE'} and 'COIL' in values and kind in TUNED_TYPES):
+            raise ValueError(f'{where}: {full} takes n+ n- TUNED_AT=hertz COIL=<X element> '
+                             f"[TYPE={' or '.join(TUNED_TYPES)}], got {' '.join(tokens[3:])}")
+        frequency = number(values['TUNED_AT'], ' TUNED_AT')
+        if not (math.isfinite(frequency) and frequency > 0.0):
+            raise ValueError(f'{where}: {full} TUNED_AT must be finite and > 0 Hz, got {frequency}')
+        return Element(full, 'C', nodes, tuning=Tuning(frequency, values['COIL'], kind))
 
     def line_element(self, where, tokens, full, pair, number) -> Element:
         given = {token.partition('=')[0].upper() for token in tokens[5:]}
@@ -696,6 +736,18 @@ class _Flattener:
                 if kinds.get(controller.upper(), '?') not in BRANCH_KINDS or controller.upper() == element.name.upper():
                     raise ValueError(f'{self.lines[element.name.upper()]}: {element.name} names {controller!r}, which '
                                      f'is no other element with a branch current ({", ".join(BRANCH_KINDS)})')
+        ports = {element.name.upper(): element for element in self.elements if element.kind == 'X'}
+        for element in self.elements:
+            if element.tuning is None:
+                continue
+            where, port = self.lines[element.name.upper()], ports.get(element.tuning.port.upper())
+            if port is None:
+                names = ', '.join(f'{item.name} ({item.device})' for item in ports.values())
+                raise ValueError(f'{where}: {element.name} is tuned to COIL={element.tuning.port}, which is no field '
+                                 f"device; X elements: {names or 'none'}")
+            if element.tuning.kind == SERIES and set(element.nodes) == set(port.nodes):
+                raise ValueError(f'{where}: {element.name} lies straight across {port.name}, so it is no series '
+                                 f'capacitor: write TYPE={PARALLEL}, or put it in the line to the coil')
         coupled = set()
         negative = {element.name.upper() for element in self.elements if element.kind == 'L' and element.value < 0.0}
         for coupling in self.couplings:

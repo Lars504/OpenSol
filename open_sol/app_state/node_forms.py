@@ -419,6 +419,9 @@ def selection_hint(feature_type):
             sentences.append('Domain edges cannot be selected.')
         if not feature_type.allow_interior:
             sentences.append('Object outlines cannot be selected.')
+        if feature_type.surface_kinds:
+            sentences.append('For a part of an edge draw a line (3D: a sheet) on it; this needs a triangle (tetrahedron) '
+                             'mesh.')
     if feature_type.requires_uniform_mesh:
         sentences.append('The mesh becomes uniform while this feature is enabled.')
     return ' '.join(sentences)

@@ -3497,6 +3497,7 @@ def _feature_entry(feature):
         'selection_kind': feature.selection_kind, 'object_kinds': list(feature.object_kinds),
         'min_entities': feature.min_entities, 'max_entities': feature.max_entities,
         'allow_outer_faces': feature.allow_outer_faces, 'allow_interior': feature.allow_interior,
+        'surface_kinds': list(feature.surface_kinds),
         'requires_uniform_mesh': feature.requires_uniform_mesh, 'result_kind': feature.result_kind,
         'precisions': list(restricted_feature_precisions(feature)) or None,   # None = every stepper precision
         'grids': list(feature.grids),
@@ -4176,6 +4177,8 @@ def _selection_text(entry):
         outer, interior = entry['allow_outer_faces'], entry['allow_interior']
         parts.append('outer faces and object perimeters' if outer and interior else 'outer faces only' if outer
                      else 'object perimeters only' if interior else 'neither outer faces nor object perimeters')
+        if entry['surface_kinds']:
+            parts.append('on triangles a line object, on tetrahedra a sheet object (part of a face, or a thin film)')
     return ', '.join(parts)
 
 

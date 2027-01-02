@@ -24,8 +24,9 @@ from .braced_text import text_names
 from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_NAMES, ExpressionError,
                           compile_expression, error_message, evaluate_scalar, is_identifier,
                           is_reserved_name, referenced_names)
-from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, evaluates_to, holds_azimuthal_order,
-                                 is_axisymmetric, merged_materials, mesh_kind_of, ring_angle_conflict)
+from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, evaluates_to, frequency_response_values,
+                                 holds_azimuthal_order, is_axisymmetric, merged_materials, mesh_kind_of,
+                                 ring_angle_conflict, study_frequencies)
 from .definition_sensor import needed_derived_values
 from .derived_units import UNIT_LENGTH
 from .interface_sampling import interface_selection, partner_component
@@ -34,7 +35,7 @@ from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, POLAR_CURVE
                        boundary_entities, bounding_box, box_window, composite_inputs, is_array_copy,
                        consumed_objects, domain_entities, domain_map, domain_object_rasterizer, expand_entities,
                        interface_entities, line_entities, mask_objects, material_paint_order, object_parts,
-                       paint_material_index, point_entities,
+                       outside_window, paint_material_index, point_entities, surface_entities,
                        preview_pixel_centers, rasterize, rasterize_box, rasterize_window, resolve_geometry,
                        Z_PARAM_NAMES, uses_copy_index, value_parameters, varied_members,
                        z_param_set)
@@ -53,7 +54,7 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, EIGENFREQ
                      FREE_MESH_KINDS, MESH_KIND_DEFAULTS, MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS, MODEL_CHECKS,
                      GYRATION_PROPERTY_NAMES, OVER_TIME, PERMITTIVITY_PROPERTY_NAMES, PRECISIONS, SELECTION_KINDS,
                      SOURCE_DERIVED_OPERATIONS, SOLVER_BACKENDS, SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES,
-                     THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, Issue, ValidationContext, check_value,
+                     SURFACE_KINDS, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, Issue, ValidationContext, check_value,
                      conformal_boundaries_physics,
                      coupling_role_text, coupling_type_accepts, coupling_writes, default_precision_ignored,
                      effective_coupling_every, with_default_precision, with_node_precision, feature_precision_misfit,
@@ -209,6 +210,9 @@ def over_on_estimated_counts(spec, mesh_estimates, estimate, memory_budget=None,
     return verdict.over and bool(verdict.pending)
 
 
+MANY_FREQUENCIES = 40   # direct solves of a frequency response above which the adaptive sweep is suggested
+
+
 def _issue_key(issue) -> tuple:
     """(path, message without its numbers): the same finding on other element counts."""
     return tuple(issue.path), re.sub(r'\d[\d.,e+-]*', '#', issue.message)
@@ -274,6 +278,8 @@ class _Validator:
         self.check_derived_curves()
         self._delegate_issues(('app',), 'the app check', app_issues, self.spec, self.registry, self.vctx.parameters)
         self.check_estimated()
+        if not self.n_errors:
+            self._call(('study',), 'the sweep method suggestion', self._suggest_adaptive_sweep)
         return self.issues
 
     # ---- issue collection ----
@@ -664,7 +670,8 @@ class _Validator:
 
     def _check_selection(self, path, selection, kind, *entity_rules, outside_quiet=False, point_advice=''):
         """'selection: ...' errors at path for an entity list (_entity_problems; entity_rules: object_kinds,
-        allow_outer_faces, allow_interior), then the empty-object warnings of its domain / boundary objects; returns
+        allow_outer_faces, allow_interior, surface_kinds), then the empty-object warnings of its domain / boundary objects
+        and the errors of its lines / sheets (_check_surfaces); returns
         (problems, expanded entity list or None). outside_quiet: objects wholly outside the domain are not warned about
         (materials: a layout larger than the simulated region; the canvas notes it once). point_advice:
         FeatureType.point_advice."""
@@ -674,7 +681,24 @@ class _Validator:
             self.error(path, f'selection: {problem}{advice}')
         if expanded and not problems and kind in ('domain', 'boundary'):
             self._check_object_cells(path, expanded, outside_quiet)
+            self._check_surfaces(path, expanded)
         return problems, expanded
+
+    def _check_surfaces(self, path, entities):
+        """Errors for the lines / sheets of a boundary selection (FeatureType.surface_kinds): on rectangular cells, and
+        outside the window."""
+        surfaces = [name for name in entities if name in self.vctx.shapes
+                    and self.vctx.shapes[name].kind in SURFACE_KINDS]
+        for name in surfaces:
+            kind = self.vctx.shapes[name].kind
+            if self.vctx.mesh is not None and self.vctx.mesh.kind == TENSOR_MESH:
+                self.error(path, f"the {kind} '{name}' needs a mesh that follows it: set the mesh kind to "
+                                 f"'{TRIANGLE_MESH if kind == 'line' else TETRAHEDRON_MESH}', or draw the part as an "
+                                 'object one cell thick along the face and select that')
+            elif self.vctx.domain_size is not None and outside_window(name, self.vctx.shapes, self.vctx.domain_size,
+                                                                      self.vctx.size_z):
+                self.error(path, f"the {kind} '{name}' has no part inside the domain: move it onto the outer face or "
+                                 'into the domain')
 
     def _names_point(self, entities) -> bool:
         """Whether a list names a point: a point object or a selection of points."""
@@ -690,14 +714,15 @@ class _Validator:
                 return True
         return False
 
-    def _entity_problems(self, entities, kind, object_kinds=(), allow_outer_faces=True, allow_interior=True):
+    def _entity_problems(self, entities, kind, object_kinds=(), allow_outer_faces=True, allow_interior=True,
+                         surface_kinds=()):
         """(messages, expanded entity list or None) for an entity list that must hold `kind` entities."""
         if not isinstance(entities, (list, tuple)):
             return [f'expected a list of entity names, got {short_repr(entities)}'], None
         wrong_kind = [name for name in entities
                       if isinstance(name, str) and name in self.selections and self.selections[name].kind != kind]
         if wrong_kind:
-            valid = self._valid_entities_text(kind, object_kinds, allow_outer_faces, allow_interior)
+            valid = self._valid_entities_text(kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds)
             return [f"selection '{name}' is a {self.selections[name].kind} selection; {kind} entities are needed; "
                     f"{valid}" for name in wrong_kind], None
         problems = []
@@ -706,15 +731,16 @@ class _Validator:
         except ValueError as exc:   # selection cycle or a non-text entity
             return [str(exc)], None
         for name in expanded:
-            problem = self._entity_problem(name, kind, object_kinds, allow_outer_faces, allow_interior)
+            problem = self._entity_problem(name, kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds)
             if problem is not None:
                 problems.append(problem)
         return problems, expanded
 
-    def _entity_problem(self, name, kind, object_kinds, allow_outer_faces, allow_interior):
+    def _entity_problem(self, name, kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds):
         """Message when one expanded entity does not fit a `kind` selection (ending in the valid names), else None."""
         def with_valid_names(message):
-            return f'{message}; {self._valid_entities_text(kind, object_kinds, allow_outer_faces, allow_interior)}'
+            valid = self._valid_entities_text(kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds)
+            return f'{message}; {valid}'
 
         if name == 'all':
             if kind != 'domain':
@@ -734,6 +760,10 @@ class _Validator:
         obj = self.objects.get(name)
         if obj is None:
             return with_valid_names(f"unknown entity '{name}'")
+        if kind == 'boundary' and obj.kind in surface_kinds:
+            if name not in surface_entities(self.spec, surface_kinds):
+                return with_valid_names(f"'{name}' is a {obj.kind}, which has no area in a 3D model: draw a sheet")
+            return None
         geometry_kind = GEOMETRY_KINDS.get(obj.kind)
         if geometry_kind is None:
             return None   # unknown geometry kind: reported at the geometry object
@@ -776,15 +806,15 @@ class _Validator:
                     f"({', '.join(object_kinds)}): draw one that is no input of a composite")
         return None
 
-    def _valid_entities_text(self, kind, object_kinds, allow_outer_faces, allow_interior):
+    def _valid_entities_text(self, kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds):
         """'valid <kind> entities: a, b' (or 'none') for the end of a selection message."""
-        valid = self._valid_entity_names(kind, object_kinds, allow_outer_faces, allow_interior)
+        valid = self._valid_entity_names(kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds)
         parts = (list(self.parts) if kind in ('domain', 'boundary', 'interface') and not object_kinds
                  and (kind != 'boundary' or allow_interior) else [])
         shown = f"; parts of composites: {', '.join(parts[:5])}{', ...' if len(parts) > 5 else ''}" if parts else ''
         return f"valid {kind} entities: {', '.join(valid) or 'none'}{shown}"
 
-    def _valid_entity_names(self, kind, object_kinds, allow_outer_faces, allow_interior):
+    def _valid_entity_names(self, kind, object_kinds, allow_outer_faces, allow_interior, surface_kinds):
         """Sorted names a `kind` entity list accepts here: 'all', outer faces and objects that fit, plus the
         selections of that kind."""
         valid = set()
@@ -798,6 +828,8 @@ class _Validator:
                             and (not object_kinds or self.objects[name].kind in object_kinds))
             if accepted and isinstance(name, str):
                 valid.add(name)
+        if kind == 'boundary':
+            valid.update(name for name in surface_entities(self.spec, surface_kinds) if isinstance(name, str))
         valid.update(selection.name for selection in self.spec.selections
                      if selection.kind == kind and isinstance(selection.name, str))
         return sorted(valid)
@@ -1389,7 +1421,7 @@ class _Validator:
             return
         _, expanded = self._check_selection(path, selection, kind, feature_type.object_kinds,
                                             feature_type.allow_outer_faces, feature_type.allow_interior,
-                                            point_advice=feature_type.point_advice)
+                                            feature_type.surface_kinds, point_advice=feature_type.point_advice)
         if expanded is None:
             return
         count = len(expanded)
@@ -1397,7 +1429,7 @@ class _Validator:
             else _ENTITY_KIND_TEXT[kind]
         if count == 0 and feature_type.min_entities > 0:
             valid = self._valid_entities_text(kind, feature_type.object_kinds, feature_type.allow_outer_faces,
-                                              feature_type.allow_interior)
+                                              feature_type.allow_interior, feature_type.surface_kinds)
             self.error(path, f'selection is empty; select {wanted} ({valid})')
         elif count < feature_type.min_entities:
             self.error(path, f'selection needs at least {feature_type.min_entities} entities, has {count}')
@@ -2466,6 +2498,45 @@ class _Validator:
         if values is not None:
             self._delegate_issues(path, f"study type '{study_type.name}' validate", study_type.validate, self.vctx,
                                   values)
+
+    def _suggest_adaptive_sweep(self):
+        """An info for a frequency_response of more than MANY_FREQUENCIES direct solves that the reduced sweep takes:
+        every solved physics' type lists it, and no check of the model finds an error more with it."""
+        values = frequency_response_values(self.spec, self.registry, self.vctx.parameters)
+        if values is None or values['sweep_method'] != 'direct':
+            return
+        count = len(set(study_frequencies(values)))
+        if count <= MANY_FREQUENCIES:
+            return
+        study = self.spec.study
+        solved = [physics_type for physics, physics_type, _ in self.physics_entries
+                  if study.type in physics_type.supported_studies
+                  and (not study.solved_physics or physics.name in study.solved_physics)]
+        if not solved or any('adaptive' not in physics_type.frequency_sweep_methods for physics_type in solved):
+            return
+        settings = {**(study.settings or {}), 'sweep_method': 'adaptive'}
+        adaptive = replace(self.vctx, spec=replace(self.spec, study=replace(study, settings=settings)))
+        study_type = self.registry.study_type(study.type)
+        # (validate, leading arguments, params, values at direct, values at adaptive, mesh)
+        checks = [(study_type.validate, (), study_type.params, study.settings or {}, settings, None)]
+        checks += [(physics_type.validate, (physics,), physics_type.settings, physics.settings, physics.settings,
+                    self._physics_mesh(physics, physics_type)) for physics, physics_type, _ in self.physics_entries]
+        checks += [(entry_type.validate, (*arguments, owner), entry_type.params, owner.params, owner.params, mesh)
+                   for owner, entry_type, arguments, mesh, _ in self._typed_entries()]
+
+        def errors(context, check, arguments, params, raw, mesh):
+            with context.on_mesh(mesh):
+                found = check(context, *arguments, resolve_values(params, raw, context.parameters)) or ()
+            return {_issue_key(issue) for issue in found if issue.level == 'error'}
+        for check, arguments, params, now, then, mesh in checks:
+            if check is None:
+                continue
+            refused = errors(adaptive, check, arguments, params, then, mesh)
+            if refused and refused - errors(self.vctx, check, arguments, params, now, mesh):
+                return
+        self.info(('study',), f"{count} frequencies are solved one by one: sweep_method 'adaptive' gives the same "
+                              'curves from fewer full solves, often 5 to 10 (more with many sharp resonances in the '
+                              'band)')
 
     def _check_solved_physics(self, path, solved_physics, study_type):
         """StudySpec.solved_physics: a list of distinct physics names, only in a study with supports_solved_physics,
