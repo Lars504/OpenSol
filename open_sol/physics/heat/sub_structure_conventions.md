@@ -9,8 +9,8 @@ structure_conventions.md.
 - Three solvers share the field names, the 'volumetric_power' slot and the feature API: `HeatPhysics` (tensor meshes),
   `FEMHeatPhysics` (triangles), `FEMHeatPhysics3D` (tetrahedra).
 - A change to steps, state, sources, radiation or T0 of the element solvers goes into `solver_fem.FEMHeatMixin`, for
-  both. Rules that all three follow (time settings, phase fraction, warning texts) are functions and constants of
-  `solver.py`, heat that follows the temperature is `nonlinear.py`.
+  both. Rules that all three follow (time settings, warning texts) are functions and constants of `solver.py`, heat
+  that follows the temperature is `nonlinear.py`, latent heat is `phase_change.py`.
 - Values of t (temperature, heat_flux, Q, P) are taken at the step start t_n while the implicit step solves for t_n +
   dt: a first-order lag, the convention of every value of t.
 - With every > 1 heat steps at its window end (coupling sub file "Trailing solvers"), so T is at the runner time. A
@@ -39,7 +39,7 @@ structure_conventions.md.
 - `DiffusionSystem.balance_terms` assumes that the assembled rows sum to losses + capacity + face conductances. A new
   diagonal term in `extra_diag` that is not a loss, or an unsymmetric coupling, shows up as an imbalance.
 - A transient step's source is the one `build_rhs` wrote (`rhs_source`), because couplings rewrite Q after the step.
-- The latent storage of phase-change cells is booked under losses.
+- The latent heat of phase-change cells is booked as stored: its drive goes into `rhs_full` after `build_rhs`.
 
 ## Object surfaces (fem/object_surfaces.py, model perimeter weights)
 - Conditions and records on objects act on the surface only. Element meshes have one rule for it, `object_facets` /
@@ -92,14 +92,20 @@ structure_conventions.md.
 - `superfluid.light_rest` borrows a heat physics: it attaches a law, solves, and takes it away (`detach_surface_law`),
   so T stays that under the light. HarmonicHeat has to be built after it.
 
-## Phase change (`_solve_phase_change` in solver.py and solver_fem.py)
-- Newton on the enthalpy with step halving. Two simpler ways were dropped: the apparent-capacity chord cycles at large
-  steps, the full Newton step cycles once a step diffuses over several cells.
-- |F| on tensor meshes comes from `_linear_residual`: a solver whose linear solver adds rows beside A_solve overrides it
-  (heat_fluid does), else the halving judges the wrong system. On elements `reduced_residual` includes `extra_operator`.
-- Tensor meshes: the drive in extra_rhs is removed at the start of the next step (`_phase_drive`).
-- The many small device calls can outweigh the solves: `PHASE_NEWTON_ITEM` counts them (`_PHASE_*_CALLS`,
-  `_PHASE_*_READS` in definition.py). Change them with the loop.
+## Phase change (phase_change.py; `_solve_phase_change` in solver.py and solver_fem.py)
+- One loop for every mesh, `settle_phase_step`; its header derives it. A solver only hands over the step WITHOUT latent
+  heat (`_CellStep`, `_ElementStep`: residual, row sums, solve with a diagonal).
+- Never damp on |F|: a row that melts changes it by its whole latent heat, so a front of many rows per step stops far
+  from the solution. Judge a step by the convex functional. The sweep before every Newton step is not optional either.
+- The end of the loop and its warning are in heat (sum of |F| dt over the heat exchanged), which bounds the error of the
+  energies. A temperature tolerance says nothing here: T hardly moves while a row melts.
+- The loop is float64 on any solver precision: the matrix only gives directions, the residual comes from the kept face
+  conductances. `_phase_rise` keeps the float64 T of a single-precision solve between steps.
+- Tensor meshes: a solver whose linear solver adds rows beside A_solve overrides `_phase_operator` and `_solve_change`
+  (heat_fluid does), else the residual is that of the wrong system. On elements `extra_operator` is in the matrix.
+- A strongly compressible flow (div u far from 0) can leave steps unsettled: no functional exists, the warning covers it.
+- The many small device calls can outweigh the solves: `PHASE_NEWTON_ITEM` counts them (`_PHASE_ROUND_*`,
+  `_PHASE_TRIAL_*` in definition.py), `_phase_change_memory` the vectors. Change them with the loop.
 - Element meshes: the enthalpy is per NODE with row-sum lumped masses, linear elements only. P2 row sums are not
   positive, so never lump them. A node shared by two features needs equal T_pc and dT.
 

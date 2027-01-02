@@ -1565,9 +1565,7 @@ class DiffusionSystem:
         if self.A_solve is None:
             raise RuntimeError('assemble before solve')
         reference = 'rhs' if self.capacity_over_dt is None else 'initial_residual'
-        if self._pending_anchor_check is not None:   # its read joins the CG's first sync (rhs norm) right after
-            pending, self._pending_anchor_check = self._pending_anchor_check, None
-            self._finish_anchor_check(*pending)
+        self._finish_pending_anchors()
         # in place on the unknown (no solution vector, the same arithmetic): w = u - u_fix during the solve, u again
         # after it, also when the solver raises. Nothing may read the unknown inside the solve (a solver callback or
         # pcg check reads only its arguments); a CUDA graph of the CG keys on the unknown's pointer.
@@ -1578,6 +1576,23 @@ class DiffusionSystem:
             self.linear_solver.solve(self.rhs, unknown, reference)
         finally:
             self.xp.add(unknown, fixed_values, out=unknown)
+
+    def solve_change(self, residual):
+        """The flat float64 change d with A_solve d = - residual (0 on fixed cells), for an owner's own iteration (heat
+        with latent heat). `unknown` and `rhs` are its work arrays: the owner writes the unknown back."""
+        if self.A_solve is None:
+            raise RuntimeError('assemble before solve_change')
+        self._finish_pending_anchors()
+        self.rhs[...] = -residual
+        unknown = self.unknown
+        unknown[...] = 0.0
+        self.linear_solver.solve(self.rhs, unknown, 'rhs')
+        return unknown.astype(np.float64)
+
+    def _finish_pending_anchors(self) -> None:
+        if self._pending_anchor_check is not None:   # its read joins the CG's first sync (rhs norm) right after
+            pending, self._pending_anchor_check = self._pending_anchor_check, None
+            self._finish_anchor_check(*pending)
 
     # --- post-processing --------------------------------------------------------
 

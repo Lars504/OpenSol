@@ -1,7 +1,8 @@
 """Self-tests of phase_change on element meshes (linear triangles, planar and axisymmetric, and builtin tetrahedra): the
 per-node lumped enthalpy of FEMHeatPhysics / FEMHeatPhysics3D. heat_phase_change_fem_box: an insulated box heated
 uniformly, H(T_end) = H(T0) + Q t / rho exactly at every node (the lumped capacity and the consistent load share the
-row sums of the P1 mass); heat_phase_change_fem_stefan: one-phase Neumann melting of a bar of tetrahedra from a held
+row sums of the P1 mass), and a box melted by 60 % from two sides in one step, whose energy balance closes only when
+that step is solved; heat_phase_change_fem_stefan: one-phase Neumann melting of a bar of tetrahedra from a held
 wall against the similarity solution (on triangles: examples/heat/stefan_melting_front_triangles). Registered by
 definition.register."""
 import math
@@ -18,7 +19,14 @@ from .selftests_phase_change import (BOX, BOX_ENERGY, BOX_STEP, BOX_STEPS, CAPAC
 
 LINEAR = 'linear'
 # ---- heat_phase_change_fem_box: the tensor case's box (BOX, BOX_ENERGY, ...) on P1 elements of BOX / 2 ----
-BOX_TOLERANCE = 5e-5               # of the rise (fractions absolute): exact up to float32 T and Newton to 1e-6 dT
+BOX_TOLERANCE = 5e-5               # of the rise (fractions absolute): exact up to float32 T
+# run 'sides': SIDES_CELLS^2 x 2 triangles, equal fluxes into x_lo and y_lo, one step that melts SIDES_MELT of the box if
+# it were all at T_pc (the front crosses several nodes: a step that is not solved misses tens of % of the heat)
+SIDES_LENGTH = 5e-3                # m
+SIDES_CELLS = 8
+SIDES_MELT = 0.6
+SIDES_ENERGY = CAPACITY * (MELT_T - START_T) + SIDES_MELT * LATENT          # J/kg
+SIDES_STEP = SIDES_LENGTH ** 2 * DENSITY * CAPACITY / CONDUCTIVITY          # s: one diffusion time of the solid (12.5)
 
 # ---- heat_phase_change_fem_stefan: a bar along x, x_lo held at WALL_T, the rest insulated ----
 STEFAN_LAMBDA = 0.5                # similarity constant: front s = 2 lambda sqrt(a t)
@@ -77,9 +85,25 @@ def _box_tetrahedra():
         study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': BOX_STEPS * BOX_STEP}))
 
 
+def _box_heated_sides():
+    """SIDES_LENGTH^2 on P1 triangles, SIDES_ENERGY per kg through x_lo and y_lo in one step."""
+    flux = DENSITY * SIDES_ENERGY * SIDES_LENGTH / (2.0 * SIDES_STEP)
+    return ModelSpec(
+        title='Self-test: box melting from two sides in one step (triangles)',
+        domain=DomainSpec(size_x=SIDES_LENGTH, size_y=SIDES_LENGTH), materials=[_material()],
+        physics=[PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME, settings={**_box_settings(), 'time_step': SIDES_STEP},
+                             features=[FeatureSpec('inflow', 'heat_flux', ['x_lo', 'y_lo'], {'flux': flux}),
+                                       _phase_feature()])],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=SIDES_LENGTH / SIDES_CELLS)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': SIDES_STEP}),
+        derived_values=[DerivedValueSpec('T_mean', 'T', [], 'mean'),
+                        DerivedValueSpec('fraction_mean', 'phase_indicator', [], 'mean')])
+
+
 def _box_runs():
     return {'triangles': _box_triangles(None), 'axisymmetric': _box_triangles('axisymmetric'),
-            'tetrahedra': _box_tetrahedra()}
+            'tetrahedra': _box_tetrahedra(), 'sides': _box_heated_sides()}
 
 
 def _last(results, feature) -> float:
@@ -89,7 +113,9 @@ def _last(results, feature) -> float:
 
 def _check_box(results_by_name):
     """Triangles: T_mean and the mean phase_indicator, tetrahedra: both probes (and alpha of their T) against the exact
-    enthalpy inversion; error = the largest |T - T_exact| / (T_exact - T0) or fraction deviation."""
+    enthalpy inversion; sides: cp (T_mean - T0) + L fraction_mean against the heat put in (the means of linear elements
+    are those of the lumped nodes). error = the largest |T - T_exact| / (T_exact - T0), fraction deviation or share of that
+    heat."""
     expected = _invert(BOX_ENERGY)
     expected_fraction = float(_fraction(expected)[0])
     errors, measured = {}, {}
@@ -103,6 +129,10 @@ def _check_box(results_by_name):
         temperature = _last(results_by_name['tetrahedra'], probe)
         measured[f'tetrahedra_{probe}'] = {'T_K': temperature}
         errors[f'tetrahedra_{probe}_T'] = abs(temperature - expected) / (expected - START_T)
+    derived = results_by_name['sides'].summary()['derived']
+    temperature, fraction = float(derived['T_mean']), float(derived['fraction_mean'])
+    measured['sides'] = {'T_K': temperature, 'fraction': fraction}
+    errors['sides_heat'] = abs((CAPACITY * (temperature - START_T) + LATENT * fraction) / SIDES_ENERGY - 1.0)
     error = max(errors.values()) if all(math.isfinite(value) for value in errors.values()) else math.inf
     return {'measured': measured['triangles']['T_K'], 'expected': expected, 'error': error, 'tolerance': BOX_TOLERANCE,
             'details': {'errors': errors, 'measured': measured, 'expected_fraction': expected_fraction}}
@@ -167,7 +197,10 @@ PHASE_CHANGE_FEM_SELFTEST_CASES = (
                      'capacity and latent heat of a node and its consistent load are all the row sum of the P1 mass, '
                      'so every node solves H(T_end) = H(T0) + Q t / rho exactly (300.5 K, liquid fraction 0.84375) '
                      'and the stiffness sees a uniform T. Read: T_mean and the mean phase_indicator (triangles), two '
-                     'node probes (tetrahedra). error = the largest deviation over the rise (fractions absolute); '
+                     'node probes (tetrahedra). A fourth run melts an insulated '
+                     f'{SIDES_LENGTH * 1e3:g} mm box ({SIDES_CELLS} x {SIDES_CELLS} x 2 triangles) from two sides by '
+                     f'{100 * SIDES_MELT:g} % in one step of {SIDES_STEP:g} s: cp (T_mean - T0) + L fraction_mean is '
+                     'the heat put in. error = the largest deviation over the rise (fractions absolute) or over that heat; '
                      f'tolerance {BOX_TOLERANCE:g}.'),
         specs=_box_runs, check=_check_box),
     SelfTestCase(
