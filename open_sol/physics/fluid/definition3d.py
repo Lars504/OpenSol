@@ -235,7 +235,7 @@ def _outer_faces(selection):
 
 
 def _apply_wall(ctx, solver, feature_spec, values, selection):
-    velocity = tuple(ctx.eval_field(values[f'velocity_{axis}']) for axis in _AXES)
+    velocity = tuple(ctx.eval_field(values[f'velocity_{axis}'], dtype=solver.dtype) for axis in _AXES)
     for face in _outer_faces(selection):
         solver.set_wall(face, velocity)
     return None
@@ -251,7 +251,7 @@ def _face_value(ctx, solver, feature_spec, faces, value, param_name, set_face):
     """set_face(face, value) on every face; a value of t: set_face at t = 0, then solver.set_face_value before every
     step (follow_time)."""
     if not uses_time(value):
-        evaluated = ctx.eval_field(value)
+        evaluated = ctx.eval_field(value, dtype=solver.dtype)
         for face in faces:
             set_face(face, evaluated)
         return
@@ -292,7 +292,7 @@ def _apply_body_force(ctx, solver, feature_spec, values, selection):
     for axis in _AXES:
         value = values[f'f_{axis}']
         if not uses_time(value):
-            constant[axis] = ctx.eval_field(value, mask=mask)
+            constant[axis] = ctx.eval_field(value, mask=mask, dtype=solver.dtype)
             continue
         constant[axis] = 0.0
         applied = [0.0]
@@ -310,14 +310,14 @@ def _apply_body_force(ctx, solver, feature_spec, values, selection):
 
 def _apply_initial_velocity(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
-    solver.set_initial_flow(mask, *(ctx.eval_field(values[name], mask=mask)
+    solver.set_initial_flow(mask, *(ctx.eval_field(values[name], mask=mask, dtype=solver.dtype)
                                     for name in ('u_x', 'u_y', 'u_z', 'pressure')))
     return None
 
 
 def _apply_initial_phase(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
-    solver.set_initial_phase(mask, ctx.eval_field(values['phase'], mask=mask))
+    solver.set_initial_phase(mask, ctx.eval_field(values['phase'], mask=mask, dtype=solver.dtype))
     return None
 
 
@@ -329,7 +329,8 @@ def _apply_initial_turbulence(ctx, solver, feature_spec, values, selection):
 
 def _apply_porous_medium(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
-    solver.add_porous_medium(mask, *(ctx.eval_field(values[name], mask=mask) for name in _POROUS_PARAMS))
+    solver.add_porous_medium(mask, *(ctx.eval_field(values[name], mask=mask, dtype=solver.dtype)
+                                     for name in _POROUS_PARAMS))
     return None
 
 

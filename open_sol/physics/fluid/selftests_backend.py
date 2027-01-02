@@ -79,27 +79,28 @@ _BOUZIDI_CASE = SelfTestCase(
 _NUMBA_FACE_SETS = (('periodic', 'periodic', 'wall', 'wall'), ('velocity', 'pressure', 'slip', 'wall'),
                     ('pressure', 'pressure', 'velocity', 'pressure'), ('slip', 'pressure', 'periodic', 'periodic'))
 _NUMBA_WINDOW = (11, 9)
-_NUMBA_TOLERANCE = 1e-5     # relative to the peak output: float32 round-off of the same operation order
+_NUMBA_TOLERANCES = {'single': 1e-5, 'double': 1e-13}   # relative to the peak output: round-off, same operation order
 _SPEED_WINDOW = (128, 128)  # force-driven periodic channel for the ms-per-step measurement (details only)
 _SPEED_STEPS = {'numpy': 3, 'numba': 100}
 
 
-def _random_step_arguments(rng, kinds, window, lattice, bouzidi, uniform=False):
+def _random_step_arguments(rng, kinds, window, lattice, bouzidi, uniform=False, real=np.float32):
     """(g_in, the outputs, arguments(source, outputs)) of one random lbm_trt_step call at STORE_PUBLISHED; outputs = the
     target populations, lattice macros and the four full-grid SI fields (window at (1, 1)); uniform: relaxation and
-    force read at stride 0 (1-element rates, element 0 of the forces)."""
+    force read at stride 0 (1-element rates, element 0 of the forces); real: the dtype of everything but the
+    SI fields."""
     wx, wy = window
     fluid = rng.random(window) > 0.2
-    g_in = (rng.standard_normal((lattice.N_DIRECTIONS, wx, wy)) * 1e-2 * fluid).astype(np.float32)
-    omega_plus = rng.uniform(0.6, 1.8, (1, 1) if uniform else window).astype(np.float32)
-    omega_minus = (1.0 / (0.5 + lattice.MAGIC_LAMBDA / (1.0 / omega_plus - 0.5))).astype(np.float32)
-    force_x, force_y = (rng.standard_normal((2, wx, wy)) * 1e-4).astype(np.float32)
-    mass_density = rng.uniform(500.0, 1500.0, window).astype(np.float32)
+    g_in = (rng.standard_normal((lattice.N_DIRECTIONS, wx, wy)) * 1e-2 * fluid).astype(real)
+    omega_plus = rng.uniform(0.6, 1.8, (1, 1) if uniform else window).astype(real)
+    omega_minus = (1.0 / (0.5 + lattice.MAGIC_LAMBDA / (1.0 / omega_plus - 0.5))).astype(real)
+    force_x, force_y = (rng.standard_normal((2, wx, wy)) * 1e-4).astype(real)
+    mass_density = rng.uniform(500.0, 1500.0, window).astype(real)
     face_kind = np.array([{name: code for code, name in lattice.FACE_KIND_NAMES.items()}[kind] for kind in kinds],
                          dtype=np.int32)
     face_length = max(wx, wy)
-    face_values = (rng.standard_normal((4, 3, face_length)) * 1e-2).astype(np.float32)
-    wall_row, wall_fraction = np.full(1, -1, dtype=np.int32), np.zeros(lattice.N_DIRECTIONS - 1, dtype=np.float32)
+    face_values = (rng.standard_normal((4, 3, face_length)) * 1e-2).astype(real)
+    wall_row, wall_fraction = np.full(1, -1, dtype=np.int32), np.zeros(lattice.N_DIRECTIONS - 1, dtype=real)
     if bouzidi:   # rows on fluid cells next to an in-window solid, random link fractions on both sides of 1/2
         padded_solid = np.pad(~fluid, 1)
         near_solid = np.zeros(window, dtype=bool)
@@ -110,12 +111,12 @@ def _random_step_arguments(rng, kinds, window, lattice, bouzidi, uniform=False):
         wall_row = np.full(window, -1, dtype=np.int32)
         wall_row.ravel()[owners] = np.arange(owners.size, dtype=np.int32)
         if owners.size:   # else the zeros stand-in, as FluidPhysics passes
-            wall_fraction = rng.uniform(0.05, 0.95, (owners.size, lattice.N_DIRECTIONS - 1)).astype(np.float32)
+            wall_fraction = rng.uniform(0.05, 0.95, (owners.size, lattice.N_DIRECTIONS - 1)).astype(real)
     full_grid = (wx + 2, wy + 2)   # published SI fields: the ring around the window stays untouched
-    outputs = (rng.standard_normal((lattice.N_DIRECTIONS, wx, wy)).astype(np.float32),   # untouched in solids
-               (rng.standard_normal(window) * 1e-2).astype(np.float32),                  # previous u_x, u_y
-               (rng.standard_normal(window) * 1e-2).astype(np.float32),
-               np.zeros(window, dtype=np.float32),
+    outputs = (rng.standard_normal((lattice.N_DIRECTIONS, wx, wy)).astype(real),   # untouched in solids
+               (rng.standard_normal(window) * 1e-2).astype(real),                  # previous u_x, u_y
+               (rng.standard_normal(window) * 1e-2).astype(real),
+               np.zeros(window, dtype=real),
                *(rng.standard_normal(full_grid).astype(np.float32) for _ in range(4)))   # u_x, u_y, u_abs, pressure
     stride = np.int32(0 if uniform else 1)
 
@@ -124,7 +125,7 @@ def _random_step_arguments(rng, kinds, window, lattice, bouzidi, uniform=False):
         return (source, g_out, velocity_x, velocity_y, deviation, fluid, omega_plus, omega_minus, force_x, force_y,
                 face_kind, face_values, np.int32(wx), np.int32(wy), np.int32(face_length), wall_row, wall_fraction,
                 stride, stride, np.int32(lattice.STORE_PUBLISHED), *published, mass_density, np.int32(full_grid[1]),
-                np.int32(1), np.int32(1), np.float32(3e-3), np.float32(2e-6))
+                np.int32(1), np.int32(1), real(3e-3), real(2e-6))
     return g_in, outputs, arguments
 
 
@@ -146,40 +147,52 @@ def _registered_numba_step(kernel):
 
 
 def _check_step_numba(results_by_name):
-    """numba vs numpy lbm_trt_step ('single', with / without Bouzidi) on random states; ms per step on _SPEED_WINDOW."""
+    """numba vs numpy lbm_trt_step (single and double, with / without Bouzidi) on random states, double's differences
+    scaled to the single tolerance; ms per step of single on _SPEED_WINDOW."""
     from ...core.kernels import numba_available
     from . import lattice
+    tolerance = _NUMBA_TOLERANCES['single']
     if not numba_available():
-        return {'measured': 0.0, 'expected': 0.0, 'error': 0.0, 'tolerance': _NUMBA_TOLERANCE,
+        return {'measured': 0.0, 'expected': 0.0, 'error': 0.0, 'tolerance': tolerance,
                 'details': dict(NUMBA_MISSING_DETAILS)}
     import numba
     rng = np.random.default_rng(20261018)
     errors, worst = {}, 0.0
-    kernels = {bouzidi: lattice.step_kernel('single', bouzidi) for bouzidi in (False, True)}
-    steps = {bouzidi: (kernel.cpu, _registered_numba_step(kernel)) for bouzidi, kernel in kernels.items()}
-    for bouzidi, (numpy_step, numba_step) in steps.items():
+    kernels = {(precision, bouzidi): lattice.step_kernel(precision, bouzidi) for precision in _NUMBA_TOLERANCES
+               for bouzidi in (False, True)}
+    steps = {key: (kernel.cpu, _registered_numba_step(kernel)) for key, kernel in kernels.items()}
+    for (precision, bouzidi), (numpy_step, numba_step) in steps.items():
+        label = f"{precision}:{'bouzidi' if bouzidi else 'halfway'}"
+        real = lattice.POPULATION_DTYPES[precision]
         for set_index, kinds in enumerate(_NUMBA_FACE_SETS):
             uniform = set_index == 0   # relaxation / force at stride 0 (the gpu arguments of one fluid, no force)
-            g_in, outputs, arguments = _random_step_arguments(rng, kinds, _NUMBA_WINDOW, lattice, bouzidi, uniform)
+            g_in, outputs, arguments = _random_step_arguments(rng, kinds, _NUMBA_WINDOW, lattice, bouzidi, uniform,
+                                                              real)
             numpy_out, numba_out = [array.copy() for array in outputs], [array.copy() for array in outputs]
             numpy_step(*arguments(g_in, numpy_out))
             numba_step(*arguments(g_in, numba_out))
-            difference = max(float(np.max(np.abs(a.astype(np.float64) - b))) for a, b in zip(numpy_out, numba_out))
-            peak = max(float(np.max(np.abs(a))) for a in numpy_out)
-            error = difference / peak if np.isfinite(difference) and peak > 0.0 else float('inf')
-            errors[f"{'bouzidi' if bouzidi else 'halfway'}:{'/'.join(kinds)}{':stride0' if uniform else ''}"] = error
+            # relative to the peak of the lattice values; the published fields are float32 in both precisions
+            error = 0.0
+            for group, limit in ((slice(0, 4), _NUMBA_TOLERANCES[precision]), (slice(4, None), tolerance)):
+                difference = max(float(np.max(np.abs(a.astype(np.float64) - b)))
+                                 for a, b in zip(numpy_out[group], numba_out[group]))
+                peak = max(float(np.max(np.abs(a))) for a in numpy_out[group])
+                relative = difference / peak if np.isfinite(difference) and peak > 0.0 else float('inf')
+                error = max(error, relative * tolerance / limit)
+            errors[f"{label}:{'/'.join(kinds)}{':stride0' if uniform else ''}"] = error
             worst = max(worst, error)
     # a numba twin that failed falls back to numpy for good (the comparison above was numpy vs numpy)
-    host_kinds = {f"single{'_bouzidi' if bouzidi else ''}": kernel.host_kind for bouzidi, kernel in kernels.items()}
+    host_kinds = {f"{precision}{'_bouzidi' if bouzidi else ''}": kernel.host_kind
+                  for (precision, bouzidi), kernel in kernels.items()}
     if any(kind != 'numba' for kind in host_kinds.values()):
         worst = float('inf')
     g_in, outputs, arguments = _random_step_arguments(rng, ('periodic', 'periodic', 'wall', 'wall'), _SPEED_WINDOW,
                                                       lattice, False)
-    numpy_step, numba_step = steps[False]
+    numpy_step, numba_step = steps['single', False]
     _step_ms(numba_step, g_in, outputs, arguments, 2)   # warm-up (compiled above)
     numpy_ms, numba_ms = (_step_ms(numpy_step, g_in, outputs, arguments, _SPEED_STEPS['numpy']),
                           _step_ms(numba_step, g_in, outputs, arguments, _SPEED_STEPS['numba']))
-    return {'measured': worst, 'expected': 0.0, 'error': worst, 'tolerance': _NUMBA_TOLERANCE,
+    return {'measured': worst, 'expected': 0.0, 'error': worst, 'tolerance': tolerance,
             'details': {'relative_differences': errors, 'speed_window': list(_SPEED_WINDOW),
                         'numpy_ms_per_step': numpy_ms, 'numba_ms_per_step': numba_ms,
                         'numba_speedup': numpy_ms / numba_ms if numba_ms > 0.0 else None,
@@ -188,14 +201,15 @@ def _check_step_numba(results_by_name):
 
 _STEP_NUMBA_CASE = SelfTestCase(
     name='fluid_step_numba', label='Laminar flow: numba vs numpy lattice step (CPU)',
-    description=('The numba twin of the laminar_flow lattice step (fluid.lbm_trt_step_single, halfway and Bouzidi) '
-                 f'against its numpy twin on random {_NUMBA_WINDOW[0]} x {_NUMBA_WINDOW[1]} states with solid cells, '
+    description=('The numba twin of the laminar_flow lattice step (fluid.lbm_trt_step_single and _double, halfway '
+                 'and Bouzidi) against its numpy twin on random '
+                 f'{_NUMBA_WINDOW[0]} x {_NUMBA_WINDOW[1]} states with solid cells, '
                  'for face sets covering wall, slip, velocity, pressure (TRT shear term) and periodic faces and both '
                  'corner precedences, at store mode published (SI fields fused in) and on the first face set with the '
-                 'relaxation and force read at stride 0; measured = error = the worst max |numba - numpy| over the '
-                 'populations, velocities, density deviation and published fields relative to their peak, tolerance '
-                 f'{_NUMBA_TOLERANCE:g} (the '
-                 'registered twins; error inf when a numba twin fell back to numpy). Details: '
+                 'relaxation and force read at stride 0; measured = error = the worst max |numba - numpy| of the '
+                 'populations, velocities and density deviation, and of the published fields, relative to their peak, '
+                 f"tolerance {_NUMBA_TOLERANCES['single']:g} (double: {_NUMBA_TOLERANCES['double']:g}, scaled to it; "
+                 'the registered twins; error inf when a numba twin fell back to numpy). Details: '
                  f'ms per step of both on a {_SPEED_WINDOW[0]} x {_SPEED_WINDOW[1]} channel. Without numba nothing is '
                  'compared (error 0).'),
     specs=lambda: {}, check=_check_step_numba, max_wall_time=600.0, backends=('cpu',))

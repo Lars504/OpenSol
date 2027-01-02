@@ -152,7 +152,7 @@ def _face_value(ctx, solver, feature_spec, faces, value, param_name, set_face):
     """set_face(face, value) on every face: scalars, or full-grid arrays (x, y expressions) whose window boundary row
     the solver takes; a value of t: set_face at t = 0, then solver.set_face_value before every step (follow_time)."""
     if not uses_time(value):
-        evaluated = ctx.eval_field(value)
+        evaluated = ctx.eval_field(value, dtype=solver.dtype)
         for face in faces:
             set_face(face, evaluated)
         return
@@ -205,7 +205,7 @@ def _apply_body_force(ctx, solver, feature_spec, values, selection):
     for component in ('x', 'y'):
         value = values[f'f_{component}']
         if not uses_time(value):
-            constant[component] = ctx.eval_field(value, mask=mask)
+            constant[component] = ctx.eval_field(value, mask=mask, dtype=solver.dtype)
             continue
         constant[component] = 0.0
         applied = [0.0]   # this component's force already in body_force_*_ext
@@ -224,7 +224,8 @@ def _apply_body_force(ctx, solver, feature_spec, values, selection):
 def _apply_initial_velocity(ctx, solver, feature_spec, values, selection):
     """Initial u_x, u_y and pressure on the selected cells (applied by the solver at finalize)."""
     mask = ctx.domain_mask(selection.entities)
-    solver.set_initial_flow(mask, *(ctx.eval_field(values[name], mask=mask) for name in ('u_x', 'u_y', 'pressure')))
+    solver.set_initial_flow(mask, *(ctx.eval_field(values[name], mask=mask, dtype=solver.dtype)
+                                    for name in ('u_x', 'u_y', 'pressure')))
     return None
 
 
@@ -1245,9 +1246,10 @@ def _selftest_cases():
     from .selftests_backend import FLUID_BACKEND_SELFTEST_CASES
     from .selftests_models import MODEL_SELFTEST_CASES
     from .selftests_phase import PHASE_SELFTEST_CASES
+    from .selftests_precision import PRECISION_SELFTEST_CASES
     from .selftests_time import TIME_SELFTEST_CASES
     return (*SELFTEST_CASES, *TIME_SELFTEST_CASES, *FLUID_BACKEND_SELFTEST_CASES, *PHASE_SELFTEST_CASES,
-            *MODEL_SELFTEST_CASES)
+            *MODEL_SELFTEST_CASES, *PRECISION_SELFTEST_CASES)
 
 
 def register(registry):

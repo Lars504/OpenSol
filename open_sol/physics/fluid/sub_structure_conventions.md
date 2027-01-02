@@ -31,7 +31,7 @@ not built in the type descriptions. Root file: structure_conventions.md.
   come out near 1.
 - The float32 steady state is biased: rounding acts as a source that the slowest decay integrates, growing as (H / dx)^2
   (falling film: ~1.4e-5 / 4e-5 / 2.3e-4 at 10 / 20 / 40 cells). A longer march does not help; a reference tolerance
-  below that cannot pass.
+  below that cannot pass. Stepper precision double removes it (channels: the error is the tolerance, down to ~1e-13).
 - A march from rest with one pressure face is slow (~280k steps for 100 cells). Start models with a known flow by
   initial_velocity. Otherwise relaxation_time ~2 needs ~3 times fewer steps, but with halfway walls only: the Bouzidi
   steady state moves with tau.
@@ -46,6 +46,23 @@ not built in the type descriptions. Root file: structure_conventions.md.
 - `solid_force_*` is a whole-window total: with model mirror planes that of all interior solids of the unfolded model
   (`_mirrored_force`), also of solids off the planes. Links across the slip plane onto the image of a solid are no wall
   rows; `mirrored_wall_links_3d` adds them (2 to 7 % of a coarse half model). A new scalar output needs the same factor.
+
+## Precision (`FluidPhysics.dtype`, `FluidPhysics3D.dtype`)
+- Everything on the lattice has the solver's dtype: populations, macros, rates, forces, applied forces, phase, wall
+  fractions, porous arrays, model constants and every scalar handed to a kernel (`self.dtype(...)`). `DTYPE` stays only
+  for the published SI fields, the coupled forces and the `*_window` outputs of the renderers.
+- CUDA sources keep their float literals and function names (`4.5f`, `sqrtf`) and write `real_t` / `bits_t`; the twin is
+  made with `float_literals=True`, and the double variant gets them rewritten (`core.kernels.double_literals`, which
+  raises on a float function it does not know). `float` in such a source means a published field, nothing else.
+  Elementwise kernels: `T` for lattice values, `float32` for coupled forces and published fields.
+- numpy twins take dtypes and weight tables from their arrays (`populations.dtype`). `np.float32(...)` is allowed there
+  only for values float32 holds exactly (0.5, 3.0), not for 1/3 or a weight.
+- The velocity checks compare float bits: uint32 in single, uint64 in double (`MAXIMA_DTYPES`). Where a uint32 counter
+  shares the host read, the maxima are a view of the first `_maxima_words` words.
+- A march that stopped at rounding noise ends at `STALL_CHANGE[dtype]`. Measured noise in double: 1e-16 .. 1.5e-14 of
+  the peak per check.
+- Turbulence closures are single only (`refuse_turbulence_precision`, `_turbulence_issues`): `rans3d.ke_update` has a
+  float source. Everything they allocate may assume float32.
 
 ## Device arrays (solver.py, solver_models.py, solver_phase.py)
 - On the gpu per-cell rates, forces and saved velocities exist only while something needs them (stride 0 reads 1-element

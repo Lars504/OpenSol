@@ -104,7 +104,8 @@ POROUS_PARAMS_2D = ('permeability', 'porosity', 'forchheimer', 'permeability_x',
 
 def _apply_porous_medium(ctx, solver, feature_spec, values, selection):
     mask = ctx.domain_mask(selection.entities)
-    solver.add_porous_medium(mask, *(ctx.eval_field(values[name], mask=mask) for name in POROUS_PARAMS_2D))
+    solver.add_porous_medium(mask, *(ctx.eval_field(values[name], mask=mask, dtype=solver.dtype)
+                                     for name in POROUS_PARAMS_2D))
     return None
 
 

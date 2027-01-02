@@ -91,7 +91,7 @@ def _apply_initial_phase(ctx, solver, feature_spec, values, selection):
         raise ValueError(f"feature '{feature_spec.name}': an initial phase needs the setting multiphase "
                          "'phase_field'")
     mask = ctx.domain_mask(selection.entities)
-    solver.set_initial_phase(mask, ctx.eval_field(values['phase'], mask=mask))
+    solver.set_initial_phase(mask, ctx.eval_field(values['phase'], mask=mask, dtype=solver.dtype))
     return None
 
 
