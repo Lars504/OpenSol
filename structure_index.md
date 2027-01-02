@@ -28,27 +28,27 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/eme/: lines 1141-1162
 - open_sol/physics/fluid/: lines 1164-1196
 - open_sol/physics/heat/: lines 1198-1250
-- open_sol/physics/magnetic/: lines 1252-1425
-- open_sol/physics/mechanics/: lines 1427-1728
-- open_sol/physics/membrane/: lines 1730-1768
-- open_sol/physics/migration/: lines 1770-1778
-- open_sol/physics/moisture/: lines 1780-1788
-- open_sol/physics/nlfd/: lines 1790-1826
-- open_sol/physics/particles/: lines 1828-1836
-- open_sol/physics/pde/: lines 1838-1850
-- open_sol/physics/potential/: lines 1852-1951
-- open_sol/physics/semiconductor/: lines 1953-2028
-- open_sol/physics/species/: lines 2030-2039
-- open_sol/physics/superfluid/: lines 2041-2171
-- open_sol/plane_wave/: lines 2173-2179
-- open_sol/quantum/: lines 2181-2198
-- open_sol/quantum_well/: lines 2200-2207
-- open_sol/rcwa/: lines 2209-2218
-- open_sol/solvers/: lines 2220-2250
-- open_sol/thin_film/: lines 2252-2258
-- open_sol/times_report/: lines 2260-2268
-- open_sol/viz/: lines 2270-2290
-- open_sol/web/: lines 2292-2331
+- open_sol/physics/magnetic/: lines 1252-1426
+- open_sol/physics/mechanics/: lines 1428-1729
+- open_sol/physics/membrane/: lines 1731-1769
+- open_sol/physics/migration/: lines 1771-1779
+- open_sol/physics/moisture/: lines 1781-1789
+- open_sol/physics/nlfd/: lines 1791-1827
+- open_sol/physics/particles/: lines 1829-1837
+- open_sol/physics/pde/: lines 1839-1851
+- open_sol/physics/potential/: lines 1853-1952
+- open_sol/physics/semiconductor/: lines 1954-2029
+- open_sol/physics/species/: lines 2031-2040
+- open_sol/physics/superfluid/: lines 2042-2172
+- open_sol/plane_wave/: lines 2174-2180
+- open_sol/quantum/: lines 2182-2199
+- open_sol/quantum_well/: lines 2201-2208
+- open_sol/rcwa/: lines 2210-2219
+- open_sol/solvers/: lines 2221-2251
+- open_sol/thin_film/: lines 2253-2259
+- open_sol/times_report/: lines 2261-2269
+- open_sol/viz/: lines 2271-2291
+- open_sol/web/: lines 2293-2332
 
 ## open_sol/
 
@@ -1292,6 +1292,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_transient3d.py`: Model-layer definition of the 'magnetic_fields_transient_3d' physics type (3D time-domain magnetics with eddy currents by the vector potential on Nedelec edge elements, tetrahedra only: settings, faces with waveforms, stranded coils driven ...
 - `definition_transient_homogenization.py`: Model-layer pieces of the magnetic_fields_transient and magnetic_fields_transient_3d laminated cores and litz coils (transient_homogenization.py in the solvers): the laminated_core feature type (the AC type's params plus n_modes), the litz ...
 - `definition_transient_surfaces.py`: Model-layer pieces of the magnetic_fields_transient thin layers, thin gaps and impedance boundaries (transient_surfaces.py in the solver): the thin_layer and impedance_boundary feature types (the AC types' params, the impedance fit band ...
+- `definition_tuning.py`: TUNED_AT capacitors of an external circuit (core.circuit_netlist) in both time-harmonic A types: their validation (tuning_issues), scalar names and help text
 - `definition_unset.py`: Material values the magnetic field types read and the user should hear of when they are unset (schema.UnsetValue)
 - `definition_vibration.py`: Model-layer definition of the 'magnetostrictive_vibration' physics type (solver_vibration
 - `definition_vibration3d.py`: Model-layer definition of the 'magnetostrictive_vibration_3d' physics type (solver_vibration3d
